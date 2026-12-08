@@ -48,7 +48,9 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use chibio_api::RAW_RESOURCES;
 use chibio_api::control::{ControlError, ControlResult};
 use chibio_api::safety::SafetyConfig;
-use chibio_api::vars::{Owner, Value, VarEntry, VarKind, VarMeta, VarName, VarRole, VarSnapshot, VarType};
+use chibio_api::vars::{
+    Owner, Value, VarEntry, VarKind, VarMeta, VarName, VarRole, VarSnapshot, VarType,
+};
 use chibio_clock::{Clock, EpochMs};
 
 /// Who is writing.
@@ -68,7 +70,11 @@ pub enum Writer<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum StoreEvent {
     /// A value was written (also by resets when the owner changes).
-    Value { name: VarName, old: Value, new: Value },
+    Value {
+        name: VarName,
+        old: Value,
+        new: Value,
+    },
     /// The owner of a raw namespace changed.
     Owner { namespace: String, owner: Owner },
     /// Variables were declared or removed.
@@ -137,25 +143,44 @@ fn validate(meta: &VarMeta, value: Value) -> ControlResult<Value> {
             if x.is_finite() && x.fract() == 0.0 && x.abs() < 9.0e15 {
                 Value::Int(x as i64)
             } else if x.is_finite() {
-                return Err(ControlError::TypeMismatch { name, expected: VarType::Int, got: VarType::Float });
+                return Err(ControlError::TypeMismatch {
+                    name,
+                    expected: VarType::Int,
+                    got: VarType::Float,
+                });
             } else {
-                return Err(ControlError::InvalidArgument { message: format!("'{name}': non-finite value {x}") });
+                return Err(ControlError::InvalidArgument {
+                    message: format!("'{name}': non-finite value {x}"),
+                });
             }
         }
         (VarType::Bool, v @ Value::Bool(_)) => v,
         (VarType::String, v @ Value::String(_)) => v,
-        (expected, got) => return Err(ControlError::TypeMismatch { name, expected, got: got.var_type() }),
+        (expected, got) => {
+            return Err(ControlError::TypeMismatch {
+                name,
+                expected,
+                got: got.var_type(),
+            });
+        }
     };
     if let Value::Float(x) = v {
         if !x.is_finite() {
-            return Err(ControlError::InvalidArgument { message: format!("'{name}': non-finite value {x}") });
+            return Err(ControlError::InvalidArgument {
+                message: format!("'{name}': non-finite value {x}"),
+            });
         }
     }
     if let Some(x) = v.as_f64() {
         let below = meta.min.is_some_and(|m| x < m);
         let above = meta.max.is_some_and(|m| x > m);
         if below || above {
-            return Err(ControlError::OutOfRange { name, value: x, min: meta.min, max: meta.max });
+            return Err(ControlError::OutOfRange {
+                name,
+                value: x,
+                min: meta.min,
+                max: meta.max,
+            });
         }
     }
     Ok(v)
@@ -196,15 +221,25 @@ impl Store {
 
     /// Removes a hook.
     pub fn unsubscribe(&self, id: HookId) {
-        self.hooks.lock().unwrap_or_else(|e| e.into_inner()).1.retain(|(i, _)| *i != id.0);
+        self.hooks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .retain(|(i, _)| *i != id.0);
     }
 
     fn emit(&self, events: Vec<StoreEvent>) {
         if events.is_empty() {
             return;
         }
-        let hooks: Vec<Hook> =
-            self.hooks.lock().unwrap_or_else(|e| e.into_inner()).1.iter().map(|(_, h)| h.clone()).collect();
+        let hooks: Vec<Hook> = self
+            .hooks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .iter()
+            .map(|(_, h)| h.clone())
+            .collect();
         for e in &events {
             for h in &hooks {
                 h(e);
@@ -231,7 +266,10 @@ impl Store {
                 }
                 slot.recompute_range(cap);
                 if let Value::Float(x) = slot.value {
-                    let c = x.clamp(slot.meta.min.unwrap_or(cap.0), slot.meta.max.unwrap_or(cap.1));
+                    let c = x.clamp(
+                        slot.meta.min.unwrap_or(cap.0),
+                        slot.meta.max.unwrap_or(cap.1),
+                    );
                     if c != x {
                         events.push(StoreEvent::Value {
                             name: slot.meta.name.clone(),
@@ -273,7 +311,9 @@ impl Store {
         let mut new: Vec<Slot> = Vec::new();
         for meta in metas {
             let name = meta.name.to_string();
-            let bad = |m: String| ControlError::InvalidArgument { message: format!("declaring '{name}': {m}") };
+            let bad = |m: String| ControlError::InvalidArgument {
+                message: format!("declaring '{name}': {m}"),
+            };
             if g.vars.contains_key(&meta.name) || new.iter().any(|s| s.meta.name == meta.name) {
                 return Err(bad("already declared".into()));
             }
@@ -285,7 +325,13 @@ impl Store {
                     return Err(bad(format!("min {lo} > max {hi}")));
                 }
             }
-            let mut slot = Slot { decl_min: meta.min, decl_max: meta.max, value: meta.default.clone(), updated: None, meta };
+            let mut slot = Slot {
+                decl_min: meta.min,
+                decl_max: meta.max,
+                value: meta.default.clone(),
+                updated: None,
+                meta,
+            };
             slot.recompute_range(cap);
             // For setpoints the default is clamped ("regardless of declaration").
             let mut dv = slot.meta.default.clone();
@@ -312,7 +358,9 @@ impl Store {
     /// of a run). Raw namespaces cannot be removed.
     pub fn remove_namespace(&self, ns: &str) -> ControlResult<()> {
         if raw_namespace(ns) {
-            return Err(ControlError::InvalidArgument { message: format!("'{ns}' is a raw resource namespace") });
+            return Err(ControlError::InvalidArgument {
+                message: format!("'{ns}' is a raw resource namespace"),
+            });
         }
         let mut g = self.lock();
         let before = g.vars.len();
@@ -331,17 +379,25 @@ impl Store {
     // ---- reads ---------------------------------------------------------------
 
     fn parse(name: &str) -> ControlResult<VarName> {
-        VarName::new(name).map_err(|_| ControlError::UnknownVariable { name: name.to_string() })
+        VarName::new(name).map_err(|_| ControlError::UnknownVariable {
+            name: name.to_string(),
+        })
     }
 
     fn unknown(name: &str) -> ControlError {
-        ControlError::UnknownVariable { name: name.to_string() }
+        ControlError::UnknownVariable {
+            name: name.to_string(),
+        }
     }
 
     /// The value of `name`.
     pub fn get(&self, name: &str) -> ControlResult<Value> {
         let n = Self::parse(name)?;
-        self.read().vars.get(&n).map(|s| s.value.clone()).ok_or_else(|| Self::unknown(name))
+        self.read()
+            .vars
+            .get(&n)
+            .map(|s| s.value.clone())
+            .ok_or_else(|| Self::unknown(name))
     }
 
     /// `get` as `f64` (ints converted); `None` if missing or not numeric.
@@ -356,7 +412,10 @@ impl Store {
             .iter()
             .map(|n| {
                 let vn = Self::parse(n)?;
-                g.vars.get(&vn).map(|s| s.value.clone()).ok_or_else(|| Self::unknown(n))
+                g.vars
+                    .get(&vn)
+                    .map(|s| s.value.clone())
+                    .ok_or_else(|| Self::unknown(n))
             })
             .collect()
     }
@@ -364,12 +423,18 @@ impl Store {
     /// Metadata of `name` (with the effective, clamped range and the current owner).
     pub fn meta(&self, name: &str) -> ControlResult<VarMeta> {
         let n = Self::parse(name)?;
-        self.read().vars.get(&n).map(|s| s.meta.clone()).ok_or_else(|| Self::unknown(name))
+        self.read()
+            .vars
+            .get(&n)
+            .map(|s| s.meta.clone())
+            .ok_or_else(|| Self::unknown(name))
     }
 
     /// Whether a variable exists.
     pub fn contains(&self, name: &str) -> bool {
-        VarName::new(name).map(|n| self.read().vars.contains_key(&n)).unwrap_or(false)
+        VarName::new(name)
+            .map(|n| self.read().vars.contains_key(&n))
+            .unwrap_or(false)
     }
 
     /// The owner of namespace `ns` (that of its first variable); `None` if the
@@ -387,7 +452,11 @@ impl Store {
             vars: g
                 .vars
                 .values()
-                .map(|s| VarEntry { meta: s.meta.clone(), value: s.value.clone(), updated: s.updated })
+                .map(|s| VarEntry {
+                    meta: s.meta.clone(),
+                    value: s.value.clone(),
+                    updated: s.updated,
+                })
                 .collect(),
         }
     }
@@ -413,20 +482,30 @@ impl Store {
             let mut g = self.lock();
             let slot = g.vars.get(&n).ok_or_else(|| Self::unknown(name))?;
             let meta = &slot.meta;
-            let ro = |reason: String| ControlError::ReadOnly { name: name.to_string(), reason };
+            let ro = |reason: String| ControlError::ReadOnly {
+                name: name.to_string(),
+                reason,
+            };
             let mut claim_ns = false;
             match writer {
                 Writer::Runtime => {}
                 Writer::Script(s) => match meta.kind {
                     VarKind::Raw | VarKind::RawConfig | VarKind::Exported => {
                         if meta.owner != Owner::Script(s.to_string()) {
-                            return Err(ro(format!("not owned by this script (owner: {})", meta.owner)));
+                            return Err(ro(format!(
+                                "not owned by this script (owner: {})",
+                                meta.owner
+                            )));
                         }
                     }
-                    VarKind::Option => return Err(ro("an option and read-only for the script".into())),
+                    VarKind::Option => {
+                        return Err(ro("an option and read-only for the script".into()));
+                    }
                     VarKind::Sensor => return Err(ro("a sensor".into())),
                     VarKind::Info => return Err(ro("device information".into())),
-                    VarKind::Calibration => return Err(ro("calibration, written through the API".into())),
+                    VarKind::Calibration => {
+                        return Err(ro("calibration, written through the API".into()));
+                    }
                 },
                 Writer::Api => match meta.kind {
                     VarKind::Sensor => return Err(ro("a sensor".into())),
@@ -458,13 +537,23 @@ impl Store {
             if claim_ns {
                 // All checks passed: manual takes the namespace (and the
                 // companions of led_v), atomically with the write.
-                self.claim_locked(&mut g, &[n.namespace().to_string()], &Owner::Manual, &mut events, true)?;
+                self.claim_locked(
+                    &mut g,
+                    &[n.namespace().to_string()],
+                    &Owner::Manual,
+                    &mut events,
+                    true,
+                )?;
             }
             let now = self.clock.wall();
             let slot = g.vars.get_mut(&n).expect("checked above");
             let old = std::mem::replace(&mut slot.value, v.clone());
             slot.updated = Some(now);
-            events.push(StoreEvent::Value { name: n.clone(), old, new: v.clone() });
+            events.push(StoreEvent::Value {
+                name: n.clone(),
+                old,
+                new: v.clone(),
+            });
             g.version += 1;
             stored = v;
         }
@@ -504,10 +593,15 @@ impl Store {
         take_companions: bool,
     ) -> ControlResult<()> {
         if !matches!(owner, Owner::Manual | Owner::Script(_)) {
-            return Err(ControlError::InvalidArgument { message: format!("cannot claim for owner {owner}") });
+            return Err(ControlError::InvalidArgument {
+                message: format!("cannot claim for owner {owner}"),
+            });
         }
         let err = |m: String| match owner {
-            Owner::Script(s) => ControlError::Script { script: s.clone(), message: m },
+            Owner::Script(s) => ControlError::Script {
+                script: s.clone(),
+                message: m,
+            },
             _ => ControlError::InvalidArgument { message: m },
         };
         let mut set: Vec<String> = Vec::new();
@@ -525,7 +619,9 @@ impl Store {
                     if take_companions {
                         set.push(need.to_string());
                     } else if owner_in(g, need).as_ref() != Some(owner) {
-                        return Err(err(format!("owning 'led_v' requires owning '{need}' as well")));
+                        return Err(err(format!(
+                            "owning 'led_v' requires owning '{need}' as well"
+                        )));
                     }
                 }
             }
@@ -535,7 +631,10 @@ impl Store {
                 None => return Err(err(format!("no variables declared for '{ns}'"))),
                 Some(Owner::Script(o)) if &Owner::Script(o.clone()) != owner => {
                     return Err(match owner {
-                        Owner::Manual => ControlError::ResourceBusy { resource: ns.clone(), owner: format!("script:{o}") },
+                        Owner::Manual => ControlError::ResourceBusy {
+                            resource: ns.clone(),
+                            owner: format!("script:{o}"),
+                        },
                         _ => err(format!("'{ns}' is already owned by script:{o}")),
                     });
                 }
@@ -551,17 +650,35 @@ impl Store {
         Ok(())
     }
 
-    fn set_owner_locked(&self, g: &mut Inner, ns: &str, owner: Owner, now: EpochMs, events: &mut Vec<StoreEvent>) {
-        for slot in g.vars.values_mut().filter(|s| s.meta.name.namespace() == ns) {
+    fn set_owner_locked(
+        &self,
+        g: &mut Inner,
+        ns: &str,
+        owner: Owner,
+        now: EpochMs,
+        events: &mut Vec<StoreEvent>,
+    ) {
+        for slot in g
+            .vars
+            .values_mut()
+            .filter(|s| s.meta.name.namespace() == ns)
+        {
             slot.meta.owner = owner.clone();
             if slot.meta.kind == VarKind::Raw && slot.value != slot.meta.default {
                 let old = std::mem::replace(&mut slot.value, slot.meta.default.clone());
                 slot.updated = Some(now);
-                events.push(StoreEvent::Value { name: slot.meta.name.clone(), old, new: slot.value.clone() });
+                events.push(StoreEvent::Value {
+                    name: slot.meta.name.clone(),
+                    old,
+                    new: slot.value.clone(),
+                });
             }
         }
         g.version += 1;
-        events.push(StoreEvent::Owner { namespace: ns.to_string(), owner });
+        events.push(StoreEvent::Owner {
+            namespace: ns.to_string(),
+            owner,
+        });
     }
 
     /// Releases namespace `ns` if `owner` owns it (otherwise a no-op, `false`).
@@ -599,7 +716,12 @@ impl Store {
 
     /// Values of all `persist` variables.
     pub fn persisted_values(&self) -> BTreeMap<VarName, Value> {
-        self.read().vars.values().filter(|s| s.meta.persist).map(|s| (s.meta.name.clone(), s.value.clone())).collect()
+        self.read()
+            .vars
+            .values()
+            .filter(|s| s.meta.persist)
+            .map(|s| (s.meta.name.clone(), s.value.clone()))
+            .collect()
     }
 
     /// Restores values (checkpoint resume), bypassing ownership but still
@@ -617,7 +739,10 @@ impl Store {
 }
 
 fn owner_in(g: &Inner, ns: &str) -> Option<Owner> {
-    g.vars.values().find(|s| s.meta.name.namespace() == ns).map(|s| s.meta.owner.clone())
+    g.vars
+        .values()
+        .find(|s| s.meta.name.namespace() == ns)
+        .map(|s| s.meta.owner.clone())
 }
 
 #[cfg(test)]

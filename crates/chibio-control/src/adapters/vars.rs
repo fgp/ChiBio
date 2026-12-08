@@ -47,7 +47,11 @@ fn meta(name: &str, kind: VarKind, ty: VarType, default: Value) -> VarMeta {
         record: false,
         persist: false,
         role: None,
-        owner: if matches!(kind, VarKind::Raw | VarKind::RawConfig) { Owner::None } else { Owner::Runtime },
+        owner: if matches!(kind, VarKind::Raw | VarKind::RawConfig) {
+            Owner::None
+        } else {
+            Owner::Runtime
+        },
         description: None,
     }
 }
@@ -72,7 +76,12 @@ fn config(name: &str, unit: &str, min: f64, max: f64, default: f64, desc: &str) 
         writable: true,
         persist: true,
         description: Some(desc.into()),
-        ..meta(name, VarKind::RawConfig, VarType::Float, Value::Float(default))
+        ..meta(
+            name,
+            VarKind::RawConfig,
+            VarType::Float,
+            Value::Float(default),
+        )
     }
 }
 
@@ -88,19 +97,68 @@ fn sensor(name: &str, unit: &str, desc: &str) -> VarMeta {
 /// All standard variables, for the given safety config.
 pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
     let mut v = vec![
-        raw("heater.duty", 0.0, safety.max_heater_duty, 0.0, true, "heater duty (applied with a TTL, renewed while the owner is healthy)"),
-        raw("stir.level", 0.0, safety.max_stir, 0.0, true, "stirrer level (the HAL spins up; use 0.5)"),
-        raw("uv.level", 0.0, 1.0, 0.0, false, "UV level (applied with a TTL)"),
+        raw(
+            "heater.duty",
+            0.0,
+            safety.max_heater_duty,
+            0.0,
+            true,
+            "heater duty (applied with a TTL, renewed while the owner is healthy)",
+        ),
+        raw(
+            "stir.level",
+            0.0,
+            safety.max_stir,
+            0.0,
+            true,
+            "stirrer level (the HAL spins up; use 0.5)",
+        ),
+        raw(
+            "uv.level",
+            0.0,
+            1.0,
+            0.0,
+            false,
+            "UV level (applied with a TTL)",
+        ),
         raw("laser.level", 0.0, 1.0, 0.0, false, "650 nm laser level"),
     ];
     for l in 'a'..='i' {
-        v.push(raw(&format!("led_{l}.level"), 0.0, 1.0, 0.0, false, &format!("LED{} level", l.to_ascii_uppercase())));
+        v.push(raw(
+            &format!("led_{l}.level"),
+            0.0,
+            1.0,
+            0.0,
+            false,
+            &format!("LED{} level", l.to_ascii_uppercase()),
+        ));
     }
-    v.push(raw("led_v.level", 0.0, 1.0, 0.0, false, "virtual white LED (mixes LEDB and LEDI)"));
-    v.push(config("led_v.scale", "", 0.0, 1.0, DEFAULT_LEDV_SCALE, "blue share of the virtual white LED (legacy ScaleFactor)"));
+    v.push(raw(
+        "led_v.level",
+        0.0,
+        1.0,
+        0.0,
+        false,
+        "virtual white LED (mixes LEDB and LEDI)",
+    ));
+    v.push(config(
+        "led_v.scale",
+        "",
+        0.0,
+        1.0,
+        DEFAULT_LEDV_SCALE,
+        "blue share of the virtual white LED (legacy ScaleFactor)",
+    ));
     let max_period = safety.max_pump_run.as_secs_f64().min(300.0);
     for n in 1..=4 {
-        v.push(raw(&format!("pump{n}.rate"), -1.0, 1.0, 0.0, true, "pump rate, slow PWM over pump period"));
+        v.push(raw(
+            &format!("pump{n}.rate"),
+            -1.0,
+            1.0,
+            0.0,
+            true,
+            "pump rate, slow PWM over pump period",
+        ));
         v.push(config(
             &format!("pump{n}.period"),
             "s",
@@ -110,7 +168,11 @@ pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
             "pump PWM period",
         ));
     }
-    for (n, d) in [("internal", "reactor board thermometer"), ("external", "air / media reference thermometer"), ("ir", "culture (IR) thermometer")] {
+    for (n, d) in [
+        ("internal", "reactor board thermometer"),
+        ("external", "air / media reference thermometer"),
+        ("ir", "culture (IR) thermometer"),
+    ] {
         v.push(sensor(&format!("temp.{n}"), "°C", d));
     }
     v.push(sensor("temp.age", "s", "age of the newest IR value"));
@@ -121,25 +183,77 @@ pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
         persist: true,
         description: Some("raw laser reading of a blank (legacy OD0)".into()),
         owner: Owner::Runtime,
-        ..meta("od.zero", VarKind::Calibration, VarType::Float, Value::Float(DEFAULT_OD_ZERO))
+        ..meta(
+            "od.zero",
+            VarKind::Calibration,
+            VarType::Float,
+            Value::Float(DEFAULT_OD_ZERO),
+        )
     });
-    for (n, d, desc) in [("cal_a", DEFAULT_OD_CAL_A, "quadratic OD coefficient (legacy LASERa)"), ("cal_b", DEFAULT_OD_CAL_B, "linear OD coefficient (legacy LASERb)")] {
+    for (n, d, desc) in [
+        (
+            "cal_a",
+            DEFAULT_OD_CAL_A,
+            "quadratic OD coefficient (legacy LASERa)",
+        ),
+        (
+            "cal_b",
+            DEFAULT_OD_CAL_B,
+            "linear OD coefficient (legacy LASERb)",
+        ),
+    ] {
         v.push(VarMeta {
             writable: true,
             persist: true,
             description: Some(desc.into()),
-            ..meta(&format!("od.{n}"), VarKind::Calibration, VarType::Float, Value::Float(d))
+            ..meta(
+                &format!("od.{n}"),
+                VarKind::Calibration,
+                VarType::Float,
+                Value::Float(d),
+            )
         });
     }
     v.push(sensor("od.raw", "", "last raw laser reading of measure_od"));
-    v.push(VarMeta { description: Some("device ID".into()), ..meta("device.id", VarKind::Info, VarType::String, Value::String(dev.id.clone())) });
-    v.push(meta("device.slot", VarKind::Info, VarType::String, Value::String(dev.slot.clone())));
-    v.push(VarMeta { min: Some(0.0), max: Some(2.0), ..meta("device.led_version", VarKind::Info, VarType::Int, Value::Int(dev.led_version)) });
-    v.push(meta("device.boot_epoch", VarKind::Info, VarType::Int, Value::Int(dev.boot_epoch)));
+    v.push(VarMeta {
+        description: Some("device ID".into()),
+        ..meta(
+            "device.id",
+            VarKind::Info,
+            VarType::String,
+            Value::String(dev.id.clone()),
+        )
+    });
+    v.push(meta(
+        "device.slot",
+        VarKind::Info,
+        VarType::String,
+        Value::String(dev.slot.clone()),
+    ));
+    v.push(VarMeta {
+        min: Some(0.0),
+        max: Some(2.0),
+        ..meta(
+            "device.led_version",
+            VarKind::Info,
+            VarType::Int,
+            Value::Int(dev.led_version),
+        )
+    });
+    v.push(meta(
+        "device.boot_epoch",
+        VarKind::Info,
+        VarType::Int,
+        Value::Int(dev.boot_epoch),
+    ));
     v
 }
 
 /// Declares the standard variables in `store`.
-pub fn declare_standard(store: &Store, safety: &SafetyConfig, dev: &DeviceFacts) -> ControlResult<()> {
+pub fn declare_standard(
+    store: &Store,
+    safety: &SafetyConfig,
+    dev: &DeviceFacts,
+) -> ControlResult<()> {
     store.declare_many(standard_vars(safety, dev))
 }

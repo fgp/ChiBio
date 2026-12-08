@@ -86,7 +86,12 @@ pub struct Measure {
 
 impl Measure {
     pub fn new(reactor: Arc<dyn Reactor>, store: Arc<Store>, clock: Arc<dyn Clock>) -> Self {
-        Measure { reactor, store, clock, epoch_observer: None }
+        Measure {
+            reactor,
+            store,
+            clock,
+            epoch_observer: None,
+        }
     }
 
     /// Reports the `boot_epoch` of every spectrum to `f` (typically
@@ -98,7 +103,13 @@ impl Measure {
     }
 
     /// `measure_spectrum(bands, gain, steps[, illumination])`.
-    pub fn measure_spectrum(&self, bands: &[Band], gain: u8, steps: u8, illumination: &[OutputLevel]) -> HalResult<Spectrum> {
+    pub fn measure_spectrum(
+        &self,
+        bands: &[Band],
+        gain: u8,
+        steps: u8,
+        illumination: &[OutputLevel],
+    ) -> HalResult<Spectrum> {
         let req = SpectrumRequest {
             bands: bands.to_vec(),
             gain,
@@ -116,13 +127,17 @@ impl Measure {
     /// `measure_od(n)`, `1 ≤ n ≤ 16`.
     pub fn measure_od(&self, n: u32) -> HalResult<OdMeasurement> {
         if !(1..=16).contains(&n) {
-            return Err(HalError::invalid(format!("measure_od: n = {n} not in 1..=16")));
+            return Err(HalError::invalid(format!(
+                "measure_od: n = {n} not in 1..=16"
+            )));
         }
         let (zero, a, b) = {
             let v = self
                 .store
                 .get_many(&["od.zero", "od.cal_a", "od.cal_b"])
-                .map_err(|e| HalError::Internal { message: e.to_string() })?;
+                .map_err(|e| HalError::Internal {
+                    message: e.to_string(),
+                })?;
             let f = |x: &Value| x.as_f64().unwrap_or(0.0);
             (f(&v[0]), f(&v[1]), f(&v[2]))
         };
@@ -138,27 +153,51 @@ impl Measure {
             od_sum += od_from_raw(raw, zero, a, b);
         }
         let raw = raw_sum / f64::from(n);
-        let _ = self.store.write("od.raw", Value::Float(raw), Writer::Runtime);
-        Ok(OdMeasurement { od: od_sum / f64::from(n), raw })
+        let _ = self
+            .store
+            .write("od.raw", Value::Float(raw), Writer::Runtime);
+        Ok(OdMeasurement {
+            od: od_sum / f64::from(n),
+            raw,
+        })
     }
 
     /// `measure_fp(led, bands, gain[, level])`: `bands` = `[base, emit1,
     /// emit2]` (1–3 bands).
-    pub fn measure_fp(&self, led: Output, bands: &[Band], gain: u8, level: Option<f64>) -> HalResult<FpMeasurement> {
+    pub fn measure_fp(
+        &self,
+        led: Output,
+        bands: &[Band],
+        gain: u8,
+        level: Option<f64>,
+    ) -> HalResult<FpMeasurement> {
         if !led.is_illumination() {
-            return Err(HalError::invalid(format!("measure_fp: {led} is not an illumination output")));
+            return Err(HalError::invalid(format!(
+                "measure_fp: {led} is not an illumination output"
+            )));
         }
         if bands.is_empty() || bands.len() > 3 {
-            return Err(HalError::invalid("measure_fp: 1 to 3 bands (base, emit1, emit2)"));
+            return Err(HalError::invalid(
+                "measure_fp: 1 to 3 bands (base, emit1, emit2)",
+            ));
         }
         let level = level.unwrap_or(FP_DEFAULT_LEVEL);
         if !(0.0..=1.0).contains(&level) {
-            return Err(HalError::invalid(format!("measure_fp: level {level} not in [0, 1]")));
+            return Err(HalError::invalid(format!(
+                "measure_fp: level {level} not in [0, 1]"
+            )));
         }
-        let s = self.measure_spectrum(bands, gain, MEASURE_STEPS, &[OutputLevel::new(led, level)])?;
-        let counts: Vec<f64> = bands.iter().map(|b| f64::from(s.get(*b).unwrap_or(0))).collect();
+        let s =
+            self.measure_spectrum(bands, gain, MEASURE_STEPS, &[OutputLevel::new(led, level)])?;
+        let counts: Vec<f64> = bands
+            .iter()
+            .map(|b| f64::from(s.get(*b).unwrap_or(0)))
+            .collect();
         let base = counts[0];
-        let emit = counts[1..].iter().map(|e| if base > 0.0 { e / base } else { *e }).collect();
+        let emit = counts[1..]
+            .iter()
+            .map(|e| if base > 0.0 { e / base } else { *e })
+            .collect();
         Ok(FpMeasurement { base, emit })
     }
 
@@ -167,20 +206,29 @@ impl Measure {
     /// Without `raw`, measures [`CALIBRATION_READINGS`] readings now.
     pub fn calibrate_od(&self, req: &CalibrateOd) -> ControlResult<OdCalibration> {
         if !req.actual_od.is_finite() || req.actual_od < 0.0 {
-            return Err(ControlError::InvalidArgument { message: format!("actual_od {} must be finite and >= 0", req.actual_od) });
+            return Err(ControlError::InvalidArgument {
+                message: format!("actual_od {} must be finite and >= 0", req.actual_od),
+            });
         }
         let raw = match req.raw {
             Some(r) if r.is_finite() => r,
-            Some(r) => return Err(ControlError::InvalidArgument { message: format!("raw {r} is not finite") }),
+            Some(r) => {
+                return Err(ControlError::InvalidArgument {
+                    message: format!("raw {r} is not finite"),
+                });
+            }
             None => self.measure_od(CALIBRATION_READINGS)?.raw,
         };
         let a = self.store.get_f64("od.cal_a").unwrap_or(0.0);
         let b = self.store.get_f64("od.cal_b").unwrap_or(0.0);
         if a <= 0.0 {
-            return Err(ControlError::InvalidArgument { message: "od.cal_a must be > 0 for calibration".into() });
+            return Err(ControlError::InvalidArgument {
+                message: "od.cal_a must be > 0 for calibration".into(),
+            });
         }
         let zero = od_zero_from_calibration(raw, req.actual_od, a, b);
-        self.store.write("od.zero", Value::Float(zero), Writer::Runtime)?;
+        self.store
+            .write("od.zero", Value::Float(zero), Writer::Runtime)?;
         Ok(OdCalibration { raw, od_zero: zero })
     }
 }

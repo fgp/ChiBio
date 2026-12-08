@@ -9,7 +9,12 @@ use crate::adapters::testutil::TestClock;
 use crate::adapters::vars::{DeviceFacts, declare_standard};
 
 fn facts() -> DeviceFacts {
-    DeviceFacts { id: "dev1".into(), slot: "M0".into(), led_version: 1, boot_epoch: 1 }
+    DeviceFacts {
+        id: "dev1".into(),
+        slot: "M0".into(),
+        led_version: 1,
+        boot_epoch: 1,
+    }
 }
 
 fn std_store() -> Arc<Store> {
@@ -46,7 +51,12 @@ fn target(max: Option<f64>) -> VarMeta {
         max,
         role: Some(VarRole::TemperatureSetpoint),
         unit: Some("°C".into()),
-        ..export("thermostat.target", VarType::Float, Value::Float(30.0), "thermostat")
+        ..export(
+            "thermostat.target",
+            VarType::Float,
+            Value::Float(30.0),
+            "thermostat",
+        )
     }
 }
 
@@ -54,24 +64,55 @@ fn target(max: Option<f64>) -> VarMeta {
 fn type_coercion_and_range() {
     let s = std_store();
     // int -> float
-    assert_eq!(s.write("heater.duty", Value::Int(1), Writer::Runtime).unwrap(), Value::Float(1.0));
-    assert!(matches!(s.write("heater.duty", Value::Int(3), Writer::Runtime), Err(ControlError::OutOfRange { .. })));
-    assert!(matches!(s.write("heater.duty", Value::Float(-0.1), Writer::Runtime), Err(ControlError::OutOfRange { .. })));
-    assert!(matches!(s.write("heater.duty", Value::Float(f64::NAN), Writer::Runtime), Err(ControlError::InvalidArgument { .. })));
+    assert_eq!(
+        s.write("heater.duty", Value::Int(1), Writer::Runtime)
+            .unwrap(),
+        Value::Float(1.0)
+    );
+    assert!(matches!(
+        s.write("heater.duty", Value::Int(3), Writer::Runtime),
+        Err(ControlError::OutOfRange { .. })
+    ));
+    assert!(matches!(
+        s.write("heater.duty", Value::Float(-0.1), Writer::Runtime),
+        Err(ControlError::OutOfRange { .. })
+    ));
+    assert!(matches!(
+        s.write("heater.duty", Value::Float(f64::NAN), Writer::Runtime),
+        Err(ControlError::InvalidArgument { .. })
+    ));
     assert!(matches!(
         s.write("heater.duty", Value::Float(f64::INFINITY), Writer::Runtime),
         Err(ControlError::InvalidArgument { .. })
     ));
     assert!(matches!(
         s.write("heater.duty", Value::Bool(true), Writer::Runtime),
-        Err(ControlError::TypeMismatch { expected: VarType::Float, got: VarType::Bool, .. })
+        Err(ControlError::TypeMismatch {
+            expected: VarType::Float,
+            got: VarType::Bool,
+            ..
+        })
     ));
-    assert!(matches!(s.write("temp.irr", Value::Float(1.0), Writer::Runtime), Err(ControlError::UnknownVariable { .. })));
-    assert!(matches!(s.write("nonsense", Value::Float(1.0), Writer::Runtime), Err(ControlError::UnknownVariable { .. })));
+    assert!(matches!(
+        s.write("temp.irr", Value::Float(1.0), Writer::Runtime),
+        Err(ControlError::UnknownVariable { .. })
+    ));
+    assert!(matches!(
+        s.write("nonsense", Value::Float(1.0), Writer::Runtime),
+        Err(ControlError::UnknownVariable { .. })
+    ));
     // float -> int only when integral
-    s.declare(export("cycle.n", VarType::Int, Value::Int(0), "cycle")).unwrap();
-    assert_eq!(s.write("cycle.n", Value::Float(3.0), Writer::Script("cycle")).unwrap(), Value::Int(3));
-    assert!(matches!(s.write("cycle.n", Value::Float(3.5), Writer::Script("cycle")), Err(ControlError::TypeMismatch { .. })));
+    s.declare(export("cycle.n", VarType::Int, Value::Int(0), "cycle"))
+        .unwrap();
+    assert_eq!(
+        s.write("cycle.n", Value::Float(3.0), Writer::Script("cycle"))
+            .unwrap(),
+        Value::Int(3)
+    );
+    assert!(matches!(
+        s.write("cycle.n", Value::Float(3.5), Writer::Script("cycle")),
+        Err(ControlError::TypeMismatch { .. })
+    ));
     // The failed writes changed nothing.
     assert_eq!(s.get("heater.duty").unwrap(), Value::Float(1.0));
 }
@@ -79,36 +120,87 @@ fn type_coercion_and_range() {
 #[test]
 fn writer_permissions() {
     let s = std_store();
-    s.declare(export("cycle.x", VarType::Float, Value::Float(0.0), "cycle")).unwrap();
-    s.declare(VarMeta { kind: VarKind::Option, ..export("cycle.opt", VarType::Float, Value::Float(1.0), "cycle") }).unwrap();
-    s.declare(VarMeta { writable: false, ..export("cycle.hidden", VarType::Float, Value::Float(1.0), "cycle") }).unwrap();
+    s.declare(export(
+        "cycle.x",
+        VarType::Float,
+        Value::Float(0.0),
+        "cycle",
+    ))
+    .unwrap();
+    s.declare(VarMeta {
+        kind: VarKind::Option,
+        ..export("cycle.opt", VarType::Float, Value::Float(1.0), "cycle")
+    })
+    .unwrap();
+    s.declare(VarMeta {
+        writable: false,
+        ..export("cycle.hidden", VarType::Float, Value::Float(1.0), "cycle")
+    })
+    .unwrap();
     // Scripts: own exports only; options and sensors are read-only.
-    s.write("cycle.x", Value::Float(2.0), Writer::Script("cycle")).unwrap();
-    assert!(matches!(s.write("cycle.x", Value::Float(2.0), Writer::Script("other")), Err(ControlError::ReadOnly { .. })));
-    assert!(matches!(s.write("cycle.opt", Value::Float(2.0), Writer::Script("cycle")), Err(ControlError::ReadOnly { .. })));
-    assert!(matches!(s.write("temp.ir", Value::Float(2.0), Writer::Script("cycle")), Err(ControlError::ReadOnly { .. })));
-    assert!(matches!(s.write("od.zero", Value::Float(2.0), Writer::Script("cycle")), Err(ControlError::ReadOnly { .. })));
+    s.write("cycle.x", Value::Float(2.0), Writer::Script("cycle"))
+        .unwrap();
+    assert!(matches!(
+        s.write("cycle.x", Value::Float(2.0), Writer::Script("other")),
+        Err(ControlError::ReadOnly { .. })
+    ));
+    assert!(matches!(
+        s.write("cycle.opt", Value::Float(2.0), Writer::Script("cycle")),
+        Err(ControlError::ReadOnly { .. })
+    ));
+    assert!(matches!(
+        s.write("temp.ir", Value::Float(2.0), Writer::Script("cycle")),
+        Err(ControlError::ReadOnly { .. })
+    ));
+    assert!(matches!(
+        s.write("od.zero", Value::Float(2.0), Writer::Script("cycle")),
+        Err(ControlError::ReadOnly { .. })
+    ));
     // API: writable exports and options, calibration; not sensors / info / non-writable.
     s.write("cycle.x", Value::Float(3.0), Writer::Api).unwrap();
-    s.write("cycle.opt", Value::Float(3.0), Writer::Api).unwrap();
-    s.write("od.zero", Value::Float(60000.0), Writer::Api).unwrap();
-    assert!(matches!(s.write("cycle.hidden", Value::Float(3.0), Writer::Api), Err(ControlError::ReadOnly { .. })));
-    assert!(matches!(s.write("temp.ir", Value::Float(3.0), Writer::Api), Err(ControlError::ReadOnly { .. })));
-    assert!(matches!(s.write("device.id", Value::from("x"), Writer::Api), Err(ControlError::ReadOnly { .. })));
+    s.write("cycle.opt", Value::Float(3.0), Writer::Api)
+        .unwrap();
+    s.write("od.zero", Value::Float(60000.0), Writer::Api)
+        .unwrap();
+    assert!(matches!(
+        s.write("cycle.hidden", Value::Float(3.0), Writer::Api),
+        Err(ControlError::ReadOnly { .. })
+    ));
+    assert!(matches!(
+        s.write("temp.ir", Value::Float(3.0), Writer::Api),
+        Err(ControlError::ReadOnly { .. })
+    ));
+    assert!(matches!(
+        s.write("device.id", Value::from("x"), Writer::Api),
+        Err(ControlError::ReadOnly { .. })
+    ));
     // Runtime may write sensors.
-    s.write("temp.ir", Value::Float(31.0), Writer::Runtime).unwrap();
+    s.write("temp.ir", Value::Float(31.0), Writer::Runtime)
+        .unwrap();
 }
 
 #[test]
 fn ownership_rules() {
     let s = std_store();
     // A script cannot write an unowned raw variable.
-    let e = s.write("heater.duty", Value::Float(0.5), Writer::Script("thermostat")).unwrap_err();
+    let e = s
+        .write(
+            "heater.duty",
+            Value::Float(0.5),
+            Writer::Script("thermostat"),
+        )
+        .unwrap_err();
     assert!(e.to_string().contains("not owned by this script"), "{e}");
     // Claim -> write.
-    s.claim(&["heater", "pump1"], &script("thermostat")).unwrap();
+    s.claim(&["heater", "pump1"], &script("thermostat"))
+        .unwrap();
     assert_eq!(s.owner_of("heater"), Some(script("thermostat")));
-    s.write("heater.duty", Value::Float(0.5), Writer::Script("thermostat")).unwrap();
+    s.write(
+        "heater.duty",
+        Value::Float(0.5),
+        Writer::Script("thermostat"),
+    )
+    .unwrap();
     // Exclusive.
     let e = s.claim(&["heater"], &script("cycle")).unwrap_err();
     assert!(matches!(e, ControlError::Script { .. }), "{e}");
@@ -122,8 +214,18 @@ fn ownership_rules() {
     assert!(s.claim(&["stir", "heater"], &script("cycle")).is_err());
     assert_eq!(s.owner_of("stir"), Some(Owner::None));
     // Release resets raw values, keeps config.
-    s.write("pump1.period", Value::Float(100.0), Writer::Script("thermostat")).unwrap();
-    s.write("pump1.rate", Value::Float(0.5), Writer::Script("thermostat")).unwrap();
+    s.write(
+        "pump1.period",
+        Value::Float(100.0),
+        Writer::Script("thermostat"),
+    )
+    .unwrap();
+    s.write(
+        "pump1.rate",
+        Value::Float(0.5),
+        Writer::Script("thermostat"),
+    )
+    .unwrap();
     let mut released = s.release_all(&script("thermostat"));
     released.sort();
     assert_eq!(released, ["heater", "pump1"]);
@@ -138,17 +240,22 @@ fn ownership_rules() {
 #[test]
 fn manual_takes_and_yields() {
     let s = std_store();
-    s.write("heater.duty", Value::Float(0.2), Writer::Api).unwrap();
+    s.write("heater.duty", Value::Float(0.2), Writer::Api)
+        .unwrap();
     assert_eq!(s.owner_of("heater"), Some(Owner::Manual));
     // Failed validation must not claim.
-    assert!(s.write("stir.level", Value::Float(7.0), Writer::Api).is_err());
+    assert!(
+        s.write("stir.level", Value::Float(7.0), Writer::Api)
+            .is_err()
+    );
     assert_eq!(s.owner_of("stir"), Some(Owner::None));
     // A script takes over from manual; the value resets to 0.
     s.claim(&["heater"], &script("thermostat")).unwrap();
     assert_eq!(s.owner_of("heater"), Some(script("thermostat")));
     assert_eq!(s.get("heater.duty").unwrap(), Value::Float(0.0));
     // Manual release.
-    s.write("stir.level", Value::Float(0.5), Writer::Api).unwrap();
+    s.write("stir.level", Value::Float(0.5), Writer::Api)
+        .unwrap();
     assert!(s.release("stir", &Owner::Manual));
     assert!(!s.release("stir", &Owner::Manual));
     assert_eq!(s.get("stir.level").unwrap(), Value::Float(0.0));
@@ -160,17 +267,24 @@ fn led_v_requires_blue_and_lime() {
     assert!(s.claim(&["led_v"], &script("a")).is_err());
     assert!(s.claim(&["led_v", "led_b"], &script("a")).is_err());
     s.claim(&["led_v", "led_b", "led_i"], &script("a")).unwrap();
-    assert!(matches!(s.write("led_v.level", Value::Float(0.3), Writer::Api), Err(ControlError::ResourceBusy { .. })));
+    assert!(matches!(
+        s.write("led_v.level", Value::Float(0.3), Writer::Api),
+        Err(ControlError::ResourceBusy { .. })
+    ));
     // Manual writing led_v takes the companions along.
     let s2 = std_store();
-    s2.write("led_v.level", Value::Float(0.3), Writer::Api).unwrap();
+    s2.write("led_v.level", Value::Float(0.3), Writer::Api)
+        .unwrap();
     for ns in ["led_v", "led_b", "led_i"] {
         assert_eq!(s2.owner_of(ns), Some(Owner::Manual), "{ns}");
     }
     // ... unless a script holds one of them (and then nothing is taken).
     let s3 = std_store();
     s3.claim(&["led_i"], &script("a")).unwrap();
-    assert!(matches!(s3.write("led_v.level", Value::Float(0.3), Writer::Api), Err(ControlError::ResourceBusy { .. })));
+    assert!(matches!(
+        s3.write("led_v.level", Value::Float(0.3), Writer::Api),
+        Err(ControlError::ResourceBusy { .. })
+    ));
     assert_eq!(s3.owner_of("led_v"), Some(Owner::None));
     assert_eq!(s3.owner_of("led_b"), Some(Owner::None));
 }
@@ -188,15 +302,32 @@ fn setpoint_cap_is_enforced_regardless_of_declaration() {
             Err(ControlError::OutOfRange { max: Some(m), .. }) if m == 35.0
         ));
         s.write("thermostat.target", Value::Float(35.0), w).unwrap();
-        assert!(matches!(s.write("thermostat.target", Value::Float(-1.0), w), Err(ControlError::OutOfRange { .. })));
+        assert!(matches!(
+            s.write("thermostat.target", Value::Float(-1.0), w),
+            Err(ControlError::OutOfRange { .. })
+        ));
     }
     // Undeclared max is capped too; a declared lower max is kept.
-    s.declare(VarMeta { name: VarName::new("thermostat.t2").unwrap(), max: None, ..target(None) }).unwrap();
+    s.declare(VarMeta {
+        name: VarName::new("thermostat.t2").unwrap(),
+        max: None,
+        ..target(None)
+    })
+    .unwrap();
     assert_eq!(s.meta("thermostat.t2").unwrap().max, Some(35.0));
-    s.declare(VarMeta { name: VarName::new("thermostat.t3").unwrap(), ..target(Some(20.0)) }).unwrap();
+    s.declare(VarMeta {
+        name: VarName::new("thermostat.t3").unwrap(),
+        ..target(Some(20.0))
+    })
+    .unwrap();
     assert_eq!(s.meta("thermostat.t3").unwrap().max, Some(20.0));
     // A declared default above the cap is clamped.
-    s.declare(VarMeta { name: VarName::new("thermostat.t4").unwrap(), default: Value::Float(48.0), ..target(Some(50.0)) }).unwrap();
+    s.declare(VarMeta {
+        name: VarName::new("thermostat.t4").unwrap(),
+        default: Value::Float(48.0),
+        ..target(Some(50.0))
+    })
+    .unwrap();
     assert_eq!(s.get("thermostat.t4").unwrap(), Value::Float(35.0));
     // Setpoints must be floats.
     assert!(
@@ -216,7 +347,8 @@ fn set_safety_rederives_range_and_clamps_values() {
     s.declare(target(Some(80.0))).unwrap();
     s.set_safety(&SafetyConfig::production());
     assert_eq!(s.meta("thermostat.target").unwrap().max, Some(50.0));
-    s.write("thermostat.target", Value::Float(48.0), Writer::Api).unwrap();
+    s.write("thermostat.target", Value::Float(48.0), Writer::Api)
+        .unwrap();
     // Back to the test profile: the effective max drops and the stored value is clamped.
     s.set_safety(&SafetyConfig::test());
     assert_eq!(s.meta("thermostat.target").unwrap().max, Some(35.0));
@@ -227,11 +359,35 @@ fn set_safety_rederives_range_and_clamps_values() {
 #[test]
 fn declare_validation() {
     let s = std_store();
-    assert!(s.declare(export("heater.duty", VarType::Float, Value::Float(0.0), "x")).is_err(), "duplicate");
-    assert!(s.declare(export("a.b", VarType::Float, Value::from("s"), "a")).is_err(), "bad default type");
-    assert!(s.declare(VarMeta { min: Some(2.0), max: Some(1.0), ..export("a.c", VarType::Float, Value::Float(1.5), "a") }).is_err());
     assert!(
-        s.declare(VarMeta { max: Some(1.0), ..export("a.d", VarType::Float, Value::Float(5.0), "a") }).is_err(),
+        s.declare(export(
+            "heater.duty",
+            VarType::Float,
+            Value::Float(0.0),
+            "x"
+        ))
+        .is_err(),
+        "duplicate"
+    );
+    assert!(
+        s.declare(export("a.b", VarType::Float, Value::from("s"), "a"))
+            .is_err(),
+        "bad default type"
+    );
+    assert!(
+        s.declare(VarMeta {
+            min: Some(2.0),
+            max: Some(1.0),
+            ..export("a.c", VarType::Float, Value::Float(1.5), "a")
+        })
+        .is_err()
+    );
+    assert!(
+        s.declare(VarMeta {
+            max: Some(1.0),
+            ..export("a.d", VarType::Float, Value::Float(5.0), "a")
+        })
+        .is_err(),
         "default out of range"
     );
     // Atomic: nothing declared when one fails.
@@ -243,7 +399,8 @@ fn declare_validation() {
         .is_err()
     );
     assert!(!s.contains("a.e"));
-    s.declare(export("a.f", VarType::Float, Value::Int(2), "a")).unwrap();
+    s.declare(export("a.f", VarType::Float, Value::Int(2), "a"))
+        .unwrap();
     assert_eq!(s.get("a.f").unwrap(), Value::Float(2.0));
     assert!(s.remove_namespace("heater").is_err());
     s.remove_namespace("a").unwrap();
@@ -254,19 +411,35 @@ fn declare_validation() {
 fn snapshots_are_consistent_and_versioned() {
     let s = std_store();
     let v0 = s.snapshot();
-    s.write("heater.duty", Value::Float(0.5), Writer::Api).unwrap();
+    s.write("heater.duty", Value::Float(0.5), Writer::Api)
+        .unwrap();
     let v1 = s.snapshot();
     assert!(v1.version > v0.version);
-    assert_eq!(v0.get("heater.duty"), Some(&Value::Float(0.0)), "old snapshot unchanged");
+    assert_eq!(
+        v0.get("heater.duty"),
+        Some(&Value::Float(0.0)),
+        "old snapshot unchanged"
+    );
     assert_eq!(v1.get("heater.duty"), Some(&Value::Float(0.5)));
     let names: Vec<_> = v1.vars.iter().map(|e| e.meta.name.to_string()).collect();
     let mut sorted = names.clone();
     sorted.sort();
     assert_eq!(names, sorted);
-    let e = v1.vars.iter().find(|e| e.meta.name.as_str() == "heater.duty").unwrap();
+    let e = v1
+        .vars
+        .iter()
+        .find(|e| e.meta.name.as_str() == "heater.duty")
+        .unwrap();
     assert_eq!(e.meta.owner, Owner::Manual);
     assert!(e.updated.is_some());
-    assert!(v0.vars.iter().find(|e| e.meta.name.as_str() == "heater.duty").unwrap().updated.is_none());
+    assert!(
+        v0.vars
+            .iter()
+            .find(|e| e.meta.name.as_str() == "heater.duty")
+            .unwrap()
+            .updated
+            .is_none()
+    );
     assert_eq!(s.get_many(&["heater.duty", "stir.level"]).unwrap().len(), 2);
     assert!(s.get_many(&["heater.duty", "nope.x"]).is_err());
 }
@@ -274,8 +447,10 @@ fn snapshots_are_consistent_and_versioned() {
 #[test]
 fn concurrent_readers_and_writers() {
     let s = std_store();
-    s.declare(export("t.a", VarType::Int, Value::Int(0), "t")).unwrap();
-    s.declare(export("t.b", VarType::Int, Value::Int(0), "t")).unwrap();
+    s.declare(export("t.a", VarType::Int, Value::Int(0), "t"))
+        .unwrap();
+    s.declare(export("t.b", VarType::Int, Value::Int(0), "t"))
+        .unwrap();
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let readers: Vec<_> = (0..4)
         .map(|_| {
@@ -297,7 +472,8 @@ fn concurrent_readers_and_writers() {
         std::thread::spawn(move || {
             for i in 0..2000 {
                 s.write("t.a", Value::Int(i), Writer::Script("t")).unwrap();
-                s.write("heater.duty", Value::Float((i % 2) as f64), Writer::Api).ok();
+                s.write("heater.duty", Value::Float((i % 2) as f64), Writer::Api)
+                    .ok();
             }
         })
     };
@@ -325,22 +501,35 @@ fn change_hooks() {
         // Hooks run outside the lock, so they may read the store.
         let _ = s2.snapshot();
     }));
-    s.write("heater.duty", Value::Float(0.5), Writer::Api).unwrap(); // owner + value
-    assert_eq!((values.load(Ordering::SeqCst), owners.load(Ordering::SeqCst)), (1, 1));
-    assert!(s.write("heater.duty", Value::Float(5.0), Writer::Api).is_err()); // rejected: no event
+    s.write("heater.duty", Value::Float(0.5), Writer::Api)
+        .unwrap(); // owner + value
+    assert_eq!(
+        (values.load(Ordering::SeqCst), owners.load(Ordering::SeqCst)),
+        (1, 1)
+    );
+    assert!(
+        s.write("heater.duty", Value::Float(5.0), Writer::Api)
+            .is_err()
+    ); // rejected: no event
     assert_eq!(values.load(Ordering::SeqCst), 1);
     s.release("heater", &Owner::Manual); // value reset + owner
-    assert_eq!((values.load(Ordering::SeqCst), owners.load(Ordering::SeqCst)), (2, 2));
+    assert_eq!(
+        (values.load(Ordering::SeqCst), owners.load(Ordering::SeqCst)),
+        (2, 2)
+    );
     s.unsubscribe(id);
-    s.write("heater.duty", Value::Float(0.1), Writer::Api).unwrap();
+    s.write("heater.duty", Value::Float(0.1), Writer::Api)
+        .unwrap();
     assert_eq!(values.load(Ordering::SeqCst), 2);
 }
 
 #[test]
 fn persist_and_restore() {
     let s = std_store();
-    s.write("od.zero", Value::Float(50000.0), Writer::Api).unwrap();
-    s.write("pump2.period", Value::Float(120.0), Writer::Api).unwrap();
+    s.write("od.zero", Value::Float(50000.0), Writer::Api)
+        .unwrap();
+    s.write("pump2.period", Value::Float(120.0), Writer::Api)
+        .unwrap();
     let p = s.persisted_values();
     assert_eq!(p[&VarName::new("od.zero").unwrap()], Value::Float(50000.0));
     assert!(!p.contains_key(&VarName::new("temp.ir").unwrap()));

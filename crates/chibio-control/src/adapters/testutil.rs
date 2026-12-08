@@ -20,7 +20,9 @@ pub struct TestClock {
 
 impl TestClock {
     pub fn new() -> Arc<TestClock> {
-        Arc::new(TestClock { st: Mutex::new((0, 1_800_000_000_000)) })
+        Arc::new(TestClock {
+            st: Mutex::new((0, 1_800_000_000_000)),
+        })
     }
     pub fn advance(&self, d: Duration) {
         self.st.lock().unwrap().0 += d.as_nanos() as u64;
@@ -55,12 +57,31 @@ impl Clock for TestClock {
 /// One recorded call.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Call {
-    Acquire { holder: String, resources: Vec<Resource>, duration: Duration },
-    Renew { lease: LeaseId },
-    Release { lease: LeaseId },
-    SetOutputs { lease: LeaseId, levels: Vec<(Output, f64)>, ttl: Option<Duration> },
-    RunPump { lease: LeaseId, pump: PumpId, direction: Direction, duration: Duration },
-    StopPumps { lease: LeaseId },
+    Acquire {
+        holder: String,
+        resources: Vec<Resource>,
+        duration: Duration,
+    },
+    Renew {
+        lease: LeaseId,
+    },
+    Release {
+        lease: LeaseId,
+    },
+    SetOutputs {
+        lease: LeaseId,
+        levels: Vec<(Output, f64)>,
+        ttl: Option<Duration>,
+    },
+    RunPump {
+        lease: LeaseId,
+        pump: PumpId,
+        direction: Direction,
+        duration: Duration,
+    },
+    StopPumps {
+        lease: LeaseId,
+    },
     ReadTemperatures,
     Spectrum(SpectrumRequest),
 }
@@ -93,7 +114,12 @@ impl MockReactor {
                 leases: HashMap::new(),
                 boot_epoch: 1,
                 errors: HashMap::new(),
-                temps: Temperatures { internal: Some(25.0), external: Some(24.0), ir: Some(26.0), ir_glitch: false },
+                temps: Temperatures {
+                    internal: Some(25.0),
+                    external: Some(24.0),
+                    ir: Some(26.0),
+                    ir_glitch: false,
+                },
                 spectrum_fn: Box::new(|r| vec![1000; r.bands.len()]),
             }),
         })
@@ -108,7 +134,13 @@ impl MockReactor {
     }
     /// The next call of operation `op` fails with `err` (queued).
     pub fn fail_next(&self, op: &'static str, err: HalError) {
-        self.st.lock().unwrap().errors.entry(op).or_default().push_back(err);
+        self.st
+            .lock()
+            .unwrap()
+            .errors
+            .entry(op)
+            .or_default()
+            .push_back(err);
     }
     pub fn set_boot_epoch(&self, e: u64) {
         self.st.lock().unwrap().boot_epoch = e;
@@ -127,7 +159,11 @@ impl MockReactor {
         self.st.lock().unwrap().spectrum_fn = Box::new(f);
     }
 
-    fn enter(&self, op: &'static str, call: Call) -> Result<std::sync::MutexGuard<'_, State>, HalError> {
+    fn enter(
+        &self,
+        op: &'static str,
+        call: Call,
+    ) -> Result<std::sync::MutexGuard<'_, State>, HalError> {
         let mut g = self.st.lock().unwrap();
         g.calls.push(call);
         if let Some(e) = g.errors.get_mut(op).and_then(|q| q.pop_front()) {
@@ -138,10 +174,16 @@ impl MockReactor {
 }
 
 fn check(g: &State, lease: LeaseId, res: &[Resource]) -> HalResult<()> {
-    let covered = g.leases.get(&lease).ok_or(HalError::LeaseExpired { lease })?;
+    let covered = g
+        .leases
+        .get(&lease)
+        .ok_or(HalError::LeaseExpired { lease })?;
     for r in res {
         if !covered.contains(r) {
-            return Err(HalError::NotLeased { lease, resource: *r });
+            return Err(HalError::NotLeased {
+                lease,
+                resource: *r,
+            });
         }
     }
     Ok(())
@@ -169,33 +211,68 @@ impl Reactor for MockReactor {
         })
     }
 
-    fn acquire(&self, holder: &str, resources: &[Resource], duration: Duration) -> HalResult<LeaseGrant> {
-        let mut g = self.enter("acquire", Call::Acquire { holder: holder.into(), resources: resources.to_vec(), duration })?;
+    fn acquire(
+        &self,
+        holder: &str,
+        resources: &[Resource],
+        duration: Duration,
+    ) -> HalResult<LeaseGrant> {
+        let mut g = self.enter(
+            "acquire",
+            Call::Acquire {
+                holder: holder.into(),
+                resources: resources.to_vec(),
+                duration,
+            },
+        )?;
         for r in resources {
             if let Some((_, rs)) = g.leases.iter().find(|(_, rs)| rs.contains(r)) {
                 let _ = rs;
-                return Err(HalError::LeaseConflict { resource: *r, holder: "other".into() });
+                return Err(HalError::LeaseConflict {
+                    resource: *r,
+                    holder: "other".into(),
+                });
             }
         }
         g.next_lease += 1;
         let id = LeaseId(g.next_lease);
         g.leases.insert(id, resources.to_vec());
-        Ok(LeaseGrant { lease: id, duration, boot_epoch: g.boot_epoch })
+        Ok(LeaseGrant {
+            lease: id,
+            duration,
+            boot_epoch: g.boot_epoch,
+        })
     }
 
     fn renew(&self, lease: LeaseId, duration: Duration) -> HalResult<LeaseGrant> {
         let g = self.enter("renew", Call::Renew { lease })?;
         check(&g, lease, &[])?;
-        Ok(LeaseGrant { lease, duration, boot_epoch: g.boot_epoch })
+        Ok(LeaseGrant {
+            lease,
+            duration,
+            boot_epoch: g.boot_epoch,
+        })
     }
 
     fn release(&self, lease: LeaseId) -> HalResult<()> {
         let mut g = self.enter("release", Call::Release { lease })?;
-        g.leases.remove(&lease).map(|_| ()).ok_or(HalError::LeaseExpired { lease })
+        g.leases
+            .remove(&lease)
+            .map(|_| ())
+            .ok_or(HalError::LeaseExpired { lease })
     }
 
-    fn set_outputs(&self, lease: LeaseId, levels: &[OutputLevel], ttl: Option<Duration>) -> HalResult<()> {
-        let call = Call::SetOutputs { lease, levels: levels.iter().map(|l| (l.output, l.level)).collect(), ttl };
+    fn set_outputs(
+        &self,
+        lease: LeaseId,
+        levels: &[OutputLevel],
+        ttl: Option<Duration>,
+    ) -> HalResult<()> {
+        let call = Call::SetOutputs {
+            lease,
+            levels: levels.iter().map(|l| (l.output, l.level)).collect(),
+            ttl,
+        };
         let g = self.enter("set_outputs", call)?;
         let res: Vec<Resource> = levels.iter().map(|l| Resource::Output(l.output)).collect();
         check(&g, lease, &res)?;
@@ -210,8 +287,22 @@ impl Reactor for MockReactor {
         Ok(())
     }
 
-    fn run_pump(&self, lease: LeaseId, pump: PumpId, direction: Direction, duration: Duration) -> HalResult<()> {
-        let g = self.enter("run_pump", Call::RunPump { lease, pump, direction, duration })?;
+    fn run_pump(
+        &self,
+        lease: LeaseId,
+        pump: PumpId,
+        direction: Direction,
+        duration: Duration,
+    ) -> HalResult<()> {
+        let g = self.enter(
+            "run_pump",
+            Call::RunPump {
+                lease,
+                pump,
+                direction,
+                duration,
+            },
+        )?;
         check(&g, lease, &[Resource::Pump(pump)])
     }
 
@@ -229,7 +320,15 @@ impl Reactor for MockReactor {
         let g = self.enter("measure_spectrum", Call::Spectrum(req.clone()))?;
         let counts = (g.spectrum_fn)(req);
         Ok(Spectrum {
-            readings: req.bands.iter().zip(counts).map(|(b, c)| BandReading { band: *b, counts: c }).collect(),
+            readings: req
+                .bands
+                .iter()
+                .zip(counts)
+                .map(|(b, c)| BandReading {
+                    band: *b,
+                    counts: c,
+                })
+                .collect(),
             gain: req.gain,
             steps: req.steps,
             saturated: false,

@@ -1,1 +1,862 @@
+use std::sync::Arc;
+use std::time::Duration;
 
+use chibio_api::control::CalibrateOd;
+use chibio_api::hal::{HalError, OutputLevel, Temperatures};
+use chibio_api::ids::{Band, Direction, Led, Output, PumpId, Resource};
+use chibio_api::safety::SafetyConfig;
+use chibio_api::vars::{Owner, Value};
+use chibio_clock::SystemClock;
+
+use super::measure::{Measure, od_from_raw, od_zero_from_calibration};
+use super::testutil::{Call, MockReactor, TestClock};
+use super::vars::{DeviceFacts, declare_standard};
+use super::*;
+
+struct H {
+    clock: Arc<TestClock>,
+    store: Arc<Store>,
+    reactor: Arc<MockReactor>,
+    health: Arc<HealthRegistry>,
+    ad: Arc<RawAdapters>,
+}
+
+fn harness() -> H {
+    let clock = TestClock::new();
+    let safety = SafetyConfig::test();
+    let store = Store::new(clock.clone(), &safety);
+    declare_standard(
+        &store,
+        &safety,
+        &DeviceFacts {
+            id: "dev1".into(),
+            slot: "M0".into(),
+            led_version: 1,
+            boot_epoch: 1,
+        },
+    )
+    .unwrap();
+    let reactor = MockReactor::new();
+    let health = HealthRegistry::new();
+    let ad = RawAdapters::new(
+        store.clone(),
+        reactor.clone(),
+        clock.clone(),
+        health.clone(),
+        AdapterConfig::from_safety(&safety),
+    );
+    H {
+        clock,
+        store,
+        reactor,
+        health,
+        ad,
+    }
+}
+
+impl H {
+    fn script(&self, name: &str, namespaces: &[&str]) -> Owner {
+        let o = Owner::Script(name.into());
+        self.store.claim(namespaces, &o).unwrap();
+        o
+    }
+    fn set(&self, name: &str, v: f64, who: &Owner) {
+        let w = match who {
+            Owner::Script(s) => Writer::Script(s.as_str()),
+            _ => Writer::Api,
+        };
+        self.store.write(name, Value::Float(v), w).unwrap();
+    }
+    /// Steps and returns the HAL calls made, without the sampler's reads.
+    fn step(&self) -> Vec<Call> {
+        self.ad.step();
+        self.calls()
+    }
+    fn calls(&self) -> Vec<Call> {
+        self.reactor
+            .take_calls()
+            .into_iter()
+            .filter(|c| *c != Call::ReadTemperatures)
+            .collect()
+    }
+    fn advance(&self, secs: f64) {
+        self.clock.advance(Duration::from_secs_f64(secs));
+    }
+}
+
+type OutCall = (Vec<(Output, f64)>, Option<Duration>);
+
+fn outs(calls: &[Call]) -> Vec<OutCall> {
+    calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::SetOutputs { levels, ttl, .. } => Some((levels.clone(), *ttl)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn pumps(calls: &[Call]) -> Vec<(PumpId, Direction, f64)> {
+    calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::RunPump {
+                pump,
+                direction,
+                duration,
+                ..
+            } => Some((*pump, *direction, duration.as_secs_f64())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn count(calls: &[Call], f: impl Fn(&Call) -> bool) -> usize {
+    calls.iter().filter(|c| f(c)).count()
+}
+
+const SEC: Duration = Duration::from_secs(1);
+
+#[test]
+fn heater_lease_ttl_and_renewal() {
+    let h = harness();
+    let o = h.script("thermostat", &["heater"]);
+    // Nothing to do until a value is written (but the lease is taken at once).
+    let c = h.step();
+    assert_eq!(
+        c,
+        vec![Call::Acquire {
+            holder: "dev1/thermostat".into(),
+            resources: vec![Resource::Output(Output::Heat)],
+            duration: 30 * SEC
+        }]
+    );
+    h.set("heater.duty", 0.3, &o);
+    let c = h.step();
+    let lease = h.reactor.take_calls();
+    assert!(lease.is_empty());
+    assert_eq!(
+        outs(&c),
+        vec![(vec![(Output::Heat, 0.3)], Some(30 * SEC))],
+        "heater always carries a TTL"
+    );
+    // Unchanged: nothing is sent.
+    assert!(h.step().is_empty());
+    // Renewal every 10 s: renew the lease and re-set the heater with a fresh TTL.
+    for _ in 0..3 {
+        h.advance(10.0);
+        let c = h.step();
+        assert_eq!(count(&c, |c| matches!(c, Call::Renew { .. })), 1, "{c:?}");
+        assert_eq!(outs(&c), vec![(vec![(Output::Heat, 0.3)], Some(30 * SEC))]);
+    }
+    // Duty 0 clears without a TTL.
+    h.set("heater.duty", 0.0, &o);
+    let c = h.step();
+    assert_eq!(outs(&c), vec![(vec![(Output::Heat, 0.0)], None)]);
+    // At zero the TTL refresh stops.
+    h.advance(10.0);
+    let c = h.step();
+    assert!(outs(&c).is_empty(), "{c:?}");
+}
+
+#[test]
+fn heater_renewal_stops_when_owner_unhealthy() {
+    let h = harness();
+    let o = h.script("thermostat", &["heater"]);
+    h.set("heater.duty", 0.5, &o);
+    h.step();
+    h.reactor.take_calls();
+    h.health.set_healthy(&o, false);
+    // Unhealthy: no renewals, no TTL refresh, for as long as it lasts.
+    for _ in 0..8 {
+        h.advance(10.0);
+        let c = h.step();
+        assert!(c.is_empty(), "{c:?}");
+    }
+    // New non-zero values are not applied either.
+    h.set("heater.duty", 0.9, &o);
+    assert!(h.step().is_empty());
+    // But writing zero is always applied (the safe direction).
+    h.set("heater.duty", 0.0, &o);
+    let c = h.step();
+    assert_eq!(outs(&c), vec![(vec![(Output::Heat, 0.0)], None)]);
+    // Healthy again after the HAL lease expired: renewal fails, the adapter
+    // takes a new lease and re-applies the desired value.
+    h.set("heater.duty", 0.4, &o);
+    h.reactor.expire_leases();
+    h.health.set_healthy(&o, true);
+    let c = h.step();
+    assert_eq!(count(&c, |c| matches!(c, Call::Acquire { .. })), 1, "{c:?}");
+    assert_eq!(outs(&c), vec![(vec![(Output::Heat, 0.4)], Some(30 * SEC))]);
+}
+
+#[test]
+fn unhealthy_owner_gets_no_new_lease() {
+    let h = harness();
+    let o = Owner::Script("s".into());
+    h.health.set_healthy(&o, false);
+    h.store.claim(&["stir"], &o).unwrap();
+    assert!(h.step().is_empty());
+    h.health.set_healthy(&o, true);
+    assert_eq!(count(&h.step(), |c| matches!(c, Call::Acquire { .. })), 1);
+}
+
+#[test]
+fn step_returns_the_next_wakeup() {
+    let h = harness();
+    let o = h.script("thermostat", &["heater"]);
+    h.set("heater.duty", 0.3, &o);
+    let t0 = h.clock.now();
+    let next = h.ad.step();
+    // Lease renewal in 10 s (sampler in 10 s too).
+    assert_eq!(next, t0 + 10 * SEC);
+    // Unhealthy: only the sampler remains due.
+    h.health.set_healthy(&o, false);
+    h.advance(1.0);
+    assert_eq!(h.ad.step(), t0 + 10 * SEC);
+}
+
+#[test]
+fn stir_is_applied_directly() {
+    let h = harness();
+    let o = h.script("cycle", &["stir"]);
+    h.step();
+    h.set("stir.level", 0.5, &o);
+    assert_eq!(outs(&h.step()), vec![(vec![(Output::Stir, 0.5)], None)]);
+    h.set("stir.level", 0.7, &o);
+    assert_eq!(outs(&h.step()), vec![(vec![(Output::Stir, 0.7)], None)]);
+    h.set("stir.level", 0.0, &o);
+    assert_eq!(outs(&h.step()), vec![(vec![(Output::Stir, 0.0)], None)]);
+    // The 10 s lease renewals do not re-send non-TTL outputs.
+    h.set("stir.level", 0.5, &o);
+    h.step();
+    h.advance(10.0);
+    let c = h.step();
+    assert!(outs(&c).is_empty());
+    assert_eq!(count(&c, |c| matches!(c, Call::Renew { .. })), 1);
+}
+
+#[test]
+fn uv_has_ttl_and_leds_are_direct() {
+    let h = harness();
+    let o = h.script("x", &["uv", "led_d", "laser"]);
+    h.set("uv.level", 0.5, &o);
+    h.set("led_d.level", 0.25, &o);
+    h.set("laser.level", 0.5, &o);
+    let c = h.step();
+    let mut v = outs(&c);
+    v.sort_by(|a, b| format!("{:?}", a.0).cmp(&format!("{:?}", b.0)));
+    assert_eq!(v.len(), 2);
+    assert!(v.contains(&(vec![(Output::Uv, 0.5)], Some(30 * SEC))));
+    assert!(
+        v.contains(&(
+            vec![(Output::Led(Led::D), 0.25), (Output::Laser650, 0.5)],
+            None
+        )) || v.contains(&(
+            vec![(Output::Laser650, 0.5), (Output::Led(Led::D), 0.25)],
+            None
+        ))
+    );
+    // UV refresh while on.
+    h.advance(10.0);
+    assert_eq!(
+        outs(&h.step()),
+        vec![(vec![(Output::Uv, 0.5)], Some(30 * SEC))]
+    );
+}
+
+#[test]
+fn pump_slow_pwm_timing() {
+    let h = harness();
+    let o = h.script("cycle", &["pump1"]);
+    h.set("pump1.period", 20.0, &o);
+    h.step();
+    h.reactor.take_calls();
+    h.set("pump1.rate", 0.5, &o);
+    // Run the adapter second by second for 70 s and record when pumps start.
+    let mut runs: Vec<(f64, Direction, f64)> = Vec::new();
+    let mut t = 0.0;
+    let mut pending: Vec<(f64, Value)> =
+        vec![(25.0, Value::Float(-0.25)), (47.0, Value::Float(0.0))];
+    while t <= 70.0 {
+        if let Some((_, _)) = pending.first().filter(|(at, _)| *at <= t) {
+            let (_, v) = pending.remove(0);
+            h.store
+                .write("pump1.rate", v, Writer::Script("cycle"))
+                .unwrap();
+        }
+        let next = h.ad.step();
+        // The adapter never asks to sleep past a due pump cycle.
+        assert!(next >= h.clock.now());
+        for (_, d, secs) in pumps(&h.calls()) {
+            runs.push((t, d, secs));
+        }
+        h.advance(1.0);
+        t += 1.0;
+    }
+    assert_eq!(
+        runs,
+        vec![
+            (0.0, Direction::Forward, 10.0),  // 0.5 × 20 s
+            (20.0, Direction::Forward, 10.0), // next period
+            (25.0, Direction::Reverse, 5.0),  // new rate restarts the period at once
+            (45.0, Direction::Reverse, 5.0),
+            (47.0, Direction::Forward, 0.0), // rate 0 stops the pump
+        ]
+    );
+}
+
+#[test]
+fn pump_continuous_and_period_change() {
+    let h = harness();
+    let o = h.script("cycle", &["pump2"]);
+    h.set("pump2.rate", 1.0, &o);
+    h.set("pump2.period", 40.0, &o);
+    let c = h.step();
+    assert_eq!(
+        pumps(&c),
+        vec![(PumpId::P2, Direction::Forward, 40.0)],
+        "±1 runs the whole period"
+    );
+    // Re-issued every half period so the pump never stops.
+    h.advance(19.0);
+    assert!(pumps(&h.step()).is_empty());
+    h.advance(1.0);
+    assert_eq!(
+        pumps(&h.step()),
+        vec![(PumpId::P2, Direction::Forward, 40.0)]
+    );
+    // Changing the period restarts.
+    h.set("pump2.period", 100.0, &o);
+    assert_eq!(
+        pumps(&h.step()),
+        vec![(PumpId::P2, Direction::Forward, 100.0)]
+    );
+}
+
+#[test]
+fn pump_stops_on_unhealthy_owner_only_by_not_repeating() {
+    let h = harness();
+    let o = h.script("cycle", &["pump1"]);
+    h.set("pump1.rate", 0.5, &o);
+    assert_eq!(pumps(&h.step()).len(), 1);
+    h.health.set_healthy(&o, false);
+    for _ in 0..10 {
+        h.advance(30.0);
+        let c = h.step();
+        assert!(
+            pumps(&c).is_empty() && count(&c, |c| matches!(c, Call::Renew { .. })) == 0,
+            "{c:?}"
+        );
+    }
+    // Manual stop (rate 0) is still sent.
+    h.set("pump1.rate", 0.0, &o);
+    assert_eq!(
+        pumps(&h.step()),
+        vec![(PumpId::P1, Direction::Forward, 0.0)]
+    );
+}
+
+#[test]
+fn ledv_mixes_into_b_and_i() {
+    let h = harness();
+    let o = h.script("lights", &["led_b", "led_i", "led_v"]);
+    h.step();
+    h.set("led_b.level", 0.5, &o);
+    h.set("led_i.level", 0.2, &o);
+    h.set("led_v.level", 0.5, &o);
+    let c = outs(&h.step());
+    assert_eq!(c.len(), 1);
+    let m: std::collections::HashMap<_, _> = c[0].0.iter().copied().collect();
+    // B = 0.5 + 0.5 × 0.4, I = 0.2 + 0.5 (legacy mixing).
+    assert!((m[&Output::Led(Led::B)] - 0.7).abs() < 1e-12, "{m:?}");
+    assert!((m[&Output::Led(Led::I)] - 0.7).abs() < 1e-12, "{m:?}");
+    // Saturates at 1.
+    h.set("led_v.level", 1.0, &o);
+    let m: std::collections::HashMap<_, _> = outs(&h.step())[0].0.iter().copied().collect();
+    assert!((m[&Output::Led(Led::B)] - 0.9).abs() < 1e-12);
+    assert_eq!(m[&Output::Led(Led::I)], 1.0);
+    // The scale is configurable.
+    h.set("led_v.scale", 1.0, &o);
+    let m: std::collections::HashMap<_, _> = outs(&h.step())[0].0.iter().copied().collect();
+    assert_eq!(m[&Output::Led(Led::B)], 1.0);
+    // Only LEDV on, others 0: B = v × scale.
+    h.set("led_b.level", 0.0, &o);
+    h.set("led_i.level", 0.0, &o);
+    h.set("led_v.scale", 0.4, &o);
+    h.set("led_v.level", 0.25, &o);
+    let m: std::collections::HashMap<_, _> = outs(&h.step())[0].0.iter().copied().collect();
+    assert!((m[&Output::Led(Led::B)] - 0.1).abs() < 1e-12);
+    assert!((m[&Output::Led(Led::I)] - 0.25).abs() < 1e-12);
+    // Releasing the namespaces resets everything to 0 and drops the lease.
+    h.store.release_all(&o);
+    let c = h.step();
+    assert_eq!(count(&c, |c| matches!(c, Call::Release { .. })), 1);
+    assert_eq!(h.reactor.live_leases(), 0);
+}
+
+#[test]
+fn boot_epoch_change_reapplies_everything() {
+    let h = harness();
+    let o = h.script("all", &["heater", "stir", "pump1", "led_a"]);
+    h.set("heater.duty", 0.3, &o);
+    h.set("stir.level", 0.5, &o);
+    h.set("pump1.rate", 0.5, &o);
+    h.set("led_a.level", 0.1, &o);
+    let first = h.step();
+    assert_eq!(outs(&first).len(), 2); // heater (TTL) + one plain batch (stir, led_a)
+    assert_eq!(pumps(&first).len(), 1);
+    assert!(h.step().is_empty());
+    // The HAL re-initialises the chips: the next lease renewal reports it.
+    h.reactor.set_boot_epoch(2);
+    h.advance(10.0);
+    let c = h.step();
+    assert_eq!(count(&c, |c| matches!(c, Call::Renew { .. })), 1, "{c:?}");
+    let v = outs(&c);
+    let all: Vec<(Output, f64)> = v.iter().flat_map(|(l, _)| l.clone()).collect();
+    for want in [
+        (Output::Heat, 0.3),
+        (Output::Stir, 0.5),
+        (Output::Led(Led::A), 0.1),
+    ] {
+        assert!(all.contains(&want), "{want:?} missing in {c:?}");
+    }
+    assert_eq!(
+        pumps(&c),
+        vec![(PumpId::P1, Direction::Forward, 31.5)],
+        "pump cycle restarted"
+    );
+    assert_eq!(h.store.get("device.boot_epoch").unwrap(), Value::Int(2));
+    assert_eq!(h.ad.status().boot_epoch, Some(2));
+    // And not again.
+    h.advance(1.0);
+    assert!(outs(&h.step()).is_empty());
+}
+
+#[test]
+fn boot_epoch_seen_by_info_or_spectrum_also_reapplies() {
+    let h = harness();
+    let o = h.script("a", &["stir"]);
+    h.set("stir.level", 0.5, &o);
+    h.step();
+    // Spectrum observer path.
+    let m =
+        Measure::new(h.reactor.clone(), h.store.clone(), h.clock.clone()).with_epoch_observer({
+            let ad = h.ad.clone();
+            Arc::new(move |e| ad.observe_boot_epoch(e))
+        });
+    h.reactor.set_boot_epoch(5);
+    m.measure_spectrum(&[Band::Clear], 1, 10, &[]).unwrap();
+    h.reactor.take_calls();
+    assert_eq!(outs(&h.step()), vec![(vec![(Output::Stir, 0.5)], None)]);
+    // info() path (sampler tick).
+    h.reactor.set_boot_epoch(6);
+    h.advance(10.0);
+    let c = h.step();
+    assert!(
+        outs(&c).contains(&(vec![(Output::Stir, 0.5)], None)),
+        "{c:?}"
+    );
+}
+
+#[test]
+fn hal_errors_are_retried() {
+    let h = harness();
+    let o = h.script("thermostat", &["heater"]);
+    h.step();
+    // Heater locked: rejected, nothing believed applied, retried after 2 s.
+    h.reactor.fail_next(
+        "set_outputs",
+        HalError::HeaterLocked {
+            reason: chibio_api::safety::HeaterLockReason::StaleReading {
+                last_good_age_s: 7.0,
+            },
+            latched: false,
+        },
+    );
+    h.set("heater.duty", 0.3, &o);
+    let t0 = h.clock.now();
+    let next = h.ad.step();
+    assert_eq!(next, t0 + 2 * SEC);
+    assert!(h.ad.status().errors.contains_key("HEAT"));
+    assert_eq!(
+        count(&h.calls(), |c| matches!(c, Call::SetOutputs { .. })),
+        1
+    );
+    h.advance(2.0);
+    assert_eq!(
+        outs(&h.step()),
+        vec![(vec![(Output::Heat, 0.3)], Some(30 * SEC))]
+    );
+    assert!(h.ad.status().errors.is_empty());
+}
+
+#[test]
+fn lease_conflict_and_device_gone() {
+    let h = harness();
+    h.reactor.fail_next(
+        "acquire",
+        HalError::LeaseConflict {
+            resource: Resource::Output(Output::Stir),
+            holder: "old".into(),
+        },
+    );
+    let o = h.script("a", &["stir"]);
+    h.set("stir.level", 0.5, &o);
+    let c = h.step();
+    assert!(outs(&c).is_empty());
+    assert!(h.ad.status().errors.contains_key("acquire"));
+    h.advance(2.0);
+    let c = h.step();
+    assert_eq!(outs(&c), vec![(vec![(Output::Stir, 0.5)], None)]);
+    // The device faults: leases are gone; recovery re-acquires and re-applies.
+    h.reactor.fail_next(
+        "renew",
+        HalError::Faulted {
+            device_id: h.reactor.device_id().clone(),
+            reason: chibio_api::hal::FaultReason::InitFailed { detail: "x".into() },
+        },
+    );
+    h.reactor.expire_leases();
+    h.advance(10.0);
+    h.step();
+    assert_eq!(h.ad.status().leases, 0);
+    h.advance(2.0);
+    let c = h.step();
+    assert_eq!(count(&c, |c| matches!(c, Call::Acquire { .. })), 1, "{c:?}");
+    assert_eq!(outs(&c), vec![(vec![(Output::Stir, 0.5)], None)]);
+}
+
+#[test]
+fn ambiguous_error_resends() {
+    let h = harness();
+    let o = h.script("a", &["stir"]);
+    h.step();
+    h.reactor.fail_next(
+        "set_outputs",
+        HalError::Timeout {
+            message: "slow".into(),
+        },
+    );
+    h.set("stir.level", 0.5, &o);
+    h.step();
+    h.advance(2.0);
+    assert_eq!(outs(&h.step()), vec![(vec![(Output::Stir, 0.5)], None)]);
+}
+
+#[test]
+fn manual_owner_is_always_healthy_and_leased() {
+    let h = harness();
+    h.store
+        .write("heater.duty", Value::Float(0.2), Writer::Api)
+        .unwrap();
+    let c = h.step();
+    assert!(matches!(&c[0], Call::Acquire { holder, .. } if holder == "dev1/manual"));
+    assert_eq!(outs(&c), vec![(vec![(Output::Heat, 0.2)], Some(30 * SEC))]);
+    // Giving the namespace back releases the lease and the output is safe.
+    h.store.release("heater", &Owner::Manual);
+    let c = h.step();
+    assert_eq!(count(&c, |c| matches!(c, Call::Release { .. })), 1);
+}
+
+#[test]
+fn sampler_refreshes_every_10s_and_on_demand() {
+    let h = harness();
+    let reads = |h: &H| count(&h.reactor.take_calls(), |c| *c == Call::ReadTemperatures);
+    h.ad.step();
+    assert_eq!(h.store.get("temp.ir").unwrap(), Value::Float(26.0));
+    assert_eq!(h.store.get("temp.internal").unwrap(), Value::Float(25.0));
+    assert_eq!(h.store.get("temp.external").unwrap(), Value::Float(24.0));
+    assert_eq!(h.store.get("device.slot").unwrap(), Value::from("M0"));
+    assert_eq!(h.store.get("device.led_version").unwrap(), Value::Int(1));
+    let _ = reads(&h);
+    h.advance(9.0);
+    h.ad.step();
+    assert_eq!(reads(&h), 0);
+    // Not refreshed yet; age grows.
+    assert_eq!(h.store.get("temp.age").unwrap(), Value::Float(9.0));
+    h.reactor.set_temps(Temperatures {
+        internal: Some(30.0),
+        external: None,
+        ir: Some(31.0),
+        ir_glitch: false,
+    });
+    h.advance(1.0);
+    h.ad.step();
+    assert_eq!(reads(&h), 1);
+    assert_eq!(h.store.get("temp.ir").unwrap(), Value::Float(31.0));
+    assert_eq!(
+        h.store.get("temp.external").unwrap(),
+        Value::Float(24.0),
+        "a failed sensor keeps its last value"
+    );
+    assert_eq!(h.store.get("temp.age").unwrap(), Value::Float(0.0));
+    // On demand.
+    h.reactor.set_temps(Temperatures {
+        internal: Some(30.0),
+        external: Some(29.0),
+        ir: Some(32.5),
+        ir_glitch: false,
+    });
+    let t = h.ad.read_temperatures().unwrap();
+    assert_eq!(t.ir, Some(32.5));
+    assert_eq!(h.store.get("temp.ir").unwrap(), Value::Float(32.5));
+    assert_eq!(h.store.get("temp.external").unwrap(), Value::Float(29.0));
+    // A glitch-filtered IR value does not make the age fresh.
+    h.advance(5.0);
+    h.reactor.set_temps(Temperatures {
+        internal: Some(30.0),
+        external: Some(29.0),
+        ir: Some(32.5),
+        ir_glitch: true,
+    });
+    h.ad.read_temperatures().unwrap();
+    h.ad.step();
+    assert_eq!(h.store.get("temp.age").unwrap(), Value::Float(5.0));
+    // A failed read keeps values and is reported.
+    h.reactor.fail_next(
+        "read_temperatures",
+        HalError::Bus {
+            message: "x".into(),
+        },
+    );
+    assert!(h.ad.read_temperatures().is_err());
+    assert!(h.ad.status().errors.contains_key("sampler"));
+    assert_eq!(h.store.get("temp.ir").unwrap(), Value::Float(32.5));
+    // Sensors are read-only for everyone but the runtime.
+    assert!(
+        h.store
+            .write("temp.ir", Value::Float(1.0), Writer::Api)
+            .is_err()
+    );
+}
+
+#[test]
+fn adapter_thread_applies_and_releases_on_stop() {
+    // Real clock, real thread.
+    let clock = SystemClock::shared();
+    let safety = SafetyConfig::test();
+    let store = Store::new(clock.clone(), &safety);
+    declare_standard(
+        &store,
+        &safety,
+        &DeviceFacts {
+            id: "dev1".into(),
+            slot: "M0".into(),
+            led_version: 1,
+            boot_epoch: 1,
+        },
+    )
+    .unwrap();
+    let reactor = MockReactor::new();
+    let ad = RawAdapters::new(
+        store.clone(),
+        reactor.clone(),
+        clock,
+        Arc::new(AlwaysHealthy),
+        AdapterConfig::from_safety(&safety),
+    );
+    let th = ad.spawn();
+    store
+        .write("stir.level", Value::Float(0.5), Writer::Api)
+        .unwrap();
+    let wait = |f: &dyn Fn(&[Call]) -> bool| {
+        for _ in 0..300 {
+            if f(&reactor.calls()) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    };
+    assert!(
+        wait(&|c| c.iter().any(
+            |c| matches!(c, Call::SetOutputs { levels, .. } if levels == &[(Output::Stir, 0.5)])
+        )),
+        "{:?}",
+        reactor.calls()
+    );
+    // A later change wakes the thread without waiting for any timer.
+    store
+        .write("led_a.level", Value::Float(0.2), Writer::Api)
+        .unwrap();
+    assert!(wait(&|c| c.iter().any(
+        |c| matches!(c, Call::SetOutputs { levels, .. } if levels == &[(Output::Led(Led::A), 0.2)])
+    )));
+    th.stop();
+    assert_eq!(reactor.live_leases(), 0, "stop releases leases");
+}
+
+// ---- measurement functions --------------------------------------------------------
+
+fn measure(h: &H) -> Measure {
+    Measure::new(h.reactor.clone(), h.store.clone(), h.clock.clone())
+}
+
+#[test]
+fn measure_spectrum_requests() {
+    let h = harness();
+    let m = measure(&h);
+    let s = m
+        .measure_spectrum(&[Band::Nm510, Band::Clear], 10, 255, &[])
+        .unwrap();
+    assert_eq!(s.readings.len(), 2);
+    let ill = [OutputLevel::new(Output::Led(Led::D), 0.1)];
+    m.measure_spectrum(&[Band::Clear], 1, 100, &ill).unwrap();
+    let c = h.reactor.take_calls();
+    match (&c[0], &c[1]) {
+        (Call::Spectrum(a), Call::Spectrum(b)) => {
+            assert!(!a.exclusive_optics && a.illumination.is_empty());
+            assert!(b.exclusive_optics, "illumination => exclusive optics");
+            assert_eq!(b.illumination, ill);
+            assert_eq!((a.gain, a.steps), (10, 255));
+        }
+        x => panic!("{x:?}"),
+    }
+}
+
+#[test]
+fn measure_od_uses_legacy_math() {
+    let h = harness();
+    let m = measure(&h);
+    h.reactor.set_spectrum_fn(|_| vec![32500]);
+    let r = m.measure_od(4).unwrap();
+    // r = log10(65000/32500); od = b r + a r²  (legacy, a = 0.226, b = 1.833)
+    let rr = 2.0_f64.log10();
+    let expect = 1.833 * rr + 0.226 * rr * rr;
+    assert!((r.od - expect).abs() < 1e-9, "{} vs {expect}", r.od);
+    assert_eq!(r.raw, 32500.0);
+    assert_eq!(h.store.get("od.raw").unwrap(), Value::Float(32500.0));
+    let calls = h.reactor.take_calls();
+    assert_eq!(calls.len(), 4);
+    match &calls[0] {
+        Call::Spectrum(q) => {
+            assert_eq!(q.bands, vec![Band::Clear]);
+            assert_eq!((q.gain, q.steps), (1, 255));
+            assert!(q.exclusive_optics);
+            assert_eq!(
+                q.illumination,
+                vec![OutputLevel::new(Output::Laser650, 0.5)]
+            );
+        }
+        c => panic!("{c:?}"),
+    }
+    // 0.25 s between readings, measured on the clock: 3 pauses.
+    assert!((h.clock.secs() - 0.75).abs() < 1e-9);
+    // Calibration variables are honoured.
+    h.store
+        .write("od.zero", Value::Float(32500.0), Writer::Api)
+        .unwrap();
+    assert!(m.measure_od(1).unwrap().od.abs() < 1e-12);
+    // raw ~ 0 gives 0 (no division by zero).
+    h.reactor.set_spectrum_fn(|_| vec![0]);
+    assert_eq!(m.measure_od(1).unwrap().od, 0.0);
+    // n is validated.
+    assert!(m.measure_od(0).is_err() && m.measure_od(17).is_err());
+    // HAL errors propagate.
+    h.reactor.fail_next(
+        "measure_spectrum",
+        HalError::Bus {
+            message: "x".into(),
+        },
+    );
+    assert!(matches!(m.measure_od(1), Err(HalError::Bus { .. })));
+}
+
+#[test]
+fn od_math_roundtrip_and_calibration_action() {
+    let (a, b) = (0.226, 1.833);
+    for actual in [0.0, 0.1, 0.5, 1.2] {
+        let zero = od_zero_from_calibration(30000.0, actual, a, b);
+        let od = od_from_raw(30000.0, zero, a, b);
+        assert!(
+            (od - actual).abs() < 1e-9 || zero == 100_000.0,
+            "{actual}: {od}"
+        );
+    }
+    // Negative actual OD is treated as 0.
+    assert_eq!(od_zero_from_calibration(30000.0, -1.0, a, b), 30000.0);
+    // Clamped to the legacy limits.
+    assert_eq!(od_zero_from_calibration(1e9, 1.0, a, b), 100_000.0);
+
+    let h = harness();
+    let m = measure(&h);
+    let r = m
+        .calibrate_od(&CalibrateOd {
+            actual_od: 0.5,
+            raw: Some(30000.0),
+        })
+        .unwrap();
+    assert_eq!(r.raw, 30000.0);
+    assert_eq!(h.store.get("od.zero").unwrap(), Value::Float(r.od_zero));
+    assert!((od_from_raw(30000.0, r.od_zero, a, b) - 0.5).abs() < 1e-9);
+    // Without a raw value it measures now (4 readings).
+    h.reactor.set_spectrum_fn(|_| vec![40000]);
+    h.reactor.take_calls();
+    let r = m
+        .calibrate_od(&CalibrateOd {
+            actual_od: 0.0,
+            raw: None,
+        })
+        .unwrap();
+    assert_eq!(r.raw, 40000.0);
+    assert_eq!(r.od_zero, 40000.0);
+    assert_eq!(h.reactor.take_calls().len(), 4);
+    assert!(
+        m.calibrate_od(&CalibrateOd {
+            actual_od: -0.1,
+            raw: Some(1.0)
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn measure_fp() {
+    let h = harness();
+    let m = measure(&h);
+    h.reactor.set_spectrum_fn(|_| vec![1000, 500, 250]);
+    let r = m
+        .measure_fp(
+            Output::Led(Led::D),
+            &[Band::Clear, Band::Nm510, Band::Nm583],
+            5,
+            None,
+        )
+        .unwrap();
+    assert_eq!(r.base, 1000.0);
+    assert_eq!(r.emit, vec![0.5, 0.25]);
+    match &h.reactor.take_calls()[0] {
+        Call::Spectrum(q) => {
+            assert_eq!(
+                q.illumination,
+                vec![OutputLevel::new(Output::Led(Led::D), 0.1)]
+            );
+            assert_eq!((q.gain, q.steps, q.exclusive_optics), (5, 255, true));
+        }
+        c => panic!("{c:?}"),
+    }
+    // Explicit level; zero base gives raw counts.
+    h.reactor.set_spectrum_fn(|_| vec![0, 7, 9]);
+    let r = m
+        .measure_fp(
+            Output::Led(Led::E),
+            &[Band::Clear, Band::Nm510, Band::Nm583],
+            5,
+            Some(0.3),
+        )
+        .unwrap();
+    assert_eq!(r.emit, vec![7.0, 9.0]);
+    // Validation.
+    assert!(m.measure_fp(Output::Heat, &[Band::Clear], 1, None).is_err());
+    assert!(m.measure_fp(Output::Uv, &[Band::Clear], 1, None).is_err());
+    assert!(m.measure_fp(Output::Led(Led::A), &[], 1, None).is_err());
+    assert!(
+        m.measure_fp(Output::Led(Led::A), &[Band::Clear; 4], 1, None)
+            .is_err()
+    );
+    assert!(
+        m.measure_fp(Output::Led(Led::A), &[Band::Clear], 1, Some(1.5))
+            .is_err()
+    );
+}

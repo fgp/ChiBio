@@ -72,9 +72,9 @@ pub mod measure;
 pub mod vars;
 
 #[cfg(test)]
-pub(crate) mod testutil;
-#[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) mod testutil;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -143,10 +143,17 @@ impl HealthRegistry {
 
 impl Liveness for HealthRegistry {
     fn is_healthy(&self, owner: &Owner) -> bool {
-        !self.unhealthy.lock().unwrap_or_else(|e| e.into_inner()).contains(owner)
+        !self
+            .unhealthy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(owner)
     }
     fn subscribe(&self, wake: Signal) {
-        self.wakes.lock().unwrap_or_else(|e| e.into_inner()).push(wake);
+        self.wakes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(wake);
     }
 }
 
@@ -249,9 +256,10 @@ fn classify(e: &HalError) -> ErrClass {
     match e {
         HalError::LeaseExpired { .. } | HalError::NotLeased { .. } => ErrClass::LeaseGone,
         HalError::Absent { .. } | HalError::Faulted { .. } => ErrClass::DeviceGone,
-        HalError::Bus { .. } | HalError::Unavailable { .. } | HalError::Timeout { .. } | HalError::Internal { .. } => {
-            ErrClass::Ambiguous
-        }
+        HalError::Bus { .. }
+        | HalError::Unavailable { .. }
+        | HalError::Timeout { .. }
+        | HalError::Internal { .. } => ErrClass::Ambiguous,
         _ => ErrClass::Rejected,
     }
 }
@@ -267,6 +275,14 @@ fn output_ns(o: Output) -> String {
         Output::Laser650 => "laser".into(),
         Output::Stir => "stir".into(),
         Output::Heat => "heater".into(),
+    }
+}
+
+/// The desired-value variable of an output.
+fn output_var(o: Output) -> String {
+    match o {
+        Output::Heat => "heater.duty".into(),
+        o => format!("{}.level", output_ns(o)),
     }
 }
 
@@ -308,7 +324,9 @@ impl RawAdapters {
         let w = wake.clone();
         store.subscribe(Arc::new(move |ev: &StoreEvent| {
             let relevant = match ev {
-                StoreEvent::Value { name, .. } => RAW_RESOURCES.iter().any(|(ns, _)| *ns == name.namespace()),
+                StoreEvent::Value { name, .. } => {
+                    RAW_RESOURCES.iter().any(|(ns, _)| *ns == name.namespace())
+                }
                 StoreEvent::Owner { .. } => true,
                 StoreEvent::Layout => false,
             };
@@ -329,7 +347,11 @@ impl RawAdapters {
             reapply: AtomicBool::new(false),
             known_epoch: Mutex::new(None),
             st: Mutex::new(State::default()),
-            sampler: Mutex::new(Sampler { next_sample: now, last_ir: now, last_age: 0.0 }),
+            sampler: Mutex::new(Sampler {
+                next_sample: now,
+                last_ir: now,
+                last_age: 0.0,
+            }),
         })
     }
 
@@ -368,9 +390,16 @@ impl RawAdapters {
             *k = Some(epoch);
             changed
         };
-        let _ = self.store.write("device.boot_epoch", Value::Int(epoch as i64), Writer::Runtime);
+        let _ = self.store.write(
+            "device.boot_epoch",
+            Value::Int(epoch as i64),
+            Writer::Runtime,
+        );
         if changed {
-            tracing::warn!(epoch, "HAL boot_epoch changed: re-applying all desired outputs");
+            tracing::warn!(
+                epoch,
+                "HAL boot_epoch changed: re-applying all desired outputs"
+            );
             self.reapply.store(true, Ordering::SeqCst);
             self.wake.raise();
         }
@@ -386,20 +415,34 @@ impl RawAdapters {
         match &res {
             Ok(t) => {
                 let now = self.clock.now();
-                for (name, v) in [("temp.internal", t.internal), ("temp.external", t.external), ("temp.ir", t.ir)] {
+                for (name, v) in [
+                    ("temp.internal", t.internal),
+                    ("temp.external", t.external),
+                    ("temp.ir", t.ir),
+                ] {
                     if let Some(x) = v {
                         let _ = self.store.write(name, Value::Float(x), Writer::Runtime);
                     }
                 }
                 if t.ir.is_some() && !t.ir_glitch {
-                    self.sampler.lock().unwrap_or_else(|e| e.into_inner()).last_ir = now;
-                    let _ = self.store.write("temp.age", Value::Float(0.0), Writer::Runtime);
-                    self.sampler.lock().unwrap_or_else(|e| e.into_inner()).last_age = 0.0;
+                    self.sampler
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .last_ir = now;
+                    let _ = self
+                        .store
+                        .write("temp.age", Value::Float(0.0), Writer::Runtime);
+                    self.sampler
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .last_age = 0.0;
                 }
                 self.lock_st().errors.remove("sampler");
             }
             Err(e) => {
-                self.lock_st().errors.insert("sampler".into(), e.to_string());
+                self.lock_st()
+                    .errors
+                    .insert("sampler".into(), e.to_string());
             }
         }
         res
@@ -414,8 +457,12 @@ impl RawAdapters {
                     Some(chibio_api::hal::LedVersion::V1) => 1,
                     Some(chibio_api::hal::LedVersion::V2) => 2,
                 };
-                let _ = self.store.write("device.slot", Value::String(slot), Writer::Runtime);
-                let _ = self.store.write("device.led_version", Value::Int(ver), Writer::Runtime);
+                let _ = self
+                    .store
+                    .write("device.slot", Value::String(slot), Writer::Runtime);
+                let _ = self
+                    .store
+                    .write("device.led_version", Value::Int(ver), Writer::Runtime);
                 self.observe_boot_epoch(info.boot_epoch);
                 self.lock_st().errors.remove("info");
             }
@@ -431,7 +478,9 @@ impl RawAdapters {
         if (age - s.last_age).abs() >= 1.0 {
             s.last_age = age;
             drop(s);
-            let _ = self.store.write("temp.age", Value::Float(age), Writer::Runtime);
+            let _ = self
+                .store
+                .write("temp.age", Value::Float(age), Writer::Runtime);
         }
     }
 
@@ -440,7 +489,7 @@ impl RawAdapters {
     fn read_desired(&self) -> Option<Desired> {
         let mut names: Vec<String> = Vec::new();
         for o in Output::ALL {
-            names.push(format!("{}.level", output_ns(o)));
+            names.push(output_var(o));
         }
         names.push("led_v.level".into());
         names.push("led_v.scale".into());
@@ -450,10 +499,14 @@ impl RawAdapters {
         }
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let vals = self.store.get_many(&refs).ok()?;
-        let f: HashMap<&str, f64> = refs.iter().copied().zip(vals.iter().map(|v| v.as_f64().unwrap_or(0.0))).collect();
+        let f: HashMap<&str, f64> = refs
+            .iter()
+            .copied()
+            .zip(vals.iter().map(|v| v.as_f64().unwrap_or(0.0)))
+            .collect();
         let mut levels = HashMap::new();
         for o in Output::ALL {
-            let mut l = f[format!("{}.level", output_ns(o)).as_str()];
+            let mut l = f[output_var(o).as_str()];
             match o {
                 Output::Led(Led::B) => l = (l + f["led_v.level"] * f["led_v.scale"]).min(1.0),
                 Output::Led(Led::I) => l = (l + f["led_v.level"]).min(1.0),
@@ -463,7 +516,13 @@ impl RawAdapters {
         }
         let mut pumps = HashMap::new();
         for p in PumpId::ALL {
-            pumps.insert(p, (f[format!("pump{}.rate", p.number()).as_str()], f[format!("pump{}.period", p.number()).as_str()]));
+            pumps.insert(
+                p,
+                (
+                    f[format!("pump{}.rate", p.number()).as_str()],
+                    f[format!("pump{}.period", p.number()).as_str()],
+                ),
+            );
         }
         Some(Desired { levels, pumps })
     }
@@ -525,11 +584,19 @@ impl RawAdapters {
     /// (calls are serialised), but normally only the adapter thread calls it.
     pub fn step(&self) -> MonoTime {
         let now = self.clock.now();
-        let sample_due = self.sampler.lock().unwrap_or_else(|e| e.into_inner()).next_sample <= now;
+        let sample_due = self
+            .sampler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .next_sample
+            <= now;
         if sample_due {
             self.refresh_info();
             let _ = self.read_temperatures();
-            self.sampler.lock().unwrap_or_else(|e| e.into_inner()).next_sample = now + self.cfg.sample_interval;
+            self.sampler
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .next_sample = now + self.cfg.sample_interval;
         }
         self.update_age(now);
 
@@ -555,14 +622,21 @@ impl RawAdapters {
             }
         }
 
-        let mut next = self.sampler.lock().unwrap_or_else(|e| e.into_inner()).next_sample;
+        let mut next = self
+            .sampler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .next_sample;
         for rec in &st.leases {
             if self.healthy(&rec.owner) {
                 next = next.min(rec.renew_at);
             }
         }
-        let owners: HashMap<Resource, &Owner> =
-            st.leases.iter().flat_map(|l| l.resources.iter().map(move |r| (*r, &l.owner))).collect();
+        let owners: HashMap<Resource, &Owner> = st
+            .leases
+            .iter()
+            .flat_map(|l| l.resources.iter().map(move |r| (*r, &l.owner)))
+            .collect();
         for (p, ps) in &st.pumps {
             if let (Some(d), Some(o)) = (ps.next_due, owners.get(&Resource::Pump(*p))) {
                 if ps.rate != 0.0 && self.healthy(o) {
@@ -584,7 +658,11 @@ impl RawAdapters {
         let mut i = 0;
         while i < st.leases.len() {
             let rec = &st.leases[i];
-            if rec.resources.iter().any(|r| owned.get(r) != Some(&rec.owner)) {
+            if rec
+                .resources
+                .iter()
+                .any(|r| owned.get(r) != Some(&rec.owner))
+            {
                 let rec = st.leases.remove(i);
                 match self.reactor.release(rec.id) {
                     Ok(()) | Err(HalError::LeaseExpired { .. }) => {}
@@ -599,7 +677,11 @@ impl RawAdapters {
             i += 1;
         }
         // Lease what is owned but not yet leased.
-        let leased: HashSet<Resource> = st.leases.iter().flat_map(|l| l.resources.iter().copied()).collect();
+        let leased: HashSet<Resource> = st
+            .leases
+            .iter()
+            .flat_map(|l| l.resources.iter().copied())
+            .collect();
         let mut groups: BTreeMap<Owner, Vec<Resource>> = BTreeMap::new();
         for (r, o) in &owned {
             if !leased.contains(r) {
@@ -611,11 +693,20 @@ impl RawAdapters {
             if !self.healthy(&owner) {
                 continue;
             }
-            match self.reactor.acquire(&holder_name(&dev, &owner), &resources, self.cfg.lease_duration) {
+            match self.reactor.acquire(
+                &holder_name(&dev, &owner),
+                &resources,
+                self.cfg.lease_duration,
+            ) {
                 Ok(g) => {
                     st.errors.remove("acquire");
                     self.forget_resources(st, &resources);
-                    st.leases.push(LeaseRec { id: g.lease, owner, resources, renew_at: now + self.cfg.renew_every() });
+                    st.leases.push(LeaseRec {
+                        id: g.lease,
+                        owner,
+                        resources,
+                        renew_at: now + self.cfg.renew_every(),
+                    });
                     self.observe_boot_epoch(g.boot_epoch);
                 }
                 Err(e) => {
@@ -632,7 +723,12 @@ impl RawAdapters {
 
     /// Renews due leases of healthy owners and schedules the TTL refresh.
     fn renew(&self, st: &mut State, now: MonoTime, failed: &mut bool) {
-        let due: Vec<LeaseRec> = st.leases.iter().filter(|l| l.renew_at <= now && self.healthy(&l.owner)).cloned().collect();
+        let due: Vec<LeaseRec> = st
+            .leases
+            .iter()
+            .filter(|l| l.renew_at <= now && self.healthy(&l.owner))
+            .cloned()
+            .collect();
         for rec in due {
             match self.reactor.renew(rec.id, self.cfg.lease_duration) {
                 Ok(g) => {
@@ -690,7 +786,9 @@ impl RawAdapters {
             let mut ttl_calls: Vec<OutputLevel> = Vec::new();
             for r in &rec.resources {
                 let Resource::Output(o) = r else { continue };
-                let Some(&want) = desired.levels.get(o) else { continue };
+                let Some(&want) = desired.levels.get(o) else {
+                    continue;
+                };
                 let have = st.applied.get(o).copied().unwrap_or(0.0);
                 if want == have || (want != 0.0 && !healthy) {
                     continue;
@@ -754,17 +852,21 @@ impl RawAdapters {
             let healthy = self.healthy(&rec.owner);
             for r in &rec.resources {
                 let Resource::Pump(p) = r else { continue };
-                let Some(&(rate, period)) = desired.pumps.get(p) else { continue };
+                let Some(&(rate, period)) = desired.pumps.get(p) else {
+                    continue;
+                };
                 let key = p.to_string();
                 let ps = st.pumps.entry(*p).or_default();
                 let result = if rate == 0.0 {
                     if ps.rate == 0.0 {
                         continue;
                     }
-                    self.reactor.run_pump(rec.id, *p, Direction::Forward, Duration::ZERO).map(|()| {
-                        ps.rate = 0.0;
-                        ps.next_due = None;
-                    })
+                    self.reactor
+                        .run_pump(rec.id, *p, Direction::Forward, Duration::ZERO)
+                        .map(|()| {
+                            ps.rate = 0.0;
+                            ps.next_due = None;
+                        })
                 } else if healthy {
                     let changed = !(ps.rate == rate && ps.period == period);
                     let due = ps.next_due.is_some_and(|d| now >= d);
@@ -772,12 +874,26 @@ impl RawAdapters {
                         continue;
                     }
                     let base = match ps.next_due {
-                        Some(d) if !changed && now.saturating_duration_since(d).as_secs_f64() < period => d,
+                        Some(d)
+                            if !changed
+                                && now.saturating_duration_since(d).as_secs_f64() < period =>
+                        {
+                            d
+                        }
                         _ => now,
                     };
-                    let dir = if rate > 0.0 { Direction::Forward } else { Direction::Reverse };
-                    let run = Duration::from_secs_f64(rate.abs() * period).min(self.cfg.max_pump_run);
-                    let step = if rate.abs() >= 1.0 { period / 2.0 } else { period };
+                    let dir = if rate > 0.0 {
+                        Direction::Forward
+                    } else {
+                        Direction::Reverse
+                    };
+                    let run =
+                        Duration::from_secs_f64(rate.abs() * period).min(self.cfg.max_pump_run);
+                    let step = if rate.abs() >= 1.0 {
+                        period / 2.0
+                    } else {
+                        period
+                    };
                     self.reactor.run_pump(rec.id, *p, dir, run).map(|()| {
                         ps.rate = rate;
                         ps.period = period;
@@ -848,7 +964,10 @@ impl RawAdapters {
                 }
             })
             .expect("spawn adapter thread");
-        AdapterThread { adapters: self.clone(), handle: Some(handle) }
+        AdapterThread {
+            adapters: self.clone(),
+            handle: Some(handle),
+        }
     }
 }
 
