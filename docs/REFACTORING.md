@@ -11,6 +11,9 @@ handed to a separate agent or developer. Each work package states what it
 depends on, what it delivers and when it is done.
 
 ### Changes since v0.13
+* **Planned testing of reactor crashes** (e.g. from moisture) and the
+  supervised unplug tests (WP 6.1), plus research into a fork that tried to
+  survive failing reactors (§9).
 * **Fault model: a reactor that jams the bus** (§5.2.4). An unpowered reactor
   or a faulty cable can hold the I2C lines low. The HAL detects this after a
   channel select, resets the multiplexer, and quarantines that slot with
@@ -1540,6 +1543,13 @@ run in parallel, on separate agents in separate worktrees.
   touches something they depend on.
 * **`rust` is merged into `master` at cutover** (WP 6.2).
 
+**Research: prior robustness work in a fork.** A GitHub fork of the legacy
+software reportedly tried to survive failing reactors: it reset the bus and
+ignored the failed reactors. Its approach (the detection heuristics, the
+recovery sequence, what worked and what didn't) is analysed in
+`docs/research/FORK-ROBUSTNESS.md` and fed into the fault model (§5.2.4) and
+the HAL (WP 2.2).
+
 ### Phase 0 — Foundations
 **WP 0.1 Workspace and toolchain** *(lead)*
 * Dep: the toolchain installed on the dev machine.
@@ -1724,6 +1734,20 @@ implementations.
   This is the only way to exercise single-reactor power loss on real
   hardware, so until then those paths are tested on `FakeBus` and the
   simulator.
+* **Reactor crash tests.** Reactors exposed to moisture sometimes crash or
+  misbehave electrically. With the legacy software this ends the whole
+  experiment on every reactor. Typical patterns:
+  * NACKs and timeouts;
+  * garbage or stuck register values;
+  * the reactor's chips resetting (PWM config lost);
+  * the reactor holding the bus;
+  * intermittent behaviour that recovers on its own.
+
+  These are reproduced with `FakeBus` and simulator fault injection
+  (WP 2.2/2.3), and on hardware as far as possible: the supervised unplug
+  tests, and possibly brief power or cable interruptions. They verify that
+  only the affected reactor is quarantined and resumes after recovery, and
+  that the others continue.
 * The time-confirmation and clock-trust paths, which set the device's system
   clock. This is allowed; restore the NTP-synchronised clock afterwards.
 
