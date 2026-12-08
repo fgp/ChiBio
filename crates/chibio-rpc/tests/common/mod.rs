@@ -1,0 +1,769 @@
+//! Shared test support: fixtures covering every DTO and enum variant, fake
+//! implementations of the service traits, and a server/client harness.
+#![allow(dead_code)]
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use chibio_api::clock::EpochMs;
+use chibio_api::control::*;
+use chibio_api::data::*;
+use chibio_api::hal::*;
+use chibio_api::ids::*;
+use chibio_api::safety::{HeaterLock, HeaterLockReason, SafetyConfig};
+use chibio_api::time::{ClockTrust, TimeSource, TimeStatus};
+use chibio_api::vars::*;
+use chibio_rpc::runtime::RpcRuntime;
+use chibio_rpc::server::{ServerHandle, serve_hal, serve_reactor, serve_supervisor};
+use chibio_rpc::sock;
+
+pub fn dev(s: impl Into<String>) -> DeviceId {
+    DeviceId::new(s).unwrap()
+}
+pub fn m0() -> DeviceId {
+    dev("49163623021729157794")
+}
+pub fn m2() -> DeviceId {
+    dev("12296622731729157794")
+}
+pub fn vn(s: &str) -> VarName {
+    VarName::new(s).unwrap()
+}
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+pub fn heater_locks() -> Vec<HeaterLock> {
+    vec![
+        HeaterLock {
+            reason: HeaterLockReason::OverTemperature { ir_c: 36.4, cutoff_c: 36.0 },
+            since: EpochMs(1_000),
+            trips_in_window: 1,
+            latched: false,
+        },
+        HeaterLock { reason: HeaterLockReason::StaleReading { last_good_age_s: 7.25 }, since: EpochMs(2_000), trips_in_window: 2, latched: true },
+        HeaterLock {
+            reason: HeaterLockReason::Implausible { value_c: -300.0, previous_c: Some(30.5), detail: "below absolute zero".into() },
+            since: EpochMs(3_000),
+            trips_in_window: 3,
+            latched: true,
+        },
+    ]
+}
+
+pub fn faults() -> Vec<FaultReason> {
+    vec![
+        FaultReason::DuplicateId { slots: vec![Slot::M1, Slot::M5] },
+        FaultReason::OperationFailures { consecutive: 5, last_error: "EIO".into() },
+        FaultReason::InternalThermometer { detail: "stuck".into() },
+        FaultReason::InitFailed { detail: "no ack".into() },
+        FaultReason::BusJam { detail: "ETIMEDOUT".into() },
+    ]
+}
+
+pub fn full_info(id: &DeviceId) -> ReactorInfo {
+    ReactorInfo {
+        device_id: id.clone(),
+        slot: Some(Slot::M0),
+        state: ReactorState::Ready,
+        led_version: Some(LedVersion::V2),
+        boot_epoch: 7,
+        leases: vec![LeaseInfo {
+            id: LeaseId(41),
+            holder: format!("{id}/thermostat"),
+            resources: vec![Resource::Output(Output::Heat), Resource::Pump(PumpId::P3)],
+            expires_in: Duration::from_millis(29_500),
+        }],
+        outputs: vec![
+            OutputState { output: Output::Stir, level: 0.5, ttl_remaining: Some(Duration::from_millis(1250)), spinning_up: true },
+            OutputState { output: Output::Led(Led::A), level: 0.0, ttl_remaining: None, spinning_up: false },
+        ],
+        pumps: vec![PumpRun { pump: PumpId::P2, direction: Direction::Reverse, remaining: Duration::from_millis(2500) }],
+        heater_lock: Some(heater_locks().remove(0)),
+        consecutive_failures: 2,
+        last_ok: Some(EpochMs(1_796_743_800_123)),
+    }
+}
+
+pub fn bare_info(id: &DeviceId, state: ReactorState) -> ReactorInfo {
+    ReactorInfo {
+        device_id: id.clone(),
+        slot: None,
+        state,
+        led_version: None,
+        boot_epoch: 0,
+        leases: vec![],
+        outputs: vec![],
+        pumps: vec![],
+        heater_lock: None,
+        consecutive_failures: 0,
+        last_ok: None,
+    }
+}
+
+/// Covers every `ReactorState`, `FaultReason` and `HeaterLockReason`.
+pub fn device_list() -> Vec<ReactorInfo> {
+    let mut v = vec![full_info(&m0()), bare_info(&dev("absent-1"), ReactorState::Absent)];
+    for (i, f) in faults().into_iter().enumerate() {
+        v.push(bare_info(&dev(format!("faulted-{i}")), ReactorState::Faulted { reason: f }));
+    }
+    for (i, l) in heater_locks().into_iter().enumerate() {
+        let mut info = full_info(&dev(format!("locked-{i}")));
+        info.heater_lock = Some(l);
+        info.led_version = Some(LedVersion::V1);
+        v.push(info);
+    }
+    v
+}
+
+pub fn slot_statuses() -> Vec<SlotStatus> {
+    vec![
+        SlotStatus { slot: Slot::M0, content: SlotContent::Device { device_id: m0() } },
+        SlotStatus { slot: Slot::M1, content: SlotContent::Empty },
+        SlotStatus { slot: Slot::M2, content: SlotContent::Unidentified { detail: "bad id".into() } },
+        SlotStatus { slot: Slot::M3, content: SlotContent::Duplicate { device_id: m2() } },
+        SlotStatus { slot: Slot::M4, content: SlotContent::Jammed { device_id: Some(m2()), retry_in_s: 30 } },
+        SlotStatus { slot: Slot::M5, content: SlotContent::Jammed { device_id: None, retry_in_s: 5 } },
+    ]
+}
+
+pub fn scan_result() -> ScanResult {
+    ScanResult { slots: slot_statuses(), devices: device_list(), at: EpochMs(1_796_743_800_000) }
+}
+
+pub fn hal_health() -> HalHealth {
+    HalHealth {
+        backend: BackendKind::Sim,
+        version: "0.1.0".into(),
+        started_at: EpochMs(1_796_700_000_000),
+        uptime: Duration::from_millis(43_800_500),
+        safety: SafetyConfig::default(),
+        healthy: false,
+        bus: BusHealth {
+            state: BusState::Degraded,
+            mux_resets: 3,
+            transient_errors: 17,
+            failed_bursts: 1,
+            unusable_since: Some(EpochMs(5)),
+            last_error: Some("ETIMEDOUT".into()),
+        },
+        watchdog: WatchdogStatus { enabled: true, kicking: true, kicks: 123_456, stopped_reason: None },
+        slots: slot_statuses(),
+        executors: vec![ExecutorStatus { slot: Slot::M0, current_op: Some("measure_spectrum".into()), busy_for: Duration::from_millis(1500), queue_len: 2, stuck: false }],
+    }
+}
+
+pub fn lease_grant() -> LeaseGrant {
+    LeaseGrant { lease: LeaseId(99), duration: Duration::from_secs(30), boot_epoch: 4 }
+}
+
+pub fn temperatures() -> Temperatures {
+    Temperatures { internal: Some(30.25), external: None, ir: Some(30.1 + 0.2), ir_glitch: true }
+}
+
+pub fn spectrum_request() -> SpectrumRequest {
+    SpectrumRequest {
+        bands: vec![Band::Nm410, Band::Nm583, Band::Clear, Band::Nir, Band::Dark],
+        gain: 4,
+        steps: 99,
+        illumination: vec![OutputLevel::new(Output::Led(Led::B), 0.25), OutputLevel::new(Output::Laser650, 1.0)],
+        exclusive_optics: true,
+    }
+}
+
+pub fn spectrum() -> Spectrum {
+    Spectrum {
+        readings: vec![BandReading { band: Band::Nm410, counts: 65535 }, BandReading { band: Band::Dark, counts: 0 }],
+        gain: 4,
+        steps: 99,
+        saturated: true,
+        slot: Slot::M7,
+        boot_epoch: 12,
+    }
+}
+
+pub fn var_snapshot() -> VarSnapshot {
+    let meta = |name: &str, kind, ty, default: Value, owner| VarMeta {
+        name: vn(name),
+        kind,
+        ty,
+        unit: Some("C".into()),
+        min: Some(0.0),
+        max: Some(35.0),
+        default,
+        writable: true,
+        record: true,
+        persist: false,
+        role: Some(VarRole::TemperatureSetpoint),
+        owner,
+        description: Some("a variable".into()),
+    };
+    VarSnapshot {
+        version: 77,
+        taken_at: EpochMs(1_796_743_800_999),
+        vars: vec![
+            VarEntry {
+                meta: meta("thermostat.target", VarKind::Option, VarType::Float, Value::Float(30.0), Owner::Script("thermostat".into())),
+                value: Value::Float(0.1 + 0.2),
+                updated: Some(EpochMs(9)),
+            },
+            VarEntry {
+                meta: VarMeta { unit: None, min: None, max: None, role: None, description: None, ..meta("cycle.count", VarKind::Exported, VarType::Int, Value::Int(0), Owner::Runtime) },
+                value: Value::Int(-5),
+                updated: None,
+            },
+            VarEntry { meta: meta("heater.on", VarKind::Raw, VarType::Bool, Value::Bool(false), Owner::Manual), value: Value::Bool(true), updated: None },
+            VarEntry { meta: meta("device.name", VarKind::Info, VarType::String, Value::String(String::new()), Owner::None), value: Value::String("röttgen \"x\"".into()), updated: None },
+        ],
+    }
+}
+
+pub fn run_config() -> RunConfig {
+    let mut initial_values = BTreeMap::new();
+    initial_values.insert(vn("thermostat.target"), Value::Float(32.5));
+    initial_values.insert(vn("cycle.period"), Value::Int(60));
+    initial_values.insert(vn("stir.on"), Value::Bool(true));
+    initial_values.insert(vn("device.label"), Value::String("a".into()));
+    RunConfig {
+        scripts: vec![
+            ScriptSpec { name: "thermostat".into(), source: ScriptSource::Library { path: "std/thermostat.rhai".into() } },
+            ScriptSpec { name: "mine".into(), source: ScriptSource::Inline { code: "fn on_start() { }\n".into() } },
+        ],
+        initial_values,
+    }
+}
+
+pub fn experiment_ref() -> ExperimentRef {
+    ExperimentRef { folder: "2026-12-08T15-30-00_test".into(), path: "/data/experiments/2026-12-08T15-30-00_test".into(), name: "test".into() }
+}
+
+pub fn script_statuses() -> Vec<ScriptStatus> {
+    let base = |name: &str, state| ScriptStatus {
+        name: name.into(),
+        state,
+        sha256: "ab".repeat(32),
+        owns: vec!["heater".into()],
+        exports: vec![vn("thermostat.error")],
+        options: vec![vn("thermostat.target")],
+        timers: vec![
+            TimerStatus { handler: "on_timer".into(), period_s: Some(2.5), next_due_exp_s: 10.0 },
+            TimerStatus { handler: "once".into(), period_s: None, next_due_exp_s: 11.5 },
+        ],
+        last_run: Some(HandlerRun { handler: "on_timer".into(), started: EpochMs(3), duration_s: 0.012, ok: true }),
+        consecutive_failures: 0,
+        last_error: None,
+    };
+    let mut failed = base("c", ScriptState::Failed { error: "boom".into() });
+    failed.consecutive_failures = 3;
+    failed.last_run = None;
+    failed.last_error = Some(ScriptErrorInfo { message: "boom".into(), handler: Some("on_timer".into()), line: Some(3), column: Some(14), at: EpochMs(8) });
+    vec![
+        base("a", ScriptState::Loaded),
+        base("b", ScriptState::Idle),
+        base("d", ScriptState::InHandler { handler: "on_start".into(), since: EpochMs(4) }),
+        failed,
+    ]
+}
+
+/// One `ReactorStatus` per `RunState` variant.
+pub fn status_variants() -> Vec<ReactorStatus> {
+    let states = vec![
+        RunState::WaitingForReactor { resume_pending: true },
+        RunState::Idle { error: Some("no HAL".into()) },
+        RunState::Idle { error: None },
+        RunState::Running,
+        RunState::Stopping,
+        RunState::Paused { reason: "HAL down".into() },
+    ];
+    states
+        .into_iter()
+        .enumerate()
+        .map(|(i, run_state)| ReactorStatus {
+            device_id: m0(),
+            name: if i % 2 == 0 { Some("Reactor 1".into()) } else { None },
+            slot: Some(Slot::M0),
+            hal_state: Some(if i == 0 { ReactorState::Faulted { reason: faults().remove(4) } } else { ReactorState::Ready }),
+            led_version: Some(LedVersion::V1),
+            boot_epoch: 3,
+            heater_lock: if i == 1 { Some(heater_locks().remove(2)) } else { None },
+            run_state,
+            experiment: Some(experiment_ref()),
+            joined: true,
+            run_config: Some(run_config()),
+            scripts: script_statuses(),
+            t_exp: Some(12.5),
+            segment: Some(2),
+            t_tentative: true,
+            last_checkpoint: Some(CheckpointInfo { seq: 10, at: EpochMs(11) }),
+            last_flushed_seq: 123_456_789_012,
+            alerts: vec!["clock unconfirmed".into()],
+        })
+        .collect()
+}
+
+pub fn ping_info() -> PingInfo {
+    PingInfo { device_id: Some(m0()), pid: 4242, version: "0.1.0".into(), uptime_s: 12.5 }
+}
+
+pub fn history() -> History {
+    let mut values = BTreeMap::new();
+    values.insert("temp.ir".to_string(), 30.5);
+    values.insert("od.od".to_string(), 0.1 + 0.2);
+    History {
+        points: vec![
+            HistoryPoint { t_exp: 0.0, t_wall: EpochMs(1), t_tentative: false, segment: 0, values: values.clone() },
+            HistoryPoint { t_exp: 1.5, t_wall: EpochMs(2), t_tentative: true, segment: 1, values: BTreeMap::new() },
+        ],
+    }
+}
+
+/// Covers every `RecordBody` variant.
+pub fn record_page() -> RecordPage {
+    let mut values = BTreeMap::new();
+    values.insert("temp.ir".to_string(), Value::Float(30.5));
+    values.insert("cycle.count".to_string(), Value::Int(3));
+    values.insert("stir.on".to_string(), Value::Bool(false));
+    values.insert("device.label".to_string(), Value::String("x".into()));
+    let rec = |seq, body| Record { seq, body, source: "thermostat".into(), slot: Some(Slot::M2), t_wall: EpochMs(100 + seq as i64), t_exp: seq as f64 / 2.0, t_tentative: seq % 2 == 1, segment: 1 };
+    RecordPage {
+        records: vec![
+            rec(11, RecordBody::Sample { values }),
+            rec(12, RecordBody::Event { event: "script_error".into(), data: serde_json::json!({"line": 3, "nested": {"a": [1, 2.5, null, "x"]}}) }),
+            rec(13, RecordBody::ClockConfirmed { gap_s: 3600.5, true_resume_wall: EpochMs(1_796_743_800_000) }),
+            rec(14, RecordBody::ClockUnresolved {}),
+        ],
+        last_seq: 14,
+    }
+}
+
+pub fn measure_requests() -> Vec<MeasureRequest> {
+    vec![
+        MeasureRequest::Temperatures,
+        MeasureRequest::Spectrum { request: spectrum_request() },
+        MeasureRequest::Od { n: 5 },
+        MeasureRequest::Fp { led: Output::Led(Led::H), bands: vec![Band::Nm510, Band::Nm550], gain: 8 },
+    ]
+}
+
+pub fn measure_result_for(req: &MeasureRequest) -> MeasureResult {
+    match req {
+        MeasureRequest::Temperatures => MeasureResult::Temperatures { temperatures: temperatures() },
+        MeasureRequest::Spectrum { .. } => MeasureResult::Spectrum { spectrum: spectrum() },
+        MeasureRequest::Od { .. } => MeasureResult::Od { od: 0.1 + 0.2, raw: 1234.5 },
+        MeasureRequest::Fp { .. } => MeasureResult::Fp { base: 10.0, emit: vec![1.0, 2.5, 3.25] },
+    }
+}
+
+pub fn script_state_map() -> serde_json::Map<String, serde_json::Value> {
+    match serde_json::json!({"count": 3, "ratio": 0.5, "name": "x", "list": [1, 2, {"a": null}], "flag": true}) {
+        serde_json::Value::Object(m) => m,
+        _ => unreachable!(),
+    }
+}
+
+pub fn time_status() -> TimeStatus {
+    TimeStatus {
+        trust: ClockTrust::UserConfirmed,
+        now: EpochMs(1_796_743_800_000),
+        unconfirmed_since: Some(EpochMs(1)),
+        newest_commit_wall: Some(EpochMs(2)),
+        ntp_synchronized: false,
+        last_confirmation: Some((EpochMs(3), TimeSource::User)),
+    }
+}
+
+pub fn experiment_info(current: bool) -> ExperimentInfo {
+    let mut names = BTreeMap::new();
+    names.insert(m0(), "Reactor 1".to_string());
+    ExperimentInfo {
+        file: ExperimentFile {
+            schema: 1,
+            name: "test".into(),
+            folder: "2026-12-08T15-30-00_test".into(),
+            created: EpochMs(1_796_743_800_000),
+            created_clock: ClockTrust::Synced,
+            devices: vec![m0(), m2()],
+            reactor_names: names,
+            ended: if current { None } else { Some(EpochMs(1_796_747_400_000)) },
+        },
+        path: "/data/experiments/2026-12-08T15-30-00_test".into(),
+        current,
+    }
+}
+
+/// Covers every `ProcessState` and `RunState` variant.
+pub fn reactor_entries() -> Vec<ReactorEntry> {
+    let procs = vec![
+        ProcessState::Starting,
+        ProcessState::Running { pid: 31337 },
+        ProcessState::Restarting { attempt: 3, next_in_s: 4.5, last_exit: "signal 11".into() },
+        ProcessState::Stopped,
+    ];
+    procs
+        .into_iter()
+        .zip(status_variants())
+        .enumerate()
+        .map(|(i, (process, st))| ReactorEntry {
+            device_id: dev(format!("entry-{i}")),
+            slot: if i == 0 { None } else { Some(Slot::M3) },
+            name: Some("n".into()),
+            hal_state: ReactorState::Ready,
+            process,
+            socket: format!("/tmp/chibio/reactor-entry-{i}.sock"),
+            run_state: if i == 3 { None } else { Some(st.run_state) },
+        })
+        .collect()
+}
+
+pub fn system_health() -> SystemHealth {
+    SystemHealth {
+        hal_process: ProcessState::Running { pid: 100 },
+        hal: Some(hal_health()),
+        reactors: reactor_entries(),
+        time: time_status(),
+        experiment: Some(experiment_info(true)),
+        supervisor_uptime_s: 99.5,
+        version: "0.1.0".into(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fake behaviour (shared by the three fakes)
+// ---------------------------------------------------------------------------
+
+pub struct Beh<E> {
+    pub calls: Mutex<Vec<String>>,
+    pub delay: Mutex<Duration>,
+    pub error: Mutex<Option<E>>,
+    pub panic: AtomicBool,
+    pub entered: AtomicUsize,
+    pub finished: AtomicUsize,
+}
+
+impl<E: Clone> Beh<E> {
+    pub fn new() -> Self {
+        Beh {
+            calls: Mutex::new(vec![]),
+            delay: Mutex::new(Duration::ZERO),
+            error: Mutex::new(None),
+            panic: AtomicBool::new(false),
+            entered: AtomicUsize::new(0),
+            finished: AtomicUsize::new(0),
+        }
+    }
+
+    /// Records the call, then panics / sleeps / fails as configured.
+    pub fn enter(&self, what: String) -> Result<(), E> {
+        self.calls.lock().unwrap().push(what);
+        self.entered.fetch_add(1, Ordering::SeqCst);
+        if self.panic.swap(false, Ordering::SeqCst) {
+            panic!("fake handler panic");
+        }
+        let d = *self.delay.lock().unwrap();
+        if !d.is_zero() {
+            std::thread::sleep(d);
+        }
+        self.finished.fetch_add(1, Ordering::SeqCst);
+        match self.error.lock().unwrap().clone() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+    pub fn clear(&self) {
+        self.calls.lock().unwrap().clear();
+    }
+    pub fn set_delay(&self, d: Duration) {
+        *self.delay.lock().unwrap() = d;
+    }
+    pub fn set_error(&self, e: Option<E>) {
+        *self.error.lock().unwrap() = e;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fake HAL
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+pub struct FakeHal {
+    pub beh: Arc<Beh<HalError>>,
+}
+
+impl FakeHal {
+    pub fn new() -> Self {
+        FakeHal { beh: Arc::new(Beh::new()) }
+    }
+}
+
+pub struct FakeReactor {
+    beh: Arc<Beh<HalError>>,
+    id: DeviceId,
+}
+
+impl Controller for FakeHal {
+    fn devices(&self) -> HalResult<Vec<ReactorInfo>> {
+        self.beh.enter("devices".into())?;
+        Ok(device_list())
+    }
+    fn reactor(&self, id: &DeviceId) -> Arc<dyn Reactor> {
+        Arc::new(FakeReactor { beh: self.beh.clone(), id: id.clone() })
+    }
+    fn scan(&self) -> HalResult<ScanResult> {
+        self.beh.enter("scan".into())?;
+        Ok(scan_result())
+    }
+    fn health(&self) -> HalResult<HalHealth> {
+        self.beh.enter("health".into())?;
+        Ok(hal_health())
+    }
+}
+
+impl Reactor for FakeReactor {
+    fn device_id(&self) -> &DeviceId {
+        &self.id
+    }
+    fn info(&self) -> HalResult<ReactorInfo> {
+        self.beh.enter(format!("info {}", self.id))?;
+        Ok(full_info(&self.id))
+    }
+    fn acquire(&self, holder: &str, resources: &[Resource], duration: Duration) -> HalResult<LeaseGrant> {
+        self.beh.enter(format!("acquire {} {holder} {resources:?} {duration:?}", self.id))?;
+        Ok(lease_grant())
+    }
+    fn renew(&self, lease: LeaseId, duration: Duration) -> HalResult<LeaseGrant> {
+        self.beh.enter(format!("renew {} {lease:?} {duration:?}", self.id))?;
+        Ok(lease_grant())
+    }
+    fn release(&self, lease: LeaseId) -> HalResult<()> {
+        self.beh.enter(format!("release {} {lease:?}", self.id))
+    }
+    fn set_outputs(&self, lease: LeaseId, levels: &[OutputLevel], ttl: Option<Duration>) -> HalResult<()> {
+        self.beh.enter(format!("set_outputs {} {lease:?} {levels:?} {ttl:?}", self.id))
+    }
+    fn run_pump(&self, lease: LeaseId, pump: PumpId, direction: Direction, duration: Duration) -> HalResult<()> {
+        self.beh.enter(format!("run_pump {} {lease:?} {pump:?} {direction:?} {duration:?}", self.id))
+    }
+    fn stop_pumps(&self, lease: LeaseId) -> HalResult<()> {
+        self.beh.enter(format!("stop_pumps {} {lease:?}", self.id))
+    }
+    fn read_temperatures(&self) -> HalResult<Temperatures> {
+        self.beh.enter(format!("read_temperatures {}", self.id))?;
+        Ok(temperatures())
+    }
+    fn measure_spectrum(&self, req: &SpectrumRequest) -> HalResult<Spectrum> {
+        self.beh.enter(format!("measure_spectrum {} {req:?}", self.id))?;
+        Ok(spectrum())
+    }
+}
+
+impl HalAdmin for FakeHal {
+    fn force_release(&self, device: &DeviceId, holder_prefix: Option<&str>) -> HalResult<u32> {
+        self.beh.enter(format!("force_release {device} {holder_prefix:?}"))?;
+        Ok(3)
+    }
+    fn all_off(&self, device: &DeviceId) -> HalResult<()> {
+        self.beh.enter(format!("all_off {device}"))
+    }
+    fn all_off_everywhere(&self) -> HalResult<()> {
+        self.beh.enter("all_off_everywhere".into())
+    }
+    fn reset_fault(&self, device: &DeviceId) -> HalResult<ReactorInfo> {
+        self.beh.enter(format!("reset_fault {device}"))?;
+        Ok(full_info(device))
+    }
+    fn reset_heater_lock(&self, device: &DeviceId) -> HalResult<()> {
+        self.beh.enter(format!("reset_heater_lock {device}"))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fake reactor control
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+pub struct FakeReactorControl {
+    pub beh: Arc<Beh<ControlError>>,
+    pub status_counter: Arc<AtomicUsize>,
+}
+
+impl FakeReactorControl {
+    pub fn new() -> Self {
+        FakeReactorControl { beh: Arc::new(Beh::new()), status_counter: Arc::new(AtomicUsize::new(0)) }
+    }
+}
+
+impl ReactorControl for FakeReactorControl {
+    fn ping(&self) -> ControlResult<PingInfo> {
+        self.beh.enter("ping".into())?;
+        Ok(ping_info())
+    }
+    fn status(&self) -> ControlResult<ReactorStatus> {
+        self.beh.enter("status".into())?;
+        let v = status_variants();
+        let n = self.status_counter.fetch_add(1, Ordering::SeqCst);
+        Ok(v[n % v.len()].clone())
+    }
+    fn variables(&self) -> ControlResult<VarSnapshot> {
+        self.beh.enter("variables".into())?;
+        Ok(var_snapshot())
+    }
+    fn set_variable(&self, name: &VarName, value: Value) -> ControlResult<Value> {
+        self.beh.enter(format!("set_variable {name} {value:?}"))?;
+        Ok(value)
+    }
+    fn release_manual(&self, resource: &str) -> ControlResult<()> {
+        self.beh.enter(format!("release_manual {resource}"))
+    }
+    fn script_state(&self, script: &str) -> ControlResult<serde_json::Map<String, serde_json::Value>> {
+        self.beh.enter(format!("script_state {script}"))?;
+        Ok(script_state_map())
+    }
+    fn configure(&self, config: RunConfig) -> ControlResult<()> {
+        self.beh.enter(format!("configure {config:?}"))
+    }
+    fn start(&self) -> ControlResult<()> {
+        self.beh.enter("start".into())
+    }
+    fn stop(&self) -> ControlResult<()> {
+        self.beh.enter("stop".into())
+    }
+    fn history(&self, query: HistoryQuery) -> ControlResult<History> {
+        self.beh.enter(format!("history {query:?}"))?;
+        Ok(history())
+    }
+    fn records(&self, query: RecordQuery) -> ControlResult<RecordPage> {
+        self.beh.enter(format!("records {query:?}"))?;
+        Ok(record_page())
+    }
+    fn measure(&self, request: MeasureRequest) -> ControlResult<MeasureResult> {
+        self.beh.enter(format!("measure {request:?}"))?;
+        Ok(measure_result_for(&request))
+    }
+    fn calibrate_od(&self, request: CalibrateOd) -> ControlResult<OdCalibration> {
+        self.beh.enter(format!("calibrate_od {request:?}"))?;
+        Ok(OdCalibration { raw: 1234.5, od_zero: 0.1 + 0.2 })
+    }
+    fn join_experiment(&self, experiment: ExperimentRef) -> ControlResult<()> {
+        self.beh.enter(format!("join_experiment {experiment:?}"))
+    }
+    fn leave_experiment(&self) -> ControlResult<()> {
+        self.beh.enter("leave_experiment".into())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fake supervisor
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+pub struct FakeSupervisor {
+    pub beh: Arc<Beh<ControlError>>,
+}
+
+impl FakeSupervisor {
+    pub fn new() -> Self {
+        FakeSupervisor { beh: Arc::new(Beh::new()) }
+    }
+}
+
+impl ControlService for FakeSupervisor {
+    fn list_reactors(&self) -> ControlResult<Vec<ReactorEntry>> {
+        self.beh.enter("list_reactors".into())?;
+        Ok(reactor_entries())
+    }
+    fn rescan(&self) -> ControlResult<ScanResult> {
+        self.beh.enter("rescan".into())?;
+        Ok(scan_result())
+    }
+    fn health(&self) -> ControlResult<SystemHealth> {
+        self.beh.enter("health".into())?;
+        Ok(system_health())
+    }
+    fn restart_reactor(&self, device: &DeviceId) -> ControlResult<()> {
+        self.beh.enter(format!("restart_reactor {device}"))
+    }
+    fn time_status(&self) -> ControlResult<TimeStatus> {
+        self.beh.enter("time_status".into())?;
+        Ok(time_status())
+    }
+    fn confirm_time(&self, now: EpochMs) -> ControlResult<TimeStatus> {
+        self.beh.enter(format!("confirm_time {now:?}"))?;
+        Ok(time_status())
+    }
+    fn set_reactor_name(&self, device: &DeviceId, name: Option<String>) -> ControlResult<()> {
+        self.beh.enter(format!("set_reactor_name {device} {name:?}"))
+    }
+    fn create_experiment(&self, request: CreateExperiment) -> ControlResult<ExperimentInfo> {
+        self.beh.enter(format!("create_experiment {request:?}"))?;
+        Ok(experiment_info(true))
+    }
+    fn current_experiment(&self) -> ControlResult<Option<ExperimentInfo>> {
+        self.beh.enter("current_experiment".into())?;
+        Ok(Some(experiment_info(true)))
+    }
+    fn list_experiments(&self) -> ControlResult<Vec<ExperimentInfo>> {
+        self.beh.enter("list_experiments".into())?;
+        Ok(vec![experiment_info(true), experiment_info(false)])
+    }
+    fn end_experiment(&self) -> ControlResult<ExperimentInfo> {
+        self.beh.enter("end_experiment".into())?;
+        Ok(experiment_info(false))
+    }
+    fn export_csv(&self, request: ExportRequest) -> ControlResult<ExportResult> {
+        self.beh.enter(format!("export_csv {request:?}"))?;
+        Ok(ExportResult { files: vec!["a.csv".into(), "b.csv".into()], rows: 1_000_000_000_000 })
+    }
+    fn reset_fault(&self, device: &DeviceId) -> ControlResult<()> {
+        self.beh.enter(format!("reset_fault {device}"))
+    }
+    fn reset_heater_lock(&self, device: &DeviceId) -> ControlResult<()> {
+        self.beh.enter(format!("reset_heater_lock {device}"))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Harness
+// ---------------------------------------------------------------------------
+
+/// A runtime plus a private socket directory, with servers started on demand.
+pub struct Harness {
+    pub rt: RpcRuntime,
+    pub dir: tempfile::TempDir,
+}
+
+impl Harness {
+    pub fn new() -> Self {
+        Harness { rt: RpcRuntime::new().unwrap(), dir: tempfile::tempdir().unwrap() }
+    }
+
+    pub fn hal_path(&self) -> PathBuf {
+        chibio_rpc::hal_socket(self.dir.path())
+    }
+    pub fn reactor_path(&self) -> PathBuf {
+        chibio_rpc::reactor_socket(self.dir.path(), &m0())
+    }
+    pub fn control_path(&self) -> PathBuf {
+        chibio_rpc::control_socket(self.dir.path())
+    }
+
+    pub fn start_hal(&self, hal: &FakeHal) -> ServerHandle {
+        let l = sock::bind(&self.hal_path()).unwrap();
+        serve_hal(&self.rt.handle(), l, Arc::new(hal.clone()), Arc::new(hal.clone())).unwrap()
+    }
+    pub fn start_reactor(&self, rc: &FakeReactorControl) -> ServerHandle {
+        let l = sock::bind(&self.reactor_path()).unwrap();
+        serve_reactor(&self.rt.handle(), l, Arc::new(rc.clone())).unwrap()
+    }
+    pub fn start_supervisor(&self, s: &FakeSupervisor) -> ServerHandle {
+        let l = sock::bind(&self.control_path()).unwrap();
+        serve_supervisor(&self.rt.handle(), l, Arc::new(s.clone())).unwrap()
+    }
+}

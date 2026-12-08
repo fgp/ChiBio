@@ -1,0 +1,405 @@
+//! Transport behaviour: error mapping, deadlines, server death, reconnect,
+//! concurrency, panics, socket binding.
+
+mod common;
+
+use std::os::unix::fs::PermissionsExt;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Barrier};
+use std::time::{Duration, Instant};
+
+use chibio_api::control::*;
+use chibio_api::hal::*;
+use chibio_api::ids::*;
+use chibio_api::safety::HeaterLockReason;
+use chibio_api::vars::{VarType, Value};
+use chibio_rpc::client::{ClientOptions, HalClient, ReactorClient, SupervisorClient};
+use chibio_rpc::deadlines;
+use common::*;
+
+fn all_hal_errors() -> Vec<HalError> {
+    vec![
+        HalError::Absent { device_id: m0() },
+        HalError::Faulted { device_id: m2(), reason: faults().remove(0) },
+        HalError::LeaseConflict { resource: Resource::Pump(PumpId::P1), holder: "m0/x".into() },
+        HalError::LeaseExpired { lease: LeaseId(3) },
+        HalError::NotLeased { lease: LeaseId(4), resource: Resource::Output(Output::Led(Led::C)) },
+        HalError::InvalidArgument { message: "level NaN".into() },
+        HalError::HeaterLocked { reason: HeaterLockReason::StaleReading { last_good_age_s: 3.5 }, latched: true },
+        HalError::Bus { message: "EIO".into() },
+        HalError::Unavailable { message: "domain-level unavailable".into() },
+        HalError::Timeout { message: "domain-level timeout".into() },
+        HalError::Internal { message: "bug".into() },
+    ]
+}
+
+fn all_control_errors() -> Vec<ControlError> {
+    let mut v = vec![
+        ControlError::NotFound { what: "script x".into() },
+        ControlError::InvalidArgument { message: "bad".into() },
+        ControlError::UnknownVariable { name: "a.b".into() },
+        ControlError::ReadOnly { name: "temp.ir".into(), reason: "sensor".into() },
+        ControlError::ResourceBusy { resource: "heater".into(), owner: "script:thermostat".into() },
+        ControlError::OutOfRange { name: "thermostat.target".into(), value: 99.5, min: Some(0.0), max: None },
+        ControlError::TypeMismatch { name: "x.y".into(), expected: VarType::Float, got: VarType::String },
+        ControlError::InvalidState { message: "running".into() },
+        ControlError::NoExperiment,
+        ControlError::ExperimentActive { folder: "f".into() },
+        ControlError::ClockUnconfirmed,
+        ControlError::Script { script: "s".into(), message: "boom".into() },
+        ControlError::Unavailable { message: "u".into() },
+        ControlError::Timeout { message: "t".into() },
+        ControlError::Io { message: "disk".into() },
+        ControlError::Internal { message: "i".into() },
+    ];
+    v.extend(all_hal_errors().into_iter().map(|error| ControlError::Hal { error }));
+    v
+}
+
+#[test]
+fn domain_errors_are_preserved_exactly() {
+    let h = Harness::new();
+    let (hal, rc, sup) = (FakeHal::new(), FakeReactorControl::new(), FakeSupervisor::new());
+    let _s1 = h.start_hal(&hal);
+    let _s2 = h.start_reactor(&rc);
+    let _s3 = h.start_supervisor(&sup);
+    let hc = HalClient::with_runtime(h.hal_path(), h.rt.handle());
+    let rcl = ReactorClient::with_runtime(h.reactor_path(), h.rt.handle());
+    let sc = SupervisorClient::with_runtime(h.control_path(), h.rt.handle());
+
+    for e in all_hal_errors() {
+        hal.beh.set_error(Some(e.clone()));
+        assert_eq!(hc.reactor(&m0()).info().unwrap_err(), e);
+        assert_eq!(hc.devices().unwrap_err(), e);
+        assert_eq!(hc.all_off(&m0()).unwrap_err(), e);
+    }
+    for e in all_control_errors() {
+        rc.beh.set_error(Some(e.clone()));
+        sup.beh.set_error(Some(e.clone()));
+        assert_eq!(rcl.ping().unwrap_err(), e);
+        assert_eq!(rcl.start().unwrap_err(), e);
+        assert_eq!(sc.health().unwrap_err(), e);
+        assert_eq!(sc.end_experiment().unwrap_err(), e);
+    }
+    // the connection is still healthy afterwards
+    hal.beh.set_error(None);
+    assert_eq!(hc.reactor(&m0()).info().unwrap(), full_info(&m0()));
+}
+
+#[test]
+fn default_deadlines_and_overrides() {
+    let mut o = ClientOptions::default();
+    assert_eq!(o.deadline_for("info", deadlines::FAST), Duration::from_secs(2));
+    assert_eq!(o.deadline_for("scan", deadlines::SCAN), Duration::from_secs(35));
+    o.deadline = Some(Duration::from_secs(9));
+    assert_eq!(o.deadline_for("info", deadlines::FAST), Duration::from_secs(9));
+    o.method_deadlines.insert("info".into(), Duration::from_millis(5));
+    assert_eq!(o.deadline_for("info", deadlines::FAST), Duration::from_millis(5));
+    assert_eq!(o.deadline_for("devices", deadlines::FAST), Duration::from_secs(9));
+}
+
+#[test]
+fn deadline_expiry_is_timeout_and_actuator_work_completes() {
+    let h = Harness::new();
+    let hal = FakeHal::new();
+    let _srv = h.start_hal(&hal);
+    let client = HalClient::with_runtime(h.hal_path(), h.rt.handle());
+    let fast = client.with_deadline(Duration::from_millis(150));
+    hal.beh.set_delay(Duration::from_millis(600));
+
+    // a read
+    let t = Instant::now();
+    let err = fast.reactor(&m0()).info().unwrap_err();
+    assert!(matches!(err, HalError::Timeout { .. }), "{err:?}");
+    assert!(t.elapsed() < Duration::from_millis(500), "{:?}", t.elapsed());
+
+    // an actuator call: the client times out, the HAL operation still completes
+    let t = Instant::now();
+    let err = fast.reactor(&m0()).set_outputs(LeaseId(1), &[OutputLevel::new(Output::Stir, 0.5)], None).unwrap_err();
+    assert!(matches!(err, HalError::Timeout { .. }), "{err:?}");
+    assert!(t.elapsed() < Duration::from_millis(500));
+    let start = Instant::now();
+    while hal.beh.finished.load(Ordering::SeqCst) < 2 && start.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(hal.beh.finished.load(Ordering::SeqCst), 2, "work was abandoned");
+
+    // the same connection is usable afterwards
+    hal.beh.set_delay(Duration::ZERO);
+    assert!(client.reactor(&m0()).info().is_ok());
+}
+
+#[test]
+fn per_method_override() {
+    let h = Harness::new();
+    let hal = FakeHal::new();
+    let _srv = h.start_hal(&hal);
+    let mut opts = ClientOptions::default();
+    opts.method_deadlines.insert("health".into(), Duration::from_millis(100));
+    let client = HalClient::with_runtime(h.hal_path(), h.rt.handle()).with_options(opts);
+    hal.beh.set_delay(Duration::from_millis(400));
+    assert!(matches!(client.health().unwrap_err(), HalError::Timeout { .. }));
+    // other methods keep their default (2 s)
+    assert!(client.devices().is_ok());
+}
+
+#[test]
+fn nothing_listening_is_unavailable() {
+    let h = Harness::new();
+    let t = Instant::now();
+    let hc = HalClient::with_runtime(h.hal_path(), h.rt.handle());
+    let e = hc.health().unwrap_err();
+    assert!(matches!(e, HalError::Unavailable { .. }), "{e:?}");
+    let rcl = ReactorClient::with_runtime(h.reactor_path(), h.rt.handle());
+    assert!(matches!(rcl.ping().unwrap_err(), ControlError::Unavailable { .. }));
+    // a stale socket file (nobody accepting) as well
+    let stale = sock_stale(&h.control_path());
+    let sc = SupervisorClient::with_runtime(stale, h.rt.handle());
+    assert!(matches!(sc.health().unwrap_err(), ControlError::Unavailable { .. }));
+    assert!(t.elapsed() < Duration::from_secs(1));
+}
+
+/// Leaves a socket file with no listener behind.
+fn sock_stale(path: &std::path::Path) -> std::path::PathBuf {
+    drop(std::os::unix::net::UnixListener::bind(path).unwrap());
+    assert!(path.exists());
+    path.to_path_buf()
+}
+
+#[test]
+fn server_dies_mid_call() {
+    let h = Harness::new();
+    let hal = FakeHal::new();
+    let srv = h.start_hal(&hal);
+    let client = HalClient::with_runtime(h.hal_path(), h.rt.handle());
+    assert!(client.health().is_ok());
+    hal.beh.set_delay(Duration::from_secs(2));
+
+    let c2 = client.clone();
+    let t = Instant::now();
+    let caller = std::thread::spawn(move || c2.reactor(&m0()).read_temperatures());
+    while hal.beh.entered.load(Ordering::SeqCst) < 2 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    srv.shutdown();
+    let err = caller.join().unwrap().unwrap_err();
+    assert!(matches!(err, HalError::Unavailable { .. }), "{err:?}");
+    assert!(t.elapsed() < Duration::from_millis(1500), "{:?}", t.elapsed());
+    assert!(!h.hal_path().exists(), "socket file should be removed on shutdown");
+}
+
+#[test]
+fn reconnects_after_server_restart_without_retrying() {
+    let h = Harness::new();
+    let hal = FakeHal::new();
+    let srv = h.start_hal(&hal);
+    let client = HalClient::with_runtime(h.hal_path(), h.rt.handle());
+    assert!(client.health().is_ok());
+
+    // 1. server gone: Unavailable
+    srv.shutdown();
+    assert!(matches!(client.health().unwrap_err(), HalError::Unavailable { .. }));
+    // 2. restarted (a new instance): the next call reconnects transparently
+    let hal2 = FakeHal::new();
+    let srv2 = h.start_hal(&hal2);
+    assert!(client.health().is_ok());
+    assert_eq!(hal2.beh.calls(), vec!["health"]);
+
+    // 3. restart while the client is idle: the first call after it succeeds
+    srv2.shutdown();
+    let hal3 = FakeHal::new();
+    let _srv3 = h.start_hal(&hal3);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(client.health().is_ok());
+
+    // 4. a call interrupted by the restart is NOT repeated on the new server
+    hal3.beh.set_delay(Duration::from_millis(500));
+    let c2 = client.clone();
+    let caller = std::thread::spawn(move || c2.reactor(&m0()).release(LeaseId(1)));
+    while hal3.beh.entered.load(Ordering::SeqCst) < 2 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    _srv3.shutdown();
+    let hal4 = FakeHal::new();
+    let _srv4 = h.start_hal(&hal4);
+    assert!(matches!(caller.join().unwrap().unwrap_err(), HalError::Unavailable { .. }));
+    assert!(hal4.beh.calls().is_empty(), "the interrupted call must not be retried: {:?}", hal4.beh.calls());
+}
+
+#[test]
+fn reactor_and_supervisor_clients_reconnect_too() {
+    let h = Harness::new();
+    let rc = FakeReactorControl::new();
+    let srv = h.start_reactor(&rc);
+    let client = ReactorClient::with_runtime(h.reactor_path(), h.rt.handle());
+    assert!(client.ping().is_ok());
+    srv.shutdown();
+    assert!(matches!(client.ping().unwrap_err(), ControlError::Unavailable { .. }));
+    let _srv = h.start_reactor(&FakeReactorControl::new());
+    assert!(client.ping().is_ok());
+}
+
+#[test]
+fn handler_panic_is_internal_and_server_survives() {
+    let h = Harness::new();
+    let rc = FakeReactorControl::new();
+    let _srv = h.start_reactor(&rc);
+    let client = ReactorClient::with_runtime(h.reactor_path(), h.rt.handle());
+    assert!(client.ping().is_ok());
+    rc.beh.panic.store(true, Ordering::SeqCst);
+    match client.status().unwrap_err() {
+        ControlError::Internal { message } => assert!(message.contains("fake handler panic"), "{message}"),
+        e => panic!("{e:?}"),
+    }
+    assert!(client.ping().is_ok());
+
+    let hal = FakeHal::new();
+    let _s = h.start_hal(&hal);
+    let hc = HalClient::with_runtime(h.hal_path(), h.rt.handle());
+    hal.beh.panic.store(true, Ordering::SeqCst);
+    assert!(matches!(hc.scan().unwrap_err(), HalError::Internal { .. }));
+    assert!(hc.scan().is_ok());
+}
+
+#[test]
+fn concurrent_clients_and_shared_client() {
+    let h = Harness::new();
+    let hal = FakeHal::new();
+    let _srv = h.start_hal(&hal);
+    let shared = HalClient::with_runtime(h.hal_path(), h.rt.handle());
+    let n = 12;
+    let barrier = Arc::new(Barrier::new(n));
+    let mut threads = vec![];
+    for i in 0..n {
+        let (path, rt, shared, barrier) = (h.hal_path(), h.rt.handle(), shared.clone(), barrier.clone());
+        threads.push(std::thread::spawn(move || {
+            // half of the threads share one connection, half have their own
+            let c = if i % 2 == 0 { shared } else { HalClient::with_runtime(path, rt) };
+            let id = dev(format!("dev-{i}"));
+            barrier.wait();
+            for _ in 0..40 {
+                let info = c.reactor(&id).info().unwrap();
+                assert_eq!(info.device_id, id, "responses must not be mixed up");
+                assert_eq!(c.devices().unwrap().len(), device_list().len());
+            }
+        }));
+    }
+    for t in threads {
+        t.join().unwrap();
+    }
+    assert_eq!(hal.beh.entered.load(Ordering::SeqCst), n * 80);
+}
+
+#[test]
+fn calls_are_served_in_parallel() {
+    let h = Harness::new();
+    let hal = FakeHal::new();
+    let _srv = h.start_hal(&hal);
+    let client = HalClient::with_runtime(h.hal_path(), h.rt.handle());
+    assert!(client.health().is_ok());
+    hal.beh.set_delay(Duration::from_millis(200));
+    let t = Instant::now();
+    let threads: Vec<_> = (0..16)
+        .map(|_| {
+            let c = client.clone();
+            std::thread::spawn(move || c.health().unwrap())
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    // 16 x 200 ms in parallel, not in sequence
+    assert!(t.elapsed() < Duration::from_millis(1200), "{:?}", t.elapsed());
+}
+
+#[test]
+fn requests_beyond_the_in_flight_limit_are_rejected_as_busy() {
+    // tarpc rejects (does not queue) requests above the per-connection limit
+    // of 32; the client reports `Unavailable` and the request never ran.
+    let h = Harness::new();
+    let hal = FakeHal::new();
+    let _srv = h.start_hal(&hal);
+    let client = HalClient::with_runtime(h.hal_path(), h.rt.handle());
+    assert!(client.health().is_ok());
+    hal.beh.set_delay(Duration::from_millis(300));
+    let before = hal.beh.entered.load(Ordering::SeqCst);
+    let threads: Vec<_> = (0..70)
+        .map(|_| {
+            let c = client.with_deadline(Duration::from_secs(10));
+            std::thread::spawn(move || c.health())
+        })
+        .collect();
+    let results: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+    let ok = results.iter().filter(|r| r.is_ok()).count();
+    assert!(ok >= 32, "ok = {ok}");
+    for e in results.iter().filter_map(|r| r.as_ref().err()) {
+        assert!(matches!(e, HalError::Unavailable { message } if message.contains("busy")), "{e:?}");
+    }
+    assert_eq!(hal.beh.entered.load(Ordering::SeqCst) - before, ok);
+    // and the connection is fine afterwards
+    hal.beh.set_delay(Duration::ZERO);
+    assert!(client.health().is_ok());
+}
+
+#[test]
+#[should_panic(expected = "inside a tokio runtime")]
+fn blocking_facade_inside_a_runtime_panics() {
+    let h = Harness::new();
+    let client = HalClient::with_runtime(h.hal_path(), h.rt.handle());
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    rt.block_on(async { let _ = client.health(); });
+}
+
+#[test]
+fn value_variants_keep_their_type() {
+    // Value is serialised untagged: make sure 3.0 stays a float and 3 an int
+    let h = Harness::new();
+    let rc = FakeReactorControl::new();
+    let _srv = h.start_reactor(&rc);
+    let client = ReactorClient::with_runtime(h.reactor_path(), h.rt.handle());
+    assert_eq!(client.set_variable(&vn("a.b"), Value::Float(3.0)).unwrap(), Value::Float(3.0));
+    assert_eq!(client.set_variable(&vn("a.b"), Value::Int(3)).unwrap(), Value::Int(3));
+}
+
+// ---------------------------------------------------------------------------
+// Sockets
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bind_creates_directory_and_restricts_permissions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("sub/dir/hal.sock");
+    let _l = chibio_rpc::sock::bind(&path).unwrap();
+    let dir_mode = std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777;
+    let sock_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(dir_mode, 0o700);
+    assert_eq!(sock_mode, 0o600);
+}
+
+#[test]
+fn bind_removes_stale_socket_but_refuses_live_one_and_regular_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("x.sock");
+    // stale: a socket file without a listener
+    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+    let live = chibio_rpc::sock::bind(&path).expect("stale socket should be replaced");
+    // live: second instance is refused
+    let err = chibio_rpc::sock::bind(&path).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+    drop(live);
+    // regular file: never removed
+    let file = tmp.path().join("regular");
+    std::fs::write(&file, b"data").unwrap();
+    let err = chibio_rpc::sock::bind(&file).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&file).unwrap(), b"data");
+}
+
+#[test]
+fn socket_dir_resolution() {
+    use std::path::Path;
+    assert_eq!(chibio_rpc::socket_dir(Some(Path::new("/x"))), Path::new("/x"));
+    // (the environment variable is not touched here: tests run in parallel)
+    let d = chibio_rpc::socket_dir(None);
+    assert!(d == Path::new(chibio_rpc::DEV_SOCKET_DIR) || std::env::var_os(chibio_rpc::SOCKET_DIR_ENV).is_some());
+}

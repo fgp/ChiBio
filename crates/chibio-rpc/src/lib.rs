@@ -1,26 +1,49 @@
 //! # chibio-rpc — tarpc wiring (WP 2.1; docs/RPC.md)
 //!
-//! **Status: Phase 1 sketch.** This crate currently holds the tarpc service
-//! definitions (compile-checked against the `chibio-api` DTOs), the socket
-//! path convention and the default deadlines. WP 2.1 adds the server helpers,
-//! the reconnecting clients, the error mapping and the blocking facades that
-//! implement the `chibio-api` traits (`Controller`, `Reactor`, `HalAdmin`,
-//! `ReactorControl`, `ControlService`).
+//! Carries the `chibio-api` service traits (`Controller`, `Reactor`,
+//! `HalAdmin`, `ReactorControl`, `ControlService`) over tarpc on Unix sockets
+//! with the JSON codec.
 //!
-//! The services mirror the sync traits 1:1, with these mechanical changes:
-//! arguments are owned, `Reactor` methods take the `DeviceId` as first
-//! argument (the HAL serves all devices on one socket), and the HAL's three
-//! traits are one service.
+//! | Module | Contents |
+//! |---|---|
+//! | [`service`] | the tarpc service definitions (`HalService`, `ReactorService`, `SupervisorService`) |
+//! | [`sock`] | binding sockets (directory, stale socket removal, permissions) |
+//! | [`server`] | serving `Arc<dyn Trait>` implementations (blocking code runs on `spawn_blocking`) |
+//! | [`client`] | reconnecting async clients and blocking facades that implement the sync traits |
+//! | [`runtime`] | the per-process RPC tokio runtime |
+//! | [`error`] | transport error to `HalError` / `ControlError` mapping |
+//!
+//! Servers are started from plain `main` threads with
+//! `RpcRuntime::new()` + [`server::serve_hal`] etc.; blocking facades such as
+//! [`client::HalClient`] are used from plain threads.
+
+pub mod client;
+pub mod error;
+pub mod runtime;
+pub mod server;
+pub mod service;
+pub mod sock;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chibio_api::clock::EpochMs;
-use chibio_api::control::*;
-use chibio_api::hal::*;
-use chibio_api::ids::*;
-use chibio_api::time::TimeStatus;
-use chibio_api::vars::{VarName, VarSnapshot, Value};
+use chibio_api::ids::DeviceId;
+
+pub use service::{
+    HalService, HalServiceClient, ReactorService, ReactorServiceClient, SupervisorService, SupervisorServiceClient,
+};
+
+/// Resolves the socket directory: `explicit` (a `--socket-dir` argument) if
+/// given, else `$CHIBIO_SOCKET_DIR`, else [`DEV_SOCKET_DIR`].
+pub fn socket_dir(explicit: Option<&Path>) -> PathBuf {
+    if let Some(p) = explicit {
+        return p.to_path_buf();
+    }
+    match std::env::var_os(SOCKET_DIR_ENV) {
+        Some(v) if !v.is_empty() => PathBuf::from(v),
+        _ => PathBuf::from(DEV_SOCKET_DIR),
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Sockets
@@ -78,74 +101,6 @@ pub mod deadlines {
     pub const STOP: Duration = Duration::from_secs(60);
     /// `end_experiment`, `export_csv`.
     pub const LONG: Duration = Duration::from_secs(120);
-}
-
-// ---------------------------------------------------------------------------
-// Service definitions
-// ---------------------------------------------------------------------------
-
-/// The HAL (`hal.sock`): `Controller` + `Reactor` (per device) + `HalAdmin`.
-#[tarpc::service]
-pub trait HalService {
-    // Controller
-    async fn devices() -> HalResult<Vec<ReactorInfo>>;
-    async fn scan() -> HalResult<ScanResult>;
-    async fn health() -> HalResult<HalHealth>;
-    // Reactor
-    async fn info(device: DeviceId) -> HalResult<ReactorInfo>;
-    async fn acquire(device: DeviceId, holder: String, resources: Vec<Resource>, duration: Duration) -> HalResult<LeaseGrant>;
-    async fn renew(device: DeviceId, lease: LeaseId, duration: Duration) -> HalResult<LeaseGrant>;
-    async fn release(device: DeviceId, lease: LeaseId) -> HalResult<()>;
-    async fn set_outputs(device: DeviceId, lease: LeaseId, levels: Vec<OutputLevel>, ttl: Option<Duration>) -> HalResult<()>;
-    async fn run_pump(device: DeviceId, lease: LeaseId, pump: PumpId, direction: Direction, duration: Duration) -> HalResult<()>;
-    async fn stop_pumps(device: DeviceId, lease: LeaseId) -> HalResult<()>;
-    async fn read_temperatures(device: DeviceId) -> HalResult<Temperatures>;
-    async fn measure_spectrum(device: DeviceId, request: SpectrumRequest) -> HalResult<Spectrum>;
-    // HalAdmin
-    async fn force_release(device: DeviceId, holder_prefix: Option<String>) -> HalResult<u32>;
-    async fn all_off(device: DeviceId) -> HalResult<()>;
-    async fn all_off_everywhere() -> HalResult<()>;
-    async fn reset_fault(device: DeviceId) -> HalResult<ReactorInfo>;
-    async fn reset_heater_lock(device: DeviceId) -> HalResult<()>;
-}
-
-/// One reactor process (`reactor-<id>.sock`): `ReactorControl`.
-#[tarpc::service]
-pub trait ReactorService {
-    async fn ping() -> ControlResult<PingInfo>;
-    async fn status() -> ControlResult<ReactorStatus>;
-    async fn variables() -> ControlResult<VarSnapshot>;
-    async fn set_variable(name: VarName, value: Value) -> ControlResult<Value>;
-    async fn release_manual(resource: String) -> ControlResult<()>;
-    async fn script_state(script: String) -> ControlResult<serde_json::Map<String, serde_json::Value>>;
-    async fn configure(config: RunConfig) -> ControlResult<()>;
-    async fn start() -> ControlResult<()>;
-    async fn stop() -> ControlResult<()>;
-    async fn history(query: HistoryQuery) -> ControlResult<History>;
-    async fn records(query: RecordQuery) -> ControlResult<RecordPage>;
-    async fn measure(request: MeasureRequest) -> ControlResult<MeasureResult>;
-    async fn calibrate_od(request: CalibrateOd) -> ControlResult<OdCalibration>;
-    async fn join_experiment(experiment: ExperimentRef) -> ControlResult<()>;
-    async fn leave_experiment() -> ControlResult<()>;
-}
-
-/// The supervisor (`control.sock`): `ControlService`.
-#[tarpc::service]
-pub trait SupervisorService {
-    async fn list_reactors() -> ControlResult<Vec<ReactorEntry>>;
-    async fn rescan() -> ControlResult<ScanResult>;
-    async fn health() -> ControlResult<SystemHealth>;
-    async fn restart_reactor(device: DeviceId) -> ControlResult<()>;
-    async fn time_status() -> ControlResult<TimeStatus>;
-    async fn confirm_time(now: EpochMs) -> ControlResult<TimeStatus>;
-    async fn set_reactor_name(device: DeviceId, name: Option<String>) -> ControlResult<()>;
-    async fn create_experiment(request: CreateExperiment) -> ControlResult<ExperimentInfo>;
-    async fn current_experiment() -> ControlResult<Option<ExperimentInfo>>;
-    async fn list_experiments() -> ControlResult<Vec<ExperimentInfo>>;
-    async fn end_experiment() -> ControlResult<ExperimentInfo>;
-    async fn export_csv(request: ExportRequest) -> ControlResult<ExportResult>;
-    async fn reset_fault(device: DeviceId) -> ControlResult<()>;
-    async fn reset_heater_lock(device: DeviceId) -> ControlResult<()>;
 }
 
 #[cfg(test)]
