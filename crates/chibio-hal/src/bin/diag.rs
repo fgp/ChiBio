@@ -1,0 +1,632 @@
+//! `chibio-hal-diag`: on-device diagnostics of the real backend (WP 2.2).
+//!
+//! Every subcommand:
+//! * refuses to run while the legacy `app.py` is running,
+//! * takes the hardware lock `/tmp/chibio-hw.lock` (waits up to 10 min),
+//! * toggles the watchdog (legacy 50 ms high / 150 ms low) and waits 3 s
+//!   before touching I2C,
+//! * switches every output off at the end and on error, then stops the
+//!   watchdog (the reactors lose power: the safe state).
+//!
+//! Subcommands: `probe` (read-only, repeatable), `outputs` (LEDs, laser,
+//! stirrer, pumps, short heater pulses with an IR cut-off), `stress`
+//! (interleaved operations on several slots from one thread per slot), `jam`
+//! (stop the watchdog deliberately, observe, resume and recover).
+//!
+//! Safety limits are hard-coded here (CLAUDE.md): stirrer 0.5 with the legacy
+//! spin-up, pumps ≤ 2 s, heater pulses ≤ 1 s at ≤ 0.3 duty with the IR
+//! temperature monitored, never above 35 °C.
+
+use std::collections::BTreeMap;
+use std::fs::OpenOptions;
+use std::os::fd::AsRawFd;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use chibio_api::backend::{Backend, BackendError, PumpDrive, SlotBackend, SpectrumShot, TempSensor};
+use chibio_api::ids::{Band, Led, Output, PumpId, Slot};
+use chibio_hal::{LinuxConfig, RealBackend, RealSlot};
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(about = "Chi.Bio real-backend diagnostics (holds the hardware lock, drives the watchdog)")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+    /// Slots to use (default: all for probe, M0 for the others).
+    #[arg(long, value_delimiter = ',', global = true)]
+    slots: Vec<Slot>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Read-only: probe, ID, temperatures, a dark spectrum; repeated.
+    Probe {
+        #[arg(long, default_value_t = 1)]
+        repeat: u32,
+        /// Also run init() (PCA9685 set-up, all off, LED detection with
+        /// LEDG/LEDH at 0.1 for ≈ 0.25 s each).
+        #[arg(long)]
+        init: bool,
+    },
+    /// Exercise outputs within the legacy envelope (see module docs).
+    Outputs {
+        /// Include heater pulses.
+        #[arg(long)]
+        heat: bool,
+        /// Include pumps.
+        #[arg(long)]
+        pumps: bool,
+        /// Include the stirrer.
+        #[arg(long)]
+        stir: bool,
+    },
+    /// Interleaved temperature reads and PWM writes, one thread per slot.
+    Stress {
+        #[arg(long, default_value_t = 2000)]
+        iterations: u32,
+    },
+    /// Stop toggling the watchdog for `--off-secs`, keep operating, then
+    /// resume and recover.
+    Jam {
+        #[arg(long, default_value_t = 5.0)]
+        off_secs: f64,
+    },
+    /// Run `HalCore<RealBackend>` (test safety profile; the core drives the
+    /// watchdog): scan, temperatures, leases, a laser measurement, stirrer
+    /// spin-up, a 1 s pump run, a heater pulse with a 1 s TTL, envelope
+    /// rejections. Actuation on M0 only; other slots are read.
+    Core,
+}
+
+// ---------------------------------------------------------------------------
+// Lock, legacy check, watchdog
+// ---------------------------------------------------------------------------
+
+fn legacy_running() -> bool {
+    let Ok(dir) = std::fs::read_dir("/proc") else { return false };
+    dir.flatten().any(|e| {
+        std::fs::read(e.path().join("cmdline"))
+            .map(|c| c.split(|b| *b == 0).any(|a| a.ends_with(b"app.py")))
+            .unwrap_or(false)
+    })
+}
+
+fn hardware_lock() -> Result<std::fs::File> {
+    let f = OpenOptions::new().create(true).append(true).open("/tmp/chibio-hw.lock").context("lock file")?;
+    let start = Instant::now();
+    loop {
+        // SAFETY: plain flock on an open fd.
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(f);
+        }
+        if start.elapsed() > Duration::from_secs(600) {
+            bail!("hardware lock busy for 10 min");
+        }
+        if start.elapsed() < Duration::from_millis(100) {
+            eprintln!("waiting for /tmp/chibio-hw.lock ...");
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+struct Watchdog {
+    run: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    kicks: Arc<AtomicU64>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Watchdog {
+    fn start(be: Arc<RealBackend>) -> Watchdog {
+        let run = Arc::new(AtomicBool::new(true));
+        let stop = Arc::new(AtomicBool::new(false));
+        let kicks = Arc::new(AtomicU64::new(0));
+        let (r, s, k) = (run.clone(), stop.clone(), kicks.clone());
+        let thread = std::thread::spawn(move || {
+            while !s.load(Ordering::Relaxed) {
+                if r.load(Ordering::Relaxed) {
+                    let _ = be.set_watchdog_pin(true);
+                    std::thread::sleep(Duration::from_millis(50));
+                    let _ = be.set_watchdog_pin(false);
+                    k.fetch_add(1, Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_millis(150));
+                } else {
+                    let _ = be.set_watchdog_pin(false);
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+            let _ = be.set_watchdog_pin(false);
+        });
+        Watchdog { run, stop, kicks, thread: Some(thread) }
+    }
+
+    fn pause(&self, paused: bool) {
+        self.run.store(!paused, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Statistics
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct OpStat {
+    n: u64,
+    errors: BTreeMap<String, u64>,
+    total: Duration,
+    max: Duration,
+}
+
+#[derive(Default, Clone)]
+struct Stats(Arc<Mutex<BTreeMap<String, OpStat>>>);
+
+impl Stats {
+    fn time<T>(&self, name: &str, f: impl FnOnce() -> Result<T, BackendError>) -> Result<T, BackendError> {
+        let t0 = Instant::now();
+        let r = f();
+        let dt = t0.elapsed();
+        let mut m = self.0.lock().unwrap();
+        let s = m.entry(name.to_string()).or_default();
+        s.n += 1;
+        s.total += dt;
+        s.max = s.max.max(dt);
+        if let Err(e) = &r {
+            let kind = format!("{e:?}").split_whitespace().next().unwrap_or("?").to_string();
+            *s.errors.entry(kind).or_default() += 1;
+            eprintln!("  {name}: ERROR {e}");
+        }
+        r
+    }
+
+    fn print(&self) {
+        println!("{:<28} {:>7} {:>8} {:>9} {:>9}  errors", "operation", "n", "errors", "avg ms", "max ms");
+        for (k, s) in self.0.lock().unwrap().iter() {
+            let errs: u64 = s.errors.values().sum();
+            println!(
+                "{:<28} {:>7} {:>8} {:>9.2} {:>9.2}  {:?}",
+                k,
+                s.n,
+                errs,
+                s.total.as_secs_f64() * 1000.0 / s.n.max(1) as f64,
+                s.max.as_secs_f64() * 1000.0,
+                s.errors
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    if legacy_running() {
+        bail!("the legacy app.py is running: stop it first (systemctl stop chibio)");
+    }
+    let _lock = hardware_lock()?;
+    let be = Arc::new(RealBackend::open_linux(LinuxConfig::default()).context("opening the hardware")?);
+    if matches!(cli.cmd, Cmd::Core) {
+        return core_test(be);
+    }
+    let wd = Watchdog::start(be.clone());
+    println!("watchdog toggling; waiting 3 s for the reactors to power up");
+    std::thread::sleep(Duration::from_secs(3));
+
+    let default_slots = match cli.cmd {
+        Cmd::Probe { .. } => Slot::ALL.to_vec(),
+        _ => vec![Slot::M0],
+    };
+    let slots = if cli.slots.is_empty() { default_slots } else { cli.slots.clone() };
+    let stats = Stats::default();
+    let result = match cli.cmd {
+        Cmd::Probe { repeat, init } => probe(&be, &slots, repeat, init, &stats),
+        Cmd::Outputs { heat, pumps, stir } => outputs(&be, &slots, heat, pumps, stir, &stats),
+        Cmd::Stress { iterations } => stress(&be, &slots, iterations, &stats, &wd),
+        Cmd::Jam { off_secs } => jam(&be, &slots, off_secs, &stats, &wd),
+        Cmd::Core => unreachable!(),
+    };
+    // Everything off, always.
+    for &s in &slots {
+        let mut h = be.slot(s);
+        if let Ok(true) = h.probe() {
+            if let Err(e) = h.all_off() {
+                eprintln!("all_off({s}) failed: {e}");
+            }
+        }
+    }
+    println!("--- per-operation statistics");
+    stats.print();
+    println!("--- bus: {:?}", be.bus().stats());
+    println!("--- health: {:?}", be.bus_health());
+    println!("--- watchdog kicks: {}", wd.kicks.load(Ordering::Relaxed));
+    drop(wd);
+    result
+}
+
+fn probe(be: &RealBackend, slots: &[Slot], repeat: u32, init: bool, st: &Stats) -> Result<()> {
+    for rep in 0..repeat {
+        for &slot in slots {
+            let mut h = be.slot(slot);
+            let Ok(present) = st.time("probe", || h.probe()) else { continue };
+            if !present {
+                if rep == 0 {
+                    println!("{slot}: empty");
+                }
+                continue;
+            }
+            let id = st.time("read_device_id", || h.read_device_id());
+            if init && rep == 0 {
+                if let Ok(r) = st.time("init", || h.init()) {
+                    println!("{slot}: init {r:?}");
+                }
+            }
+            let ti = st.time("temp_internal", || h.read_temperature(TempSensor::Internal));
+            let te = st.time("temp_external", || h.read_temperature(TempSensor::External));
+            let tir = st.time("temp_ir", || h.read_temperature(TempSensor::Ir));
+            let pl = st.time("power_lost", || h.power_lost());
+            let spec = if rep % 10 == 0 {
+                let a = st.time("spectrum_dark_6", || {
+                    h.read_spectrum(&SpectrumShot { bands: Band::ALL[..6].to_vec(), gain: 10, steps: 100 })
+                });
+                let b = st.time("spectrum_dark_5", || {
+                    h.read_spectrum(&SpectrumShot { bands: Band::ALL[6..].to_vec(), gain: 10, steps: 100 })
+                });
+                format!("{:?} {:?}", a.map(|r| r.counts), b.map(|r| r.counts))
+            } else {
+                String::new()
+            };
+            if rep == 0 || rep + 1 == repeat {
+                println!(
+                    "[{rep}] {slot}: id={} int={:?} ext={:?} ir={:?} power_lost={:?} {spec}",
+                    id.map(|d| d.to_string()).unwrap_or_else(|e| format!("ERR {e}")),
+                    ti,
+                    te,
+                    tir,
+                    pl
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn ir(h: &mut RealSlot, st: &Stats) -> Result<f64> {
+    let t = st.time("temp_ir", || h.read_temperature(TempSensor::Ir))?;
+    if !(5.0..=40.0).contains(&t) {
+        bail!("implausible IR temperature {t}");
+    }
+    Ok(t)
+}
+
+fn outputs(be: &RealBackend, slots: &[Slot], heat: bool, pumps: bool, stir: bool, st: &Stats) -> Result<()> {
+    if (heat || pumps || stir) && slots.iter().any(|s| *s != Slot::M0) {
+        bail!("stirrer, pumps and heater may only be tested on M0");
+    }
+    for &slot in slots {
+        let mut h = be.slot(slot);
+        if !st.time("probe", || h.probe())? {
+            println!("{slot}: empty, skipped");
+            continue;
+        }
+        println!("{slot}: id {}", st.time("read_device_id", || h.read_device_id())?);
+        println!("{slot}: init {:?}", st.time("init", || h.init())?);
+        // LEDs at 0.1, each with a spectrum shot (read-back verified on every write).
+        let shot = SpectrumShot { bands: Band::ALL[..6].to_vec(), gain: 4, steps: 50 };
+        let dark = st.time("spectrum", || h.read_spectrum(&shot))?;
+        println!("{slot}: dark {:?}", dark.counts);
+        for led in Led::ALL {
+            st.time("set_output", || h.set_output(Output::Led(led), 0.1))?;
+            let r = st.time("spectrum", || h.read_spectrum(&shot));
+            st.time("set_output", || h.set_output(Output::Led(led), 0.0))?;
+            println!("{slot}: LED{} @0.1 {:?}", led.letter(), r?.counts);
+        }
+        st.time("set_output", || h.set_output(Output::Uv, 0.0))?;
+        // Laser as in the legacy OD measurement: 0.5, CLEAR, gain 1, 255 steps.
+        let od = SpectrumShot { bands: vec![Band::Clear, Band::Nm670], gain: 1, steps: 255 };
+        let d = st.time("spectrum", || h.read_spectrum(&od))?;
+        st.time("set_output", || h.set_output(Output::Laser650, 0.5))?;
+        let l = st.time("spectrum", || h.read_spectrum(&od));
+        st.time("set_output", || h.set_output(Output::Laser650, 0.0))?;
+        println!("{slot}: laser 0.5: dark {:?} lit {:?}", d.counts, l?.counts);
+
+        if stir {
+            // Legacy spin-up for target 0.5: 1.0 for 1.5 s, 0.5 for 0.75 s, then 0.5.
+            println!("{slot}: stirrer spin-up to 0.5");
+            st.time("set_output", || h.set_output(Output::Stir, 1.0))?;
+            std::thread::sleep(Duration::from_millis(1500));
+            st.time("set_output", || h.set_output(Output::Stir, 0.5))?;
+            std::thread::sleep(Duration::from_millis(750));
+            st.time("set_output", || h.set_output(Output::Stir, 0.5))?;
+            std::thread::sleep(Duration::from_secs(3));
+            st.time("set_output", || h.set_output(Output::Stir, 0.0))?;
+        }
+        if pumps {
+            for p in PumpId::ALL {
+                for drive in [PumpDrive::Forward, PumpDrive::Reverse] {
+                    println!("{slot}: {p} {drive:?} for 1 s");
+                    let r = st.time("set_pump", || h.set_pump(p, drive));
+                    std::thread::sleep(Duration::from_secs(1));
+                    st.time("set_pump", || h.set_pump(p, PumpDrive::Off))?;
+                    r?;
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+            }
+        }
+        if heat {
+            heater_pulses(&mut h, st)?;
+        }
+        st.time("all_off", || h.all_off())?;
+    }
+    Ok(())
+}
+
+/// ≤ 1 s pulses at 0.3 duty, IR read every 100 ms during the pulse, hard
+/// cut-off: IR > 35 °C, a rise > 1 °C in one pulse, a failed or implausible
+/// read. The heater is switched off after every pulse, on every error path.
+fn heater_pulses(h: &mut RealSlot, st: &Stats) -> Result<()> {
+    const DUTY: f64 = 0.3;
+    const CUTOFF_C: f64 = 35.0;
+    let slot = h.slot();
+    let start = ir(h, st)?;
+    println!("{slot}: heater test, IR {start:.2} °C");
+    if start > 33.0 {
+        bail!("IR {start} °C already near the 35 °C limit: no heating");
+    }
+    for pulse in 0..3 {
+        let before = ir(h, st)?;
+        let t0 = Instant::now();
+        let mut peak = before;
+        let on = st.time("set_output", || h.set_output(Output::Heat, DUTY));
+        let mut fault: Option<String> = on.err().map(|e| e.to_string());
+        while fault.is_none() && t0.elapsed() < Duration::from_millis(900) {
+            std::thread::sleep(Duration::from_millis(100));
+            match ir(h, st) {
+                Ok(t) => {
+                    peak = peak.max(t);
+                    if t > CUTOFF_C || t - before > 1.0 {
+                        fault = Some(format!("IR {t:.2} °C (before {before:.2})"));
+                    }
+                }
+                Err(e) => fault = Some(e.to_string()),
+            }
+        }
+        // Off, retried until it sticks.
+        let mut off_ok = false;
+        for _ in 0..5 {
+            if st.time("set_output", || h.set_output(Output::Heat, 0.0)).is_ok() {
+                off_ok = true;
+                break;
+            }
+        }
+        let on_for = t0.elapsed();
+        if !off_ok {
+            bail!("HEATER OFF FAILED on {slot}: the watchdog will be stopped (power off)");
+        }
+        if let Some(f) = fault {
+            bail!("heater pulse aborted on {slot}: {f}");
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        let after = ir(h, st)?;
+        println!(
+            "{slot}: heat pulse {pulse}: {DUTY} for {:.2} s, IR before {before:.2} peak {peak:.2} after 2 s {after:.2} °C",
+            on_for.as_secs_f64()
+        );
+        std::thread::sleep(Duration::from_secs(3));
+    }
+    Ok(())
+}
+
+fn stress(be: &Arc<RealBackend>, slots: &[Slot], iterations: u32, st: &Stats, _wd: &Watchdog) -> Result<()> {
+    let mut threads = Vec::new();
+    for &slot in slots {
+        let be = be.clone();
+        let st = st.clone();
+        threads.push(std::thread::spawn(move || -> Result<()> {
+            let mut h = be.slot(slot);
+            if !st.time("probe", || h.probe())? {
+                bail!("{slot} is empty");
+            }
+            st.time("init", || h.init())?;
+            for i in 0..iterations {
+                let _ = st.time("temp_internal", || h.read_temperature(TempSensor::Internal));
+                let _ = st.time("temp_ir", || h.read_temperature(TempSensor::Ir));
+                // Only M0 may be actuated (CLAUDE.md); elsewhere write zeros
+                // (still a full PWM write with read-back).
+                let level = if slot == Slot::M0 && i % 2 == 0 { 0.02 } else { 0.0 };
+                let _ = st.time("set_output", || h.set_output(Output::Led(Led::A), level));
+                let _ = st.time("set_output_heat0", || h.set_output(Output::Heat, 0.0));
+                if i % 200 == 0 {
+                    let _ = st.time("spectrum", || {
+                        h.read_spectrum(&SpectrumShot { bands: vec![Band::Clear], gain: 4, steps: 20 })
+                    });
+                    let _ = st.time("power_lost", || h.power_lost());
+                    println!("{slot}: {i}/{iterations}");
+                }
+            }
+            st.time("all_off", || h.all_off())?;
+            Ok(())
+        }));
+    }
+    for t in threads {
+        t.join().map_err(|_| anyhow::anyhow!("stress thread panicked"))??;
+    }
+    Ok(())
+}
+
+fn jam(be: &Arc<RealBackend>, slots: &[Slot], off_secs: f64, st: &Stats, wd: &Watchdog) -> Result<()> {
+    for &slot in slots {
+        let mut h = be.slot(slot);
+        st.time("probe", || h.probe())?;
+        st.time("init", || h.init())?;
+        st.time("temp_internal", || h.read_temperature(TempSensor::Internal))?;
+    }
+    println!("stopping the watchdog for {off_secs} s");
+    wd.pause(true);
+    let t0 = Instant::now();
+    let mut log: Vec<String> = Vec::new();
+    while t0.elapsed() < Duration::from_secs_f64(off_secs) {
+        for &slot in slots {
+            let mut h = be.slot(slot);
+            let t1 = Instant::now();
+            let r = st.time("during_jam_temp", || h.read_temperature(TempSensor::Internal));
+            let line = format!(
+                "t={:5.2}s {slot}: {:?} in {:.0} ms",
+                t0.elapsed().as_secs_f64(),
+                r.map_err(|e| format!("{e:?}").chars().take(160).collect::<String>()),
+                t1.elapsed().as_secs_f64() * 1000.0
+            );
+            if log.last().map(|l| l[9..] != line[9..]).unwrap_or(true) {
+                println!("{line}");
+            }
+            log.push(line);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    println!("health during jam: {:?}", be.bus_health());
+    println!("resuming the watchdog");
+    wd.pause(false);
+    std::thread::sleep(Duration::from_secs(3));
+    let t1 = Instant::now();
+    let rec = st.time("recover_bus", || be.recover_bus());
+    println!("recover_bus: {rec:?} in {:.0} ms", t1.elapsed().as_secs_f64() * 1000.0);
+    for &slot in slots {
+        let mut h = be.slot(slot);
+        let p = st.time("probe", || h.probe());
+        let pl = st.time("power_lost", || h.power_lost());
+        println!("{slot}: probe {p:?}, power_lost {pl:?}");
+        let i = st.time("init", || h.init());
+        let pl2 = st.time("power_lost", || h.power_lost());
+        let t = st.time("temp_internal", || h.read_temperature(TempSensor::Internal));
+        println!("{slot}: init {i:?}, power_lost {pl2:?}, temp {t:?}");
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// HalCore<RealBackend>
+// ---------------------------------------------------------------------------
+
+fn core_test(be: Arc<RealBackend>) -> Result<()> {
+    use chibio_api::hal::{Controller, HalConfig, HalError, OutputLevel, ReactorState, SpectrumRequest};
+    use chibio_api::ids::{Direction, Resource};
+    use chibio_api::safety::SafetyProfile;
+    use chibio_hal_core::{HalCore, HalCoreOptions};
+
+    let cfg = HalConfig::default();
+    if cfg.safety.profile != SafetyProfile::Test {
+        bail!("refusing to run: safety profile is not Test");
+    }
+    let t0 = Instant::now();
+    let core = HalCore::start(be.clone(), chibio_clock::SystemClock::shared(), cfg, HalCoreOptions::default())
+        .map_err(|e| anyhow::anyhow!("HalCore::start: {e}"))?;
+    println!("core started in {:.2} s", t0.elapsed().as_secs_f64());
+    let res = (|| -> Result<()> {
+        let health = core.health().map_err(|e| anyhow::anyhow!("{e}"))?;
+        if health.safety.profile != SafetyProfile::Test {
+            bail!("HAL health reports profile {:?}: refusing to heat", health.safety.profile);
+        }
+        println!("health: healthy={} bus={:?} watchdog={:?}", health.healthy, health.bus.state, health.watchdog);
+        let devices = core.devices().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut m0 = None;
+        for d in &devices {
+            println!("device {} slot {:?} state {:?} led {:?} epoch {}", d.device_id, d.slot, d.state, d.led_version, d.boot_epoch);
+            if d.slot == Some(Slot::M0) && d.state == ReactorState::Ready {
+                m0 = Some(d.device_id.clone());
+            }
+        }
+        for d in &devices {
+            let r = core.reactor(&d.device_id);
+            for _ in 0..3 {
+                println!("{}: {:?}", d.device_id, r.read_temperatures());
+            }
+        }
+        let Some(id) = m0 else { bail!("no Ready reactor in M0") };
+        let r = core.reactor(&id);
+        let res: Vec<Resource> = vec![
+            Resource::Output(Output::Heat),
+            Resource::Output(Output::Stir),
+            Resource::Output(Output::Laser650),
+            Resource::Pump(PumpId::P1),
+        ];
+        let lease = r.acquire("diag/core", &res, Duration::from_secs(30)).map_err(|e| anyhow::anyhow!("{e}"))?.lease;
+        let e = |e: HalError| anyhow::anyhow!("{e}");
+
+        let sp = r
+            .measure_spectrum(&SpectrumRequest {
+                bands: vec![Band::Clear, Band::Nm670],
+                gain: 1,
+                steps: 255,
+                illumination: vec![OutputLevel::new(Output::Laser650, 0.5)],
+                exclusive_optics: true,
+            })
+            .map_err(e)?;
+        println!("laser OD shot: {:?}", sp.readings);
+
+        r.set_outputs(lease, &[OutputLevel::new(Output::Stir, 0.5)], None).map_err(e)?;
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_secs(1));
+            println!("stir: {:?}", r.info().map(|i| i.outputs));
+        }
+        r.set_outputs(lease, &[OutputLevel::new(Output::Stir, 0.0)], None).map_err(e)?;
+
+        r.run_pump(lease, PumpId::P1, Direction::Forward, Duration::from_secs(1)).map_err(e)?;
+        println!("pump: {:?}", r.info().map(|i| i.pumps));
+        std::thread::sleep(Duration::from_millis(1500));
+        println!("pump after 1.5 s: {:?}", r.info().map(|i| i.pumps));
+
+        // Envelope: HEAT needs a TTL, ≤ 30 s in the test profile, duty ≤ 1.
+        println!("HEAT without TTL: {:?}", r.set_outputs(lease, &[OutputLevel::new(Output::Heat, 0.3)], None));
+        println!(
+            "HEAT TTL 60 s: {:?}",
+            r.set_outputs(lease, &[OutputLevel::new(Output::Heat, 0.3)], Some(Duration::from_secs(60)))
+        );
+        println!("HEAT 1.5: {:?}", r.set_outputs(lease, &[OutputLevel::new(Output::Heat, 1.5)], Some(Duration::from_secs(1))));
+
+        // Heater pulse: TTL 1 s (the HAL switches it off), own cut-off at 35 °C.
+        let t = r.read_temperatures().map_err(e)?;
+        let Some(ir) = t.ir else { bail!("no IR temperature: no heating") };
+        if !(5.0..=33.0).contains(&ir) {
+            bail!("IR {ir} °C: no heating");
+        }
+        let start = Instant::now();
+        let on = r.set_outputs(lease, &[OutputLevel::new(Output::Heat, 0.3)], Some(Duration::from_secs(1)));
+        println!("HEAT 0.3 TTL 1 s: {on:?}");
+        let mut off_seen = None;
+        while start.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(200));
+            let t = r.read_temperatures();
+            let ir = t.as_ref().ok().and_then(|t| t.ir);
+            if ir.is_none_or(|v| v > 35.0) {
+                let _ = r.set_outputs(lease, &[OutputLevel::new(Output::Heat, 0.0)], None);
+                bail!("heater cut-off: IR {ir:?}");
+            }
+            let heat_on = r.info().map(|i| i.outputs.iter().any(|o| o.output == Output::Heat)).unwrap_or(true);
+            if !heat_on && off_seen.is_none() {
+                off_seen = Some(start.elapsed());
+            }
+        }
+        let _ = r.set_outputs(lease, &[OutputLevel::new(Output::Heat, 0.0)], None);
+        println!("heater switched off by the TTL after {off_seen:?}; IR now {:?}", r.read_temperatures().map(|t| t.ir));
+        if off_seen.is_none_or(|d| d > Duration::from_millis(1600)) {
+            bail!("heater TTL not honoured in time: {off_seen:?}");
+        }
+        r.release(lease).map_err(e)?;
+        println!("health: {:?}", core.health().map(|h| (h.healthy, h.bus)));
+        Ok(())
+    })();
+    core.shutdown();
+    println!("core shut down; bus {:?}", be.bus().stats());
+    res
+}

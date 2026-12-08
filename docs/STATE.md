@@ -326,3 +326,23 @@ is replayed from those records.
   (then `tentative = 1`).
 * `,` separator, `.` decimal point, `\n` line ends, RFC 4180 quoting.
 * No compatibility with the legacy CSV format (D12).
+
+---
+
+## 11. Notes from the storage implementation (WP 3.2a, `chibio-control::storage`)
+
+Decisions where the text above left room:
+
+* A `current_experiment.json` that names an experiment that is already
+  `ended` is the trace of an interrupted `end_experiment` (§3.1): the pointer
+  is deleted and there is **no** current experiment (no fallback scan).
+* Packet files are compact JSON. A "fits" rewrite keeps a 16-byte slack for
+  the header, so only a single oversized flush can exceed `packet_limit`.
+* Recovery of packets: an interrupted finalisation (newest packet followed by
+  a higher one, no final file) is completed by promoting the newest readable
+  version. Readers never modify the directory; only the writer's `open` does.
+* Records are rejected before buffering if `t_exp`/`gap_s`/a float value is
+  not finite (JSON `null` would make the whole packet unreadable).
+* CSV: if two devices of an experiment sanitise to the same file label, the
+  later ones get `-<device id>` appended; a device without data gets a
+  header-only file; requesting a device outside the experiment is an error.

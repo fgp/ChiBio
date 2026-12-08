@@ -1,7 +1,7 @@
 # Rust build output
 target/
 # Deployed / staged binaries (also on the device: /root/chibio/bin/)
-bin/
+/bin/
 # Runtime data and state of the new stack (REFACTORING.md §5.4.8)
 experiments/
 state/
