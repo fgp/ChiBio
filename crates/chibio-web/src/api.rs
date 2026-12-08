@@ -1,0 +1,371 @@
+//! `/api/v1`: the lasting JSON interface (REFACTORING.md §5.6), a thin layer
+//! over `ControlService` (supervisor) and `ReactorControl` (reactor
+//! processes).
+//!
+//! | Method and path | Calls |
+//! |---|---|
+//! | `GET  /health` | supervisor `health` |
+//! | `POST /rescan` | supervisor `rescan` |
+//! | `GET  /reactors` | `list_reactors` + every reactor's `status` |
+//! | `GET  /reactors/{id}` | entry + `status` |
+//! | `GET  /reactors/{id}/variables` | `variables` (metadata, owners, values) |
+//! | `PUT  /reactors/{id}/variables/{name}` `{"value": v}` | `set_variable` |
+//! | `POST /reactors/{id}/release/{resource}` | `release_manual` |
+//! | `GET  /reactors/{id}/scripts` | `status().scripts` |
+//! | `GET  /reactors/{id}/scripts/{name}/state` | `script_state` |
+//! | `PUT  /reactors/{id}/config` (`RunConfig`) | `configure` |
+//! | `POST /reactors/{id}/start`, `/stop` | `start`, `stop` |
+//! | `PUT  /reactors/{id}/name` `{"name": s or null}` | supervisor `set_reactor_name` |
+//! | `GET  /reactors/{id}/history?since_t_exp=&names=a,b` | `history` |
+//! | `GET  /reactors/{id}/records?after_seq=&limit=` | `records` |
+//! | `POST /reactors/{id}/measure` (`MeasureRequest`) | `measure` |
+//! | `POST /reactors/{id}/calibrate_od` (`CalibrateOd`) | `calibrate_od` |
+//! | `POST /reactors/{id}/restart`, `/reset_fault`, `/reset_heater_lock` | supervisor |
+//! | `GET  /time`, `POST /time/confirm` `{"now": epoch_ms}` | `time_status`, `confirm_time` |
+//! | `GET  /experiments`, `GET /experiments/current` | `list_experiments`, `current_experiment` |
+//! | `POST /experiments` (`CreateExperiment`) | `create_experiment` |
+//! | `POST /experiments/current/end` | `end_experiment` |
+//! | `POST /experiments/export` (`ExportRequest`) | `export_csv` |
+//! | `GET  /experiments/{folder}/export.csv?device=&include_unresolved=` | `export_csv`, then streams the file |
+//! | `GET  /experiments/{folder}/export/{file}` | streams an exported file |
+//!
+//! `{folder}` may be `current`. Errors: see [`crate::error`].
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderValue, Request, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use chibio_api::EpochMs;
+use chibio_api::control::*;
+use chibio_api::ids::DeviceId;
+use chibio_api::time::TimeStatus;
+use chibio_api::vars::{VarName, VarSnapshot, Value};
+use futures::future::join_all;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json_, json};
+use tower::ServiceExt;
+
+use crate::AppState;
+use crate::error::{ApiError, ApiResult};
+
+type S = State<Arc<AppState>>;
+
+pub fn router() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/health", get(health))
+        .route("/rescan", post(rescan))
+        .route("/reactors", get(list_reactors))
+        .route("/reactors/{id}", get(get_reactor))
+        .route("/reactors/{id}/variables", get(variables))
+        .route("/reactors/{id}/variables/{name}", put(set_variable))
+        .route("/reactors/{id}/release/{resource}", post(release_manual))
+        .route("/reactors/{id}/scripts", get(scripts))
+        .route("/reactors/{id}/scripts/{name}/state", get(script_state))
+        .route("/reactors/{id}/config", put(configure))
+        .route("/reactors/{id}/start", post(start))
+        .route("/reactors/{id}/stop", post(stop))
+        .route("/reactors/{id}/name", put(set_name))
+        .route("/reactors/{id}/history", get(history))
+        .route("/reactors/{id}/records", get(records))
+        .route("/reactors/{id}/measure", post(measure))
+        .route("/reactors/{id}/calibrate_od", post(calibrate_od))
+        .route("/reactors/{id}/restart", post(restart))
+        .route("/reactors/{id}/reset_fault", post(reset_fault))
+        .route("/reactors/{id}/reset_heater_lock", post(reset_heater_lock))
+        .route("/time", get(time_status))
+        .route("/time/confirm", post(confirm_time))
+        .route("/experiments", get(list_experiments).post(create_experiment))
+        .route("/experiments/current", get(current_experiment))
+        .route("/experiments/current/end", post(end_experiment))
+        .route("/experiments/export", post(export))
+        .route("/experiments/{folder}/export.csv", get(export_csv_download))
+        .route("/experiments/{folder}/export/{file}", get(export_file))
+        .fallback(|| async { ApiError::not_found("no such endpoint") })
+}
+
+/// Parses a device ID path segment.
+pub fn device_id(s: &str) -> ApiResult<DeviceId> {
+    DeviceId::new(s).map_err(|e| ApiError::bad_request(e.to_string()))
+}
+
+fn ok() -> Json<Json_> {
+    Json(json!({"ok": true}))
+}
+
+// --- supervisor -----------------------------------------------------------
+
+async fn health(State(s): S) -> ApiResult<Json<SystemHealth>> {
+    let h = s.backend.sup().await.health().await?;
+    s.backend.remember_entries(&h.reactors);
+    Ok(Json(h))
+}
+
+async fn rescan(State(s): S) -> ApiResult<Json<chibio_api::hal::ScanResult>> {
+    let r = s.backend.sup().await.rescan().await?;
+    s.backend.forget_entries();
+    Ok(Json(r))
+}
+
+#[derive(Serialize)]
+struct ReactorView {
+    #[serde(flatten)]
+    entry: ReactorEntry,
+    status: Option<ReactorStatus>,
+    status_error: Option<ControlError>,
+}
+
+async fn view(s: &AppState, entry: ReactorEntry) -> ReactorView {
+    let r = s.backend.reactor_at(&entry.socket).await;
+    let (status, status_error) = match r.status().await {
+        Ok(st) => (Some(st), None),
+        Err(e) => (None, Some(e)),
+    };
+    ReactorView { entry, status, status_error }
+}
+
+async fn list_reactors(State(s): S) -> ApiResult<Json<Vec<ReactorView>>> {
+    let entries = s.backend.sup().await.list_reactors().await?;
+    s.backend.remember_entries(&entries);
+    // One call per reactor, each on its own connection.
+    let views = join_all(entries.into_iter().map(|e| view(&s, e))).await;
+    Ok(Json(views))
+}
+
+async fn get_reactor(State(s): S, Path(id): Path<String>) -> ApiResult<Json<ReactorView>> {
+    let entry = s.backend.entry(&device_id(&id)?).await?;
+    Ok(Json(view(&s, entry).await))
+}
+
+async fn time_status(State(s): S) -> ApiResult<Json<TimeStatus>> {
+    Ok(Json(s.backend.sup().await.time_status().await?))
+}
+
+#[derive(Deserialize)]
+struct ConfirmTime {
+    /// The user-confirmed time, epoch milliseconds (browser `Date.now()`).
+    now: EpochMs,
+}
+
+async fn confirm_time(State(s): S, Json(b): Json<ConfirmTime>) -> ApiResult<Json<TimeStatus>> {
+    Ok(Json(s.backend.sup().await.confirm_time(b.now).await?))
+}
+
+async fn list_experiments(State(s): S) -> ApiResult<Json<Vec<ExperimentInfo>>> {
+    Ok(Json(s.backend.sup().await.list_experiments().await?))
+}
+
+async fn current_experiment(State(s): S) -> ApiResult<Json<Option<ExperimentInfo>>> {
+    Ok(Json(s.backend.sup().await.current_experiment().await?))
+}
+
+async fn create_experiment(State(s): S, Json(b): Json<CreateExperiment>) -> ApiResult<(StatusCode, Json<ExperimentInfo>)> {
+    let e = s.backend.sup().await.create_experiment(b).await?;
+    Ok((StatusCode::CREATED, Json(e)))
+}
+
+async fn end_experiment(State(s): S) -> ApiResult<Json<ExperimentInfo>> {
+    Ok(Json(s.backend.sup().await.end_experiment().await?))
+}
+
+async fn export(State(s): S, Json(b): Json<ExportRequest>) -> ApiResult<Json<ExportResult>> {
+    Ok(Json(s.backend.sup().await.export_csv(b).await?))
+}
+
+#[derive(Deserialize)]
+struct ExportQuery {
+    device: Option<String>,
+    #[serde(default)]
+    include_unresolved: bool,
+}
+
+/// The folder of `{folder}` (`current` = the current experiment).
+async fn experiment_info(s: &AppState, folder: &str) -> ApiResult<ExperimentInfo> {
+    let sup = s.backend.sup().await;
+    if folder == "current" {
+        return sup.current_experiment().await?.ok_or(ControlError::NoExperiment.into());
+    }
+    sup.list_experiments()
+        .await?
+        .into_iter()
+        .find(|e| e.file.folder == folder)
+        .ok_or_else(|| ApiError::not_found(format!("experiment {folder}")))
+}
+
+/// Streams `path` as a download.
+async fn send_file(path: &std::path::Path) -> ApiResult<Response> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "export.csv".into());
+    let req = Request::builder().body(Body::empty()).expect("valid request");
+    let resp = match tower_http::services::ServeFile::new(path).oneshot(req).await {
+        Ok(r) => r,
+        Err(e) => match e {},
+    };
+    if resp.status() == StatusCode::NOT_FOUND {
+        return Err(ApiError::not_found(format!("file {name}")));
+    }
+    let mut resp = resp.into_response();
+    resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/csv; charset=utf-8"));
+    if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{}\"", name.replace('"', ""))) {
+        resp.headers_mut().insert(header::CONTENT_DISPOSITION, v);
+    }
+    Ok(resp)
+}
+
+async fn export_csv_download(
+    State(s): S,
+    Path(folder): Path<String>,
+    Query(q): Query<ExportQuery>,
+) -> ApiResult<Response> {
+    let info = experiment_info(&s, &folder).await?;
+    let devices = match &q.device {
+        Some(d) => Some(vec![device_id(d)?]),
+        None => None,
+    };
+    let req = ExportRequest { experiment: Some(info.file.folder.clone()), devices, include_unresolved: q.include_unresolved };
+    let res = s.backend.sup().await.export_csv(req).await?;
+    match res.files.as_slice() {
+        [one] => send_file(std::path::Path::new(one)).await,
+        [] => Err(ApiError::not_found("the export produced no files")),
+        many => Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_argument",
+            format!("{} files were exported; select one with ?device=<id> or fetch them from export/<file>", many.len()),
+        )),
+    }
+}
+
+async fn export_file(State(s): S, Path((folder, file)): Path<(String, String)>) -> ApiResult<Response> {
+    // Only plain file names: no path traversal.
+    if file.is_empty() || file.contains(['/', '\\']) || file.starts_with('.') || !file.ends_with(".csv") {
+        return Err(ApiError::bad_request("bad file name"));
+    }
+    let info = experiment_info(&s, &folder).await?;
+    send_file(&std::path::Path::new(&info.path).join("export").join(&file)).await
+}
+
+// --- reactors -------------------------------------------------------------
+
+async fn variables(State(s): S, Path(id): Path<String>) -> ApiResult<Json<VarSnapshot>> {
+    let r = s.backend.reactor(&device_id(&id)?).await?;
+    Ok(Json(r.variables().await?))
+}
+
+#[derive(Deserialize)]
+struct SetValue {
+    value: Value,
+}
+
+async fn set_variable(
+    State(s): S,
+    Path((id, name)): Path<(String, String)>,
+    Json(b): Json<SetValue>,
+) -> ApiResult<Json<Json_>> {
+    let name = VarName::new(name).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let r = s.backend.reactor(&device_id(&id)?).await?;
+    let stored = r.set_variable(name.clone(), b.value).await?;
+    Ok(Json(json!({"name": name, "value": stored})))
+}
+
+async fn release_manual(State(s): S, Path((id, resource)): Path<(String, String)>) -> ApiResult<Json<Json_>> {
+    let r = s.backend.reactor(&device_id(&id)?).await?;
+    r.release_manual(resource).await?;
+    Ok(ok())
+}
+
+async fn scripts(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Vec<ScriptStatus>>> {
+    let r = s.backend.reactor(&device_id(&id)?).await?;
+    Ok(Json(r.status().await?.scripts))
+}
+
+async fn script_state(
+    State(s): S,
+    Path((id, name)): Path<(String, String)>,
+) -> ApiResult<Json<serde_json::Map<String, Json_>>> {
+    let r = s.backend.reactor(&device_id(&id)?).await?;
+    Ok(Json(r.script_state(name).await?))
+}
+
+async fn configure(State(s): S, Path(id): Path<String>, Json(c): Json<RunConfig>) -> ApiResult<Json<Json_>> {
+    let r = s.backend.reactor(&device_id(&id)?).await?;
+    r.configure(c).await?;
+    Ok(ok())
+}
+
+async fn start(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Json_>> {
+    let r = s.backend.reactor(&device_id(&id)?).await?;
+    r.start().await?;
+    Ok(ok())
+}
+
+async fn stop(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Json_>> {
+    let r = s.backend.reactor(&device_id(&id)?).await?;
+    r.stop().await?;
+    Ok(ok())
+}
+
+#[derive(Deserialize)]
+struct SetName {
+    name: Option<String>,
+}
+
+async fn set_name(State(s): S, Path(id): Path<String>, Json(b): Json<SetName>) -> ApiResult<Json<Json_>> {
+    s.backend.sup().await.set_reactor_name(device_id(&id)?, b.name).await?;
+    s.backend.forget_entries();
+    Ok(ok())
+}
+
+#[derive(Deserialize)]
+struct HistoryParams {
+    since_t_exp: Option<f64>,
+    /// Comma-separated variable names.
+    names: Option<String>,
+}
+
+async fn history(State(s): S, Path(id): Path<String>, Query(q): Query<HistoryParams>) -> ApiResult<Json<History>> {
+    let r = s.backend.reactor(&device_id(&id)?).await?;
+    let names = q.names.map(|n| n.split(',').filter(|x| !x.is_empty()).map(str::to_string).collect());
+    Ok(Json(r.history(HistoryQuery { since_t_exp: q.since_t_exp, names }).await?))
+}
+
+#[derive(Deserialize)]
+struct RecordParams {
+    #[serde(default)]
+    after_seq: u64,
+    limit: Option<u32>,
+}
+
+async fn records(State(s): S, Path(id): Path<String>, Query(q): Query<RecordParams>) -> ApiResult<Json<RecordPage>> {
+    let r = s.backend.reactor(&device_id(&id)?).await?;
+    let limit = q.limit.unwrap_or(200).clamp(1, 1000);
+    Ok(Json(r.records(RecordQuery { after_seq: q.after_seq, limit }).await?))
+}
+
+async fn measure(State(s): S, Path(id): Path<String>, Json(m): Json<MeasureRequest>) -> ApiResult<Json<MeasureResult>> {
+    let r = s.backend.reactor(&device_id(&id)?).await?;
+    Ok(Json(r.measure(m).await?))
+}
+
+async fn calibrate_od(State(s): S, Path(id): Path<String>, Json(c): Json<CalibrateOd>) -> ApiResult<Json<OdCalibration>> {
+    let r = s.backend.reactor(&device_id(&id)?).await?;
+    Ok(Json(r.calibrate_od(c).await?))
+}
+
+async fn restart(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Json_>> {
+    s.backend.sup().await.restart_reactor(device_id(&id)?).await?;
+    s.backend.forget_entries();
+    Ok(ok())
+}
+
+async fn reset_fault(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Json_>> {
+    s.backend.sup().await.reset_fault(device_id(&id)?).await?;
+    Ok(ok())
+}
+
+async fn reset_heater_lock(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Json_>> {
+    s.backend.sup().await.reset_heater_lock(device_id(&id)?).await?;
+    Ok(ok())
+}
