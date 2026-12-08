@@ -103,9 +103,11 @@ HAL enforces these in code (REFACTORING.md §5.2.3a).
   driver that a service restart can't fix.
   - **Before rebooting,** stop the new stack so the heater and pumps are off,
     and make sure nothing important is left only in `/tmp`.
-  - **After rebooting,** allow about 1 minute before ssh works. Poll for up to
-    about 5 minutes. If the device is still unreachable, stop and report to
-    the user; don't keep retrying blindly.
+  - **After rebooting,** ssh usually works again after about 1 minute, but
+    networking problems can make it take much longer. **Be patient:** keep
+    retrying for **at least 30 minutes**, e.g. every 30 s at first and every
+    few minutes later. Don't conclude it's dead early. Only if it is still
+    unreachable after that, stop and report to the user.
   - **Once it's back:** the legacy `chibio` service starts again (it's still
     enabled), so stop it before running new code. The clock may be wrong until
     NTP syncs.
