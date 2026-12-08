@@ -66,7 +66,7 @@ for HAL actuator operations — they complete; the client just gets `Timeout`).
 | `TEMPERATURES` | 3 s | `read_temperatures` |
 | `SPECTRUM` | 10 s | `measure_spectrum` |
 | `MEASURE` | 30 s | reactor `measure`, `calibrate_od` |
-| `SCAN` | 35 s | `scan`, `reset_fault`, supervisor `rescan` |
+| `SCAN` | 35 s | `scan`, `reset_fault`, `reprobe_slot`, supervisor `rescan` |
 | `LIFECYCLE` | 15 s | `configure`, `start`, `confirm_time`, `create_experiment`, `set_reactor_name`, `restart_reactor`, `reset_heater_lock` |
 | `STOP` | 60 s | `stop`, `join_experiment`, `leave_experiment` |
 | `LONG` | 120 s | `end_experiment`, `export_csv` |

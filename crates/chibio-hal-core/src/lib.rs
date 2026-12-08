@@ -18,11 +18,19 @@
 //! | `hal-maint` | bus recovery (`recover_bus` ≤ 1/s while unusable), backed-off re-probes of quarantined slots, auto-scan, re-initialisation after the watchdog was stopped |
 //! | `hal-watchdog` | toggles the watchdog pin with the legacy timing while [`HalHealth::healthy`] |
 //!
-//! Every thread registers with [`Clock::participant`] and blocks only through
+//! Every thread registers with [`Clock::participant`] (a `Hold` covers its
+//! start-up) and blocks only through
 //! [`Clock::wait_until`]; callers block on replies the same way. So the core
 //! runs deterministically on a virtual clock. Locks (`State`, executor
 //! queues) are held only for short, non-blocking sections; lock order is
 //! state → executor queue.
+//!
+//! On a `VirtualClock`, [`HalCore::start`] waits `boot_wait` and runs the
+//! initial scan on the clock, so time must be able to move meanwhile (turn
+//! auto-advance on for the start, as `tests/sim_virtual.rs` does). Callers
+//! need not be participants: a HAL call from a non-participant thread
+//! completes at frozen time (no core operation waits on the clock unless the
+//! backend itself does).
 //!
 //! # Start-up order (§5.2.6)
 //! Validate the config → open the slots → start the watchdog → wait
@@ -30,11 +38,24 @@
 //! safety and maintenance threads → initial scan.
 //!
 //! # Decisions not fixed by the spec (documented here)
-//! * **Bus jam: no all-off.** A jammed slot is never selected except by the
-//!   backed-off re-probe (docs/SAFETY.md §6.2, FORK-ROBUSTNESS §6.1), so the
-//!   best-effort all-off on fault entry is skipped for `BusJam`. (The reactor
-//!   is typically unpowered; its leases are dropped, and its outputs are
-//!   re-initialised to off before it is used again.)
+//! * **Bus jam: no general all-off, but an emergency off when hot.** A
+//!   jammed slot is never selected except by the backed-off re-probe
+//!   (docs/SAFETY.md §6.2, FORK-ROBUSTNESS §6.1), so the best-effort all-off
+//!   on fault entry is skipped for `BusJam`. **Exception** (docs/SAFETY.md
+//!   §6.5): if HEAT or UV may be on, the executor makes ONE
+//!   [`SlotBackend::emergency_off`] burst right away, then
+//!   [`Backend::recover_bus`] whatever the outcome. If that fails, a
+//!   **controlled power cycle** of all reactors follows once the hot
+//!   output's remaining TTL has run out (watchdog off for
+//!   `safety.powercycle_off_s`, then boot wait and a forced re-init scan).
+//!   The power-cycled slot is not re-probed for `powercycle_min_interval`
+//!   (10 min); after `powercycle_max_in_window` (2) power cycles within
+//!   `powercycle_window` (30 min) it is re-admitted only manually.
+//! * **Pause while unpowered.** Whenever the watchdog stops toggling, the
+//!   core pauses all bus traffic (device operations fail with `Unavailable`,
+//!   output bookkeeping is reset — the chips lose power) until the
+//!   re-initialisation scan after the watchdog resumed. Otherwise every
+//!   healthy slot would report a jam while the reactors are unpowered.
 //! * **Pre-heat check.** `set_outputs(HEAT > 0)` also trips
 //!   (`OverTemperature`) if the last good IR reading is fresh and above the
 //!   cut-off, even though the heater was off.
@@ -101,6 +122,15 @@ pub struct HalCoreOptions {
     pub bus_recover_interval: Duration,
     /// Run a scan at the end of [`HalCore::start`]. Default `true`.
     pub initial_scan: bool,
+    /// After a controlled power cycle, the jammed slot is not re-probed for
+    /// this long (so a reactor that re-jams while heating cannot trigger
+    /// power cycles in quick succession). Default 10 min.
+    pub powercycle_min_interval: Duration,
+    /// Window for counting power cycles per device. Default 30 min.
+    pub powercycle_window: Duration,
+    /// This many power cycles for one device within the window make its slot
+    /// manual-re-admission only. Default 2.
+    pub powercycle_max_in_window: usize,
     /// Reported as `HalHealth::version`. Default: this crate's version.
     pub version: String,
 }
@@ -117,6 +147,9 @@ impl Default for HalCoreOptions {
             jump_reference_age: Duration::from_secs(30),
             bus_recover_interval: Duration::from_secs(1),
             initial_scan: true,
+            powercycle_min_interval: Duration::from_secs(600),
+            powercycle_window: Duration::from_secs(1800),
+            powercycle_max_in_window: 2,
             version: env!("CARGO_PKG_VERSION").to_string(),
         }
     }
@@ -259,6 +292,9 @@ impl<B: Backend> Inner<B> {
             let os = self.submit_slot(slot, name, false, move |inner, sb| {
                 {
                     let st = inner.lock();
+                    if st.paused {
+                        return Err(paused_error());
+                    }
                     let d = st.device(&id2)?;
                     if let Some(e) = d.not_ready_error() {
                         return Err(e);
@@ -330,8 +366,7 @@ impl<B: Backend> Inner<B> {
         let msg = e.to_string();
         match e {
             BackendError::BusJam { detail } => {
-                self.lock()
-                    .jam_slot(slot, &detail, now, &self.opts.jam_backoff);
+                self.on_jam(slot, &detail, sb);
                 HalError::Bus { message: msg }
             }
             BackendError::Mux { .. } => {
@@ -369,9 +404,64 @@ impl<B: Backend> Inner<B> {
         }
     }
 
+    /// A slot reported `BusJam` (on its executor, `sb` is its backend):
+    /// quarantine it; if HEAT/UV may be on, make the one emergency-off burst,
+    /// reset the mux whatever the outcome, and schedule a controlled power
+    /// cycle if the off could not be confirmed (docs/SAFETY.md §6.5).
+    pub fn on_jam(self: &Arc<Self>, slot: Slot, detail: &str, sb: &mut B::Slot) {
+        let now = self.now();
+        let info =
+            self.lock()
+                .jam_slot(slot, detail, now, &self.opts.jam_backoff, &self.cfg.safety);
+        if !info.hot {
+            return;
+        }
+        tracing::error!(%slot, "jammed reactor may still be heating (HEAT/UV on): emergency off");
+        let r = sb.emergency_off();
+        if let Err(e) = self.backend.recover_bus() {
+            tracing::warn!(error = %e, "mux reset after emergency off failed");
+        }
+        let mut st = self.lock();
+        let note = match &r {
+            Ok(()) => {
+                if let Some(state::SlotKind::Jammed { hot, .. }) = st.slots.get_mut(&slot) {
+                    *hot = false;
+                }
+                tracing::warn!(%slot, "emergency off confirmed");
+                "emergency off confirmed".to_string()
+            }
+            Err(e) => {
+                let at = match info.grace {
+                    Some(g) => st.powercycle_at.map_or(now + g, |t| t.min(now + g)),
+                    None => st.powercycle_at.unwrap_or(now),
+                };
+                st.powercycle_at = Some(at);
+                tracing::error!(%slot, error = %e, in_s = (at - now).as_secs_f64(),
+                    "emergency off failed: controlled power cycle of all reactors scheduled");
+                format!(
+                    "HEAT/UV may be on; emergency off failed ({e}); controlled power cycle scheduled"
+                )
+            }
+        };
+        if let Some(id) = st.slots.get(&slot).and_then(|k| k.device()).cloned() {
+            if let Some(d) = st.devices.get_mut(&id) {
+                if let chibio_api::hal::ReactorState::Faulted {
+                    reason: FaultReason::BusJam { detail },
+                } = &mut d.state
+                {
+                    detail.push_str("; ");
+                    detail.push_str(&note);
+                }
+            }
+        }
+    }
+
     /// Queues a safety pass for `id` at the front of its executor (deduped
     /// by `pass_pending`). Must be called with the state lock held.
     pub fn request_pass(self: &Arc<Self>, st: &mut State, id: &DeviceId) {
+        if st.paused {
+            return;
+        }
         let Some(d) = st.devices.get_mut(id) else {
             return;
         };
@@ -412,6 +502,12 @@ impl<B: Backend> Inner<B> {
     /// `HalHealth::healthy`: no stuck executor and no sustained bus fault.
     /// Returns the reason when unhealthy.
     pub fn gate(&self, now: MonoTime) -> Result<(), String> {
+        if self.lock().powercycle_until.is_some_and(|u| now < u) {
+            return Err(
+                "controlled power cycle of all reactors (a jammed reactor may still be heating)"
+                    .into(),
+            );
+        }
         for ex in self.execs.values() {
             let s = ex.status(now, self.cfg.executor_stuck_after);
             if s.stuck {
@@ -438,6 +534,12 @@ impl<B: Backend> Inner<B> {
     }
 }
 
+pub(crate) fn paused_error() -> HalError {
+    HalError::Unavailable {
+        message: "reactors are being power-cycled / re-initialised; retry shortly".into(),
+    }
+}
+
 pub(crate) fn best_effort_all_off<S: SlotBackend>(sb: &mut S, slot: Slot) {
     if let Err(e) = sb.all_off() {
         tracing::warn!(%slot, error = %e, "best-effort all-off failed");
@@ -452,10 +554,24 @@ pub struct HalCore<B: Backend> {
     shut: AtomicBool,
 }
 
-fn spawn(name: String, f: impl FnOnce() + Send + 'static) -> HalResult<JoinHandle<()>> {
+/// Spawns a core thread that is a virtual-time participant for its whole
+/// life. A [`chibio_clock::Hold`] covers the gap between `spawn` and the
+/// registration, so virtual time cannot advance while the thread is starting.
+fn spawn(
+    clock: &Arc<dyn Clock>,
+    name: String,
+    f: impl FnOnce() + Send + 'static,
+) -> HalResult<JoinHandle<()>> {
+    let hold = clock.hold();
+    let c = clock.clone();
+    let n = name.clone();
     std::thread::Builder::new()
         .name(name.clone())
-        .spawn(f)
+        .spawn(move || {
+            let _p = c.participant(&n);
+            drop(hold);
+            f()
+        })
         .map_err(|e| HalError::Internal {
             message: format!("cannot spawn thread {name}: {e}"),
         })
@@ -514,7 +630,9 @@ impl<B: Backend> HalCore<B> {
         if inner.cfg.watchdog.enabled {
             let i = inner.clone();
             core.push_thread(
-                spawn("hal-watchdog".into(), move || i.watchdog_loop())?,
+                spawn(&inner.clock, "hal-watchdog".into(), move || {
+                    i.watchdog_loop()
+                })?,
                 false,
             );
             inner.clock.sleep(inner.cfg.watchdog.boot_wait);
@@ -523,13 +641,21 @@ impl<B: Backend> HalCore<B> {
         for (s, sb) in backends {
             let ex = inner.execs[&s].clone();
             let c = inner.clock.clone();
-            core.push_thread(spawn(format!("hal-exec-{s}"), move || ex.run(sb, c))?, true);
+            core.push_thread(
+                spawn(&inner.clock, format!("hal-exec-{s}"), move || ex.run(sb, c))?,
+                true,
+            );
         }
         let i = inner.clone();
-        core.push_thread(spawn("hal-safety".into(), move || i.safety_loop())?, false);
+        core.push_thread(
+            spawn(&inner.clock, "hal-safety".into(), move || i.safety_loop())?,
+            false,
+        );
         let i = inner.clone();
         core.push_thread(
-            spawn("hal-maint".into(), move || i.maintenance_loop())?,
+            spawn(&inner.clock, "hal-maint".into(), move || {
+                i.maintenance_loop()
+            })?,
             false,
         );
         // 3. Initial scan.
@@ -581,24 +707,6 @@ impl<B: Backend> HalCore<B> {
         {
             let _ = h.join();
         }
-    }
-
-    /// Re-probes `slot` now, even if it is quarantined and its back-off has
-    /// not elapsed ("re-probe now", FORK-ROBUSTNESS §6.5). Runs the scan
-    /// steps for that slot and returns its new status.
-    pub fn reprobe_slot(&self, slot: Slot) -> HalResult<SlotStatus> {
-        let r = self.inner.run_scan(
-            scan::ScanReq {
-                only: Some(vec![slot]),
-                force_probe: vec![slot],
-                force_reinit: false,
-            },
-            false,
-        )?;
-        r.slots
-            .into_iter()
-            .find(|s| s.slot == slot)
-            .ok_or_else(|| HalError::invalid(format!("slot {slot} not served by this backend")))
     }
 
     /// The backend (e.g. for fault injection in simulations).
@@ -710,5 +818,29 @@ impl<B: Backend> HalAdmin for HalCore<B> {
     fn reset_heater_lock(&self, device: &DeviceId) -> HalResult<()> {
         self.inner.check_running()?;
         self.inner.reset_heater_lock(device)
+    }
+
+    /// "Re-probe now" (FORK-ROBUSTNESS §6.5): runs the scan steps for `slot`
+    /// even if it is quarantined and its back-off has not elapsed (or it is
+    /// manual-re-admission only).
+    fn reprobe_slot(&self, slot: Slot) -> HalResult<SlotStatus> {
+        self.inner.check_running()?;
+        if !self.inner.execs.contains_key(&slot) {
+            return Err(HalError::invalid(format!(
+                "slot {slot} not served by this backend"
+            )));
+        }
+        let r = self.inner.run_scan(
+            scan::ScanReq {
+                only: Some(vec![slot]),
+                force_probe: vec![slot],
+                ..scan::ScanReq::all()
+            },
+            false,
+        )?;
+        r.slots
+            .into_iter()
+            .find(|s| s.slot == slot)
+            .ok_or_else(|| HalError::invalid(format!("slot {slot} not served by this backend")))
     }
 }

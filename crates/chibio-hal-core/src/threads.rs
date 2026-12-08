@@ -22,7 +22,6 @@ impl<B: Backend> Inner<B> {
     // -----------------------------------------------------------------
 
     pub(crate) fn safety_loop(self: Arc<Self>) {
-        let _p = self.clock.participant("hal-safety");
         let mut next = self.now();
         loop {
             next = next + self.cfg.safety_tick;
@@ -110,7 +109,6 @@ impl<B: Backend> Inner<B> {
     // -----------------------------------------------------------------
 
     pub(crate) fn maintenance_loop(self: Arc<Self>) {
-        let _p = self.clock.participant("hal-maint");
         let mut last_recover: Option<MonoTime> = None;
         let mut reinit_at: Option<MonoTime> = None;
         let mut next_auto = self.cfg.auto_scan.map(|d| self.now() + d);
@@ -141,6 +139,9 @@ impl<B: Backend> Inner<B> {
                 }
             }
 
+            // Controlled power cycle (docs/SAFETY.md §6.5).
+            self.powercycle_tick(now);
+
             // After the watchdog was stopped, every reactor lost power: once
             // healthy again, wait for the boot delay and re-initialise all.
             {
@@ -161,11 +162,20 @@ impl<B: Backend> Inner<B> {
                 tracing::info!("watchdog resumed: re-initialising all reactors");
                 let req = ScanReq {
                     force_reinit: true,
+                    ignore_pause: true,
                     ..ScanReq::all()
                 };
                 if let Err(e) = self.run_scan(req, false) {
                     tracing::warn!(error = %e, "re-initialisation scan failed");
                 }
+                let mut st = self.lock();
+                // Only if the watchdog did not stop again meanwhile.
+                if !st.watchdog_stopped {
+                    st.paused = false;
+                }
+            }
+            if self.lock().paused {
+                continue;
             }
 
             // Backed-off re-probes of quarantined slots: the only place a
@@ -174,9 +184,9 @@ impl<B: Backend> Inner<B> {
                 .lock()
                 .slots
                 .iter()
-                .filter(
-                    |(_, k)| matches!(k, SlotKind::Jammed { next_probe, .. } if *next_probe <= now),
-                )
+                .filter(|(_, k)| {
+                    matches!(k, SlotKind::Jammed { next_probe, manual_only: false, .. } if *next_probe <= now)
+                })
                 .map(|(s, _)| *s)
                 .collect();
             for s in due {
@@ -184,7 +194,7 @@ impl<B: Backend> Inner<B> {
                 let req = ScanReq {
                     only: Some(vec![s]),
                     force_probe: vec![s],
-                    force_reinit: false,
+                    ..ScanReq::all()
                 };
                 if let Err(e) = self.run_scan(req, false) {
                     tracing::warn!(slot = %s, error = %e, "re-probe failed");
@@ -202,12 +212,86 @@ impl<B: Backend> Inner<B> {
         }
     }
 
+    /// Starts a due controlled power cycle: holds the watchdog off for
+    /// `safety.powercycle_off_s` (via [`gate`](Self::gate)); the watchdog
+    /// thread then pauses traffic, and the maintenance loop re-initialises
+    /// everything after it resumed. Every slot that was `hot` is covered.
+    fn powercycle_tick(self: &Arc<Self>, now: MonoTime) {
+        let mut st = self.lock();
+        if st.powercycle_until.is_some_and(|u| u <= now) {
+            st.powercycle_until = None;
+            tracing::warn!("controlled power cycle: watchdog resumes");
+        }
+        if !st.powercycle_at.is_some_and(|t| t <= now) || st.powercycle_until.is_some() {
+            return;
+        }
+        st.powercycle_at = None;
+        let hot: Vec<(Slot, Option<DeviceId>)> = st
+            .slots
+            .iter()
+            .filter(|(_, k)| matches!(k, SlotKind::Jammed { hot: true, .. }))
+            .map(|(s, k)| (*s, k.device().cloned()))
+            .collect();
+        if hot.is_empty() {
+            tracing::info!("controlled power cycle no longer needed (jam cleared)");
+            return;
+        }
+        if !self.cfg.watchdog.enabled {
+            tracing::error!(
+                ?hot,
+                "a jammed reactor may still be heating, but the watchdog is disabled:                 cannot power-cycle; the slot stays quarantined (manual re-admission only)"
+            );
+            for (s, _) in &hot {
+                if let Some(SlotKind::Jammed {
+                    manual_only, hot, ..
+                }) = st.slots.get_mut(s)
+                {
+                    *manual_only = true;
+                    *hot = false;
+                }
+            }
+            return;
+        }
+        let off = self.cfg.safety.powercycle_off_s;
+        st.powercycle_until = Some(now + off);
+        tracing::error!(
+            ?hot,
+            off_s = off.as_secs_f64(),
+            "CONTROLLED POWER CYCLE of all reactors: a jammed reactor may still be heating and could not be switched off"
+        );
+        for (s, dev) in hot {
+            let n = match &dev {
+                Some(id) => {
+                    let h = st.powercycle_history.entry(id.clone()).or_default();
+                    h.retain(|t| now - *t < self.opts.powercycle_window);
+                    h.push(now);
+                    h.len()
+                }
+                None => 1,
+            };
+            if let Some(SlotKind::Jammed {
+                hot,
+                next_probe,
+                manual_only,
+                ..
+            }) = st.slots.get_mut(&s)
+            {
+                *hot = false; // off after the power loss
+                *next_probe = now + off + self.opts.powercycle_min_interval;
+                if n >= self.opts.powercycle_max_in_window {
+                    *manual_only = true;
+                    tracing::error!(slot = %s, device = ?dev, power_cycles = n,
+                        "slot re-admitted only manually from now on (repeated power cycles)");
+                }
+            }
+        }
+    }
+
     // -----------------------------------------------------------------
     // Watchdog thread (§5.2.6)
     // -----------------------------------------------------------------
 
     pub(crate) fn watchdog_loop(self: Arc<Self>) {
-        let _p = self.clock.participant("hal-watchdog");
         let wd = &self.cfg.watchdog;
         let mut pin_error = false;
         let mut set_pin = |high: bool| match self.backend.set_watchdog_pin(high) {
@@ -253,7 +337,11 @@ impl<B: Backend> Inner<B> {
                         w.kicking = false;
                         w.stopped_reason = Some(reason);
                     }
-                    self.lock().watchdog_stopped = true;
+                    {
+                        let mut st = self.lock();
+                        st.watchdog_stopped = true;
+                        st.pause();
+                    }
                     if !self.sleep_until(self.now() + wd.high + wd.low) {
                         break;
                     }

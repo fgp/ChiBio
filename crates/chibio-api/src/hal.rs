@@ -129,6 +129,9 @@ pub enum SlotContent {
     /// Selecting this slot jams the bus; quarantined (see
     /// [`FaultReason::BusJam`]). `device_id` is the device last seen here, if
     /// any (that device is then `Faulted (bus jam)`).
+    /// `retry_in_s == u64::MAX`: no automatic re-probe any more (the slot
+    /// needed two controlled power cycles within 30 min, docs/SAFETY.md
+    /// §6.5); only [`HalAdmin::reprobe_slot`] / `reset_fault` re-admit it.
     Jammed { device_id: Option<DeviceId>, retry_in_s: u64 },
 }
 
@@ -692,4 +695,12 @@ pub trait HalAdmin: Send + Sync {
     /// with `HeaterLocked` if the clearing condition does not hold right now
     /// (e.g. IR still above the cut-off).
     fn reset_heater_lock(&self, device: &DeviceId) -> HalResult<()>;
+
+    /// Re-probes `slot` now ("re-probe now", docs/SAFETY.md §6.2): runs the
+    /// scan steps for that slot even if it is quarantined (bus jam) and its
+    /// back-off has not elapsed, or it was set to manual re-admission only.
+    /// A successful probe re-initialises the reactor there (`boot_epoch` + 1,
+    /// all outputs off). Returns the slot's new status. Fails with
+    /// `InvalidArgument` for a slot the backend does not serve.
+    fn reprobe_slot(&self, slot: Slot) -> HalResult<SlotStatus>;
 }

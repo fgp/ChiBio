@@ -93,12 +93,13 @@ pub struct SimBuilder {
     seed: u64,
     reactors: Vec<(Slot, ReactorConfig)>,
     nominal_latency: bool,
+    watchdog_trip: Option<Duration>,
 }
 
 impl SimBuilder {
     /// A builder on `clock` with seed 0, no reactors, no operation latency.
     pub fn new(clock: Arc<dyn Clock>) -> Self {
-        SimBuilder { clock, seed: 0, reactors: Vec::new(), nominal_latency: false }
+        SimBuilder { clock, seed: 0, reactors: Vec::new(), nominal_latency: false, watchdog_trip: None }
     }
 
     /// Seed of all noise and generated IDs.
@@ -136,6 +137,17 @@ impl SimBuilder {
         self
     }
 
+    /// Models the hardware watchdog (off by default, i.e. the reactors are
+    /// always powered): when the watchdog pin has not changed level for
+    /// `trip`, every reactor loses power (outputs off, heater off, every
+    /// operation on an occupied slot jams the bus) until the pin toggles
+    /// again; then the chips come back reset (`power_lost` true). Measured on
+    /// the device: ≈ 1.5–1.9 s.
+    pub fn watchdog_powers_reactors(mut self, trip: Duration) -> Self {
+        self.watchdog_trip = Some(trip);
+        self
+    }
+
     /// Builds the backend.
     ///
     /// # Panics
@@ -152,6 +164,9 @@ impl SimBuilder {
             bus: BusSim::default(),
             watchdog: WatchdogStats::default(),
             op_counts: HashMap::new(),
+            wd_trip: self.watchdog_trip,
+            wd_ref: now,
+            wd_down: false,
         };
         for (slot, cfg) in self.reactors {
             assert!(world.slot_of[slot.index()].is_none(), "two reactors in slot {slot}");
@@ -197,6 +212,12 @@ struct World {
     bus: BusSim,
     watchdog: WatchdogStats,
     op_counts: HashMap<(Slot, OpKind), u64>,
+    /// Watchdog power model ([`SimBuilder::watchdog_powers_reactors`]).
+    wd_trip: Option<Duration>,
+    /// Last pin edge (or build time).
+    wd_ref: MonoTime,
+    /// The watchdog has tripped: every reactor is unpowered.
+    wd_down: bool,
 }
 
 /// What an operation must do before it executes.
@@ -238,6 +259,21 @@ impl World {
         idx
     }
 
+    /// Applies the watchdog power model up to `now`.
+    fn wd_check(&mut self, now: MonoTime) {
+        let Some(trip) = self.wd_trip else { return };
+        if self.wd_down || now.saturating_duration_since(self.wd_ref) <= trip {
+            return;
+        }
+        self.wd_down = true;
+        let at = self.wd_ref + trip;
+        for r in &mut self.reactors {
+            r.state.advance(&r.params, at);
+            r.state.switch_off();
+            r.lost_power = true;
+        }
+    }
+
     fn jam_error(&mut self, slot: Slot, now: MonoTime, why: &str) -> BackendError {
         self.bus.mux_resets += 1;
         self.bus.transient_errors += 1;
@@ -263,8 +299,9 @@ impl World {
             self.note_failure(&detail);
             return Gate::Fail(BackendError::Mux { detail });
         }
+        self.wd_check(now);
         let ridx = self.slot_of[slot.index()];
-        let unpowered = ridx.is_some_and(|i| self.reactors[i].unpowered);
+        let unpowered = ridx.is_some_and(|i| self.reactors[i].unpowered || self.wd_down);
         if self.slot_faults[slot.index()].bus_jam {
             return Gate::Fail(self.jam_error(slot, now, "holds SDA/SCL low"));
         }
@@ -346,6 +383,7 @@ impl SimBackend {
     fn with_reactor<T>(&self, slot: Slot, f: impl FnOnce(&mut Reactor) -> T) -> Option<T> {
         let mut w = self.w();
         let now = w.clock.now();
+        w.wd_check(now);
         let i = w.slot_of[slot.index()]?;
         let r = &mut w.reactors[i];
         r.state.advance(&r.params, now);
@@ -420,6 +458,12 @@ impl SimBackend {
     /// Ground truth of the reactor in `slot` at the current clock time.
     pub fn snapshot(&self, slot: Slot) -> Option<ReactorSnapshot> {
         let key = self.reactor_in(slot)?;
+        let wd_down = {
+            let mut w = self.w();
+            let now = w.clock.now();
+            w.wd_check(now);
+            w.wd_down
+        };
         self.with_reactor(slot, |r| ReactorSnapshot {
             key,
             id: r.id.clone(),
@@ -430,7 +474,7 @@ impl SimBackend {
             board_c: r.state.board_c,
             ext_c: r.state.ext_c,
             ambient_c: r.state.ambient_c,
-            powered: !r.unpowered,
+            powered: !r.unpowered && !wd_down,
             pumps: r.state.pumps,
         })
     }
@@ -612,6 +656,17 @@ impl Backend for SimBackend {
     fn set_watchdog_pin(&self, high: bool) -> Result<(), BackendError> {
         let mut w = self.w();
         let now = w.clock.now();
+        w.wd_check(now);
+        if w.watchdog.level != high {
+            w.wd_ref = now;
+            if w.wd_down {
+                w.wd_down = false;
+                for r in &mut w.reactors {
+                    r.state.advance(&r.params, now);
+                    r.lost_power = true;
+                }
+            }
+        }
         let wd = &mut w.watchdog;
         wd.calls += 1;
         if wd.level != high {
@@ -843,6 +898,20 @@ impl SlotBackend for SimSlot {
             let expected = r.state.expected_counts(&r.params, r.led_version, &shot);
             let (counts, saturated) = ReactorState::noisy_counts(&r.params, &mut r.rng, &expected);
             Ok(ShotResult { counts, saturated })
+        })
+    }
+
+    /// One attempt; fails with `BusJam` on a jammed slot (the reactor cannot
+    /// be reached), like the real hardware.
+    fn emergency_off(&mut self) -> Result<(), BackendError> {
+        let empty = self.empty_err();
+        self.exec(OpKind::EmergencyOff, Duration::ZERO, move || Err(empty), |r| {
+            for o in Output::ALL {
+                if !matches!(o, Output::Laser650) {
+                    r.state.set_level(o, 0.0);
+                }
+            }
+            Ok(())
         })
     }
 

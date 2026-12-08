@@ -49,6 +49,8 @@ fn hal_every_method() {
     client.all_off_everywhere().unwrap();
     assert_eq!(client.reset_fault(&m2()).unwrap(), full_info(&m2()));
     client.reset_heater_lock(&id).unwrap();
+    let st = client.reprobe_slot(Slot::M5).unwrap();
+    assert_eq!(st, SlotStatus { slot: Slot::M5, content: SlotContent::Jammed { device_id: Some(m2()), retry_in_s: u64::MAX } });
 
     let id = id.to_string();
     let expect = vec![
@@ -71,6 +73,7 @@ fn hal_every_method() {
         "all_off_everywhere".into(),
         format!("reset_fault {}", m2()),
         format!("reset_heater_lock {id}"),
+        "reprobe_slot M5".into(),
     ];
     assert_eq!(hal.beh.calls(), expect);
 }

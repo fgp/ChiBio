@@ -185,8 +185,9 @@ impl RealSlot {
     /// Minimal emergency stop for a slot that may be jamming the bus with its
     /// heater or UV on: **one** burst, a single attempt (no retries), reactor
     /// PCA9685 heater, UV and ALL_LED channels to 0 (ON and OFF registers),
-    /// no read-back. Intended for a future `SlotBackend::emergency_off`
-    /// (to be called once after a jam, followed by `recover_bus`). A jam
+    /// no read-back. Used as `SlotBackend::emergency_off` (called once by
+    /// the core after a jam with HEAT/UV possibly on, followed by
+    /// `recover_bus`). A jam
     /// during this burst is still handled (mux reset) and reported.
     pub fn emergency_off(&mut self) -> Result<(), BackendError> {
         let chans = [
@@ -231,6 +232,11 @@ impl RealSlot {
 impl SlotBackend for RealSlot {
     fn slot(&self) -> Slot {
         self.slot
+    }
+
+    fn emergency_off(&mut self) -> Result<(), BackendError> {
+        // The inherent single-burst implementation above.
+        RealSlot::emergency_off(self)
     }
 
     fn probe(&mut self) -> Result<bool, BackendError> {

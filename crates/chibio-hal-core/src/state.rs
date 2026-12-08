@@ -242,11 +242,18 @@ pub(crate) enum SlotKind {
     Unidentified(String),
     Duplicate(DeviceId),
     /// Quarantined (bus jam). Never selected except by the backed-off
-    /// re-probe (or an explicit re-probe request).
+    /// re-probe, an explicit re-probe request, and the single emergency-off
+    /// burst right after a jam with HEAT/UV possibly on.
     Jammed {
         device: Option<DeviceId>,
         next_probe: MonoTime,
         attempts: u32,
+        /// HEAT or UV may still be on in this (unreachable) reactor: the
+        /// emergency off failed; a controlled power cycle is scheduled.
+        hot: bool,
+        /// No automatic re-probes (too many power cycles); only an explicit
+        /// re-probe / `reset_fault` re-admits it.
+        manual_only: bool,
     },
 }
 
@@ -272,12 +279,19 @@ impl SlotKind {
                 device_id: d.clone(),
             },
             SlotKind::Jammed {
-                device, next_probe, ..
+                device,
+                next_probe,
+                manual_only,
+                ..
             } => {
                 let left = *next_probe - now;
                 SlotContent::Jammed {
                     device_id: device.clone(),
-                    retry_in_s: left.as_secs() + u64::from(left.subsec_nanos() > 0),
+                    retry_in_s: if *manual_only {
+                        u64::MAX
+                    } else {
+                        left.as_secs() + u64::from(left.subsec_nanos() > 0)
+                    },
                 }
             }
         };
@@ -301,7 +315,29 @@ pub(crate) struct State {
     /// The watchdog stopped toggling (bus fault, stuck executor): every
     /// reactor lost power; once healthy again all are re-initialised.
     pub watchdog_stopped: bool,
+    /// No bus traffic except the re-initialisation scan: the reactors are
+    /// (or are about to be) unpowered because the watchdog stopped. Device
+    /// operations fail with `Unavailable` meanwhile.
+    pub paused: bool,
+    /// A controlled power cycle is due at this time (docs/SAFETY.md §6.5).
+    pub powercycle_at: Option<MonoTime>,
+    /// A controlled power cycle is running: the watchdog is held off until
+    /// this time.
+    pub powercycle_until: Option<MonoTime>,
+    /// Controlled power cycles done for each device (for rate limiting).
+    pub powercycle_history: BTreeMap<DeviceId, Vec<MonoTime>>,
     pub shutting_down: bool,
+}
+
+/// What [`State::jam_slot`] found.
+pub(crate) struct JamInfo {
+    /// HEAT or UV may be on in the jammed reactor.
+    pub hot: bool,
+    /// How long the hot output(s) would have stayed on anyway: the remaining
+    /// TTL (capped); zero if the hardware state is unknown or the TTL has
+    /// already run out (a pending safe-off write). `None` if the slot was
+    /// already known to be hot (keep the existing schedule).
+    pub grace: Option<Duration>,
 }
 
 impl State {
@@ -313,6 +349,10 @@ impl State {
             scan: None,
             bus_unusable_since: None,
             watchdog_stopped: false,
+            paused: false,
+            powercycle_at: None,
+            powercycle_until: None,
+            powercycle_history: BTreeMap::new(),
             shutting_down: false,
         }
     }
@@ -336,14 +376,46 @@ impl State {
 
     /// Quarantines `slot` (bus jam): the device there (if any) becomes
     /// `Faulted (bus jam)`; no all-off (selecting the slot jams the bus).
-    pub fn jam_slot(&mut self, slot: Slot, detail: &str, now: MonoTime, backoff: &[Duration]) {
-        let (device, attempts) = match self.slots.get(&slot) {
+    /// Reports whether HEAT or UV may still be on there (`cfg` gives the TTL
+    /// caps used when the remaining TTL is unknown).
+    pub fn jam_slot(
+        &mut self,
+        slot: Slot,
+        detail: &str,
+        now: MonoTime,
+        backoff: &[Duration],
+        cfg: &chibio_api::safety::SafetyConfig,
+    ) -> JamInfo {
+        let (device, attempts, mut hot, manual_only) = match self.slots.get(&slot) {
             Some(SlotKind::Jammed {
-                device, attempts, ..
-            }) => (device.clone(), attempts + 1),
-            Some(k) => (k.device().cloned(), 0),
-            None => (None, 0),
+                device,
+                attempts,
+                hot,
+                manual_only,
+                ..
+            }) => (device.clone(), attempts + 1, *hot, *manual_only),
+            Some(k) => (k.device().cloned(), 0, false, false),
+            None => (None, 0, false, false),
         };
+        let mut grace: Option<Duration> = None;
+        if let Some(d) = device.as_ref().and_then(|id| self.devices.get(id)) {
+            if d.slot == Some(slot) {
+                for (o, cap) in [
+                    (Output::Heat, cfg.max_heat_ttl),
+                    (Output::Uv, cfg.max_uv_ttl),
+                ] {
+                    let left = match d.outputs.get(&o) {
+                        Some(s) => Some(s.ttl.map(|t| t - now).unwrap_or(cap).min(cap)),
+                        None if d.dirty.contains(&Resource::Output(o)) => Some(Duration::ZERO),
+                        None => None,
+                    };
+                    if let Some(left) = left {
+                        hot = true;
+                        grace = Some(grace.map_or(left, |g| g.max(left)));
+                    }
+                }
+            }
+        }
         let delay = backoff
             .get(attempts as usize)
             .or(backoff.last())
@@ -373,8 +445,24 @@ impl State {
                 device,
                 next_probe: now + delay,
                 attempts,
+                hot,
+                manual_only,
             },
         );
+        JamInfo { hot, grace }
+    }
+
+    /// Enters the pause (the watchdog stopped: the reactors lose power).
+    /// Output bookkeeping is reset (the chips are off after the power loss;
+    /// clients re-apply after the `boot_epoch` bump). Leases are kept.
+    pub fn pause(&mut self) {
+        if !self.paused {
+            self.paused = true;
+            for d in self.devices.values_mut() {
+                d.reset_outputs();
+                d.pass_pending = false;
+            }
+        }
     }
 
     pub fn slot_statuses(&self, now: MonoTime) -> Vec<SlotStatus> {

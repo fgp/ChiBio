@@ -547,11 +547,12 @@ impl<B: Backend> Inner<B> {
     ) -> HalResult<()> {
         let due = {
             let mut st = self.lock();
+            let paused = st.paused;
             let Some(d) = st.devices.get_mut(id) else {
                 return Ok(());
             };
             d.pass_pending = false;
-            if !d.is_ready() || d.slot != Some(slot) || d.init_pending {
+            if paused || !d.is_ready() || d.slot != Some(slot) || d.init_pending {
                 return Ok(());
             }
             d.interlock
@@ -656,8 +657,7 @@ impl<B: Backend> Inner<B> {
                 Ok(())
             }
             Err(BackendError::BusJam { detail }) => {
-                self.lock()
-                    .jam_slot(slot, &detail, self.now(), &self.opts.jam_backoff);
+                self.on_jam(slot, &detail, sb);
                 Err(HalError::Bus {
                     message: format!("slot jams the bus: {detail}"),
                 }
@@ -745,6 +745,8 @@ impl<B: Backend> Inner<B> {
             d.reset_outputs();
             let slot = d.slot;
             match slot {
+                // While paused the reactors are (being) powered down: off anyway.
+                _ if st.paused => None,
                 Some(s)
                     if !matches!(
                         st.slots.get(&s),
@@ -769,14 +771,17 @@ impl<B: Backend> Inner<B> {
                 d.leases.clear();
                 d.reset_outputs();
             }
+            let paused = st.paused;
             let slots: Vec<Slot> = st
                 .slots
                 .iter()
                 .filter(|(_, k)| {
-                    !matches!(
-                        k,
-                        crate::state::SlotKind::Empty | crate::state::SlotKind::Jammed { .. }
-                    )
+                    // While paused the reactors are (being) powered down.
+                    !paused
+                        && !matches!(
+                            k,
+                            crate::state::SlotKind::Empty | crate::state::SlotKind::Jammed { .. }
+                        )
                 })
                 .map(|(s, _)| *s)
                 .collect();
@@ -809,9 +814,8 @@ impl<B: Backend> Inner<B> {
         };
         self.run_scan(
             scan::ScanReq {
-                only: None,
                 force_probe: force,
-                force_reinit: false,
+                ..scan::ScanReq::all()
             },
             false,
         )?;

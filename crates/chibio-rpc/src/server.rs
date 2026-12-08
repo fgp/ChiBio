@@ -173,6 +173,9 @@ impl HalService for HalServer {
     async fn reset_heater_lock(self, ctx: Context, device: DeviceId) -> HalResult<()> {
         blocking(&ctx, false, move || self.admin.reset_heater_lock(&device)).await
     }
+    async fn reprobe_slot(self, ctx: Context, slot: Slot) -> HalResult<SlotStatus> {
+        blocking(&ctx, false, move || self.admin.reprobe_slot(slot)).await
+    }
 }
 
 /// Serves a [`ReactorControl`] as `ReactorService`.

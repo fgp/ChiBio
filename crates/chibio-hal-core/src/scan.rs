@@ -21,6 +21,9 @@ pub(crate) struct ScanReq {
     /// Re-initialise every device found, even Ready ones in the same slot
     /// (after the watchdog was stopped: every reactor lost power).
     pub force_reinit: bool,
+    /// Run even while bus traffic is paused (the re-initialisation scan
+    /// after the watchdog resumed).
+    pub ignore_pause: bool,
 }
 
 impl ScanReq {
@@ -69,6 +72,9 @@ impl<B: Backend> Inner<B> {
                         message: "HAL is shutting down".into(),
                     });
                 }
+                if st.paused && !req.ignore_pause {
+                    return Err(crate::paused_error());
+                }
                 match st.scan.clone() {
                     Some(running) => Err(running),
                     None => {
@@ -103,9 +109,11 @@ impl<B: Backend> Inner<B> {
                 .iter()
                 .filter(|(s, _)| req.only.as_ref().is_none_or(|o| o.contains(s)))
                 .filter(|(s, k)| match k {
-                    SlotKind::Jammed { next_probe, .. } => {
-                        req.force_probe.contains(s) || *next_probe <= now
-                    }
+                    SlotKind::Jammed {
+                        next_probe,
+                        manual_only,
+                        ..
+                    } => req.force_probe.contains(s) || (!manual_only && *next_probe <= now),
                     _ => true,
                 })
                 .map(|(s, _)| *s)
@@ -115,10 +123,16 @@ impl<B: Backend> Inner<B> {
         let jobs: Vec<_> = targets
             .iter()
             .map(|s| {
+                let s = *s;
                 (
-                    *s,
-                    self.submit_slot(*s, "probe", false, |inner, sb| {
+                    s,
+                    self.submit_slot(s, "probe", false, move |inner, sb| {
                         let p = probe(sb);
+                        if let Probe::Jam(detail) = &p {
+                            // Handled here, on the executor: the emergency
+                            // off needs the slot backend.
+                            inner.on_jam(s, detail, sb);
+                        }
                         if !matches!(p, Probe::Failed(_) | Probe::Jam(_)) {
                             inner.lock().bus_unusable_since = None;
                         }
@@ -156,8 +170,8 @@ impl<B: Backend> Inner<B> {
                         tracing::warn!(slot = %s, detail, "unidentified reactor");
                         st.slots.insert(s, SlotKind::Unidentified(detail));
                     }
-                    Probe::Jam(detail) => {
-                        st.jam_slot(s, &detail, now, &self.opts.jam_backoff);
+                    Probe::Jam(_) => {
+                        // Already quarantined by the probe job (`on_jam`).
                         kept.insert(s);
                     }
                     Probe::Failed(e) => {
@@ -168,7 +182,13 @@ impl<B: Backend> Inner<B> {
                                 st.bus_unusable_since.get_or_insert(now);
                             }
                             (_, Some(SlotKind::Jammed { .. })) => {
-                                st.jam_slot(s, &e.to_string(), now, &self.opts.jam_backoff);
+                                st.jam_slot(
+                                    s,
+                                    &e.to_string(),
+                                    now,
+                                    &self.opts.jam_backoff,
+                                    &self.cfg.safety,
+                                );
                             }
                             (_, Some(SlotKind::Device(id))) => {
                                 if let Some(d) = st.devices.get_mut(&id) {
