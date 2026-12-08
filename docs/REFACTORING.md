@@ -1522,7 +1522,7 @@ run in parallel, on separate agents in separate worktrees.
   `master` plus this plan. `master` keeps the legacy code that runs on the
   device until cutover (§8).
 * **Each work package is done on its own feature branch**, created from the
-  current `rust`, e.g. `rust/wp-2.1-rpc`, and in its own worktree.
+  current `rust`, e.g. `rust-wp-2.1-rpc`, and in its own worktree.
 * **A work package is merged back into `rust`** only when its "Done" criteria
   are met, its tests pass, and the work has been reviewed. Contract changes
   (Phase 1 types and traits) need your sign-off before the merge, because

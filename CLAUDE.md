@@ -1,6 +1,6 @@
 # Chi.Bio OS — notes for agents
 
-This branch family (`rust`, `rust/*`) implements the refactor described in
+This branch family (`rust`, `rust-wp-*`) implements the refactor described in
 [docs/REFACTORING.md](docs/REFACTORING.md). The current system is described in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Read both before you start a
 work package.
@@ -58,7 +58,7 @@ HAL enforces these in code (REFACTORING.md §5.2.3a).
 
 ## Branching
 - `rust` is the integration branch. Do each work package on its own branch
-  created from `rust` (e.g. `rust/wp-2.1-rpc`), in its own worktree.
+  created from `rust` (e.g. `rust-wp-2.1-rpc`), in its own worktree.
 - Merge back into `rust` only when the package's "Done" criteria from
   REFACTORING.md §9 are met and its tests pass.
 - Changes to the Phase 1 contracts (shared types and traits) need the user's
@@ -67,7 +67,7 @@ HAL enforces these in code (REFACTORING.md §5.2.3a).
   it.
 
 ## Working as one of several parallel agents
-- **Your branch.** Work only on your own feature branch (`rust/wp-<n>-<topic>`)
+- **Your branch.** Work only on your own feature branch (`rust-wp-<n>-<topic>`)
   in your own worktree. Commit there. **Don't merge into `rust` and don't
   push**; the coordinating session does that.
 - **Your crates.** Only touch the crates and files your work package owns. If
