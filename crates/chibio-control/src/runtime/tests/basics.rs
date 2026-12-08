@@ -1,0 +1,388 @@
+//! Load phase, device variables, `state`, events.
+
+use super::*;
+
+const COUNTER: &str = r#"
+export("n", #{ default: 0, record: true });
+export("target", #{ default: 30.0, min: 0.0, max: 50.0, writable: true,
+                    role: "temperature_setpoint" });
+option("mode", #{ default: "on" });
+own(["heater"]);
+on(every(10.0), "tick");
+state.count = 0;
+state.seen = [];
+state.last_dt = 0.0;
+const STEP = 1;
+
+fn tick(ev) {
+    state.count += global::STEP;
+    state.seen.push(ev.now);
+    state.last_dt = ev.dt;
+    counter.n = state.count;
+    heater.duty = clamp((counter.target - temp.ir) * 0.1, 0.0, 1.0);
+}
+"#;
+
+#[test]
+fn every_runs_at_start_and_periodically_with_ev_fields() {
+    let h = harness();
+    h.run(&[("counter", COUNTER)]);
+    assert_eq!(h.get("counter.n"), Value::Int(1));
+    h.adv(25.0);
+    assert_eq!(h.get("counter.n"), Value::Int(3));
+    let s = h.state("counter");
+    assert_eq!(s["seen"], serde_json::json!([0.0, 10.0, 20.0]));
+    assert_eq!(s["last_dt"], 10.0);
+    // temp.ir = 26 (mock), target capped at 35 by the test profile → 30.
+    assert!((h.f("heater.duty") - 0.4).abs() < 1e-9);
+    assert_eq!(
+        h.store.owner_of("heater"),
+        Some(Owner::Script("counter".into()))
+    );
+    assert!(h.healthy("counter"));
+    let st = h.status("counter");
+    assert_eq!(st.owns, vec!["heater".to_string()]);
+    assert_eq!(st.timers[0].next_due_exp_s, 30.0);
+    assert!(st.last_run.unwrap().ok);
+}
+
+#[test]
+fn api_writes_are_seen_at_the_next_read() {
+    let h = harness();
+    h.run(&[("counter", COUNTER)]);
+    h.set_api("counter.target", 28.0);
+    h.adv(10.0);
+    assert!((h.f("heater.duty") - 0.2).abs() < 1e-9);
+    // Over the safety cap (35 °C in the test profile): rejected for the API.
+    assert!(h.store.write("counter.target", Value::Float(40.0), Writer::Api).is_err());
+    // Options are written by the API only.
+    h.set_api("counter.mode", "off");
+    assert_eq!(h.get("counter.mode"), Value::String("off".into()));
+}
+
+#[test]
+fn helpers_see_state_and_device_variables_and_locals_shadow() {
+    let h = harness();
+    h.run(&[(
+        "s",
+        r#"
+        own(["stir"]);
+        on(every(5.0), "run");
+        state.x = 0.0;
+        fn helper(k) { state.x += k; stir.level = 0.5; temp.ir }
+        fn shadow() { let temp = #{ ir: 99.0 }; temp.ir }
+        fn run(ev) {
+            let t = helper(2.0);
+            state.ir = 0.0; // undeclared: error after the first statement
+        }
+        fn go2(ev) {}
+        "#,
+    )]);
+    // The run failed on the undeclared field → rolled back.
+    assert_eq!(h.state("s")["x"], 0.0);
+    let e = h.errors("s");
+    assert_eq!(e.len(), 1);
+    assert!(
+        e[0].contains("state.ir is not declared (declared: x)"),
+        "{e:?}"
+    );
+    // The stir write of the failed run stays (device writes are not
+    // transactional), and helpers can write it.
+    assert_eq!(h.f("stir.level"), 0.5);
+
+    let h = harness();
+    h.run(&[(
+        "s",
+        r#"
+        on(every(5.0), "run");
+        state.a = 0.0;
+        state.b = 0.0;
+        fn helper() { state.a = temp.ir; }
+        fn shadow() { let temp = #{ ir: 99.0 }; temp.ir }
+        fn run(ev) { helper(); state.b = shadow(); }
+        "#,
+    )]);
+    assert_eq!(h.state("s")["a"], 26.0);
+    assert_eq!(h.state("s")["b"], 99.0);
+}
+
+#[test]
+fn write_checks_become_script_errors() {
+    let h = harness();
+    h.set_api("stir.level", 0.5); // manual takes stir
+    let cases = [
+        ("heater.duty = 3;", "'heater.duty' = 3 out of range [0, 1]"),
+        ("temp.irr", "unknown variable 'temp.irr'"),
+        (
+            "stir.level = 0.2;",
+            "'stir.level' is not owned by this script (owner: manual)",
+        ),
+        ("w.mode = \"x\";", "'w.mode' is an option and read-only for the script"),
+        ("temp.ir = 3.0;", "'temp.ir' is a sensor"),
+        ("heater.duty = \"a\";", "'heater.duty' is a float; cannot assign a string"),
+        ("heater.duty = 1; heater.duty = 0.0/0.0;", "non-finite"),
+        ("state.n = \"s\";", "state.n is an int; cannot assign a string"),
+        ("state.n = 1.5;", "state.n is an int"),
+        ("state.f = Fn(\"w\");", "not plain data"),
+    ];
+    let src: String = cases
+        .iter()
+        .enumerate()
+        .map(|(i, (code, _))| format!("fn h{i}(ev) {{ {code} }}\non(after({i}.0), \"h{i}\");\n"))
+        .collect();
+    let src = format!(
+        "own([\"heater\"]);\noption(\"mode\", #{{ default: \"a\" }});\nstate.n = 0;\nstate.f = 0;\n{src}"
+    );
+    let limits = Limits {
+        max_failures: 100,
+        ..Limits::default()
+    };
+    let h2 = harness_with(limits, true);
+    h2.set_api("stir.level", 0.5);
+    h2.run(&[("w", &src)]);
+    h2.adv(cases.len() as f64);
+    let errs = h2.errors("w");
+    assert_eq!(errs.len(), cases.len(), "{errs:#?}");
+    for ((_, want), got) in cases.iter().zip(&errs) {
+        assert!(got.contains(want), "want {want:?}, got {got:?}");
+    }
+    assert!(!h2.failed("w"));
+    drop(h);
+}
+
+#[test]
+fn ints_are_accepted_for_floats() {
+    let h = harness();
+    h.run(&[(
+        "w",
+        r#"own(["heater"]); on(every(5.0), "run"); state.f = 0.0;
+           fn run(ev) { heater.duty = 1; state.f = 2; }"#,
+    )]);
+    assert_eq!(h.get("heater.duty"), Value::Float(1.0));
+    assert_eq!(h.state("w")["f"], 2.0);
+}
+
+#[test]
+fn state_mutation_in_place_and_commit() {
+    let h = harness();
+    h.run(&[(
+        "m",
+        r#"on(every(5.0), "run");
+           state.list = [];
+           state.m = #{ x: 1 };
+           state.c = 0;
+           fn run(ev) {
+               state.list.push(state.c);
+               state.m.x = 3;
+               state.c += 1;
+               if ev.now == 5.0 { throw "fail second"; }
+           }"#,
+    )]);
+    h.adv(5.0); // second run throws → rolled back
+    h.adv(5.0);
+    let s = h.state("m");
+    assert_eq!(s["list"], serde_json::json!([0, 1]));
+    assert_eq!(s["m"], serde_json::json!({"x": 3}));
+    assert_eq!(s["c"], 2);
+    assert_eq!(h.errors("m"), vec!["fail second (line 9, column 35)".to_string()]);
+    assert_eq!(h.status("m").consecutive_failures, 0);
+}
+
+#[test]
+fn top_level_rules() {
+    let h = harness();
+    let bad = [
+        ("let x = 1;", "top-level `let` is not allowed (x)"),
+        ("sleep(1.0);", "sleep() is not available at the top level"),
+        ("measure_od(4);", "measure_od() is not available at the top level"),
+        ("record(#{a: 1});", "record() is not available at the top level"),
+        ("heater.duty = 0.5;", "writing 'heater.duty' is not allowed at the top level"),
+        ("on(every(1.0), \"nope\");", "handler 'nope' named in on(..) does not exist"),
+        ("fn two(a, b) {} on(every(1.0), \"two\");", "handler 'two' must take exactly one parameter"),
+        ("on(every(0.5), \"x\"); fn x(ev) {}", "every(p): p must be a number ≥ 1"),
+        ("own([\"temp\"]);", "'temp' is not a raw resource namespace"),
+        ("own([\"led_v\"]);", "owning 'led_v' requires owning 'led_b'"),
+        ("export(\"a\", #{ min: 0.0 });", "'default' is required"),
+        ("export(\"a\", #{ default: 1, colour: 2 });", "unknown key 'colour'"),
+        ("export(\"a\", #{ default: 1 }); option(\"a\", #{ default: 2 });", "declared twice"),
+        ("state.f = Fn(\"x\");", "not plain data"),
+        ("fn f( {", "syntax error"),
+    ];
+    for (src, want) in bad {
+        let e = h.load(&[("t", src)]).unwrap_err().to_string();
+        assert!(e.contains(want), "{src}: want {want:?}, got {e:?}");
+    }
+    // Reserved / invalid names.
+    assert!(h.load(&[("heater", "")]).is_err());
+    assert!(h.load(&[("Bad", "")]).is_err());
+    // Allowed: const, fn, log, reading device variables.
+    h.load(&[("t", "const A = [1, 2]; log(temp.ir); fn f(ev) {}")])
+        .unwrap();
+}
+
+#[test]
+fn ownership_conflicts_are_rejected_at_load() {
+    let h = harness();
+    let e = h
+        .load(&[("a", "own([\"heater\"]);"), ("b", "own([\"stir\", \"heater\"]);")])
+        .unwrap_err();
+    assert_eq!(
+        e,
+        chibio_api::control::ControlError::Script {
+            script: "b".into(),
+            message: "'heater' is already owned by script 'a'".into()
+        }
+    );
+    assert!(h.load(&[("a", ""), ("a", "")]).is_err());
+}
+
+#[test]
+fn manual_yields_at_start() {
+    let h = harness();
+    h.set_api("heater.duty", 0.3);
+    assert_eq!(h.store.owner_of("heater"), Some(Owner::Manual));
+    h.run(&[("a", "own([\"heater\"]);")]);
+    assert_eq!(h.store.owner_of("heater"), Some(Owner::Script("a".into())));
+    assert_eq!(h.f("heater.duty"), 0.0);
+}
+
+#[test]
+fn missed_runs_execute_once_while_busy() {
+    let h = harness();
+    h.run(&[(
+        "m",
+        r#"on(every(10.0), "fast");
+           on(every(100.0), "slow");
+           state.log = [];
+           fn fast(ev) { state.log.push([ev.now, ev.scheduled, ev.missed, ev.first]); }
+           fn slow(ev) { sleep(35.0); }"#,
+    )]);
+    h.adv(45.0);
+    let log = h.state("m")["log"].clone();
+    // fast at 0; slow sleeps 0..35; fast due at 10 runs at 35 with 20, 30
+    // missed; next due 40.
+    assert_eq!(
+        log,
+        serde_json::json!([[0.0, 0.0, 0, true], [35.0, 10.0, 2, false], [40.0, 40.0, 0, false]])
+    );
+}
+
+#[test]
+fn sleep_blocks_only_its_own_script() {
+    let h = harness();
+    h.run(&[
+        ("a", r#"on(every(100.0), "run"); state.done = false;
+                 fn run(ev) { sleep(50.0); state.done = true; }"#),
+        ("b", r#"on(every(10.0), "run"); state.n = 0; fn run(ev) { state.n += 1; }"#),
+    ]);
+    h.adv(45.0);
+    assert_eq!(h.state("b")["n"], 5);
+    assert_eq!(h.state("a")["done"], false);
+    assert!(matches!(
+        h.status("a").state,
+        ScriptState::InHandler { .. }
+    ));
+    h.adv(10.0);
+    assert_eq!(h.state("a")["done"], true);
+}
+
+#[test]
+fn after_one_shots_top_level_and_chained() {
+    let h = harness();
+    h.run(&[(
+        "c",
+        r#"on(after(5.0), "step1");
+           state.t = [];
+           fn step1(ev) { state.t.push(ev.now); on(after(3.0), "step2"); }
+           fn step2(ev) { state.t.push(ev.now); if state.t.len() < 4 { on(after(1.0), "step2"); } }"#,
+    )]);
+    h.adv(20.0);
+    assert_eq!(h.state("c")["t"], serde_json::json!([5.0, 8.0, 9.0, 10.0]));
+    assert!(h.status("c").timers.is_empty());
+    // on(every) inside a handler is an error.
+    let h = harness();
+    h.run(&[("c", r#"on(after(0.0), "x"); fn x(ev) { on(every(5.0), "x"); }"#)]);
+    assert!(h.errors("c")[0].contains("only allowed at the top level"));
+}
+
+#[test]
+fn record_log_and_measurements() {
+    let h = harness();
+    h.reactor.set_spectrum_fn(|r| vec![6500; r.bands.len()]);
+    h.run(&[(
+        "r",
+        r#"on(every(60.0), "run");
+           fn run(ev) {
+               let od = measure_od(2);
+               let s = measure_spectrum(["nm510", "CLEAR"], 1, 255);
+               let fp = measure_fp("LEDD", ["CLEAR", "nm510"], 1);
+               let t = read_temperatures();
+               record(#{ od: od, nm510: s.nm510, ir: t.ir, ratio: fp.emit[0], ok: clock_confirmed() });
+               log_warn("hello");
+               print("printed");
+           }"#,
+    )]);
+    h.adv(1.0); // measure_od waits 0.25 s between readings
+    let s = h.rec.samples();
+    assert!(h.errors("r").is_empty(), "{:?}", h.errors("r"));
+    assert_eq!(s.len(), 1);
+    let v = &s[0].1;
+    // od = 1.833·r + 0.226·r², r = log10(65000/6500) = 1.
+    assert!((v["r.od"].as_f64().unwrap() - 2.059).abs() < 1e-9);
+    assert_eq!(v["r.nm510"], Value::Int(6500));
+    assert_eq!(v["r.ir"], Value::Float(26.0));
+    assert_eq!(v["r.ratio"], Value::Float(1.0));
+    assert_eq!(v["r.ok"], Value::Bool(true));
+    assert_eq!(h.f("od.raw"), 6500.0);
+    let logs = h.rec.events(chibio_api::data::events::SCRIPT_LOG);
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0].1["message"], "hello");
+    // measure_od waited 0.25 s on the clock between its two readings.
+    assert!((h.status("r").last_run.unwrap().duration_s - 0.25).abs() < 1e-9);
+    assert_eq!(h.rec.runs("r").len(), 1);
+}
+
+#[test]
+fn hal_errors_are_script_errors() {
+    let h = harness();
+    h.reactor.fail_next(
+        "measure_spectrum",
+        chibio_api::hal::HalError::Timeout {
+            message: "x".into(),
+        },
+    );
+    h.run(&[("r", r#"on(every(60.0), "run"); fn run(ev) { measure_od(1); }"#)]);
+    let e = h.errors("r");
+    assert!(e[0].contains("measure_od: HAL"), "{e:?}");
+}
+
+#[test]
+fn now_and_shift_of_experiment_time() {
+    let h = harness();
+    h.load(&[("t", r#"on(every(10.0), "run"); state.n = []; fn run(ev) { state.n.push(now()); }"#)])
+        .unwrap();
+    h.host
+        .start(StartOptions {
+            t_exp: 100.0,
+            ..Default::default()
+        })
+        .unwrap();
+    h.settle();
+    h.adv(10.0);
+    h.host.shift_exp_time(1000.0);
+    h.adv(10.0);
+    assert_eq!(h.state("t")["n"], serde_json::json!([100.0, 110.0, 1120.0]));
+    assert!((h.host.t_exp() - 1120.0).abs() < 1e-6);
+}
+
+#[test]
+fn pause_and_resume() {
+    let h = harness();
+    h.run(&[("p", r#"on(every(10.0), "run"); state.m = []; fn run(ev) { state.m.push(ev.missed); }"#)]);
+    h.host.pause();
+    h.adv(35.0);
+    assert_eq!(h.state("p")["m"], serde_json::json!([0]));
+    h.host.resume();
+    h.settle();
+    assert_eq!(h.state("p")["m"], serde_json::json!([0, 2]));
+}

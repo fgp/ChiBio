@@ -197,8 +197,8 @@ impl Timeline {
 
     pub fn mono_of(&self, t: f64) -> MonoTime {
         let (m, e) = self.base();
-        // Round up so that `exp_now()` at the returned time is ≥ t.
-        m + Duration::from_secs_f64((t - e).max(0.0)) + Duration::from_nanos(1)
+        // (Rounding is absorbed by the `EPS` slack of the due check.)
+        m + Duration::from_secs_f64((t - e).max(0.0))
     }
 }
 

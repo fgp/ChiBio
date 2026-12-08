@@ -348,25 +348,33 @@ impl ScriptHost {
             sig: Signal::new(),
             stop: AtomicBool::new(false),
         });
+        // Threads register as clock participants before `start` returns (so
+        // a virtual-time driver never sees them missing).
+        let (reg_tx, reg_rx) = std::sync::mpsc::channel::<()>();
+        let mut spawned = 0;
         let mut threads = Vec::new();
         for (slot, c) in runnable {
-            let (env, m) = (self.env.clone(), monitor.clone());
+            let (env, m, tx) = (self.env.clone(), monitor.clone(), reg_tx.clone());
             let name = format!("script:{}", slot.info.name);
             let h = std::thread::Builder::new()
                 .name(name)
-                .spawn(move || script_thread(env, slot, c, m))
+                .spawn(move || script_thread(env, slot, c, m, tx))
                 .map_err(|e| ControlError::Internal {
                     message: format!("spawning a script thread: {e}"),
                 })?;
             threads.push(h);
+            spawned += 1;
         }
-        let (env2, m2, s2) = (self.env.clone(), monitor.clone(), slots.clone());
+        let (env2, m2, s2, tx2) = (self.env.clone(), monitor.clone(), slots.clone(), reg_tx);
         let mh = std::thread::Builder::new()
             .name("script-monitor".into())
-            .spawn(move || monitor_thread(env2, s2, m2))
+            .spawn(move || monitor_thread(env2, s2, m2, tx2))
             .map_err(|e| ControlError::Internal {
                 message: format!("spawning the monitor thread: {e}"),
             })?;
+        for _ in 0..=spawned {
+            let _ = reg_rx.recv();
+        }
         g.slots = slots;
         g.threads = threads;
         g.monitor = Some((monitor, mh));
@@ -643,8 +651,15 @@ enum Next {
     Wait(Option<f64>),
 }
 
-fn script_thread(env: Arc<Env>, slot: Arc<Slot>, mut c: Compiled, monitor: Arc<Monitor>) {
+fn script_thread(
+    env: Arc<Env>,
+    slot: Arc<Slot>,
+    mut c: Compiled,
+    monitor: Arc<Monitor>,
+    registered: std::sync::mpsc::Sender<()>,
+) {
     let _p = env.clock.participant(&format!("script:{}", slot.info.name));
+    let _ = registered.send(());
     loop {
         slot.ctx.wake.clear();
         if slot.ctx.stopped() || slot.failed() {
@@ -655,7 +670,7 @@ fn script_thread(env: Arc<Env>, slot: Arc<Slot>, mut c: Compiled, monitor: Arc<M
             let now = env.timeline.exp_now();
             match t.earliest() {
                 _ if env.paused.load(Ordering::SeqCst) => Next::Wait(None),
-                Some((i, due)) if due <= now + EPS => Next::Run(t.fire(i, now)),
+                Some((i, due)) if due <= now + EPS => Next::Run(t.fire(i, now.max(due))),
                 Some((_, due)) => Next::Wait(Some(due)),
                 None => Next::Wait(None),
             }
@@ -776,8 +791,14 @@ fn run_handler(env: &Env, slot: &Slot, c: &mut Compiled, f: Fire, monitor: &Moni
     env.recorder.run_finished(&slot.info.name, &run);
 }
 
-fn monitor_thread(env: Arc<Env>, slots: Vec<Arc<Slot>>, m: Arc<Monitor>) {
+fn monitor_thread(
+    env: Arc<Env>,
+    slots: Vec<Arc<Slot>>,
+    m: Arc<Monitor>,
+    registered: std::sync::mpsc::Sender<()>,
+) {
     let _p = env.clock.participant("script-monitor");
+    let _ = registered.send(());
     loop {
         m.sig.clear();
         if m.stop.load(Ordering::SeqCst) {

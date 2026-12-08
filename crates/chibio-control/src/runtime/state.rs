@@ -190,12 +190,6 @@ impl StateStore {
         self.map_json(&self.committed)
     }
 
-    /// Declared field names.
-    #[cfg(test)]
-    pub fn field_names(&self) -> Vec<String> {
-        self.fields.keys().cloned().collect()
-    }
-
     /// Overwrites the committed state with saved values (restore). Returns the
     /// saved fields that were dropped, with the reason (undeclared, or no
     /// longer of the declared type; those keep their default).

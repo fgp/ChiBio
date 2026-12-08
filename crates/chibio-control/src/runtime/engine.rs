@@ -660,14 +660,14 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
     }
 
     // ---- time ----
-    let c = ctx.clone();
-    engine.register_fn("sleep", move |s: Dynamic| -> RResult<()> {
+    // `sleep` exists in Rhai's core package (a real thread sleep) with exact
+    // `f64` / `i64` signatures: ours must match them exactly to win.
+    fn sleep(c: &ScriptCtx, secs: f64) -> RResult<()> {
         c.runtime_call("sleep")?;
         let max = c.env.limits.max_sleep_s;
-        let secs = match num(&s) {
-            Some(x) if x.is_finite() && (0.0..=max).contains(&x) => x,
-            _ => return Err(rt(format!("sleep(s): s must be in [0, {max}], got {s}"))),
-        };
+        if !(secs.is_finite() && (0.0..=max).contains(&secs)) {
+            return Err(rt(format!("sleep(s): s must be in [0, {max}], got {secs}")));
+        }
         let clock = &c.env.clock;
         let end = clock.now() + Duration::from_secs_f64(secs);
         let deadline = lock(&c.run).deadline;
@@ -677,7 +677,11 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
             return Err(terminated("script stopped"));
         }
         c.after_blocking()
-    });
+    }
+    let c = ctx.clone();
+    engine.register_fn("sleep", move |s: f64| sleep(&c, s));
+    let c = ctx.clone();
+    engine.register_fn("sleep", move |s: i64| sleep(&c, s as f64));
     let c = ctx.clone();
     engine.register_fn("now", move || -> RResult<f64> {
         c.runtime_call("now")?;
@@ -823,6 +827,13 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
     });
 }
 
+/// Words Rhai reserves for future use that scripts may use as names.
+const FREED_WORDS: &[&str] = &[
+    "default", "go", "goto", "use", "case", "async", "await", "yield", "public", "protected",
+    "package", "super", "var", "spawn", "thread", "sync", "shared", "static", "new", "match",
+    "with", "module", "void", "null", "nil",
+];
+
 fn build_engine(ctx: &Arc<ScriptCtx>) -> Engine {
     let mut engine = Engine::new_raw();
     for m in packages() {
@@ -831,6 +842,18 @@ fn build_engine(ctx: &Arc<ScriptCtx>) -> Engine {
     // No file access: `import` resolves nothing; no `eval`.
     engine.set_module_resolver(rhai::module_resolvers::DummyModuleResolver::new());
     engine.disable_symbol("eval");
+    // `export` is a Rhai keyword and `default` (also `go`, `match`, …) are
+    // reserved for future use; the script API needs them as plain names
+    // (`export(name, #{ default: … })`). Modules are disabled, so map them
+    // to identifiers in the tokenizer (needs rhai's `internals` feature).
+    #[allow(deprecated)] // "volatile", not deprecated (pinned rhai).
+    engine.on_parse_token(|token, _, _| match token {
+        rhai::Token::Export => rhai::Token::Identifier(Box::new("export".into())),
+        rhai::Token::Reserved(s) if FREED_WORDS.contains(&s.as_str()) => {
+            rhai::Token::Identifier(s)
+        }
+        t => t,
+    });
     let lim = &ctx.env.limits;
     engine.set_max_operations(0); // our own per-stretch accounting (progress)
     engine.set_max_call_levels(lim.max_call_depth);
