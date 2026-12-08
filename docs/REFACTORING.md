@@ -198,8 +198,11 @@ These were measured on the device (`ssh chibio`) on 2026-12-08.
 
 ### 2.3 Device permissions
 These are recorded in project memory. Writes are only allowed inside
-`/root/chibio` and `/tmp`. Every other change, including systemd units, `/run`,
-`/etc` and setting the system clock, needs explicit permission for that change.
+`/root/chibio` and `/tmp`, plus `chibio-*` systemd units in
+`/etc/systemd/system/`, plus changing the system clock for tests (it must be
+restored afterwards). Every other change, including other systemd units,
+`/run` and the rest of `/etc`, needs explicit permission for that change.
+`CLAUDE.md` holds the authoritative list.
 
 **Any I2C access from new code requires stopping the legacy `chibio.service`
 first.** Two processes switching the multiplexer at the same time would corrupt
@@ -1395,9 +1398,9 @@ decided).
   no data.
 * **All components** still read wall time through the `Clock` trait. That keeps
   tests deterministic (`VirtualClock`), but it no longer applies an offset.
-* **Testing on the device.** Exercising this path on the real device changes
-  its system clock. Under the device rules that needs your explicit permission
-  each time. It is part of WP 6.1, and the logic is otherwise tested with
+* **Testing on the device.** Agents may change the device's system clock to
+  test this path, and must restore an NTP-synchronised clock afterwards
+  (`CLAUDE.md`). It is part of WP 6.1, and the logic is otherwise tested with
   `VirtualClock`.
 
 ### 5.6 Web service (`crates/chibio-web`, axum)
@@ -1702,8 +1705,8 @@ implementations.
 * Actuation tests, after you confirm the physical setup.
 * A short real run with water or medium.
 * A pulled-cable test, if you agree.
-* The time-confirmation path, which sets the device's system clock. This needs
-  your explicit permission.
+* The time-confirmation and clock-trust paths, which set the device's system
+  clock. This is allowed; restore the NTP-synchronised clock afterwards.
 
 **WP 6.2 Cutover** *(needs permission for each change)*
 * The units, disabling the legacy unit, and a tested rollback.
@@ -1737,7 +1740,7 @@ in parallel.
 | D11 | Port C1–C6 | **Decided:** port them as Rhai scripts in `scripts/std/custom/`, fixing the legacy Python 3 bugs. |
 | D12 | Output format | **Decided:** JSON record packets (§5.4.11). CSV only as an export. No compatibility with legacy output. |
 | D13 | Language | **Decided:** Rust for the system, Rhai for control loops. Python only for offline tooling. |
-| D14 | Apply the confirmed time as an app-level offset, or set the system clock? | **Decided:** set the system clock with `clock_settime` (§5.5). Testing it on the real device needs your permission each time. |
+| D14 | Apply the confirmed time as an app-level offset, or set the system clock? | **Decided:** set the system clock with `clock_settime` (§5.5). Testing it on the device is allowed; the clock must be restored afterwards. |
 | D15 | Manual output commands while a script owns that resource | **Decided:** reject with "controlled by X". |
 | D16 | Syntax for device access in scripts | **Decided:** direct access (`heater.duty = u`), through a variable resolver, shared namespace handles and indexer fallback (§5.4.3). Verified to work in helper functions too. |
 | D17 | The standard experiment as one `cycle.rhai`, or split into `measure.rhai` + `turbidostat.rhai` + … | **Decided:** one script in v1. Splitting it needs a "variable updated" event, so the turbidostat can react to new OD values, and that is a later event type. |

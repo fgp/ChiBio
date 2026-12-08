@@ -97,6 +97,13 @@ HAL enforces these in code (REFACTORING.md §5.2.3a).
   - make sure only one stack (legacy or new) drives the hardware at a time.
 
   Leave every other service alone.
+- **The system clock:** you may change it as needed for testing, e.g. to test
+  the clock-trust and time-confirmation paths (REFACTORING.md §5.5), with
+  `clock_settime`, `date -s`, or by stopping and starting
+  `systemd-timesyncd`.
+  - Restore a correct, NTP-synchronised clock afterwards: start
+    `systemd-timesyncd` again if you stopped it, and check `timedatectl`.
+  - Don't change the timesyncd configuration itself.
 - **Actuation on M0:**
   - stirring may be turned on, within the legacy ranges above (level 0.5 in
     tests, with the legacy spin-up);
@@ -112,9 +119,9 @@ HAL enforces these in code (REFACTORING.md §5.2.3a).
 - Any change outside `/root/chibio`, `/tmp` and the `chibio-*` unit files in
   `/etc/systemd/system/` on the device. That includes packages, other systemd
   units, the rest of `/etc`, users, network settings, system-wide pip,
-  disabling or enabling the legacy `chibio.service`, and **setting the system
-  clock**. Ask, and don't invent workarounds to avoid
-  asking. Each approval covers only that one change.
+  and disabling or enabling the legacy `chibio.service`. Ask, and don't
+  invent workarounds to avoid asking. Each approval covers only that one
+  change.
 - **Rebooting the device.** Only do it if it's unavoidable, because it may not
   come back. It takes about 1 minute until ssh works again.
 
