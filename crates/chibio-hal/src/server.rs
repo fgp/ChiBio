@@ -227,9 +227,7 @@ pub fn start_sim(mut cfg: HalConfig, sim: &SimOptions, socket_dir: &Path) -> Res
     }
     let mut b = SimBuilder::new(SystemClock::shared()).seed(sim.seed).nominal_latency(sim.nominal_latency);
     for (slot, id) in &sim.reactors {
-        let mut rc = ReactorConfig::default();
-        rc.id = id.clone();
-        rc.initial_temp_c = sim.initial_temp_c;
+        let rc = ReactorConfig { id: id.clone(), initial_temp_c: sim.initial_temp_c, ..ReactorConfig::default() };
         b = b.reactor(*slot, rc);
     }
     if sim.watchdog_powers_reactors {
