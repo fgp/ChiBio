@@ -1,0 +1,240 @@
+//! Test doubles: a manually advanced [`TestClock`] and a recording
+//! [`MockReactor`]. (Deliberately independent of `chibio-sim` and
+//! `chibio-hal-core`.)
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use chibio_api::hal::*;
+use chibio_api::ids::*;
+use chibio_clock::{Clock, ClockError, EpochMs, MonoTime, Signal, WaitOutcome};
+
+/// A single-threaded test clock. `wait_until` jumps time to the deadline
+/// (never blocks), so a thread loop on it runs "instantly"; tests that drive
+/// adapters by hand use [`TestClock::advance`].
+#[derive(Debug)]
+pub struct TestClock {
+    st: Mutex<(u64, i64)>,
+}
+
+impl TestClock {
+    pub fn new() -> Arc<TestClock> {
+        Arc::new(TestClock { st: Mutex::new((0, 1_800_000_000_000)) })
+    }
+    pub fn advance(&self, d: Duration) {
+        self.st.lock().unwrap().0 += d.as_nanos() as u64;
+    }
+    pub fn secs(&self) -> f64 {
+        self.st.lock().unwrap().0 as f64 / 1e9
+    }
+}
+
+impl Clock for TestClock {
+    fn now(&self) -> MonoTime {
+        MonoTime::from_nanos(self.st.lock().unwrap().0)
+    }
+    fn wall(&self) -> EpochMs {
+        let g = self.st.lock().unwrap();
+        EpochMs(g.1 + (g.0 / 1_000_000) as i64)
+    }
+    fn wait_until(&self, deadline: Option<MonoTime>, signal: Option<&Signal>) -> WaitOutcome {
+        if signal.is_some_and(|s| s.is_raised()) {
+            return WaitOutcome::Signalled;
+        }
+        let d = deadline.expect("TestClock cannot wait forever");
+        let mut g = self.st.lock().unwrap();
+        g.0 = g.0.max(d.as_nanos());
+        WaitOutcome::DeadlineReached
+    }
+    fn set_system_time(&self, _wall: EpochMs) -> Result<(), ClockError> {
+        Ok(())
+    }
+}
+
+/// One recorded call.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Call {
+    Acquire { holder: String, resources: Vec<Resource>, duration: Duration },
+    Renew { lease: LeaseId },
+    Release { lease: LeaseId },
+    SetOutputs { lease: LeaseId, levels: Vec<(Output, f64)>, ttl: Option<Duration> },
+    RunPump { lease: LeaseId, pump: PumpId, direction: Direction, duration: Duration },
+    StopPumps { lease: LeaseId },
+    ReadTemperatures,
+    Spectrum(SpectrumRequest),
+}
+
+type SpectrumFn = Box<dyn Fn(&SpectrumRequest) -> Vec<u16> + Send>;
+
+struct State {
+    calls: Vec<Call>,
+    next_lease: u64,
+    leases: HashMap<LeaseId, Vec<Resource>>,
+    boot_epoch: u64,
+    errors: HashMap<&'static str, VecDeque<HalError>>,
+    temps: Temperatures,
+    spectrum_fn: SpectrumFn,
+}
+
+/// A recording `Reactor` with error injection.
+pub struct MockReactor {
+    id: DeviceId,
+    st: Mutex<State>,
+}
+
+impl MockReactor {
+    pub fn new() -> Arc<MockReactor> {
+        Arc::new(MockReactor {
+            id: DeviceId::new("dev1").unwrap(),
+            st: Mutex::new(State {
+                calls: Vec::new(),
+                next_lease: 100,
+                leases: HashMap::new(),
+                boot_epoch: 1,
+                errors: HashMap::new(),
+                temps: Temperatures { internal: Some(25.0), external: Some(24.0), ir: Some(26.0), ir_glitch: false },
+                spectrum_fn: Box::new(|r| vec![1000; r.bands.len()]),
+            }),
+        })
+    }
+
+    pub fn calls(&self) -> Vec<Call> {
+        self.st.lock().unwrap().calls.clone()
+    }
+    /// Returns and clears the recorded calls.
+    pub fn take_calls(&self) -> Vec<Call> {
+        std::mem::take(&mut self.st.lock().unwrap().calls)
+    }
+    /// The next call of operation `op` fails with `err` (queued).
+    pub fn fail_next(&self, op: &'static str, err: HalError) {
+        self.st.lock().unwrap().errors.entry(op).or_default().push_back(err);
+    }
+    pub fn set_boot_epoch(&self, e: u64) {
+        self.st.lock().unwrap().boot_epoch = e;
+    }
+    /// Forgets every lease (as after expiry).
+    pub fn expire_leases(&self) {
+        self.st.lock().unwrap().leases.clear();
+    }
+    pub fn live_leases(&self) -> usize {
+        self.st.lock().unwrap().leases.len()
+    }
+    pub fn set_temps(&self, t: Temperatures) {
+        self.st.lock().unwrap().temps = t;
+    }
+    pub fn set_spectrum_fn(&self, f: impl Fn(&SpectrumRequest) -> Vec<u16> + Send + 'static) {
+        self.st.lock().unwrap().spectrum_fn = Box::new(f);
+    }
+
+    fn enter(&self, op: &'static str, call: Call) -> Result<std::sync::MutexGuard<'_, State>, HalError> {
+        let mut g = self.st.lock().unwrap();
+        g.calls.push(call);
+        if let Some(e) = g.errors.get_mut(op).and_then(|q| q.pop_front()) {
+            return Err(e);
+        }
+        Ok(g)
+    }
+}
+
+fn check(g: &State, lease: LeaseId, res: &[Resource]) -> HalResult<()> {
+    let covered = g.leases.get(&lease).ok_or(HalError::LeaseExpired { lease })?;
+    for r in res {
+        if !covered.contains(r) {
+            return Err(HalError::NotLeased { lease, resource: *r });
+        }
+    }
+    Ok(())
+}
+
+impl Reactor for MockReactor {
+    fn device_id(&self) -> &DeviceId {
+        &self.id
+    }
+
+    fn info(&self) -> HalResult<ReactorInfo> {
+        let g = self.st.lock().unwrap();
+        Ok(ReactorInfo {
+            device_id: self.id.clone(),
+            slot: Some(Slot::M0),
+            state: ReactorState::Ready,
+            led_version: Some(LedVersion::V1),
+            boot_epoch: g.boot_epoch,
+            leases: vec![],
+            outputs: vec![],
+            pumps: vec![],
+            heater_lock: None,
+            consecutive_failures: 0,
+            last_ok: None,
+        })
+    }
+
+    fn acquire(&self, holder: &str, resources: &[Resource], duration: Duration) -> HalResult<LeaseGrant> {
+        let mut g = self.enter("acquire", Call::Acquire { holder: holder.into(), resources: resources.to_vec(), duration })?;
+        for r in resources {
+            if let Some((_, rs)) = g.leases.iter().find(|(_, rs)| rs.contains(r)) {
+                let _ = rs;
+                return Err(HalError::LeaseConflict { resource: *r, holder: "other".into() });
+            }
+        }
+        g.next_lease += 1;
+        let id = LeaseId(g.next_lease);
+        g.leases.insert(id, resources.to_vec());
+        Ok(LeaseGrant { lease: id, duration, boot_epoch: g.boot_epoch })
+    }
+
+    fn renew(&self, lease: LeaseId, duration: Duration) -> HalResult<LeaseGrant> {
+        let g = self.enter("renew", Call::Renew { lease })?;
+        check(&g, lease, &[])?;
+        Ok(LeaseGrant { lease, duration, boot_epoch: g.boot_epoch })
+    }
+
+    fn release(&self, lease: LeaseId) -> HalResult<()> {
+        let mut g = self.enter("release", Call::Release { lease })?;
+        g.leases.remove(&lease).map(|_| ()).ok_or(HalError::LeaseExpired { lease })
+    }
+
+    fn set_outputs(&self, lease: LeaseId, levels: &[OutputLevel], ttl: Option<Duration>) -> HalResult<()> {
+        let call = Call::SetOutputs { lease, levels: levels.iter().map(|l| (l.output, l.level)).collect(), ttl };
+        let g = self.enter("set_outputs", call)?;
+        let res: Vec<Resource> = levels.iter().map(|l| Resource::Output(l.output)).collect();
+        check(&g, lease, &res)?;
+        for l in levels {
+            if !(0.0..=1.0).contains(&l.level) || !l.level.is_finite() {
+                return Err(HalError::invalid("level"));
+            }
+            if matches!(l.output, Output::Heat | Output::Uv) && l.level > 0.0 && ttl.is_none() {
+                return Err(HalError::invalid("TTL required"));
+            }
+        }
+        Ok(())
+    }
+
+    fn run_pump(&self, lease: LeaseId, pump: PumpId, direction: Direction, duration: Duration) -> HalResult<()> {
+        let g = self.enter("run_pump", Call::RunPump { lease, pump, direction, duration })?;
+        check(&g, lease, &[Resource::Pump(pump)])
+    }
+
+    fn stop_pumps(&self, lease: LeaseId) -> HalResult<()> {
+        let g = self.enter("stop_pumps", Call::StopPumps { lease })?;
+        check(&g, lease, &[])
+    }
+
+    fn read_temperatures(&self) -> HalResult<Temperatures> {
+        let g = self.enter("read_temperatures", Call::ReadTemperatures)?;
+        Ok(g.temps.clone())
+    }
+
+    fn measure_spectrum(&self, req: &SpectrumRequest) -> HalResult<Spectrum> {
+        let g = self.enter("measure_spectrum", Call::Spectrum(req.clone()))?;
+        let counts = (g.spectrum_fn)(req);
+        Ok(Spectrum {
+            readings: req.bands.iter().zip(counts).map(|(b, c)| BandReading { band: *b, counts: c }).collect(),
+            gain: req.gain,
+            steps: req.steps,
+            saturated: false,
+            slot: Slot::M0,
+            boot_epoch: g.boot_epoch,
+        })
+    }
+}

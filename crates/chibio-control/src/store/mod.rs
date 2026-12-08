@@ -1,0 +1,624 @@
+//! The device variable store (WP 2.4; REFACTORING.md §5.4.1, §5.2.3a;
+//! docs/SCRIPTING.md §4).
+//!
+//! One [`Store`] per reactor process, shared (as `Arc<Store>`) by script
+//! threads, API threads, the recorder and the raw adapters.
+//!
+//! # Model
+//! * A variable is a [`VarMeta`] plus a value. Names are `<ns>.<name>`.
+//! * **Reads** are cheap: the store is one `RwLock`; [`Store::snapshot`] and
+//!   [`Store::get_many`] copy under a single short read lock, so they are
+//!   consistent.
+//! * **Writes** go through [`Store::write`] with a [`Writer`] identifying who
+//!   writes (a script, the API/manual control, or the runtime itself). The
+//!   store validates, in this order: existence, writer permission and
+//!   ownership, type (with the contract's only coercion, int to float and
+//!   integral float to int; non-finite floats are rejected), range. Errors are
+//!   the `ControlError` variants of the contract.
+//! * **Ownership** is per resource namespace (`heater`, `pump1`, ...), see
+//!   [`Store::claim`] / [`Store::release`]. Exclusive; the `manual` owner
+//!   yields to scripts; an API write to an unowned raw variable makes
+//!   `manual` take the namespace. Changing the owner of a namespace resets its
+//!   `Raw` variables to their defaults (so hardware goes safe and a script
+//!   starts from 0) and keeps `RawConfig` values.
+//! * **Setpoint cap** (§5.2.3a): every variable with
+//!   `role = temperature_setpoint` has its *effective* `min`/`max` clamped into
+//!   `[safety.min_setpoint_c, safety.max_setpoint_c]`, whatever the declaring
+//!   script says; the declared range is remembered, so a later
+//!   [`Store::set_safety`] (HAL reconnect) re-derives the effective range.
+//!   Writes outside are rejected with `OutOfRange`. Until the real config is
+//!   known, pass the **test** profile (35 °C cap) to [`Store::new`].
+//! * **Change hooks**: [`Store::subscribe`] registers a callback that gets a
+//!   [`StoreEvent`] after every value or ownership change. Callbacks run on the
+//!   writing thread *after* the store lock is released, so they may call back
+//!   into the store; they must be quick and must not block (adapters just
+//!   raise a wake-up `Signal`).
+//!
+//! # Decisions
+//! * A manual write to a `RawConfig` variable (e.g. `pump1.period`) also makes
+//!   `manual` take the namespace, like a write to `pump1.rate`.
+//! * `manual` taking `led_v` also takes `led_b` and `led_i` (all or nothing),
+//!   because the virtual LED mixes into them.
+//! * Values of `persist` variables can be exported and restored with
+//!   [`Store::persisted_values`] / [`Store::restore`].
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+use chibio_api::RAW_RESOURCES;
+use chibio_api::control::{ControlError, ControlResult};
+use chibio_api::safety::SafetyConfig;
+use chibio_api::vars::{Owner, Value, VarEntry, VarKind, VarMeta, VarName, VarRole, VarSnapshot, VarType};
+use chibio_clock::{Clock, EpochMs};
+
+/// Who is writing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Writer<'a> {
+    /// A script (by name): may write what it owns (raw variables of owned
+    /// namespaces, its own exports).
+    Script(&'a str),
+    /// The API / UI (`ReactorControl::set_variable`), including manual control.
+    Api,
+    /// The runtime itself (adapters, sampler, calibration action, checkpoint
+    /// restore): may write anything, still validating type and range.
+    Runtime,
+}
+
+/// A change notification (see [`Store::subscribe`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum StoreEvent {
+    /// A value was written (also by resets when the owner changes).
+    Value { name: VarName, old: Value, new: Value },
+    /// The owner of a raw namespace changed.
+    Owner { namespace: String, owner: Owner },
+    /// Variables were declared or removed.
+    Layout,
+}
+
+/// Callback type of [`Store::subscribe`].
+pub type Hook = Arc<dyn Fn(&StoreEvent) + Send + Sync>;
+
+/// Handle to unsubscribe a hook.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HookId(u64);
+
+struct Slot {
+    meta: VarMeta,
+    value: Value,
+    updated: Option<EpochMs>,
+    /// The range as declared (before setpoint clamping).
+    decl_min: Option<f64>,
+    decl_max: Option<f64>,
+}
+
+struct Inner {
+    vars: BTreeMap<VarName, Slot>,
+    version: u64,
+    cap: (f64, f64),
+}
+
+/// The variable store. See the module docs.
+pub struct Store {
+    inner: RwLock<Inner>,
+    hooks: Mutex<(u64, Vec<(u64, Hook)>)>,
+    clock: Arc<dyn Clock>,
+}
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Store").finish_non_exhaustive()
+    }
+}
+
+fn raw_namespace(ns: &str) -> bool {
+    RAW_RESOURCES.iter().any(|(n, _)| *n == ns)
+}
+
+impl Slot {
+    fn recompute_range(&mut self, cap: (f64, f64)) {
+        if self.meta.role == Some(VarRole::TemperatureSetpoint) {
+            self.meta.min = Some(self.decl_min.unwrap_or(cap.0).clamp(cap.0, cap.1));
+            self.meta.max = Some(self.decl_max.unwrap_or(cap.1).clamp(cap.0, cap.1));
+        } else {
+            self.meta.min = self.decl_min;
+            self.meta.max = self.decl_max;
+        }
+    }
+}
+
+/// Validates and coerces `value` for `meta` (type, finiteness, range).
+fn validate(meta: &VarMeta, value: Value) -> ControlResult<Value> {
+    let name = meta.name.to_string();
+    let v = match (meta.ty, value) {
+        (VarType::Float, Value::Float(x)) => Value::Float(x),
+        (VarType::Float, Value::Int(i)) => Value::Float(i as f64),
+        (VarType::Int, Value::Int(i)) => Value::Int(i),
+        (VarType::Int, Value::Float(x)) => {
+            if x.is_finite() && x.fract() == 0.0 && x.abs() < 9.0e15 {
+                Value::Int(x as i64)
+            } else if x.is_finite() {
+                return Err(ControlError::TypeMismatch { name, expected: VarType::Int, got: VarType::Float });
+            } else {
+                return Err(ControlError::InvalidArgument { message: format!("'{name}': non-finite value {x}") });
+            }
+        }
+        (VarType::Bool, v @ Value::Bool(_)) => v,
+        (VarType::String, v @ Value::String(_)) => v,
+        (expected, got) => return Err(ControlError::TypeMismatch { name, expected, got: got.var_type() }),
+    };
+    if let Value::Float(x) = v {
+        if !x.is_finite() {
+            return Err(ControlError::InvalidArgument { message: format!("'{name}': non-finite value {x}") });
+        }
+    }
+    if let Some(x) = v.as_f64() {
+        let below = meta.min.is_some_and(|m| x < m);
+        let above = meta.max.is_some_and(|m| x > m);
+        if below || above {
+            return Err(ControlError::OutOfRange { name, value: x, min: meta.min, max: meta.max });
+        }
+    }
+    Ok(v)
+}
+
+impl Store {
+    /// A new, empty store using `safety` for the setpoint cap.
+    pub fn new(clock: Arc<dyn Clock>, safety: &SafetyConfig) -> Arc<Store> {
+        Arc::new(Store {
+            inner: RwLock::new(Inner {
+                vars: BTreeMap::new(),
+                version: 0,
+                cap: (safety.min_setpoint_c, safety.max_setpoint_c),
+            }),
+            hooks: Mutex::new((0, Vec::new())),
+            clock,
+        })
+    }
+
+    fn read(&self) -> RwLockReadGuard<'_, Inner> {
+        self.inner.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn lock(&self) -> RwLockWriteGuard<'_, Inner> {
+        self.inner.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // ---- hooks -----------------------------------------------------------
+
+    /// Registers a change hook.
+    pub fn subscribe(&self, hook: Hook) -> HookId {
+        let mut h = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        h.0 += 1;
+        let id = h.0;
+        h.1.push((id, hook));
+        HookId(id)
+    }
+
+    /// Removes a hook.
+    pub fn unsubscribe(&self, id: HookId) {
+        self.hooks.lock().unwrap_or_else(|e| e.into_inner()).1.retain(|(i, _)| *i != id.0);
+    }
+
+    fn emit(&self, events: Vec<StoreEvent>) {
+        if events.is_empty() {
+            return;
+        }
+        let hooks: Vec<Hook> =
+            self.hooks.lock().unwrap_or_else(|e| e.into_inner()).1.iter().map(|(_, h)| h.clone()).collect();
+        for e in &events {
+            for h in &hooks {
+                h(e);
+            }
+        }
+    }
+
+    // ---- safety cap --------------------------------------------------------
+
+    /// Sets the setpoint cap from the HAL's safety config (at start-up and on
+    /// every HAL reconnect). Re-derives the effective range of every setpoint
+    /// variable and clamps stored values that now fall outside.
+    pub fn set_safety(&self, safety: &SafetyConfig) {
+        let mut events = Vec::new();
+        {
+            let mut g = self.lock();
+            g.cap = (safety.min_setpoint_c, safety.max_setpoint_c);
+            let cap = g.cap;
+            let now = self.clock.wall();
+            let mut bumped = false;
+            for slot in g.vars.values_mut() {
+                if slot.meta.role != Some(VarRole::TemperatureSetpoint) {
+                    continue;
+                }
+                slot.recompute_range(cap);
+                if let Value::Float(x) = slot.value {
+                    let c = x.clamp(slot.meta.min.unwrap_or(cap.0), slot.meta.max.unwrap_or(cap.1));
+                    if c != x {
+                        events.push(StoreEvent::Value {
+                            name: slot.meta.name.clone(),
+                            old: Value::Float(x),
+                            new: Value::Float(c),
+                        });
+                        slot.value = Value::Float(c);
+                        slot.updated = Some(now);
+                        bumped = true;
+                    }
+                }
+            }
+            if bumped {
+                g.version += 1;
+            }
+        }
+        self.emit(events);
+    }
+
+    /// The current setpoint cap `(min, max)` in °C.
+    pub fn setpoint_cap(&self) -> (f64, f64) {
+        self.read().cap
+    }
+
+    // ---- declaration -------------------------------------------------------
+
+    /// Declares a variable. The value starts at `meta.default`. For a
+    /// `temperature_setpoint` role (must be a `Float`) the range and the default
+    /// are clamped into the safety cap. Errors: `InvalidArgument` (duplicate
+    /// name, bad role/type, default of the wrong type or outside its range).
+    pub fn declare(&self, meta: VarMeta) -> ControlResult<()> {
+        self.declare_many(vec![meta])
+    }
+
+    /// Declares several variables atomically (all or none).
+    pub fn declare_many(&self, metas: Vec<VarMeta>) -> ControlResult<()> {
+        let mut g = self.lock();
+        let cap = g.cap;
+        let mut new: Vec<Slot> = Vec::new();
+        for meta in metas {
+            let name = meta.name.to_string();
+            let bad = |m: String| ControlError::InvalidArgument { message: format!("declaring '{name}': {m}") };
+            if g.vars.contains_key(&meta.name) || new.iter().any(|s| s.meta.name == meta.name) {
+                return Err(bad("already declared".into()));
+            }
+            if meta.role == Some(VarRole::TemperatureSetpoint) && meta.ty != VarType::Float {
+                return Err(bad("a temperature_setpoint must be a float".into()));
+            }
+            if let (Some(lo), Some(hi)) = (meta.min, meta.max) {
+                if lo > hi {
+                    return Err(bad(format!("min {lo} > max {hi}")));
+                }
+            }
+            let mut slot = Slot { decl_min: meta.min, decl_max: meta.max, value: meta.default.clone(), updated: None, meta };
+            slot.recompute_range(cap);
+            // For setpoints the default is clamped ("regardless of declaration").
+            let mut dv = slot.meta.default.clone();
+            if slot.meta.role == Some(VarRole::TemperatureSetpoint) {
+                if let (Some(x), Some(lo), Some(hi)) = (dv.as_f64(), slot.meta.min, slot.meta.max) {
+                    dv = Value::Float(x.clamp(lo, hi));
+                }
+            }
+            let dv = validate(&slot.meta, dv).map_err(|e| bad(format!("invalid default: {e}")))?;
+            slot.value = dv.clone();
+            slot.meta.default = dv;
+            new.push(slot);
+        }
+        for s in new {
+            g.vars.insert(s.meta.name.clone(), s);
+        }
+        g.version += 1;
+        drop(g);
+        self.emit(vec![StoreEvent::Layout]);
+        Ok(())
+    }
+
+    /// Removes every variable of namespace `ns` (a script's exports at the end
+    /// of a run). Raw namespaces cannot be removed.
+    pub fn remove_namespace(&self, ns: &str) -> ControlResult<()> {
+        if raw_namespace(ns) {
+            return Err(ControlError::InvalidArgument { message: format!("'{ns}' is a raw resource namespace") });
+        }
+        let mut g = self.lock();
+        let before = g.vars.len();
+        g.vars.retain(|k, _| k.namespace() != ns);
+        let changed = g.vars.len() != before;
+        if changed {
+            g.version += 1;
+        }
+        drop(g);
+        if changed {
+            self.emit(vec![StoreEvent::Layout]);
+        }
+        Ok(())
+    }
+
+    // ---- reads ---------------------------------------------------------------
+
+    fn parse(name: &str) -> ControlResult<VarName> {
+        VarName::new(name).map_err(|_| ControlError::UnknownVariable { name: name.to_string() })
+    }
+
+    fn unknown(name: &str) -> ControlError {
+        ControlError::UnknownVariable { name: name.to_string() }
+    }
+
+    /// The value of `name`.
+    pub fn get(&self, name: &str) -> ControlResult<Value> {
+        let n = Self::parse(name)?;
+        self.read().vars.get(&n).map(|s| s.value.clone()).ok_or_else(|| Self::unknown(name))
+    }
+
+    /// `get` as `f64` (ints converted); `None` if missing or not numeric.
+    pub fn get_f64(&self, name: &str) -> Option<f64> {
+        self.get(name).ok().and_then(|v| v.as_f64())
+    }
+
+    /// Values of several variables read under one lock (consistent).
+    pub fn get_many(&self, names: &[&str]) -> ControlResult<Vec<Value>> {
+        let g = self.read();
+        names
+            .iter()
+            .map(|n| {
+                let vn = Self::parse(n)?;
+                g.vars.get(&vn).map(|s| s.value.clone()).ok_or_else(|| Self::unknown(n))
+            })
+            .collect()
+    }
+
+    /// Metadata of `name` (with the effective, clamped range and the current owner).
+    pub fn meta(&self, name: &str) -> ControlResult<VarMeta> {
+        let n = Self::parse(name)?;
+        self.read().vars.get(&n).map(|s| s.meta.clone()).ok_or_else(|| Self::unknown(name))
+    }
+
+    /// Whether a variable exists.
+    pub fn contains(&self, name: &str) -> bool {
+        VarName::new(name).map(|n| self.read().vars.contains_key(&n)).unwrap_or(false)
+    }
+
+    /// The owner of namespace `ns` (that of its first variable); `None` if the
+    /// namespace has no variables.
+    pub fn owner_of(&self, ns: &str) -> Option<Owner> {
+        owner_in(&self.read(), ns)
+    }
+
+    /// A consistent snapshot of everything (one short read lock).
+    pub fn snapshot(&self) -> VarSnapshot {
+        let g = self.read();
+        VarSnapshot {
+            version: g.version,
+            taken_at: self.clock.wall(),
+            vars: g
+                .vars
+                .values()
+                .map(|s| VarEntry { meta: s.meta.clone(), value: s.value.clone(), updated: s.updated })
+                .collect(),
+        }
+    }
+
+    /// The store's write counter (as in `VarSnapshot::version`).
+    pub fn version(&self) -> u64 {
+        self.read().version
+    }
+
+    // ---- writes ----------------------------------------------------------------
+
+    /// Writes `name` as `writer`. Returns the stored (coerced) value.
+    ///
+    /// Errors: `UnknownVariable`, `ReadOnly` (not writable by this writer, or
+    /// not owned by this script), `ResourceBusy` (API write to a namespace a
+    /// script owns), `TypeMismatch`, `OutOfRange`, `InvalidArgument`
+    /// (non-finite).
+    pub fn write(&self, name: &str, value: Value, writer: Writer<'_>) -> ControlResult<Value> {
+        let n = Self::parse(name)?;
+        let mut events = Vec::new();
+        let stored;
+        {
+            let mut g = self.lock();
+            let slot = g.vars.get(&n).ok_or_else(|| Self::unknown(name))?;
+            let meta = &slot.meta;
+            let ro = |reason: String| ControlError::ReadOnly { name: name.to_string(), reason };
+            let mut claim_ns = false;
+            match writer {
+                Writer::Runtime => {}
+                Writer::Script(s) => match meta.kind {
+                    VarKind::Raw | VarKind::RawConfig | VarKind::Exported => {
+                        if meta.owner != Owner::Script(s.to_string()) {
+                            return Err(ro(format!("not owned by this script (owner: {})", meta.owner)));
+                        }
+                    }
+                    VarKind::Option => return Err(ro("an option and read-only for the script".into())),
+                    VarKind::Sensor => return Err(ro("a sensor".into())),
+                    VarKind::Info => return Err(ro("device information".into())),
+                    VarKind::Calibration => return Err(ro("calibration, written through the API".into())),
+                },
+                Writer::Api => match meta.kind {
+                    VarKind::Sensor => return Err(ro("a sensor".into())),
+                    VarKind::Info => return Err(ro("device information".into())),
+                    VarKind::Raw | VarKind::RawConfig => {
+                        if !meta.writable {
+                            return Err(ro("not writable".into()));
+                        }
+                        match &meta.owner {
+                            Owner::Script(_) => {
+                                return Err(ControlError::ResourceBusy {
+                                    resource: n.namespace().to_string(),
+                                    owner: meta.owner.to_string(),
+                                });
+                            }
+                            Owner::Manual => {}
+                            Owner::None | Owner::Runtime => claim_ns = true,
+                        }
+                    }
+                    VarKind::Exported => {
+                        if !meta.writable {
+                            return Err(ro("an export that is not writable".into()));
+                        }
+                    }
+                    VarKind::Option | VarKind::Calibration => {}
+                },
+            }
+            let v = validate(meta, value)?;
+            if claim_ns {
+                // All checks passed: manual takes the namespace (and the
+                // companions of led_v), atomically with the write.
+                self.claim_locked(&mut g, &[n.namespace().to_string()], &Owner::Manual, &mut events, true)?;
+            }
+            let now = self.clock.wall();
+            let slot = g.vars.get_mut(&n).expect("checked above");
+            let old = std::mem::replace(&mut slot.value, v.clone());
+            slot.updated = Some(now);
+            events.push(StoreEvent::Value { name: n.clone(), old, new: v.clone() });
+            g.version += 1;
+            stored = v;
+        }
+        self.emit(events);
+        Ok(stored)
+    }
+
+    // ---- ownership ----------------------------------------------------------------
+
+    /// Takes ownership of raw namespaces for `owner` (a script, or manual), all
+    /// or nothing.
+    ///
+    /// * Unowned or `manual`-owned namespaces can be taken by a script (manual
+    ///   yields); another script's namespaces cannot (`Script` error naming the
+    ///   owner). Taking an already-owned namespace again is a no-op.
+    /// * `led_v` requires `led_b` and `led_i` in the same claim or already owned
+    ///   by `owner`.
+    /// * Raw values of a namespace whose owner changes are reset to their
+    ///   defaults.
+    pub fn claim(&self, namespaces: &[&str], owner: &Owner) -> ControlResult<()> {
+        let mut events = Vec::new();
+        {
+            let mut g = self.lock();
+            let nss: Vec<String> = namespaces.iter().map(|s| s.to_string()).collect();
+            self.claim_locked(&mut g, &nss, owner, &mut events, false)?;
+        }
+        self.emit(events);
+        Ok(())
+    }
+
+    fn claim_locked(
+        &self,
+        g: &mut Inner,
+        namespaces: &[String],
+        owner: &Owner,
+        events: &mut Vec<StoreEvent>,
+        take_companions: bool,
+    ) -> ControlResult<()> {
+        if !matches!(owner, Owner::Manual | Owner::Script(_)) {
+            return Err(ControlError::InvalidArgument { message: format!("cannot claim for owner {owner}") });
+        }
+        let err = |m: String| match owner {
+            Owner::Script(s) => ControlError::Script { script: s.clone(), message: m },
+            _ => ControlError::InvalidArgument { message: m },
+        };
+        let mut set: Vec<String> = Vec::new();
+        for ns in namespaces {
+            if !raw_namespace(ns) {
+                return Err(err(format!("'{ns}' is not a raw resource namespace")));
+            }
+            if !set.contains(ns) {
+                set.push(ns.clone());
+            }
+        }
+        if set.iter().any(|n| n == "led_v") {
+            for need in ["led_b", "led_i"] {
+                if !set.iter().any(|n| n == need) {
+                    if take_companions {
+                        set.push(need.to_string());
+                    } else if owner_in(g, need).as_ref() != Some(owner) {
+                        return Err(err(format!("owning 'led_v' requires owning '{need}' as well")));
+                    }
+                }
+            }
+        }
+        for ns in &set {
+            match owner_in(g, ns) {
+                None => return Err(err(format!("no variables declared for '{ns}'"))),
+                Some(Owner::Script(o)) if &Owner::Script(o.clone()) != owner => {
+                    return Err(match owner {
+                        Owner::Manual => ControlError::ResourceBusy { resource: ns.clone(), owner: format!("script:{o}") },
+                        _ => err(format!("'{ns}' is already owned by script:{o}")),
+                    });
+                }
+                _ => {}
+            }
+        }
+        let now = self.clock.wall();
+        for ns in set {
+            if owner_in(g, &ns).as_ref() != Some(owner) {
+                self.set_owner_locked(g, &ns, owner.clone(), now, events);
+            }
+        }
+        Ok(())
+    }
+
+    fn set_owner_locked(&self, g: &mut Inner, ns: &str, owner: Owner, now: EpochMs, events: &mut Vec<StoreEvent>) {
+        for slot in g.vars.values_mut().filter(|s| s.meta.name.namespace() == ns) {
+            slot.meta.owner = owner.clone();
+            if slot.meta.kind == VarKind::Raw && slot.value != slot.meta.default {
+                let old = std::mem::replace(&mut slot.value, slot.meta.default.clone());
+                slot.updated = Some(now);
+                events.push(StoreEvent::Value { name: slot.meta.name.clone(), old, new: slot.value.clone() });
+            }
+        }
+        g.version += 1;
+        events.push(StoreEvent::Owner { namespace: ns.to_string(), owner });
+    }
+
+    /// Releases namespace `ns` if `owner` owns it (otherwise a no-op, `false`).
+    /// Its raw values reset to their defaults.
+    pub fn release(&self, ns: &str, owner: &Owner) -> bool {
+        let mut events = Vec::new();
+        let done;
+        {
+            let mut g = self.lock();
+            done = raw_namespace(ns) && owner_in(&g, ns).as_ref() == Some(owner);
+            if done {
+                let now = self.clock.wall();
+                self.set_owner_locked(&mut g, ns, Owner::None, now, &mut events);
+            }
+        }
+        self.emit(events);
+        done
+    }
+
+    /// Releases every namespace owned by `owner` (end or failure of a script).
+    /// Returns the namespaces released.
+    pub fn release_all(&self, owner: &Owner) -> Vec<String> {
+        let owned: Vec<String> = RAW_RESOURCES
+            .iter()
+            .map(|(n, _)| n.to_string())
+            .filter(|n| self.owner_of(n).as_ref() == Some(owner))
+            .collect();
+        for ns in &owned {
+            self.release(ns, owner);
+        }
+        owned
+    }
+
+    // ---- persistence helpers -----------------------------------------------------
+
+    /// Values of all `persist` variables.
+    pub fn persisted_values(&self) -> BTreeMap<VarName, Value> {
+        self.read().vars.values().filter(|s| s.meta.persist).map(|s| (s.meta.name.clone(), s.value.clone())).collect()
+    }
+
+    /// Restores values (checkpoint resume), bypassing ownership but still
+    /// validating type and range (so a restored setpoint is capped). Returns
+    /// the names that were skipped (unknown or invalid).
+    pub fn restore(&self, values: &BTreeMap<VarName, Value>) -> Vec<VarName> {
+        let mut skipped = Vec::new();
+        for (n, v) in values {
+            if self.write(n.as_str(), v.clone(), Writer::Runtime).is_err() {
+                skipped.push(n.clone());
+            }
+        }
+        skipped
+    }
+}
+
+fn owner_in(g: &Inner, ns: &str) -> Option<Owner> {
+    g.vars.values().find(|s| s.meta.name.namespace() == ns).map(|s| s.meta.owner.clone())
+}
+
+#[cfg(test)]
+mod tests;

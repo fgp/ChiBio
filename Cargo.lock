@@ -95,6 +95,7 @@ dependencies = [
  "chibio-clock",
  "chibio-rpc",
  "rhai",
+ "tracing",
 ]
 
 [[package]]

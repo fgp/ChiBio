@@ -1,0 +1,881 @@
+//! Raw-variable adapters (WP 2.4; REFACTORING.md §5.4.2, §5.4.6, §3.3, §5.2.3;
+//! docs/SCRIPTING.md §4.2).
+//!
+//! [`RawAdapters`] keep the hardware (an `Arc<dyn Reactor>`) matching the
+//! *desired* values in the variable store, and feed the sensor variables.
+//!
+//! # How it runs
+//! One adapter thread ([`RawAdapters::spawn`]) loops: `step()` does everything
+//! that is due and returns when to wake next; then it waits on the [`Clock`]
+//! until that time or until the store's change hook raises its wake signal.
+//! Tests (and the script runtime's tests) can call [`RawAdapters::step`]
+//! directly, on any clock. All waits are `Clock` waits.
+//!
+//! # Leases
+//! Resources owned by a script or by `manual` are leased from the HAL: one
+//! lease per owner and *batch* of resources (holder `"<device-id>/<owner>"`,
+//! lease duration `default_lease`, 30 s), taken when the resource is claimed in
+//! the store. When a lease's resources are no longer all owned by its owner,
+//! the lease is released (the HAL safes the outputs) and the remaining
+//! resources get a fresh lease. Leases are renewed every duration/3. `led_v`
+//! has no lease of its own: it mixes into `led_b`/`led_i`, which the same
+//! owner holds (the store enforces that).
+//!
+//! # Liveness (§5.4.6)
+//! The adapters ask a [`Liveness`] whether an owner is healthy (`manual`
+//! always is). **Only for healthy owners** do they
+//! * renew leases and refresh the TTL of `heater.duty` / `uv.level`
+//!   (TTL = `min(max_*_ttl, 30 s)`, refreshed every lease-duration/3),
+//! * start or repeat pump runs, and apply any non-zero output.
+//!
+//! For an unhealthy owner they do nothing, so the HAL's TTL and lease expiry
+//! safe the outputs (≤ 30 s for the lease, the heater's TTL, pumps their
+//! remaining run). Writing a zero (heater 0, pump rate 0) is always applied:
+//! it is the safe direction. If the owner becomes healthy again after its
+//! lease expired, the renewal fails with `LeaseExpired`, the adapter takes a
+//! new lease and re-applies the desired values.
+//!
+//! # Re-apply after `boot_epoch` changes (§5.2.5)
+//! Every lease grant, `info()` poll (sampler tick) and (optionally) spectrum
+//! reports the HAL's `boot_epoch`. When it differs from the last seen one the
+//! chips were re-initialised: all outputs are off, so the adapters forget what
+//! they believe is applied and re-apply every desired output and pump cycle.
+//!
+//! # Outputs
+//! * `heater.duty` → `HEAT` with a TTL, refreshed while healthy.
+//! * `stir.level` → `STIR` directly (the HAL does the spin-up).
+//! * `uv.level` → `UV` with a TTL; `laser.level` → `LASER650`;
+//!   `led_a..i.level` → `LEDA..I`.
+//! * `led_v`: `LEDB = min(1, led_b + led_v·scale)`, `LEDI = min(1, led_i +
+//!   led_v)` (legacy).
+//! * `pump{n}.rate` ∈ [-1, 1] over `pump{n}.period`: slow PWM. Every period
+//!   `run_pump(dir, |rate|·period)`; a changed rate or period restarts the
+//!   cycle at once; rate 0 stops the pump; `|rate| = 1` re-issues a
+//!   full-period run every half period so it never gaps.
+//! * Errors are never fatal: they are recorded in [`RawAdapters::status`]
+//!   and retried after `retry_interval` (2 s). A failed apply whose outcome
+//!   is unknown (bus/transport error) is treated as "unknown" and re-sent.
+//!
+//! # Sensors
+//! The sampler reads the temperatures every 10 s (and on demand through
+//! [`RawAdapters::read_temperatures`]) into `temp.internal/external/ir`
+//! (a sensor that failed keeps its last value) and `temp.age` (seconds since
+//! the last good IR value; a glitch-filtered IR value does not count as
+//! fresh; before the first good value the age counts from adapter start). It
+//! also refreshes `device.slot`, `device.led_version`, `device.boot_epoch`
+//! from `info()`.
+//!
+//! Measurement functions live in [`measure`], the standard variable
+//! declarations in [`vars`].
+
+pub mod measure;
+pub mod vars;
+
+#[cfg(test)]
+pub(crate) mod testutil;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use chibio_api::RAW_RESOURCES;
+use chibio_api::hal::{HalError, HalResult, OutputLevel, Reactor, Temperatures};
+use chibio_api::ids::{Direction, LeaseId, Led, Output, PumpId, Resource};
+use chibio_api::safety::SafetyConfig;
+use chibio_api::vars::{Owner, Value};
+use chibio_clock::{Clock, MonoTime, Signal};
+
+use crate::store::{Store, StoreEvent, Writer};
+
+/// Tells the adapters whether the owner of a resource is healthy (§5.4.6).
+pub trait Liveness: Send + Sync {
+    /// `true` while the owner's handlers run when due and finish within their
+    /// deadlines. Never asked about `manual`.
+    fn is_healthy(&self, owner: &Owner) -> bool;
+    /// Registers a signal to raise when health changes (so the adapter
+    /// thread re-evaluates).
+    fn subscribe(&self, _wake: Signal) {}
+}
+
+/// A [`Liveness`] where everybody is healthy.
+#[derive(Debug, Default)]
+pub struct AlwaysHealthy;
+
+impl Liveness for AlwaysHealthy {
+    fn is_healthy(&self, _owner: &Owner) -> bool {
+        true
+    }
+}
+
+/// A settable [`Liveness`]: owners are healthy unless marked otherwise. The
+/// script runtime updates it; tests use it directly.
+#[derive(Default)]
+pub struct HealthRegistry {
+    unhealthy: Mutex<HashSet<Owner>>,
+    wakes: Mutex<Vec<Signal>>,
+}
+
+impl HealthRegistry {
+    pub fn new() -> Arc<HealthRegistry> {
+        Arc::new(HealthRegistry::default())
+    }
+
+    /// Marks `owner` healthy or unhealthy.
+    pub fn set_healthy(&self, owner: &Owner, healthy: bool) {
+        {
+            let mut u = self.unhealthy.lock().unwrap_or_else(|e| e.into_inner());
+            if healthy {
+                u.remove(owner);
+            } else {
+                u.insert(owner.clone());
+            }
+        }
+        let wakes: Vec<Signal> = self.wakes.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for w in wakes {
+            w.raise();
+        }
+    }
+}
+
+impl Liveness for HealthRegistry {
+    fn is_healthy(&self, owner: &Owner) -> bool {
+        !self.unhealthy.lock().unwrap_or_else(|e| e.into_inner()).contains(owner)
+    }
+    fn subscribe(&self, wake: Signal) {
+        self.wakes.lock().unwrap_or_else(|e| e.into_inner()).push(wake);
+    }
+}
+
+/// Adapter timing, derived from the HAL's safety config.
+#[derive(Clone, Debug)]
+pub struct AdapterConfig {
+    /// Lease duration requested from the HAL (default 30 s, clamped to the
+    /// safety config's lease bounds). Renewed at a third of it.
+    pub lease_duration: Duration,
+    /// TTL used for `heater.duty > 0` (`min(max_heat_ttl, 30 s)`).
+    pub heat_ttl: Duration,
+    /// TTL used for `uv.level > 0` (`min(max_uv_ttl, 30 s)`).
+    pub uv_ttl: Duration,
+    /// Longest single pump run the HAL accepts.
+    pub max_pump_run: Duration,
+    /// Temperature sampling period (10 s).
+    pub sample_interval: Duration,
+    /// Delay before retrying a failed HAL operation (2 s).
+    pub retry_interval: Duration,
+}
+
+impl AdapterConfig {
+    pub fn from_safety(s: &SafetyConfig) -> Self {
+        let cap30 = Duration::from_secs(30);
+        AdapterConfig {
+            lease_duration: s.default_lease.clamp(s.min_lease, s.max_lease),
+            heat_ttl: s.max_heat_ttl.min(cap30),
+            uv_ttl: s.max_uv_ttl.min(cap30),
+            max_pump_run: s.max_pump_run,
+            sample_interval: Duration::from_secs(10),
+            retry_interval: Duration::from_secs(2),
+        }
+    }
+
+    fn renew_every(&self) -> Duration {
+        self.lease_duration / 3
+    }
+}
+
+/// What the adapters currently know (for the UI / diagnostics).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct AdapterStatus {
+    /// Live leases held.
+    pub leases: usize,
+    /// Last error per key (`"HEAT"`, `"PUMP1"`, `"acquire"`, `"renew"`,
+    /// `"sampler"`, ...); cleared on the next success of that operation.
+    pub errors: BTreeMap<String, String>,
+    /// The last seen HAL `boot_epoch`.
+    pub boot_epoch: Option<u64>,
+}
+
+#[derive(Clone)]
+struct LeaseRec {
+    id: LeaseId,
+    owner: Owner,
+    resources: Vec<Resource>,
+    renew_at: MonoTime,
+}
+
+#[derive(Default)]
+struct PumpState {
+    /// Last rate started (0 = believed stopped; NaN = unknown).
+    rate: f64,
+    period: f64,
+    next_due: Option<MonoTime>,
+}
+
+#[derive(Default)]
+struct State {
+    leases: Vec<LeaseRec>,
+    /// What the HAL is believed to have per output (absent = 0; NaN = unknown).
+    applied: HashMap<Output, f64>,
+    pumps: HashMap<PumpId, PumpState>,
+    errors: BTreeMap<String, String>,
+    dropped: bool,
+}
+
+struct Sampler {
+    next_sample: MonoTime,
+    last_ir: MonoTime,
+    last_age: f64,
+}
+
+struct Desired {
+    levels: HashMap<Output, f64>,
+    pumps: HashMap<PumpId, (f64, f64)>,
+}
+
+#[derive(PartialEq)]
+enum ErrClass {
+    LeaseGone,
+    DeviceGone,
+    /// Outcome of the call unknown (transport / bus).
+    Ambiguous,
+    /// Rejected, nothing changed.
+    Rejected,
+}
+
+fn classify(e: &HalError) -> ErrClass {
+    match e {
+        HalError::LeaseExpired { .. } | HalError::NotLeased { .. } => ErrClass::LeaseGone,
+        HalError::Absent { .. } | HalError::Faulted { .. } => ErrClass::DeviceGone,
+        HalError::Bus { .. } | HalError::Unavailable { .. } | HalError::Timeout { .. } | HalError::Internal { .. } => {
+            ErrClass::Ambiguous
+        }
+        _ => ErrClass::Rejected,
+    }
+}
+
+fn led_ns(l: Led) -> String {
+    format!("led_{}", l.letter().to_ascii_lowercase())
+}
+
+fn output_ns(o: Output) -> String {
+    match o {
+        Output::Led(l) => led_ns(l),
+        Output::Uv => "uv".into(),
+        Output::Laser650 => "laser".into(),
+        Output::Stir => "stir".into(),
+        Output::Heat => "heater".into(),
+    }
+}
+
+fn holder_name(dev: &str, owner: &Owner) -> String {
+    let who = match owner {
+        Owner::Script(s) => s.as_str(),
+        Owner::Manual => "manual",
+        _ => "runtime",
+    };
+    format!("{dev}/{who}")
+}
+
+/// The raw-variable adapters of one reactor. See the module docs.
+pub struct RawAdapters {
+    store: Arc<Store>,
+    reactor: Arc<dyn Reactor>,
+    clock: Arc<dyn Clock>,
+    liveness: Arc<dyn Liveness>,
+    cfg: AdapterConfig,
+    wake: Signal,
+    stopped: AtomicBool,
+    reapply: AtomicBool,
+    known_epoch: Mutex<Option<u64>>,
+    st: Mutex<State>,
+    sampler: Mutex<Sampler>,
+}
+
+impl RawAdapters {
+    /// Creates the adapters and hooks them into the store. The standard
+    /// variables must be declared ([`vars::declare_standard`]).
+    pub fn new(
+        store: Arc<Store>,
+        reactor: Arc<dyn Reactor>,
+        clock: Arc<dyn Clock>,
+        liveness: Arc<dyn Liveness>,
+        cfg: AdapterConfig,
+    ) -> Arc<RawAdapters> {
+        let wake = Signal::new();
+        let w = wake.clone();
+        store.subscribe(Arc::new(move |ev: &StoreEvent| {
+            let relevant = match ev {
+                StoreEvent::Value { name, .. } => RAW_RESOURCES.iter().any(|(ns, _)| *ns == name.namespace()),
+                StoreEvent::Owner { .. } => true,
+                StoreEvent::Layout => false,
+            };
+            if relevant {
+                w.raise();
+            }
+        }));
+        liveness.subscribe(wake.clone());
+        let now = clock.now();
+        Arc::new(RawAdapters {
+            store,
+            reactor,
+            clock,
+            liveness,
+            cfg,
+            wake,
+            stopped: AtomicBool::new(false),
+            reapply: AtomicBool::new(false),
+            known_epoch: Mutex::new(None),
+            st: Mutex::new(State::default()),
+            sampler: Mutex::new(Sampler { next_sample: now, last_ir: now, last_age: 0.0 }),
+        })
+    }
+
+    /// The signal that wakes the adapter thread; raise it to force a `step`.
+    pub fn wake_signal(&self) -> Signal {
+        self.wake.clone()
+    }
+
+    /// Current status.
+    pub fn status(&self) -> AdapterStatus {
+        let st = self.lock_st();
+        AdapterStatus {
+            leases: st.leases.len(),
+            errors: st.errors.clone(),
+            boot_epoch: *self.known_epoch.lock().unwrap_or_else(|e| e.into_inner()),
+        }
+    }
+
+    fn lock_st(&self) -> MutexGuard<'_, State> {
+        self.st.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn healthy(&self, owner: &Owner) -> bool {
+        matches!(owner, Owner::Manual) || self.liveness.is_healthy(owner)
+    }
+
+    // ---- boot_epoch --------------------------------------------------------
+
+    /// Reports a `boot_epoch` seen anywhere (lease grant, `info`, spectrum). A
+    /// change from the last seen value makes the next `step` re-apply every
+    /// desired output.
+    pub fn observe_boot_epoch(&self, epoch: u64) {
+        let changed = {
+            let mut k = self.known_epoch.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = k.is_some_and(|old| old != epoch);
+            *k = Some(epoch);
+            changed
+        };
+        let _ = self.store.write("device.boot_epoch", Value::Int(epoch as i64), Writer::Runtime);
+        if changed {
+            tracing::warn!(epoch, "HAL boot_epoch changed: re-applying all desired outputs");
+            self.reapply.store(true, Ordering::SeqCst);
+            self.wake.raise();
+        }
+    }
+
+    // ---- sampler -------------------------------------------------------------
+
+    /// Reads the thermometers now (on demand) and updates `temp.*`. A sensor
+    /// that failed keeps its last value; an error is returned only if the HAL
+    /// call failed.
+    pub fn read_temperatures(&self) -> HalResult<Temperatures> {
+        let res = self.reactor.read_temperatures();
+        match &res {
+            Ok(t) => {
+                let now = self.clock.now();
+                for (name, v) in [("temp.internal", t.internal), ("temp.external", t.external), ("temp.ir", t.ir)] {
+                    if let Some(x) = v {
+                        let _ = self.store.write(name, Value::Float(x), Writer::Runtime);
+                    }
+                }
+                if t.ir.is_some() && !t.ir_glitch {
+                    self.sampler.lock().unwrap_or_else(|e| e.into_inner()).last_ir = now;
+                    let _ = self.store.write("temp.age", Value::Float(0.0), Writer::Runtime);
+                    self.sampler.lock().unwrap_or_else(|e| e.into_inner()).last_age = 0.0;
+                }
+                self.lock_st().errors.remove("sampler");
+            }
+            Err(e) => {
+                self.lock_st().errors.insert("sampler".into(), e.to_string());
+            }
+        }
+        res
+    }
+
+    fn refresh_info(&self) {
+        match self.reactor.info() {
+            Ok(info) => {
+                let slot = info.slot.map(|s| s.to_string()).unwrap_or_default();
+                let ver = match info.led_version {
+                    None => 0,
+                    Some(chibio_api::hal::LedVersion::V1) => 1,
+                    Some(chibio_api::hal::LedVersion::V2) => 2,
+                };
+                let _ = self.store.write("device.slot", Value::String(slot), Writer::Runtime);
+                let _ = self.store.write("device.led_version", Value::Int(ver), Writer::Runtime);
+                self.observe_boot_epoch(info.boot_epoch);
+                self.lock_st().errors.remove("info");
+            }
+            Err(e) => {
+                self.lock_st().errors.insert("info".into(), e.to_string());
+            }
+        }
+    }
+
+    fn update_age(&self, now: MonoTime) {
+        let mut s = self.sampler.lock().unwrap_or_else(|e| e.into_inner());
+        let age = now.saturating_duration_since(s.last_ir).as_secs_f64();
+        if (age - s.last_age).abs() >= 1.0 {
+            s.last_age = age;
+            drop(s);
+            let _ = self.store.write("temp.age", Value::Float(age), Writer::Runtime);
+        }
+    }
+
+    // ---- desired state -----------------------------------------------------
+
+    fn read_desired(&self) -> Option<Desired> {
+        let mut names: Vec<String> = Vec::new();
+        for o in Output::ALL {
+            names.push(format!("{}.level", output_ns(o)));
+        }
+        names.push("led_v.level".into());
+        names.push("led_v.scale".into());
+        for p in PumpId::ALL {
+            names.push(format!("pump{}.rate", p.number()));
+            names.push(format!("pump{}.period", p.number()));
+        }
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let vals = self.store.get_many(&refs).ok()?;
+        let f: HashMap<&str, f64> = refs.iter().copied().zip(vals.iter().map(|v| v.as_f64().unwrap_or(0.0))).collect();
+        let mut levels = HashMap::new();
+        for o in Output::ALL {
+            let mut l = f[format!("{}.level", output_ns(o)).as_str()];
+            match o {
+                Output::Led(Led::B) => l = (l + f["led_v.level"] * f["led_v.scale"]).min(1.0),
+                Output::Led(Led::I) => l = (l + f["led_v.level"]).min(1.0),
+                _ => {}
+            }
+            levels.insert(o, l);
+        }
+        let mut pumps = HashMap::new();
+        for p in PumpId::ALL {
+            pumps.insert(p, (f[format!("pump{}.rate", p.number()).as_str()], f[format!("pump{}.period", p.number()).as_str()]));
+        }
+        Some(Desired { levels, pumps })
+    }
+
+    fn owned_resources(&self) -> BTreeMap<Resource, Owner> {
+        let mut m = BTreeMap::new();
+        for (ns, resources) in RAW_RESOURCES {
+            if let Some(o @ (Owner::Script(_) | Owner::Manual)) = self.store.owner_of(ns) {
+                for r in *resources {
+                    m.insert(*r, o.clone());
+                }
+            }
+        }
+        m
+    }
+
+    // ---- error bookkeeping -------------------------------------------------------
+
+    fn note(&self, st: &mut State, key: &str, e: &HalError) {
+        let msg = e.to_string();
+        if st.errors.get(key) != Some(&msg) {
+            tracing::warn!(key, error = %msg, "adapter HAL operation failed");
+        }
+        st.errors.insert(key.to_string(), msg);
+    }
+
+    fn drop_lease(&self, st: &mut State, id: LeaseId) {
+        if let Some(pos) = st.leases.iter().position(|l| l.id == id) {
+            let rec = st.leases.remove(pos);
+            self.forget_resources(st, &rec.resources);
+            st.dropped = true;
+        }
+    }
+
+    /// After a lease is gone the HAL has safed its resources.
+    fn forget_resources(&self, st: &mut State, resources: &[Resource]) {
+        for r in resources {
+            match r {
+                Resource::Output(o) => {
+                    st.applied.remove(o);
+                }
+                Resource::Pump(p) => {
+                    st.pumps.remove(p);
+                }
+            }
+        }
+    }
+
+    fn device_gone(&self, st: &mut State) {
+        st.leases.clear();
+        st.applied.clear();
+        st.pumps.clear();
+    }
+
+    // ---- the step -----------------------------------------------------------------
+
+    /// Does everything that is due now and returns the time of the next
+    /// wake-up (never earlier than now). Safe to call from several threads
+    /// (calls are serialised), but normally only the adapter thread calls it.
+    pub fn step(&self) -> MonoTime {
+        let now = self.clock.now();
+        let sample_due = self.sampler.lock().unwrap_or_else(|e| e.into_inner()).next_sample <= now;
+        if sample_due {
+            self.refresh_info();
+            let _ = self.read_temperatures();
+            self.sampler.lock().unwrap_or_else(|e| e.into_inner()).next_sample = now + self.cfg.sample_interval;
+        }
+        self.update_age(now);
+
+        let mut st = self.lock_st();
+        let mut failed = false;
+        for _ in 0..4 {
+            if self.reapply.swap(false, Ordering::SeqCst) {
+                st.applied.clear();
+                st.pumps.clear();
+            }
+            st.dropped = false;
+            self.reconcile(&mut st, now, &mut failed);
+            self.renew(&mut st, now, &mut failed);
+            if st.dropped || self.reapply.load(Ordering::SeqCst) {
+                continue;
+            }
+            if let Some(desired) = self.read_desired() {
+                self.apply_outputs(&mut st, &desired, &mut failed);
+                self.apply_pumps(&mut st, &desired, now, &mut failed);
+            }
+            if !st.dropped && !self.reapply.load(Ordering::SeqCst) {
+                break;
+            }
+        }
+
+        let mut next = self.sampler.lock().unwrap_or_else(|e| e.into_inner()).next_sample;
+        for rec in &st.leases {
+            if self.healthy(&rec.owner) {
+                next = next.min(rec.renew_at);
+            }
+        }
+        let owners: HashMap<Resource, &Owner> =
+            st.leases.iter().flat_map(|l| l.resources.iter().map(move |r| (*r, &l.owner))).collect();
+        for (p, ps) in &st.pumps {
+            if let (Some(d), Some(o)) = (ps.next_due, owners.get(&Resource::Pump(*p))) {
+                if ps.rate != 0.0 && self.healthy(o) {
+                    next = next.min(d);
+                }
+            }
+        }
+        if failed || st.dropped {
+            next = next.min(now + self.cfg.retry_interval);
+        }
+        next.max(now)
+    }
+
+    /// Takes leases for newly owned resources and releases leases whose
+    /// resources changed owner.
+    fn reconcile(&self, st: &mut State, now: MonoTime, failed: &mut bool) {
+        let owned = self.owned_resources();
+        // Release leases that no longer match ownership.
+        let mut i = 0;
+        while i < st.leases.len() {
+            let rec = &st.leases[i];
+            if rec.resources.iter().any(|r| owned.get(r) != Some(&rec.owner)) {
+                let rec = st.leases.remove(i);
+                match self.reactor.release(rec.id) {
+                    Ok(()) | Err(HalError::LeaseExpired { .. }) => {}
+                    Err(e) => {
+                        self.note(st, "release", &e);
+                        *failed = true;
+                    }
+                }
+                self.forget_resources(st, &rec.resources);
+                continue;
+            }
+            i += 1;
+        }
+        // Lease what is owned but not yet leased.
+        let leased: HashSet<Resource> = st.leases.iter().flat_map(|l| l.resources.iter().copied()).collect();
+        let mut groups: BTreeMap<Owner, Vec<Resource>> = BTreeMap::new();
+        for (r, o) in &owned {
+            if !leased.contains(r) {
+                groups.entry(o.clone()).or_default().push(*r);
+            }
+        }
+        let dev = self.reactor.device_id().to_string();
+        for (owner, resources) in groups {
+            if !self.healthy(&owner) {
+                continue;
+            }
+            match self.reactor.acquire(&holder_name(&dev, &owner), &resources, self.cfg.lease_duration) {
+                Ok(g) => {
+                    st.errors.remove("acquire");
+                    self.forget_resources(st, &resources);
+                    st.leases.push(LeaseRec { id: g.lease, owner, resources, renew_at: now + self.cfg.renew_every() });
+                    self.observe_boot_epoch(g.boot_epoch);
+                }
+                Err(e) => {
+                    self.note(st, "acquire", &e);
+                    *failed = true;
+                    if classify(&e) == ErrClass::DeviceGone {
+                        self.device_gone(st);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Renews due leases of healthy owners and schedules the TTL refresh.
+    fn renew(&self, st: &mut State, now: MonoTime, failed: &mut bool) {
+        let due: Vec<LeaseRec> = st.leases.iter().filter(|l| l.renew_at <= now && self.healthy(&l.owner)).cloned().collect();
+        for rec in due {
+            match self.reactor.renew(rec.id, self.cfg.lease_duration) {
+                Ok(g) => {
+                    st.errors.remove("renew");
+                    if let Some(l) = st.leases.iter_mut().find(|l| l.id == rec.id) {
+                        l.renew_at = now + self.cfg.renew_every();
+                    }
+                    // TTL outputs are re-set with a fresh TTL: forget the
+                    // believed state so the apply pass sends them again.
+                    for r in &rec.resources {
+                        if let Resource::Output(o @ (Output::Heat | Output::Uv)) = r {
+                            if st.applied.get(o).is_some_and(|v| *v != 0.0) {
+                                st.applied.insert(*o, f64::NAN);
+                            }
+                        }
+                    }
+                    self.observe_boot_epoch(g.boot_epoch);
+                }
+                Err(e) => {
+                    self.note(st, "renew", &e);
+                    *failed = true;
+                    match classify(&e) {
+                        ErrClass::LeaseGone => self.drop_lease(st, rec.id),
+                        ErrClass::DeviceGone => {
+                            self.device_gone(st);
+                            return;
+                        }
+                        _ => {
+                            if let Some(l) = st.leases.iter_mut().find(|l| l.id == rec.id) {
+                                l.renew_at = now + self.cfg.retry_interval;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn ttl_for(&self, o: Output) -> Option<Duration> {
+        match o {
+            Output::Heat => Some(self.cfg.heat_ttl),
+            Output::Uv => Some(self.cfg.uv_ttl),
+            _ => None,
+        }
+    }
+
+    fn apply_outputs(&self, st: &mut State, desired: &Desired, failed: &mut bool) {
+        let recs: Vec<LeaseRec> = st.leases.clone();
+        for rec in recs {
+            if !st.leases.iter().any(|l| l.id == rec.id) {
+                continue; // dropped meanwhile
+            }
+            let healthy = self.healthy(&rec.owner);
+            let mut plain: Vec<OutputLevel> = Vec::new();
+            let mut ttl_calls: Vec<OutputLevel> = Vec::new();
+            for r in &rec.resources {
+                let Resource::Output(o) = r else { continue };
+                let Some(&want) = desired.levels.get(o) else { continue };
+                let have = st.applied.get(o).copied().unwrap_or(0.0);
+                if want == have || (want != 0.0 && !healthy) {
+                    continue;
+                }
+                let lvl = OutputLevel::new(*o, want);
+                if want > 0.0 && self.ttl_for(*o).is_some() {
+                    ttl_calls.push(lvl);
+                } else {
+                    plain.push(lvl);
+                }
+            }
+            let mut batches: Vec<(Vec<OutputLevel>, Option<Duration>)> = Vec::new();
+            if !plain.is_empty() {
+                batches.push((plain, None));
+            }
+            for l in ttl_calls {
+                let ttl = self.ttl_for(l.output);
+                batches.push((vec![l], ttl));
+            }
+            for (levels, ttl) in batches {
+                match self.reactor.set_outputs(rec.id, &levels, ttl) {
+                    Ok(()) => {
+                        for l in &levels {
+                            st.applied.insert(l.output, l.level);
+                            st.errors.remove(&l.output.to_string());
+                        }
+                    }
+                    Err(e) => {
+                        *failed = true;
+                        for l in &levels {
+                            self.note(st, &l.output.to_string(), &e);
+                        }
+                        match classify(&e) {
+                            ErrClass::LeaseGone => {
+                                self.drop_lease(st, rec.id);
+                                break;
+                            }
+                            ErrClass::DeviceGone => {
+                                self.device_gone(st);
+                                return;
+                            }
+                            ErrClass::Ambiguous => {
+                                for l in &levels {
+                                    st.applied.insert(l.output, f64::NAN);
+                                }
+                            }
+                            ErrClass::Rejected => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn apply_pumps(&self, st: &mut State, desired: &Desired, now: MonoTime, failed: &mut bool) {
+        let recs: Vec<LeaseRec> = st.leases.clone();
+        for rec in recs {
+            if !st.leases.iter().any(|l| l.id == rec.id) {
+                continue;
+            }
+            let healthy = self.healthy(&rec.owner);
+            for r in &rec.resources {
+                let Resource::Pump(p) = r else { continue };
+                let Some(&(rate, period)) = desired.pumps.get(p) else { continue };
+                let key = p.to_string();
+                let ps = st.pumps.entry(*p).or_default();
+                let result = if rate == 0.0 {
+                    if ps.rate == 0.0 {
+                        continue;
+                    }
+                    self.reactor.run_pump(rec.id, *p, Direction::Forward, Duration::ZERO).map(|()| {
+                        ps.rate = 0.0;
+                        ps.next_due = None;
+                    })
+                } else if healthy {
+                    let changed = !(ps.rate == rate && ps.period == period);
+                    let due = ps.next_due.is_some_and(|d| now >= d);
+                    if !changed && !due {
+                        continue;
+                    }
+                    let base = match ps.next_due {
+                        Some(d) if !changed && now.saturating_duration_since(d).as_secs_f64() < period => d,
+                        _ => now,
+                    };
+                    let dir = if rate > 0.0 { Direction::Forward } else { Direction::Reverse };
+                    let run = Duration::from_secs_f64(rate.abs() * period).min(self.cfg.max_pump_run);
+                    let step = if rate.abs() >= 1.0 { period / 2.0 } else { period };
+                    self.reactor.run_pump(rec.id, *p, dir, run).map(|()| {
+                        ps.rate = rate;
+                        ps.period = period;
+                        ps.next_due = Some(base + Duration::from_secs_f64(step));
+                    })
+                } else {
+                    continue;
+                };
+                match result {
+                    Ok(()) => {
+                        st.errors.remove(&key);
+                    }
+                    Err(e) => {
+                        *failed = true;
+                        self.note(st, &key, &e);
+                        match classify(&e) {
+                            ErrClass::LeaseGone => {
+                                self.drop_lease(st, rec.id);
+                                break;
+                            }
+                            ErrClass::DeviceGone => {
+                                self.device_gone(st);
+                                return;
+                            }
+                            _ => {
+                                if let Some(ps) = st.pumps.get_mut(p) {
+                                    ps.rate = f64::NAN;
+                                    ps.next_due = None;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Releases every lease (the HAL safes all outputs and stops the pumps).
+    /// Called on shutdown; idempotent.
+    pub fn shutdown(&self) {
+        let mut st = self.lock_st();
+        let recs = std::mem::take(&mut st.leases);
+        for rec in recs {
+            let _ = self.reactor.release(rec.id);
+        }
+        st.applied.clear();
+        st.pumps.clear();
+    }
+
+    // ---- thread ------------------------------------------------------------------
+
+    /// Starts the adapter thread. Stop it with [`AdapterThread::stop`] (or by
+    /// dropping the handle).
+    pub fn spawn(self: &Arc<Self>) -> AdapterThread {
+        let this = self.clone();
+        let handle = std::thread::Builder::new()
+            .name("adapters".into())
+            .spawn(move || {
+                let _p = this.clock.participant("adapters");
+                while !this.stopped.load(Ordering::SeqCst) {
+                    // Clear first: changes made during the step raise it again.
+                    this.wake.clear();
+                    let next = this.step();
+                    if this.stopped.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    this.clock.wait_until(Some(next), Some(&this.wake));
+                }
+            })
+            .expect("spawn adapter thread");
+        AdapterThread { adapters: self.clone(), handle: Some(handle) }
+    }
+}
+
+/// Handle of the adapter thread.
+pub struct AdapterThread {
+    adapters: Arc<RawAdapters>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl AdapterThread {
+    /// Stops the thread and releases all leases (outputs go safe).
+    pub fn stop(mut self) {
+        self.stop_inner();
+    }
+
+    fn stop_inner(&mut self) {
+        if let Some(h) = self.handle.take() {
+            self.adapters.stopped.store(true, Ordering::SeqCst);
+            self.adapters.wake.raise();
+            let _ = h.join();
+            self.adapters.shutdown();
+        }
+    }
+}
+
+impl Drop for AdapterThread {
+    fn drop(&mut self) {
+        self.stop_inner();
+    }
+}
