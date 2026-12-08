@@ -429,6 +429,8 @@ pub enum FaultAction {
 
 struct Fault {
     matcher: Match,
+    /// Matching transfers to let through before the fault applies.
+    skip: u32,
     remaining: u32,
     action: FaultAction,
 }
@@ -513,7 +515,13 @@ impl FakeBus {
 
     /// Injects a fault for the next `count` matching transfers.
     pub fn inject(&self, matcher: Match, count: u32, action: FaultAction) {
-        self.state().faults.push(Fault { matcher, remaining: count, action });
+        self.inject_after(matcher, 0, count, action);
+    }
+
+    /// Like [`FakeBus::inject`], but lets the first `skip` matching transfers
+    /// through.
+    pub fn inject_after(&self, matcher: Match, skip: u32, count: u32, action: FaultAction) {
+        self.state().faults.push(Fault { matcher, skip, remaining: count, action });
     }
 
     pub fn set_jam(&self, slot: Slot, jams: bool) {
@@ -593,6 +601,10 @@ impl FakeState {
                 && f.matcher.read.is_none_or(|r| r == read)
                 && f.matcher.slot.is_none_or(|s| Some(s) == slot)
         })?;
+        if f.skip > 0 {
+            f.skip -= 1;
+            return None;
+        }
         f.remaining -= 1;
         Some(f.action.clone())
     }
