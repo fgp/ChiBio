@@ -2,19 +2,611 @@
 //!
 //! The one implementation of the HAL logic, generic over
 //! [`chibio_api::backend::Backend`], shared by the real hardware
-//! (`chibio-hal`) and the simulator (`chibio-sim`). It will provide
-//! `HalCore<B: Backend>` implementing `Controller`, `Reactor` (via handles)
-//! and `HalAdmin` from `chibio_api::hal`, constructed from a backend, an
-//! `Arc<dyn chibio_clock::Clock>` and a `chibio_api::hal::HalConfig`.
+//! (`chibio-hal`) and the simulator (`chibio-sim`).
 //!
-//! Responsibilities (see the table in `chibio_api::backend` and
-//! docs/SAFETY.md): routing by device ID and scanning; one executor thread
-//! per slot; the safety thread (lease expiry, TTLs, stirrer spin-up steps,
-//! pump stop timers, thermal-interlock reads); the envelope checks; spectrum
-//! illumination and restore; the IR glitch filter; the fault state machine and
-//! `boot_epoch`; watchdog timing and gating.
+//! [`HalCore<B>`] implements [`Controller`] and [`HalAdmin`];
+//! [`Controller::reactor`] hands out [`Reactor`] handles. Construct it with
+//! [`HalCore::start`] from a backend, an `Arc<dyn Clock>`, a [`HalConfig`] and
+//! [`HalCoreOptions`]. Dropping the last `HalCore` (or calling
+//! [`HalCore::shutdown`]) switches everything off and stops the threads.
 //!
-//! On a virtual clock every thread this crate starts registers with
-//! `Clock::participant` and blocks only through `Clock::wait_until`.
+//! # Threads
+//! | Thread | Job |
+//! |---|---|
+//! | `hal-exec-Mx` (one per slot) | owns the slot's `SlotBackend`, runs jobs FIFO (safety jobs at the front) |
+//! | `hal-safety` | every `safety_tick`: lease expiry, TTLs, pump stops, spin-up steps, the stale-IR rule; queues safety passes / interlock reads; never touches the bus |
+//! | `hal-maint` | bus recovery (`recover_bus` ≤ 1/s while unusable), backed-off re-probes of quarantined slots, auto-scan, re-initialisation after the watchdog was stopped |
+//! | `hal-watchdog` | toggles the watchdog pin with the legacy timing while [`HalHealth::healthy`] |
 //!
-//! Empty until WP 2.2.
+//! Every thread registers with [`Clock::participant`] and blocks only through
+//! [`Clock::wait_until`]; callers block on replies the same way. So the core
+//! runs deterministically on a virtual clock. Locks (`State`, executor
+//! queues) are held only for short, non-blocking sections; lock order is
+//! state → executor queue.
+//!
+//! # Start-up order (§5.2.6)
+//! Validate the config → open the slots → start the watchdog → wait
+//! `watchdog.boot_wait` (only if the watchdog is enabled) → start executors,
+//! safety and maintenance threads → initial scan.
+//!
+//! # Decisions not fixed by the spec (documented here)
+//! * **Bus jam: no all-off.** A jammed slot is never selected except by the
+//!   backed-off re-probe (docs/SAFETY.md §6.2, FORK-ROBUSTNESS §6.1), so the
+//!   best-effort all-off on fault entry is skipped for `BusJam`. (The reactor
+//!   is typically unpowered; its leases are dropped, and its outputs are
+//!   re-initialised to off before it is used again.)
+//! * **Pre-heat check.** `set_outputs(HEAT > 0)` also trips
+//!   (`OverTemperature`) if the last good IR reading is fresh and above the
+//!   cut-off, even though the heater was off.
+//! * **Admin heater reset** also forgets the trip history (the user has
+//!   acknowledged the trips), and needs a fresh good read that satisfies the
+//!   clearing condition (for sensor faults: `sensor_fault_clear_reads`
+//!   consecutive good reads including this one).
+//! * **`renew`** extends the lease before the power-loss check; if that check
+//!   fails with a bus error, the lease stays extended and the call returns
+//!   `Bus`.
+//! * **Unidentified / failed probes.** A slot whose ID cannot be read is
+//!   `Unidentified`, and a device previously routed there becomes `Absent`.
+//!   A probe that fails without a clear answer (`Bus`/`Timeout`) leaves the
+//!   slot's content unchanged and counts as a failure of the device there.
+//! * **After the watchdog was stopped** (bus fault, stuck executor), every
+//!   reactor has lost power: once healthy again the core waits `boot_wait`
+//!   and rescans with forced re-initialisation (`boot_epoch` + 1).
+
+mod envelope;
+mod executor;
+mod interlock;
+mod oneshot;
+mod ops;
+mod scan;
+mod state;
+mod threads;
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use chibio_api::backend::{Backend, BackendError, SlotBackend};
+use chibio_api::hal::{
+    Controller, FaultReason, HalAdmin, HalConfig, HalError, HalHealth, HalResult, Reactor, ReactorInfo, ScanResult,
+    SlotStatus, WatchdogStatus,
+};
+use chibio_api::{DeviceId, Slot};
+use chibio_clock::{Clock, EpochMs, MonoTime, Signal};
+
+use crate::executor::Exec;
+use crate::interlock::InterlockTuning;
+use crate::oneshot::{OneShot, Reply};
+use crate::state::State;
+
+pub use crate::ops::ReactorHandle;
+
+/// Core tuning that is not part of [`HalConfig`] (spec constants that tests
+/// need to shorten). [`Default`] gives the spec values.
+#[derive(Clone, Debug)]
+pub struct HalCoreOptions {
+    /// Back-off between re-probes of a quarantined (jammed) slot: the n-th
+    /// re-probe waits `jam_backoff[n]`, the last entry repeats.
+    /// Default 30 s, 60 s, 300 s (docs/SAFETY.md §6.2).
+    pub jam_backoff: Vec<Duration>,
+    /// After a trip, the HAL keeps reading IR on its own for this long.
+    /// Default 10 min (docs/SAFETY.md §3.4).
+    pub locked_read_window: Duration,
+    /// Jump detection only compares against a good value younger than this.
+    /// Default 30 s (docs/SAFETY.md §3.2).
+    pub jump_reference_age: Duration,
+    /// Minimum interval between `Backend::recover_bus` calls. Default 1 s.
+    pub bus_recover_interval: Duration,
+    /// Run a scan at the end of [`HalCore::start`]. Default `true`.
+    pub initial_scan: bool,
+    /// Reported as `HalHealth::version`. Default: this crate's version.
+    pub version: String,
+}
+
+impl Default for HalCoreOptions {
+    fn default() -> Self {
+        HalCoreOptions {
+            jam_backoff: vec![Duration::from_secs(30), Duration::from_secs(60), Duration::from_secs(300)],
+            locked_read_window: Duration::from_secs(600),
+            jump_reference_age: Duration::from_secs(30),
+            bus_recover_interval: Duration::from_secs(1),
+            initial_scan: true,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+        }
+    }
+}
+
+/// Why an operation on the executor failed.
+pub(crate) enum OpError {
+    /// A HAL error that does not count as a bus failure.
+    Hal(HalError),
+    /// A backend failure: counted / classified by [`Inner::finish`].
+    Backend(BackendError),
+    /// Enter `Faulted` now with this reason (best-effort all-off).
+    Fault(FaultReason),
+}
+
+impl From<HalError> for OpError {
+    fn from(e: HalError) -> Self {
+        OpError::Hal(e)
+    }
+}
+
+impl From<BackendError> for OpError {
+    fn from(e: BackendError) -> Self {
+        OpError::Backend(e)
+    }
+}
+
+pub(crate) struct Inner<B: Backend> {
+    pub backend: Arc<B>,
+    pub clock: Arc<dyn Clock>,
+    pub cfg: HalConfig,
+    pub opts: HalCoreOptions,
+    pub tuning: InterlockTuning,
+    pub state: Mutex<State>,
+    pub execs: BTreeMap<Slot, Arc<Exec<B::Slot>>>,
+    /// Stops the safety, maintenance and watchdog threads.
+    pub stop: Signal,
+    pub watchdog: Mutex<WatchdogStatus>,
+    pub started_at: EpochMs,
+    pub started_mono: MonoTime,
+}
+
+fn random_seed() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    // Leave head-room so ids never wrap in practice.
+    h.finish() >> 2
+}
+
+impl<B: Backend> Inner<B> {
+    pub fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn now(&self) -> MonoTime {
+        self.clock.now()
+    }
+
+    /// Queues `f` on `slot`'s executor; the result arrives in the returned
+    /// one-shot.
+    pub fn submit_slot<T, F>(self: &Arc<Self>, slot: Slot, name: &'static str, front: bool, f: F) -> Arc<OneShot<HalResult<T>>>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Arc<Self>, &mut B::Slot) -> HalResult<T> + Send + 'static,
+    {
+        let (reply, os) = Reply::new();
+        match self.execs.get(&slot) {
+            Some(ex) => {
+                let me = self.clone();
+                ex.push(
+                    name,
+                    front,
+                    Box::new(move |sb: &mut B::Slot| {
+                        let r = f(&me, sb);
+                        reply.send(r);
+                    }),
+                );
+            }
+            None => reply.send(Err(HalError::Internal { message: format!("no executor for slot {slot}") })),
+        }
+        os
+    }
+
+    pub fn wait<T>(&self, os: &OneShot<HalResult<T>>) -> HalResult<T> {
+        os.wait_take(&*self.clock)
+    }
+
+    fn check_running(&self) -> HalResult<()> {
+        if self.lock().shutting_down {
+            Err(HalError::Unavailable { message: "HAL is shutting down".into() })
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Runs `f` on the executor of `id`'s current slot, with the device
+    /// checked to be Ready (and still in that slot) when the job starts.
+    /// Backend failures are counted ([`finish`](Self::finish)). If the
+    /// device moved between routing and execution, the call is re-routed.
+    pub fn device_op<T, F>(self: &Arc<Self>, id: &DeviceId, name: &'static str, f: F) -> HalResult<T>
+    where
+        T: Send + 'static,
+        F: Fn(&Arc<Self>, &mut B::Slot, Slot) -> Result<T, OpError> + Send + Sync + 'static,
+    {
+        self.check_running()?;
+        let f = Arc::new(f);
+        for _ in 0..3 {
+            let slot = {
+                let st = self.lock();
+                let d = st.device(id)?;
+                if let Some(e) = d.not_ready_error() {
+                    return Err(e);
+                }
+                d.slot.ok_or_else(|| HalError::Absent { device_id: id.clone() })?
+            };
+            let (f2, id2) = (f.clone(), id.clone());
+            let os = self.submit_slot(slot, name, false, move |inner, sb| {
+                {
+                    let st = inner.lock();
+                    let d = st.device(&id2)?;
+                    if let Some(e) = d.not_ready_error() {
+                        return Err(e);
+                    }
+                    if d.slot != Some(slot) {
+                        return Ok(None); // moved: re-route
+                    }
+                }
+                let r = f2(inner, sb, slot);
+                inner.finish(&id2, slot, sb, r).map(Some)
+            });
+            if let Some(v) = self.wait(&os)? {
+                return Ok(v);
+            }
+        }
+        Err(HalError::Unavailable { message: format!("device {id} keeps moving between slots; retry") })
+    }
+
+    /// Accounts for an operation's outcome: success resets the failure
+    /// counter; backend failures are classified (docs/SAFETY.md §6.1).
+    pub fn finish<T>(self: &Arc<Self>, id: &DeviceId, slot: Slot, sb: &mut B::Slot, r: Result<T, OpError>) -> HalResult<T> {
+        match r {
+            Ok(v) => {
+                let wall = self.clock.wall();
+                let mut st = self.lock();
+                if let Some(d) = st.devices.get_mut(id) {
+                    d.consecutive_failures = 0;
+                    d.last_ok = Some(wall);
+                }
+                st.bus_unusable_since = None;
+                Ok(v)
+            }
+            Err(OpError::Hal(e)) => Err(e),
+            Err(OpError::Fault(reason)) => {
+                {
+                    let mut st = self.lock();
+                    if let Some(d) = st.devices.get_mut(id) {
+                        d.fault(reason.clone());
+                    }
+                }
+                best_effort_all_off(sb, slot);
+                Err(HalError::Faulted { device_id: id.clone(), reason })
+            }
+            Err(OpError::Backend(e)) => Err(self.backend_failure(Some(id), slot, sb, e)),
+        }
+    }
+
+    /// Classifies a backend failure of an operation on `slot` (for device
+    /// `id`, if any) and returns the HAL error for the caller.
+    pub fn backend_failure(self: &Arc<Self>, id: Option<&DeviceId>, slot: Slot, sb: &mut B::Slot, e: BackendError) -> HalError {
+        let now = self.now();
+        let msg = e.to_string();
+        match e {
+            BackendError::BusJam { detail } => {
+                self.lock().jam_slot(slot, &detail, now, &self.opts.jam_backoff);
+                HalError::Bus { message: msg }
+            }
+            BackendError::Mux { .. } => {
+                tracing::warn!(%slot, error = %msg, "bus unusable");
+                self.lock().bus_unusable_since.get_or_insert(now);
+                HalError::Bus { message: msg }
+            }
+            BackendError::InvalidArgument { .. } | BackendError::Unsupported { .. } => {
+                tracing::error!(%slot, error = %msg, "backend rejected a core request (core bug)");
+                HalError::Internal { message: msg }
+            }
+            BackendError::NoDevice { .. } | BackendError::Bus { .. } | BackendError::Timeout { .. } => {
+                let mut off = false;
+                if let Some(id) = id {
+                    let mut st = self.lock();
+                    if let Some(d) = st.devices.get_mut(id) {
+                        d.consecutive_failures += 1;
+                        tracing::debug!(device = %id, n = d.consecutive_failures, error = %msg, "operation failed");
+                        if d.is_ready() && d.consecutive_failures >= self.cfg.fault_after_failures {
+                            d.fault(FaultReason::OperationFailures {
+                                consecutive: d.consecutive_failures,
+                                last_error: msg.clone(),
+                            });
+                            off = true;
+                        }
+                    }
+                }
+                if off {
+                    best_effort_all_off(sb, slot);
+                }
+                HalError::Bus { message: msg }
+            }
+        }
+    }
+
+    /// Queues a safety pass for `id` at the front of its executor (deduped
+    /// by `pass_pending`). Must be called with the state lock held.
+    pub fn request_pass(self: &Arc<Self>, st: &mut State, id: &DeviceId) {
+        let Some(d) = st.devices.get_mut(id) else { return };
+        if !d.is_ready() || d.pass_pending {
+            return;
+        }
+        let Some(slot) = d.slot else { return };
+        d.pass_pending = true;
+        let id2 = id.clone();
+        drop(self.submit_slot(slot, "safety_pass", true, move |inner, sb| {
+            let _ = inner.safety_pass(sb, slot, &id2);
+            Ok(())
+        }));
+    }
+
+    /// Queues a safety pass regardless of `pass_pending` and returns its
+    /// completion (for `release`, `force_release`).
+    pub fn pass_now(self: &Arc<Self>, st: &mut State, id: &DeviceId) -> Option<Arc<OneShot<HalResult<()>>>> {
+        let d = st.devices.get_mut(id)?;
+        if !d.is_ready() {
+            return None;
+        }
+        let slot = d.slot?;
+        let id2 = id.clone();
+        Some(self.submit_slot(slot, "safety_pass", true, move |inner, sb| inner.safety_pass(sb, slot, &id2)))
+    }
+
+    /// `HalHealth::healthy`: no stuck executor and no sustained bus fault.
+    /// Returns the reason when unhealthy.
+    pub fn gate(&self, now: MonoTime) -> Result<(), String> {
+        for ex in self.execs.values() {
+            let s = ex.status(now, self.cfg.executor_stuck_after);
+            if s.stuck {
+                return Err(format!(
+                    "executor {} stuck in {} for {:.1} s",
+                    s.slot,
+                    s.current_op.unwrap_or_default(),
+                    s.busy_for.as_secs_f64()
+                ));
+            }
+        }
+        if self.bus_fault(now) {
+            return Err("bus fault: bus unusable for longer than bus_fault_after".into());
+        }
+        Ok(())
+    }
+
+    pub fn bus_fault(&self, now: MonoTime) -> bool {
+        let core = self.lock().bus_unusable_since.is_some_and(|t| now - t > self.cfg.bus_fault_after);
+        core || self.backend.bus_health().state == chibio_api::hal::BusState::Fault
+    }
+}
+
+pub(crate) fn best_effort_all_off<S: SlotBackend>(sb: &mut S, slot: Slot) {
+    if let Err(e) = sb.all_off() {
+        tracing::warn!(%slot, error = %e, "best-effort all-off failed");
+    }
+}
+
+/// The HAL core. See the crate docs.
+pub struct HalCore<B: Backend> {
+    inner: Arc<Inner<B>>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+    exec_threads: Mutex<Vec<JoinHandle<()>>>,
+    shut: AtomicBool,
+}
+
+fn spawn(name: String, f: impl FnOnce() + Send + 'static) -> HalResult<JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name(name.clone())
+        .spawn(f)
+        .map_err(|e| HalError::Internal { message: format!("cannot spawn thread {name}: {e}") })
+}
+
+impl<B: Backend> HalCore<B> {
+    /// Starts the core (see "Start-up order" in the crate docs). Fails with
+    /// `InvalidArgument` for an invalid configuration (the HAL refuses to
+    /// start) and `Internal` if a slot cannot be opened.
+    pub fn start(backend: Arc<B>, clock: Arc<dyn Clock>, cfg: HalConfig, opts: HalCoreOptions) -> HalResult<Self> {
+        validate_config(&cfg, &opts)?;
+        tracing::info!(profile = ?cfg.safety.profile, safety = ?cfg.safety, backend = ?backend.kind(), "HAL core starting");
+        let slots = backend.slots();
+        let mut backends = Vec::new();
+        let mut execs = BTreeMap::new();
+        for s in &slots {
+            let sb = backend
+                .open_slot(*s)
+                .map_err(|e| HalError::Internal { message: format!("cannot open slot {s}: {e}") })?;
+            execs.insert(*s, Exec::new(*s));
+            backends.push((*s, sb));
+        }
+        let inner = Arc::new(Inner {
+            tuning: InterlockTuning {
+                locked_read_window: opts.locked_read_window,
+                jump_reference_age: opts.jump_reference_age,
+            },
+            state: Mutex::new(State::new(&slots, random_seed())),
+            execs,
+            stop: Signal::new(),
+            watchdog: Mutex::new(WatchdogStatus {
+                enabled: cfg.watchdog.enabled,
+                kicking: false,
+                kicks: 0,
+                stopped_reason: None,
+            }),
+            started_at: clock.wall(),
+            started_mono: clock.now(),
+            backend,
+            clock,
+            cfg,
+            opts,
+        });
+        let core = HalCore {
+            inner: inner.clone(),
+            threads: Mutex::new(Vec::new()),
+            exec_threads: Mutex::new(Vec::new()),
+            shut: AtomicBool::new(false),
+        };
+        // 1. Watchdog first: the reactors are powered only while it toggles.
+        if inner.cfg.watchdog.enabled {
+            let i = inner.clone();
+            core.push_thread(spawn("hal-watchdog".into(), move || i.watchdog_loop())?, false);
+            inner.clock.sleep(inner.cfg.watchdog.boot_wait);
+        }
+        // 2. Executors, safety and maintenance threads.
+        for (s, sb) in backends {
+            let ex = inner.execs[&s].clone();
+            let c = inner.clock.clone();
+            core.push_thread(spawn(format!("hal-exec-{s}"), move || ex.run(sb, c))?, true);
+        }
+        let i = inner.clone();
+        core.push_thread(spawn("hal-safety".into(), move || i.safety_loop())?, false);
+        let i = inner.clone();
+        core.push_thread(spawn("hal-maint".into(), move || i.maintenance_loop())?, false);
+        // 3. Initial scan.
+        if inner.opts.initial_scan {
+            if let Err(e) = inner.run_scan(scan::ScanReq::all(), true) {
+                tracing::error!(error = %e, "initial scan failed");
+            }
+        }
+        Ok(core)
+    }
+
+    fn push_thread(&self, h: JoinHandle<()>, exec: bool) {
+        let v = if exec { &self.exec_threads } else { &self.threads };
+        v.lock().unwrap_or_else(|e| e.into_inner()).push(h);
+    }
+
+    /// Clean shutdown (D4): all-off everywhere, then stop the watchdog and
+    /// every thread. Idempotent. Later calls fail with `Unavailable`.
+    pub fn shutdown(&self) {
+        if self.shut.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        tracing::info!("HAL core shutting down");
+        if let Err(e) = self.inner.all_off_everywhere() {
+            tracing::warn!(error = %e, "all-off on shutdown incomplete");
+        }
+        self.inner.lock().shutting_down = true;
+        self.inner.stop.raise();
+        for h in self.threads.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+            let _ = h.join();
+        }
+        for ex in self.inner.execs.values() {
+            ex.stop();
+        }
+        for h in self.exec_threads.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+            let _ = h.join();
+        }
+    }
+
+    /// Re-probes `slot` now, even if it is quarantined and its back-off has
+    /// not elapsed ("re-probe now", FORK-ROBUSTNESS §6.5). Runs the scan
+    /// steps for that slot and returns its new status.
+    pub fn reprobe_slot(&self, slot: Slot) -> HalResult<SlotStatus> {
+        let r = self.inner.run_scan(scan::ScanReq { only: Some(vec![slot]), force_probe: vec![slot], force_reinit: false }, false)?;
+        r.slots
+            .into_iter()
+            .find(|s| s.slot == slot)
+            .ok_or_else(|| HalError::invalid(format!("slot {slot} not served by this backend")))
+    }
+
+    /// The backend (e.g. for fault injection in simulations).
+    pub fn backend(&self) -> &Arc<B> {
+        &self.inner.backend
+    }
+}
+
+impl<B: Backend> Drop for HalCore<B> {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn validate_config(cfg: &HalConfig, opts: &HalCoreOptions) -> HalResult<()> {
+    let mut errs = cfg.safety.validate().err().unwrap_or_default();
+    if cfg.fault_after_failures == 0 {
+        errs.push("fault_after_failures must be >= 1".into());
+    }
+    if cfg.safety_tick.is_zero() {
+        errs.push("safety_tick must be > 0".into());
+    }
+    if cfg.watchdog.enabled && (cfg.watchdog.high.is_zero() || cfg.watchdog.low.is_zero()) {
+        errs.push("watchdog high/low must be > 0".into());
+    }
+    if cfg.executor_stuck_after.is_zero() || cfg.bus_fault_after.is_zero() {
+        errs.push("executor_stuck_after and bus_fault_after must be > 0".into());
+    }
+    if opts.jam_backoff.is_empty() {
+        errs.push("jam_backoff must not be empty".into());
+    }
+    if cfg.auto_scan.is_some_and(|d| d.is_zero()) {
+        errs.push("auto_scan must be > 0".into());
+    }
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(HalError::invalid(format!("invalid HAL configuration: {}", errs.join("; "))))
+    }
+}
+
+impl<B: Backend> Controller for HalCore<B> {
+    fn devices(&self) -> HalResult<Vec<ReactorInfo>> {
+        let now = self.inner.now();
+        Ok(self.inner.lock().infos(now))
+    }
+
+    fn reactor(&self, id: &DeviceId) -> Arc<dyn Reactor> {
+        Arc::new(ReactorHandle::new(self.inner.clone(), id.clone()))
+    }
+
+    fn scan(&self) -> HalResult<ScanResult> {
+        self.inner.check_running()?;
+        self.inner.run_scan(scan::ScanReq::all(), true)
+    }
+
+    fn health(&self) -> HalResult<HalHealth> {
+        let i = &self.inner;
+        let now = i.now();
+        let gate = i.gate(now);
+        let mut bus = i.backend.bus_health();
+        let slots = i.lock().slot_statuses(now);
+        if i.bus_fault(now) {
+            bus.state = chibio_api::hal::BusState::Fault;
+        }
+        Ok(HalHealth {
+            backend: i.backend.kind(),
+            version: i.opts.version.clone(),
+            started_at: i.started_at,
+            uptime: now - i.started_mono,
+            safety: i.cfg.safety.clone(),
+            healthy: gate.is_ok(),
+            bus,
+            watchdog: i.watchdog.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            slots,
+            executors: i.execs.values().map(|e| e.status(now, i.cfg.executor_stuck_after)).collect(),
+        })
+    }
+}
+
+impl<B: Backend> HalAdmin for HalCore<B> {
+    fn force_release(&self, device: &DeviceId, holder_prefix: Option<&str>) -> HalResult<u32> {
+        self.inner.check_running()?;
+        self.inner.force_release(device, holder_prefix)
+    }
+
+    fn all_off(&self, device: &DeviceId) -> HalResult<()> {
+        self.inner.check_running()?;
+        self.inner.all_off_device(device)
+    }
+
+    fn all_off_everywhere(&self) -> HalResult<()> {
+        self.inner.check_running()?;
+        self.inner.all_off_everywhere()
+    }
+
+    fn reset_fault(&self, device: &DeviceId) -> HalResult<ReactorInfo> {
+        self.inner.check_running()?;
+        self.inner.reset_fault(device)
+    }
+
+    fn reset_heater_lock(&self, device: &DeviceId) -> HalResult<()> {
+        self.inner.check_running()?;
+        self.inner.reset_heater_lock(device)
+    }
+}

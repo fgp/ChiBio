@@ -1,0 +1,257 @@
+//! Scanning and routing (docs/SAFETY.md §6.3, REFACTORING.md §3.8).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use chibio_api::backend::{Backend, BackendError, SlotBackend};
+use chibio_api::hal::{FaultReason, HalError, HalResult, ReactorState, ScanResult};
+use chibio_api::{DeviceId, Slot};
+
+use crate::Inner;
+use crate::oneshot::OneShot;
+use crate::state::{Device, SlotKind};
+
+/// What a scan should do.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ScanReq {
+    /// Only these slots (`None`: all).
+    pub only: Option<Vec<Slot>>,
+    /// Probe these quarantined slots even if their back-off has not elapsed.
+    pub force_probe: Vec<Slot>,
+    /// Re-initialise every device found, even Ready ones in the same slot
+    /// (after the watchdog was stopped: every reactor lost power).
+    pub force_reinit: bool,
+}
+
+impl ScanReq {
+    pub fn all() -> Self {
+        ScanReq::default()
+    }
+}
+
+/// Result of probing one slot.
+#[derive(Debug)]
+enum Probe {
+    Empty,
+    Id(DeviceId),
+    Unidentified(String),
+    Jam(String),
+    Failed(BackendError),
+}
+
+fn probe<S: SlotBackend>(sb: &mut S) -> Probe {
+    match sb.probe() {
+        Ok(false) | Err(BackendError::NoDevice { .. }) => Probe::Empty,
+        Ok(true) => match sb.read_device_id() {
+            Ok(id) => Probe::Id(id),
+            Err(BackendError::BusJam { detail }) => Probe::Jam(detail),
+            Err(e @ BackendError::Mux { .. }) => Probe::Failed(e),
+            Err(e) => Probe::Unidentified(format!("device id unreadable: {e}")),
+        },
+        Err(BackendError::BusJam { detail }) => Probe::Jam(detail),
+        Err(e) => Probe::Failed(e),
+    }
+}
+
+impl<B: Backend> Inner<B> {
+    /// Runs a scan. With `coalesce`, a call made while another scan runs
+    /// returns that scan's result; otherwise it waits and runs its own.
+    pub(crate) fn run_scan(self: &Arc<Self>, req: ScanReq, coalesce: bool) -> HalResult<ScanResult> {
+        loop {
+            let mine = {
+                let mut st = self.lock();
+                if st.shutting_down {
+                    return Err(HalError::Unavailable { message: "HAL is shutting down".into() });
+                }
+                match st.scan.clone() {
+                    Some(running) => Err(running),
+                    None => {
+                        let os = OneShot::new();
+                        st.scan = Some(os.clone());
+                        Ok(os)
+                    }
+                }
+            };
+            match mine {
+                Err(running) => {
+                    let r = running.wait_clone(&*self.clock);
+                    if coalesce {
+                        return r;
+                    }
+                }
+                Ok(os) => {
+                    let r = self.do_scan(&req);
+                    self.lock().scan = None;
+                    os.set(r.clone());
+                    return r;
+                }
+            }
+        }
+    }
+
+    fn do_scan(self: &Arc<Self>, req: &ScanReq) -> HalResult<ScanResult> {
+        let now = self.now();
+        let targets: Vec<Slot> = {
+            let st = self.lock();
+            st.slots
+                .iter()
+                .filter(|(s, _)| req.only.as_ref().is_none_or(|o| o.contains(s)))
+                .filter(|(s, k)| match k {
+                    SlotKind::Jammed { next_probe, .. } => req.force_probe.contains(s) || *next_probe <= now,
+                    _ => true,
+                })
+                .map(|(s, _)| *s)
+                .collect()
+        };
+        // 1. Probe in parallel on the executors.
+        let jobs: Vec<_> = targets
+            .iter()
+            .map(|s| {
+                (
+                    *s,
+                    self.submit_slot(*s, "probe", false, |inner, sb| {
+                        let p = probe(sb);
+                        if !matches!(p, Probe::Failed(_) | Probe::Jam(_)) {
+                            inner.lock().bus_unusable_since = None;
+                        }
+                        Ok(p)
+                    }),
+                )
+            })
+            .collect();
+        let mut results = Vec::new();
+        for (s, j) in jobs {
+            results.push((s, self.wait(&j)?));
+        }
+
+        // 2.–4. Update the routing table.
+        let mut waits = Vec::new();
+        {
+            let mut st = self.lock();
+            let now = self.now();
+            let mut found: BTreeMap<DeviceId, Vec<Slot>> = BTreeMap::new();
+            for (s, k) in &st.slots {
+                if !targets.contains(s) {
+                    if let SlotKind::Device(id) = k {
+                        found.entry(id.clone()).or_default().push(*s);
+                    }
+                }
+            }
+            let mut kept: BTreeSet<Slot> = BTreeSet::new();
+            for (s, p) in results {
+                match p {
+                    Probe::Empty => {
+                        st.slots.insert(s, SlotKind::Empty);
+                    }
+                    Probe::Id(id) => found.entry(id).or_default().push(s),
+                    Probe::Unidentified(detail) => {
+                        tracing::warn!(slot = %s, detail, "unidentified reactor");
+                        st.slots.insert(s, SlotKind::Unidentified(detail));
+                    }
+                    Probe::Jam(detail) => {
+                        st.jam_slot(s, &detail, now, &self.opts.jam_backoff);
+                        kept.insert(s);
+                    }
+                    Probe::Failed(e) => {
+                        kept.insert(s);
+                        let prev = st.slots.get(&s).cloned();
+                        match (&e, prev) {
+                            (BackendError::Mux { .. }, _) => {
+                                st.bus_unusable_since.get_or_insert(now);
+                            }
+                            (_, Some(SlotKind::Jammed { .. })) => {
+                                st.jam_slot(s, &e.to_string(), now, &self.opts.jam_backoff);
+                            }
+                            (_, Some(SlotKind::Device(id))) => {
+                                if let Some(d) = st.devices.get_mut(&id) {
+                                    d.consecutive_failures += 1;
+                                    if d.is_ready() && d.consecutive_failures >= self.cfg.fault_after_failures {
+                                        d.fault(FaultReason::OperationFailures {
+                                            consecutive: d.consecutive_failures,
+                                            last_error: e.to_string(),
+                                        });
+                                        waits.push(self.all_off_job(s));
+                                    }
+                                }
+                            }
+                            _ => {
+                                st.slots.insert(s, SlotKind::Unidentified(format!("probe failed: {e}")));
+                            }
+                        }
+                    }
+                }
+            }
+            // Duplicates: fault the device, mark every slot involved.
+            for (id, slots) in found.iter().filter(|(_, v)| v.len() > 1) {
+                tracing::warn!(device = %id, ?slots, "duplicate device id");
+                for s in slots {
+                    st.slots.insert(*s, SlotKind::Duplicate(id.clone()));
+                    waits.push(self.all_off_job(*s));
+                }
+                let d = st.devices.entry(id.clone()).or_insert_with(|| Device::new(id.clone()));
+                let reason = FaultReason::DuplicateId { slots: slots.clone() };
+                if d.state != (ReactorState::Faulted { reason: reason.clone() }) {
+                    d.fault(reason);
+                }
+                d.slot = None;
+                d.init_pending = false;
+            }
+            // Devices no longer found → Absent (leases kept until they expire).
+            for d in st.devices.values_mut() {
+                if let Some(s) = d.slot {
+                    if targets.contains(&s) && !kept.contains(&s) && !found.contains_key(&d.id) {
+                        tracing::info!(device = %d.id, slot = %s, "reactor gone");
+                        d.state = ReactorState::Absent;
+                        d.slot = None;
+                        d.reset_outputs();
+                        d.init_pending = false;
+                        d.pass_pending = false;
+                    }
+                }
+            }
+            // Unique IDs: route; initialise if new, moved or not Ready. Jobs
+            // are queued while the lock is held, so they run before any
+            // operation routed to the new slot afterwards.
+            for (id, slots) in found.iter().filter(|(_, v)| v.len() == 1) {
+                let s = slots[0];
+                if !targets.contains(&s) {
+                    continue;
+                }
+                st.slots.insert(s, SlotKind::Device(id.clone()));
+                let d = st.devices.entry(id.clone()).or_insert_with(|| Device::new(id.clone()));
+                let needs = !d.is_ready() || d.slot != Some(s) || req.force_reinit;
+                if d.slot.is_some_and(|old| old != s) {
+                    tracing::info!(device = %id, from = ?d.slot, to = %s, "reactor moved");
+                }
+                d.slot = Some(s);
+                if needs {
+                    d.init_pending = true;
+                    d.reset_outputs();
+                    let id2 = id.clone();
+                    waits.push(self.submit_slot(s, "init", false, move |inner, sb| {
+                        inner.init_device(sb, s, &id2).map_err(|e| match e {
+                            crate::OpError::Hal(h) => h,
+                            crate::OpError::Backend(b) => HalError::Bus { message: b.to_string() },
+                            crate::OpError::Fault(r) => HalError::Faulted { device_id: id2.clone(), reason: r },
+                        })
+                    }));
+                }
+            }
+        }
+        for w in waits {
+            if let Err(HalError::Unavailable { message }) = self.wait(&w) {
+                return Err(HalError::Unavailable { message });
+            }
+        }
+        let now = self.now();
+        let st = self.lock();
+        Ok(ScanResult { slots: st.slot_statuses(now), devices: st.infos(now), at: self.clock.wall() })
+    }
+
+    fn all_off_job(self: &Arc<Self>, slot: Slot) -> Arc<OneShot<HalResult<()>>> {
+        self.submit_slot(slot, "all_off", true, move |_, sb| {
+            crate::best_effort_all_off(sb, slot);
+            Ok(())
+        })
+    }
+}
