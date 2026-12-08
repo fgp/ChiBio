@@ -97,6 +97,18 @@ HAL enforces these in code (REFACTORING.md §5.2.3a).
   - make sure only one stack (legacy or new) drives the hardware at a time.
 
   Leave every other service alone.
+- **Rebooting the device** is allowed, but **avoid it whenever possible.** If
+  the device doesn't come back, nobody can fix it remotely, and your work stops
+  there. Only reboot when nothing else helps, e.g. a wedged I2C bus or kernel
+  driver that a service restart can't fix.
+  - **Before rebooting,** stop the new stack so the heater and pumps are off,
+    and make sure nothing important is left only in `/tmp`.
+  - **After rebooting,** allow about 1 minute before ssh works. Poll for up to
+    about 5 minutes. If the device is still unreachable, stop and report to
+    the user; don't keep retrying blindly.
+  - **Once it's back:** the legacy `chibio` service starts again (it's still
+    enabled), so stop it before running new code. The clock may be wrong until
+    NTP syncs.
 - **The system clock:** you may change it as needed for testing, e.g. to test
   the clock-trust and time-confirmation paths (REFACTORING.md §5.5), with
   `clock_settime`, `date -s`, or by stopping and starting
@@ -122,8 +134,6 @@ HAL enforces these in code (REFACTORING.md §5.2.3a).
   and disabling or enabling the legacy `chibio.service`. Ask, and don't
   invent workarounds to avoid asking. Each approval covers only that one
   change.
-- **Rebooting the device.** Only do it if it's unavoidable, because it may not
-  come back. It takes about 1 minute until ssh works again.
 
 ## Cross-compiling for the device
 - **Target:** `armv7-unknown-linux-musleabihf` (static binaries), built with
