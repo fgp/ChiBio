@@ -14,8 +14,16 @@ element.**
   - those values respond to heating;
   - the control loop actually reduces the heater output as the temperature
     approaches the target.
-- **The target temperature must never exceed 35 °C** for now. Enforce this in
-  code, as a hard limit, not just in the configuration.
+- **During the implementation, the target temperature must never exceed
+  35 °C.** You work unsupervised and the device isn't monitored.
+  - The production HAL allows setpoints of 0–50 °C, the legacy range, but that
+    range must not be exercised now.
+  - **Every test on the device must run the HAL with the safety test profile**
+    (`safety.profile = "test"`: a 35 °C cap and a 36 °C cut-off;
+    REFACTORING.md §5.2.3a).
+  - Heating tests must check that the test profile is active and refuse to run
+    otherwise.
+  - Before the HAL's interlock exists, enforce ≤ 35 °C in the test code itself.
 - **Every test that heats must have its own hard cut-off,** independent of the
   regulation under test:
   - switch the heater off if the IR temperature goes above 36 °C;
@@ -81,8 +89,8 @@ HAL enforces these in code (REFACTORING.md §5.2.3a).
   - stirring may be turned on, within the legacy ranges above (level 0.5 in
     tests, with the legacy spin-up);
   - the heater may be turned on, **strictly following the HEATER SAFETY rules
-    above** (≤ 1 s until regulation is proven, target ≤ 35 °C, a hard cut-off
-    in every heating test);
+    above** (≤ 1 s until regulation is proven, target ≤ 35 °C with the safety
+    test profile, a hard cut-off in every heating test);
   - pumps may run, but **only for a few seconds at a time.** The tubing isn't
     connected to anything.
 - **Local machine:** install Rust tooling and crates as needed (`cargo install`,

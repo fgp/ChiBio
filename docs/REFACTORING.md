@@ -12,8 +12,11 @@ depends on, what it delivers and when it is done.
 
 ### Changes since v0.12
 * **Hardware protection in the HAL** (§5.2.3a, D22):
-  * **A thermal interlock:** a 35 °C setpoint cap, a hard 36 °C heater
-    cut-off, and switch-off on stale or implausible temperature readings.
+  * **A thermal interlock:** a setpoint range of 0–50 °C as in the legacy
+    code, a hard heater cut-off 2 °C above the cap (52 °C), and switch-off on
+    stale or implausible temperature readings. During the implementation, a
+    mandatory **test profile** lowers these to a 35 °C cap and a 36 °C
+    cut-off.
   * **An actuator envelope** taken from the legacy software: value ranges, the
     stirrer spin-up sequence, fixed PWM frequencies and the laser scaling.
 
@@ -581,15 +584,18 @@ logic lives in `chibio-hal-core`, so the simulator enforces exactly the same
 rules.
 
 **Thermal interlock (per reactor):**
-* **Setpoint cap: 35 °C** (config `safety.max_setpoint_c`; raising it is a
-  deliberate config change, never done by scripts).
+* **Setpoint range: 0–50 °C**, taken from the legacy thermostat range
+  (`'Thermostat': {'min': 0.0, 'max': 50.0}`). It is configured as
+  `safety.min_setpoint_c` / `safety.max_setpoint_c`, and scripts can never
+  change it.
   * The HAL has no notion of setpoints, so the cap is enforced by the variable
     store. Any exported variable that declares `role: "temperature_setpoint"`,
     such as `thermostat.target`, has its maximum clamped to the cap,
     whatever the script declares.
   * Writes above the cap are rejected, both from scripts and from the API or
     UI.
-* **Hard cut-off: IR temperature > 36 °C** (config `safety.heater_cutoff_c`).
+* **Hard cut-off: IR temperature > cap + 2 °C**, i.e. 52 °C by default
+  (config `safety.heater_cutoff_c`).
   While `HEAT > 0`, the HAL safety thread has the reactor's executor read the
   IR temperature every 2 s, independently of any script. It switches the
   heater off and **locks** it in any of these cases:
@@ -608,6 +614,15 @@ rules.
   action.
 * **Heater duty cap:** config `safety.max_heater_duty`, default 1.0 as in the
   legacy code. It can be lowered.
+* **The test profile** (`safety.profile = "test"`) is **mandatory for all
+  testing during the implementation.** The device runs unsupervised then.
+  * It sets the cap to **35 °C** and the cut-off to **36 °C**.
+  * The HAL logs the active profile at start-up and reports it in `health()`.
+  * Every heating test must check that the profile is active, and refuse to
+    run otherwise.
+  * Only the production configuration installed at cutover (WP 6.2) uses the
+    0–50 °C range. Exercising targets above 35 °C on real hardware needs the
+    user present and their explicit go-ahead.
 * The heater TTL (§5.2.3) still applies on top of this.
 
 **Actuator envelope** (taken from the legacy software, which is the only range
@@ -1730,7 +1745,7 @@ in parallel.
 | D19 | Missed timer runs | **Decided:** run once. `ev.dt` gives the time since the last run and `ev.missed` the number of skipped runs. |
 | D20 | Exceptions to the one-checkpoint-per-minute limit | **Decided:** an immediate checkpoint on experiment start, stop and clean shutdown. |
 | D21 | Data flush interval and packet size | **Decided:** 60 s flush (the typical time scale of the experiments) and a 64 KB packet limit, as config defaults. WP 6.1 still measures the write volume (§5.4.11). |
-| D22 | Hardware protection | **Decided:** the HAL enforces a thermal interlock (35 °C setpoint cap, 36 °C IR cut-off, switch-off and lock on stale or implausible readings) and the legacy-derived actuator envelope (§5.2.3a). |
+| D22 | Hardware protection | **Decided:** the HAL enforces a thermal interlock (setpoint range 0–50 °C as in the legacy code, IR cut-off at cap + 2 °C, switch-off and lock on stale or implausible readings; a mandatory test profile during implementation sets 35 °C / 36 °C) and the legacy-derived actuator envelope (§5.2.3a). |
 
 ---
 
