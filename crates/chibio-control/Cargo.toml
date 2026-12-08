@@ -1,0 +1,23 @@
+[package]
+name = "chibio-control"
+description = "The reactor process: variable store, raw adapters, Rhai runtime, experiment coordinator, persistence, recorder, ReactorControl (WP 2.4, 3.1, 3.2)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "chibio-reactor"
+path = "src/main.rs"
+
+[dependencies]
+chibio-api = { workspace = true }
+chibio-clock = { workspace = true }
+chibio-rpc = { workspace = true }
+rhai = { workspace = true }
+
+[lints]
+workspace = true

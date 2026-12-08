@@ -1,0 +1,85 @@
+# Chi.Bio OS — Cargo workspace (docs/REFACTORING.md §5.7, docs/DEVELOPMENT.md).
+#
+# Every crate lives under crates/. Dependency versions are pinned HERE, in
+# [workspace.dependencies]; member crates refer to them with
+# `foo = { workspace = true }` (optionally adding features). If a work package
+# needs a new third-party dependency, add it here in a separate, small commit
+# and mention it in the WP report, so parallel branches merge cleanly.
+
+[workspace]
+resolver = "3"
+members = [
+    "crates/chibio-api",
+    "crates/chibio-clock",
+    "crates/chibio-rpc",
+    "crates/chibio-hal-core",
+    "crates/chibio-hal",
+    "crates/chibio-sim",
+    "crates/chibio-control",
+    "crates/chibio-supervisor",
+    "crates/chibio-web",
+    "crates/chibioctl",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[workspace.dependencies]
+# --- our own crates ---
+chibio-api = { path = "crates/chibio-api" }
+chibio-clock = { path = "crates/chibio-clock" }
+chibio-rpc = { path = "crates/chibio-rpc" }
+chibio-hal-core = { path = "crates/chibio-hal-core" }
+chibio-sim = { path = "crates/chibio-sim" }
+chibio-control = { path = "crates/chibio-control" }
+
+# --- RPC (D3: tarpc over Unix sockets, JSON codec). tarpc is pre-1.0: keep it pinned. ---
+tarpc = { version = "=0.38.0", features = ["serde1", "tokio1", "serde-transport", "serde-transport-json", "unix"] }
+tokio = { version = "1.54", features = ["rt", "rt-multi-thread", "macros", "net", "time", "sync", "signal", "process", "fs", "io-util"] }
+futures = "0.3.34"
+
+# --- serialisation ---
+serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde_json = "1.0.154"
+toml = "1.2"
+
+# --- scripting (D13). Pinned exactly: the device-variable resolver relies on
+#     subtle Rhai semantics (REFACTORING.md §5.4.3, §5.4.10). ---
+rhai = { version = "=1.27.0", features = ["sync"] }
+
+# --- errors, logging ---
+thiserror = "2.0.21"
+anyhow = "1.0.104"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
+
+# --- system ---
+libc = "0.2.191"
+clap = { version = "4.6", features = ["derive"] }
+sha2 = "0.10"
+hex = "0.4"
+crossbeam-channel = "0.5"
+
+# --- web (WP 5.1) ---
+axum = "0.8"
+tower-http = { version = "0.6", features = ["fs"] }
+
+# --- tests ---
+tempfile = "3"
+
+# The workspace pins versions for later work packages before any crate uses
+# them, and stub crates already declare their dependencies: don't warn about
+# that. Member crates opt in with `[lints] workspace = true`.
+[workspace.lints.cargo]
+unused_workspace_dependencies = "allow"
+unused_dependencies = "allow"
+
+[profile.release]
+opt-level = "s"      # small binaries for the BeagleBone; plenty fast for this workload
+lto = "thin"
+codegen-units = 4
+panic = "unwind"     # panics in native script functions must be catchable (§5.4.6)
+strip = "debuginfo"
