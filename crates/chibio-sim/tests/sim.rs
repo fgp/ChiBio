@@ -468,6 +468,49 @@ fn fault_bus_jam_is_slot_scoped() {
 }
 
 #[test]
+fn emergency_off_switches_pwm_outputs_off_and_fails_when_jammed() {
+    let (_c, sim) = setup(1);
+    let mut m0 = open(&sim, Slot::M0);
+    m0.set_output(Output::Heat, 0.4).unwrap();
+    m0.set_output(Output::Uv, 0.2).unwrap();
+    m0.emergency_off().unwrap();
+    assert_eq!(sim.output_level(Slot::M0, Output::Heat), Some(0.0));
+    assert_eq!(sim.output_level(Slot::M0, Output::Uv), Some(0.0));
+    assert_eq!(sim.op_count(Slot::M0, OpKind::EmergencyOff), 1);
+    m0.set_output(Output::Heat, 0.4).unwrap();
+    sim.set_bus_jam(Slot::M0, true);
+    assert!(matches!(m0.emergency_off(), Err(BackendError::BusJam { .. })));
+    sim.set_bus_jam(Slot::M0, false);
+    let h = sim.output_level(Slot::M0, Output::Heat).unwrap();
+    assert!((h - 0.4).abs() < 1e-3, "unreachable: still heating ({h})");
+}
+
+#[test]
+fn watchdog_power_model_cuts_and_restores_power() {
+    let clock = VirtualClock::new(START);
+    let sim = SimBuilder::new(clock.clone())
+        .seed(1)
+        .first_n(1)
+        .watchdog_powers_reactors(Duration::from_millis(1500))
+        .build();
+    let mut m0 = open(&sim, Slot::M0);
+    sim.set_watchdog_pin(true).unwrap();
+    m0.set_output(Output::Heat, 1.0).unwrap();
+    clock.advance(Duration::from_millis(1400));
+    assert!(sim.snapshot(Slot::M0).unwrap().powered);
+    sim.set_watchdog_pin(false).unwrap();
+    clock.advance(Duration::from_millis(1600));
+    assert!(!sim.snapshot(Slot::M0).unwrap().powered);
+    assert_eq!(sim.output_level(Slot::M0, Output::Heat), Some(0.0), "heater off without power");
+    assert!(matches!(m0.probe(), Err(BackendError::BusJam { .. })));
+    sim.set_watchdog_pin(true).unwrap();
+    assert!(sim.snapshot(Slot::M0).unwrap().powered);
+    assert!(m0.power_lost().unwrap());
+    m0.init().unwrap();
+    assert!(!m0.power_lost().unwrap());
+}
+
+#[test]
 fn fault_bus_unusable_and_recovery() {
     let (c, sim) = setup(1);
     let mut m0 = open(&sim, Slot::M0);

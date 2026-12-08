@@ -18,13 +18,16 @@ pub enum OpKind {
     ReadTemperature,
     ReadSpectrum,
     AllOff,
+    EmergencyOff,
 }
 
 impl OpKind {
     /// Nominal duration of the operation on the real hardware.
     pub fn nominal_duration(self) -> Duration {
         match self {
-            OpKind::Probe | OpKind::PowerLost | OpKind::SetOutput | OpKind::SetPump => Duration::from_millis(5),
+            OpKind::Probe | OpKind::PowerLost | OpKind::SetOutput | OpKind::SetPump | OpKind::EmergencyOff => {
+                Duration::from_millis(5)
+            }
             OpKind::ReadId => Duration::from_millis(10),
             OpKind::Init => Duration::from_millis(1500),
             OpKind::ReadTemperature => Duration::from_millis(3),
