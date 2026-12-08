@@ -288,9 +288,7 @@ impl Coordinator {
         let reactor = hal.reactor(&device);
         let health0 = hal.health().ok();
         let hal_started = health0.as_ref().map(|h| h.started_at);
-        let safety = health0
-            .map(|h| h.safety)
-            .unwrap_or_else(SafetyConfig::test);
+        let safety = health0.map(|h| h.safety).unwrap_or_else(SafetyConfig::test);
         let info = reactor.info().ok();
         let store = Store::new(clock.clone(), &safety);
         declare_standard(

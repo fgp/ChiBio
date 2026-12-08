@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chibio_api::control::{
-    ControlService, CreateExperiment, ExportRequest, HistoryQuery, MeasureRequest, ReactorControl, RecordQuery,
-    RunConfig, ScriptSource, ScriptSpec,
+    ControlService, CreateExperiment, ExportRequest, HistoryQuery, MeasureRequest, ReactorControl,
+    RecordQuery, RunConfig, ScriptSource, ScriptSpec,
 };
 use chibio_api::hal::{Controller, HalAdmin, Reactor};
 use chibio_api::ids::{DeviceId, Slot};
@@ -193,14 +193,26 @@ enum HalCmd {
     Devices,
     Health,
     Scan,
-    Info { device: String },
-    Temps { device: String },
+    Info {
+        device: String,
+    },
+    Temps {
+        device: String,
+    },
     /// Re-probe one slot.
-    Reprobe { slot: Slot },
+    Reprobe {
+        slot: Slot,
+    },
     /// Switch every output of a device off.
-    AllOff { device: String },
-    ResetFault { device: String },
-    ResetHeaterLock { device: String },
+    AllOff {
+        device: String,
+    },
+    ResetFault {
+        device: String,
+    },
+    ResetHeaterLock {
+        device: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -260,7 +272,10 @@ impl Ctx {
         if let Ok(list) = self.sup().list_reactors() {
             let slot: Option<Slot> = s.parse().ok();
             for r in &list {
-                if r.device_id.as_str() == s || r.name.as_deref() == Some(s) || (slot.is_some() && r.slot == slot) {
+                if r.device_id.as_str() == s
+                    || r.name.as_deref() == Some(s)
+                    || (slot.is_some() && r.slot == slot)
+                {
                     return Ok(r.device_id.clone());
                 }
             }
@@ -282,7 +297,10 @@ impl Ctx {
 
     fn reactor(&self, s: &str) -> Result<ReactorClient> {
         let id = self.device(s)?;
-        Ok(ReactorClient::new(chibio_rpc::reactor_socket(&self.socket_dir, &id)))
+        Ok(ReactorClient::new(chibio_rpc::reactor_socket(
+            &self.socket_dir,
+            &id,
+        )))
     }
 
     fn print<T: serde::Serialize>(&self, v: &T, human: impl FnOnce()) -> Result<()> {
@@ -296,8 +314,13 @@ impl Ctx {
 }
 
 fn parse_assign(s: &str) -> Result<(VarName, Value)> {
-    let (k, v) = s.split_once('=').ok_or_else(|| anyhow!("{s:?}: expected VAR=VALUE"))?;
-    Ok((VarName::new(k.trim()).map_err(|e| anyhow!("{k:?}: {e}"))?, fmt::parse_value(v.trim())))
+    let (k, v) = s
+        .split_once('=')
+        .ok_or_else(|| anyhow!("{s:?}: expected VAR=VALUE"))?;
+    Ok((
+        VarName::new(k.trim()).map_err(|e| anyhow!("{k:?}: {e}"))?,
+        fmt::parse_value(v.trim()),
+    ))
 }
 
 fn main() {
@@ -318,7 +341,10 @@ fn run(cli: Cli) -> Result<bool> {
         json: cli.json,
         limits: !cli.no_test_limits,
     };
-    if !ctx.limits && !matches!(cli.cmd, Cmd::Script { .. }) && ctx.profile() != Some(SafetyProfile::Production) {
+    if !ctx.limits
+        && !matches!(cli.cmd, Cmd::Script { .. })
+        && ctx.profile() != Some(SafetyProfile::Production)
+    {
         bail!("--no-test-limits is only allowed while the HAL runs the production safety profile");
     }
     match cli.cmd {
@@ -332,7 +358,12 @@ fn run(cli: Cli) -> Result<bool> {
             let r = ctx.sup().rescan()?;
             ctx.print(&r, || {
                 for d in &r.devices {
-                    println!("{:<22} {:<4} {}", d.device_id, opt_slot(d.slot), fmt::hal_state(&d.state));
+                    println!(
+                        "{:<22} {:<4} {}",
+                        d.device_id,
+                        opt_slot(d.slot),
+                        fmt::hal_state(&d.state)
+                    );
                 }
             })?;
         }
@@ -342,7 +373,10 @@ fn run(cli: Cli) -> Result<bool> {
                 TimeCmd::Confirm { time } => ctx.sup().confirm_time(fmt::parse_time(&time)?)?,
             };
             ctx.print(&s, || {
-                println!("trust: {:?} (NTP synchronised: {})", s.trust, s.ntp_synchronized);
+                println!(
+                    "trust: {:?} (NTP synchronised: {})",
+                    s.trust, s.ntp_synchronized
+                );
                 println!("now: {}", fmt::iso(s.now));
                 if let Some(u) = s.unconfirmed_since {
                     println!("unconfirmed since {}", fmt::iso(u));
@@ -357,13 +391,26 @@ fn run(cli: Cli) -> Result<bool> {
         }
         Cmd::Experiment { cmd } => experiment(&ctx, cmd)?,
         Cmd::Reactor { device, cmd } => return reactor(&ctx, &device, cmd),
-        Cmd::Export { experiment, device, include_unresolved } => {
+        Cmd::Export {
+            experiment,
+            device,
+            include_unresolved,
+        } => {
             let devices = if device.is_empty() {
                 None
             } else {
-                Some(device.iter().map(|d| ctx.device(d)).collect::<Result<Vec<_>>>()?)
+                Some(
+                    device
+                        .iter()
+                        .map(|d| ctx.device(d))
+                        .collect::<Result<Vec<_>>>()?,
+                )
             };
-            let r = ctx.sup().export_csv(ExportRequest { experiment, devices, include_unresolved })?;
+            let r = ctx.sup().export_csv(ExportRequest {
+                experiment,
+                devices,
+                include_unresolved,
+            })?;
             ctx.print(&r, || {
                 for f in &r.files {
                     println!("{f}");
@@ -372,11 +419,28 @@ fn run(cli: Cli) -> Result<bool> {
             })?;
         }
         Cmd::Hal { cmd } => hal(&ctx, cmd)?,
-        Cmd::Script { cmd: ScriptCmd::Test { file, sim, name, with_std, lib, script_dir, init, temp, seed, records } } => {
+        Cmd::Script {
+            cmd:
+                ScriptCmd::Test {
+                    file,
+                    sim,
+                    name,
+                    with_std,
+                    lib,
+                    script_dir,
+                    init,
+                    temp,
+                    seed,
+                    records,
+                },
+        } => {
             let script_dir = script_dir
                 .or_else(|| std::env::var_os("CHIBIO_SCRIPT_DIR").map(PathBuf::from))
                 .unwrap_or_else(|| PathBuf::from("scripts"));
-            let init = init.iter().map(|s| parse_assign(s)).collect::<Result<BTreeMap<_, _>>>()?;
+            let init = init
+                .iter()
+                .map(|s| parse_assign(s))
+                .collect::<Result<BTreeMap<_, _>>>()?;
             return scripttest::run(scripttest::Options {
                 file,
                 name,
@@ -400,7 +464,10 @@ fn opt_slot(s: Option<Slot>) -> String {
 }
 
 fn reactor_table(list: &[chibio_api::control::ReactorEntry]) {
-    println!("{:<22} {:<4} {:<10} {:<8} {:<26} RUN", "DEVICE", "SLOT", "NAME", "HAL", "PROCESS");
+    println!(
+        "{:<22} {:<4} {:<10} {:<8} {:<26} RUN",
+        "DEVICE", "SLOT", "NAME", "HAL", "PROCESS"
+    );
     for r in list {
         println!(
             "{:<22} {:<4} {:<10} {:<8} {:<26} {}",
@@ -409,7 +476,10 @@ fn reactor_table(list: &[chibio_api::control::ReactorEntry]) {
             r.name.as_deref().unwrap_or("-"),
             fmt::hal_state(&r.hal_state),
             fmt::process(&r.process),
-            r.run_state.as_ref().map(fmt::run_state).unwrap_or_else(|| "-".into())
+            r.run_state
+                .as_ref()
+                .map(fmt::run_state)
+                .unwrap_or_else(|| "-".into())
         );
     }
 }
@@ -429,9 +499,19 @@ fn status(ctx: &Ctx) -> Result<()> {
             ),
             None => println!("HAL: {} (unreachable)", fmt::process(&h.hal_process)),
         }
-        println!("clock: {:?} (NTP synchronised: {}), now {}", h.time.trust, h.time.ntp_synchronized, fmt::iso(h.time.now));
+        println!(
+            "clock: {:?} (NTP synchronised: {}), now {}",
+            h.time.trust,
+            h.time.ntp_synchronized,
+            fmt::iso(h.time.now)
+        );
         match &h.experiment {
-            Some(e) => println!("experiment: {} ({:?}), {} device(s) joined", e.file.folder, e.file.name, e.file.devices.len()),
+            Some(e) => println!(
+                "experiment: {} ({:?}), {} device(s) joined",
+                e.file.folder,
+                e.file.name,
+                e.file.devices.len()
+            ),
             None => println!("experiment: none"),
         }
         reactor_table(&h.reactors);
@@ -447,8 +527,16 @@ fn experiment(ctx: &Ctx, cmd: ExpCmd) -> Result<()> {
             if e.current { " (current)" } else { "" },
             e.file.name,
             fmt::iso(e.file.created),
-            e.file.ended.map(|t| format!(", ended {}", fmt::iso(t))).unwrap_or_default(),
-            e.file.devices.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", ")
+            e.file
+                .ended
+                .map(|t| format!(", ended {}", fmt::iso(t)))
+                .unwrap_or_default(),
+            e.file
+                .devices
+                .iter()
+                .map(|d| d.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
         );
         if !e.file.reactor_names.is_empty() {
             for (d, n) in &e.file.reactor_names {
@@ -477,7 +565,11 @@ fn experiment(ctx: &Ctx, cmd: ExpCmd) -> Result<()> {
             let e = sup.end_experiment()?;
             ctx.print(&e, || show(&e))?;
         }
-        ExpCmd::Name { device, name, clear } => {
+        ExpCmd::Name {
+            device,
+            name,
+            clear,
+        } => {
             if name.is_none() && !clear {
                 bail!("give a name or --clear");
             }
@@ -499,23 +591,43 @@ fn reactor(ctx: &Ctx, device: &str, cmd: ReactorCmd) -> Result<bool> {
         ReactorCmd::Status => {
             let s = rc.status()?;
             ctx.print(&s, || {
-                println!("device {} slot {} name {}", s.device_id, opt_slot(s.slot), s.name.as_deref().unwrap_or("-"));
+                println!(
+                    "device {} slot {} name {}",
+                    s.device_id,
+                    opt_slot(s.slot),
+                    s.name.as_deref().unwrap_or("-")
+                );
                 println!(
                     "run: {}  joined: {}  experiment: {}",
                     fmt::run_state(&s.run_state),
                     s.joined,
-                    s.experiment.as_ref().map(|e| e.folder.as_str()).unwrap_or("-")
+                    s.experiment
+                        .as_ref()
+                        .map(|e| e.folder.as_str())
+                        .unwrap_or("-")
                 );
                 println!(
                     "HAL: {}  boot_epoch {}  t_exp {}  segment {}{}",
-                    s.hal_state.as_ref().map(fmt::hal_state).unwrap_or_else(|| "?".into()),
+                    s.hal_state
+                        .as_ref()
+                        .map(fmt::hal_state)
+                        .unwrap_or_else(|| "?".into()),
                     s.boot_epoch,
-                    s.t_exp.map(|t| format!("{t:.1} s")).unwrap_or_else(|| "-".into()),
-                    s.segment.map(|x| x.to_string()).unwrap_or_else(|| "-".into()),
+                    s.t_exp
+                        .map(|t| format!("{t:.1} s"))
+                        .unwrap_or_else(|| "-".into()),
+                    s.segment
+                        .map(|x| x.to_string())
+                        .unwrap_or_else(|| "-".into()),
                     if s.t_tentative { " (tentative)" } else { "" }
                 );
                 if let Some(c) = &s.last_checkpoint {
-                    println!("last checkpoint: #{} at {}; flushed seq {}", c.seq, fmt::iso(c.at), s.last_flushed_seq);
+                    println!(
+                        "last checkpoint: #{} at {}; flushed seq {}",
+                        c.seq,
+                        fmt::iso(c.at),
+                        s.last_flushed_seq
+                    );
                 }
                 if let Some(l) = &s.heater_lock {
                     println!("HEATER LOCK: {l:?}");
@@ -526,7 +638,10 @@ fn reactor(ctx: &Ctx, device: &str, cmd: ReactorCmd) -> Result<bool> {
                         sc.name,
                         fmt::script_state(&sc.state),
                         sc.consecutive_failures,
-                        sc.last_error.as_ref().map(|e| format!("  last error: {}", e.message)).unwrap_or_default()
+                        sc.last_error
+                            .as_ref()
+                            .map(|e| format!("  last error: {}", e.message))
+                            .unwrap_or_default()
                     );
                 }
                 for a in &s.alerts {
@@ -542,7 +657,10 @@ fn reactor(ctx: &Ctx, device: &str, cmd: ReactorCmd) -> Result<bool> {
                     if !all && matches!(v.meta.kind, Info | RawConfig) {
                         continue;
                     }
-                    if prefix.as_ref().is_some_and(|p| !v.meta.name.as_str().starts_with(p.as_str())) {
+                    if prefix
+                        .as_ref()
+                        .is_some_and(|p| !v.meta.name.as_str().starts_with(p.as_str()))
+                    {
                         continue;
                     }
                     println!(
@@ -572,28 +690,53 @@ fn reactor(ctx: &Ctx, device: &str, cmd: ReactorCmd) -> Result<bool> {
             ctx.print(&stored, || println!("{name} = {}", fmt::value(&stored)))?;
         }
         ReactorCmd::Release { resource } => rc.release_manual(&resource)?,
-        ReactorCmd::Start { std, script, config, init } => {
+        ReactorCmd::Start {
+            std,
+            script,
+            config,
+            init,
+        } => {
             let status = rc.status()?;
             let mut cfg: Option<RunConfig> = match config {
-                Some(p) => Some(serde_json::from_slice(&std::fs::read(&p)?).with_context(|| p.display().to_string())?),
+                Some(p) => Some(
+                    serde_json::from_slice(&std::fs::read(&p)?)
+                        .with_context(|| p.display().to_string())?,
+                ),
                 None => None,
             };
             if std {
                 cfg = Some(RunConfig::standard());
             }
             if !script.is_empty() {
-                let c = cfg.get_or_insert_with(|| RunConfig { scripts: vec![], initial_values: BTreeMap::new() });
+                let c = cfg.get_or_insert_with(|| RunConfig {
+                    scripts: vec![],
+                    initial_values: BTreeMap::new(),
+                });
                 for s in &script {
-                    let (n, src) = s.split_once('=').ok_or_else(|| anyhow!("--script {s:?}: expected NAME=lib:PATH or NAME=FILE"))?;
+                    let (n, src) = s.split_once('=').ok_or_else(|| {
+                        anyhow!("--script {s:?}: expected NAME=lib:PATH or NAME=FILE")
+                    })?;
                     let source = match src.strip_prefix("lib:") {
-                        Some(p) => ScriptSource::Library { path: p.to_string() },
-                        None => ScriptSource::Inline { code: std::fs::read_to_string(src).with_context(|| src.to_string())? },
+                        Some(p) => ScriptSource::Library {
+                            path: p.to_string(),
+                        },
+                        None => ScriptSource::Inline {
+                            code: std::fs::read_to_string(src).with_context(|| src.to_string())?,
+                        },
                     };
-                    c.scripts.push(ScriptSpec { name: n.to_string(), source });
+                    c.scripts.push(ScriptSpec {
+                        name: n.to_string(),
+                        source,
+                    });
                 }
             }
             if !init.is_empty() {
-                let c = cfg.get_or_insert_with(|| status.run_config.clone().unwrap_or_else(RunConfig::standard));
+                let c = cfg.get_or_insert_with(|| {
+                    status
+                        .run_config
+                        .clone()
+                        .unwrap_or_else(RunConfig::standard)
+                });
                 for a in &init {
                     let (k, v) = parse_assign(a)?;
                     c.initial_values.insert(k, v);
@@ -613,7 +756,10 @@ fn reactor(ctx: &Ctx, device: &str, cmd: ReactorCmd) -> Result<bool> {
                         }
                     }
                     None => limits::check_run_config(
-                        &status.run_config.clone().unwrap_or_else(RunConfig::standard),
+                        &status
+                            .run_config
+                            .clone()
+                            .unwrap_or_else(RunConfig::standard),
                         profile,
                     )?,
                 }
@@ -628,14 +774,27 @@ fn reactor(ctx: &Ctx, device: &str, cmd: ReactorCmd) -> Result<bool> {
             rc.stop()?;
             println!("stopped");
         }
-        ReactorCmd::Records { after, limit, tail, follow } => {
+        ReactorCmd::Records {
+            after,
+            limit,
+            tail,
+            follow,
+        } => {
             let mut after = after;
             if tail {
-                let last = rc.records(RecordQuery { after_seq: u64::MAX - 1, limit: 1 })?.last_seq;
+                let last = rc
+                    .records(RecordQuery {
+                        after_seq: u64::MAX - 1,
+                        limit: 1,
+                    })?
+                    .last_seq;
                 after = last.saturating_sub(limit as u64);
             }
             loop {
-                let page = rc.records(RecordQuery { after_seq: after, limit: limit.clamp(1, 1000) })?;
+                let page = rc.records(RecordQuery {
+                    after_seq: after,
+                    limit: limit.clamp(1, 1000),
+                })?;
                 if ctx.json {
                     for r in &page.records {
                         println!("{}", serde_json::to_string(r)?);
@@ -657,21 +816,33 @@ fn reactor(ctx: &Ctx, device: &str, cmd: ReactorCmd) -> Result<bool> {
             }
         }
         ReactorCmd::History { names } => {
-            let h = rc.history(HistoryQuery { since_t_exp: None, names: (!names.is_empty()).then_some(names) })?;
+            let h = rc.history(HistoryQuery {
+                since_t_exp: None,
+                names: (!names.is_empty()).then_some(names),
+            })?;
             ctx.print(&h, || {
                 for p in &h.points {
-                    let vals: Vec<String> = p.values.iter().map(|(k, v)| format!("{k}={v:.4}")).collect();
+                    let vals: Vec<String> = p
+                        .values
+                        .iter()
+                        .map(|(k, v)| format!("{k}={v:.4}"))
+                        .collect();
                     println!("t={:>9.1}s {}", p.t_exp, vals.join(" "));
                 }
             })?;
         }
         ReactorCmd::ScriptState { script } => {
-            println!("{}", serde_json::to_string_pretty(&rc.script_state(&script)?)?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&rc.script_state(&script)?)?
+            );
         }
         ReactorCmd::Measure { what, n } => {
             let req = match what.as_str() {
                 "temps" | "temperatures" => MeasureRequest::Temperatures,
-                "od" => MeasureRequest::Od { n: n.unwrap_or(1).clamp(1, 10) },
+                "od" => MeasureRequest::Od {
+                    n: n.unwrap_or(1).clamp(1, 10),
+                },
                 other => bail!("measure {other:?}: expected temps | od [N]"),
             };
             let r = rc.measure(req)?;
@@ -705,16 +876,27 @@ fn hal(ctx: &Ctx, cmd: HalCmd) -> Result<()> {
         HalCmd::Health => println!("{}", serde_json::to_string_pretty(&hal.health()?)?),
         HalCmd::Scan => println!("{}", serde_json::to_string_pretty(&hal.scan()?)?),
         HalCmd::Info { device } => {
-            println!("{}", serde_json::to_string_pretty(&hal.device(&ctx.hal_device(&device)?).info()?)?)
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&hal.device(&ctx.hal_device(&device)?).info()?)?
+            )
         }
         HalCmd::Temps { device } => {
             let t = hal.device(&ctx.hal_device(&device)?).read_temperatures()?;
-            ctx.print(&t, || println!("{}", serde_json::to_string(&t).unwrap_or_default()))?;
+            ctx.print(&t, || {
+                println!("{}", serde_json::to_string(&t).unwrap_or_default())
+            })?;
         }
-        HalCmd::Reprobe { slot } => println!("{}", serde_json::to_string_pretty(&hal.reprobe_slot(slot)?)?),
+        HalCmd::Reprobe { slot } => println!(
+            "{}",
+            serde_json::to_string_pretty(&hal.reprobe_slot(slot)?)?
+        ),
         HalCmd::AllOff { device } => hal.all_off(&ctx.hal_device(&device)?)?,
         HalCmd::ResetFault { device } => {
-            println!("{}", serde_json::to_string_pretty(&hal.reset_fault(&ctx.hal_device(&device)?)?)?)
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&hal.reset_fault(&ctx.hal_device(&device)?)?)?
+            )
         }
         HalCmd::ResetHeaterLock { device } => hal.reset_heater_lock(&ctx.hal_device(&device)?)?,
     }

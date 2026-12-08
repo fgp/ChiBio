@@ -13,7 +13,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use chibio_api::control::{ReactorControl, RecordQuery, RunConfig, ScriptSource, ScriptSpec, ScriptState};
+use chibio_api::control::{
+    ReactorControl, RecordQuery, RunConfig, ScriptSource, ScriptSpec, ScriptState,
+};
 use chibio_api::data::{Record, RecordBody};
 use chibio_api::hal::{Controller, HalConfig, WatchdogConfig};
 use chibio_api::ids::Slot;
@@ -46,9 +48,20 @@ pub struct Options {
 
 /// Script name from a file name: `my-probe.rhai` → `my_probe`.
 fn name_from_file(p: &std::path::Path) -> String {
-    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut n: String =
-        stem.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
+    let stem = p
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut n: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
     if !n.starts_with(|c: char| c.is_ascii_lowercase()) {
         n.insert_str(0, "s_");
     }
@@ -60,7 +73,8 @@ fn lib_name(path: &str) -> String {
 }
 
 pub fn run(o: Options) -> Result<bool> {
-    let code = std::fs::read_to_string(&o.file).with_context(|| format!("reading {}", o.file.display()))?;
+    let code = std::fs::read_to_string(&o.file)
+        .with_context(|| format!("reading {}", o.file.display()))?;
     let name = o.name.clone().unwrap_or_else(|| name_from_file(&o.file));
     let mut scripts = Vec::new();
     let mut libs = o.libs.clone();
@@ -69,10 +83,19 @@ pub fn run(o: Options) -> Result<bool> {
         libs.insert(0, "std/thermostat.rhai".into());
     }
     for l in &libs {
-        scripts.push(ScriptSpec { name: lib_name(l), source: ScriptSource::Library { path: l.clone() } });
+        scripts.push(ScriptSpec {
+            name: lib_name(l),
+            source: ScriptSource::Library { path: l.clone() },
+        });
     }
-    scripts.push(ScriptSpec { name: name.clone(), source: ScriptSource::Inline { code } });
-    let config = RunConfig { scripts, initial_values: o.init.clone() };
+    scripts.push(ScriptSpec {
+        name: name.clone(),
+        source: ScriptSource::Inline { code },
+    });
+    let config = RunConfig {
+        scripts,
+        initial_values: o.init.clone(),
+    };
 
     // Simulated world.
     let start_wall = chibio_clock::SystemClock.wall();
@@ -82,25 +105,50 @@ pub fn run(o: Options) -> Result<bool> {
     let sim = SimBuilder::new(c.clone()).seed(o.seed).first_n(1).build();
     sim.set_temp(Slot::M0, o.temp_c);
     let hal_cfg = HalConfig {
-        watchdog: WatchdogConfig { enabled: false, ..Default::default() },
+        watchdog: WatchdogConfig {
+            enabled: false,
+            ..Default::default()
+        },
         safety_tick: Duration::from_secs(1),
         ..HalConfig::default()
     };
     clock.set_auto_advance(true);
-    let hal = HalCore::start(Arc::new(sim.clone()), c.clone(), hal_cfg, HalCoreOptions::default());
+    let hal = HalCore::start(
+        Arc::new(sim.clone()),
+        c.clone(),
+        hal_cfg,
+        HalCoreOptions::default(),
+    );
     clock.set_auto_advance(false);
     let hal = Arc::new(hal.context("starting the simulated HAL")?);
-    let id = hal.devices()?.first().map(|d| d.device_id.clone()).context("the simulator has no reactor")?;
+    let id = hal
+        .devices()?
+        .first()
+        .map(|d| d.device_id.clone())
+        .context("the simulator has no reactor")?;
 
     let dir = tempfile::tempdir()?;
     let exps = ExperimentStore::new(Layout::new(dir.path()), Io::new(), c.clone());
-    let e = exps.create_experiment("script test", start_wall, ClockTrust::Synced, vec![], BTreeMap::new())?;
+    let e = exps.create_experiment(
+        "script test",
+        start_wall,
+        ClockTrust::Synced,
+        vec![],
+        BTreeMap::new(),
+    )?;
     exps.set_current(&e.folder, start_wall)?;
     let mut cfg = CoordinatorConfig::new(id, dir.path());
     cfg.script_dir = o.script_dir.clone();
-    let coord = Coordinator::new(cfg, c.clone(), hal.clone(), FixedTrust::new(ClockTrust::Synced))
-        .map_err(|e| anyhow::anyhow!("coordinator: {e}"))?;
-    coord.join_current().map_err(|e| anyhow::anyhow!("join: {e}"))?;
+    let coord = Coordinator::new(
+        cfg,
+        c.clone(),
+        hal.clone(),
+        FixedTrust::new(ClockTrust::Synced),
+    )
+    .map_err(|e| anyhow::anyhow!("coordinator: {e}"))?;
+    coord
+        .join_current()
+        .map_err(|e| anyhow::anyhow!("join: {e}"))?;
     clock.advance(Duration::ZERO);
 
     let started = (|| {
@@ -153,27 +201,52 @@ pub fn run(o: Options) -> Result<bool> {
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
-        println!("simulated {:.0} s of script {name} (plus {} library script(s))", o.duration.as_secs_f64(), libs.len());
+        println!(
+            "simulated {:.0} s of script {name} (plus {} library script(s))",
+            o.duration.as_secs_f64(),
+            libs.len()
+        );
         if stalled {
-            println!("WARNING: the simulation stalled (every thread blocked with nothing scheduled)");
+            println!(
+                "WARNING: the simulation stalled (every thread blocked with nothing scheduled)"
+            );
         }
-        println!("--- records ({} total{}) ---", records.len(), if shown.len() < records.len() { ", last shown" } else { "" });
+        println!(
+            "--- records ({} total{}) ---",
+            records.len(),
+            if shown.len() < records.len() {
+                ", last shown"
+            } else {
+                ""
+            }
+        );
         for r in shown {
             println!("{}", crate::fmt::record_line(r));
         }
         println!("--- scripts ---");
         for s in &status.scripts {
-            let err = s.last_error.as_ref().map(|e| format!("  last error: {}", e.message)).unwrap_or_default();
+            let err = s
+                .last_error
+                .as_ref()
+                .map(|e| format!("  last error: {}", e.message))
+                .unwrap_or_default();
             println!(
                 "{:<12} {:<10} failures={} runs={}{err}",
                 s.name,
                 crate::fmt::script_state(&s.state),
                 s.consecutive_failures,
-                s.last_run.as_ref().map(|r| if r.ok { "ok" } else { "failed" }).unwrap_or("-"),
+                s.last_run
+                    .as_ref()
+                    .map(|r| if r.ok { "ok" } else { "failed" })
+                    .unwrap_or("-"),
             );
         }
         println!("--- {name}.* ---");
-        for v in vars.vars.iter().filter(|v| v.meta.name.as_str().starts_with(&format!("{name}."))) {
+        for v in vars
+            .vars
+            .iter()
+            .filter(|v| v.meta.name.as_str().starts_with(&format!("{name}.")))
+        {
             println!("{} = {}", v.meta.name, v.value);
         }
         for a in &status.alerts {
@@ -207,8 +280,13 @@ fn shutdown(clock: &Arc<VirtualClock>, coord: Arc<Coordinator>) {
 fn all_records(c: &Coordinator) -> Vec<Record> {
     let mut out = Vec::new();
     let mut after = 0;
-    while let Ok(page) = c.records(RecordQuery { after_seq: after, limit: 1000 }) {
-        let Some(last) = page.records.last() else { break };
+    while let Ok(page) = c.records(RecordQuery {
+        after_seq: after,
+        limit: 1000,
+    }) {
+        let Some(last) = page.records.last() else {
+            break;
+        };
         after = last.seq;
         out.extend(page.records);
     }
@@ -221,7 +299,10 @@ mod tests {
 
     #[test]
     fn names() {
-        assert_eq!(name_from_file(std::path::Path::new("x/My-Probe.rhai")), "my_probe");
+        assert_eq!(
+            name_from_file(std::path::Path::new("x/My-Probe.rhai")),
+            "my_probe"
+        );
         assert_eq!(name_from_file(std::path::Path::new("1st.rhai")), "s_1st");
         assert_eq!(lib_name("std/thermostat.rhai"), "thermostat");
     }
@@ -261,7 +342,11 @@ fn tick(ev) { state.n += 1; probe.n = state.n; }
     fn a_failing_script_is_reported() {
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join("bad.rhai");
-        std::fs::write(&f, "on(every(10.0), \"tick\");\nfn tick(ev) { throw \"boom\"; }\n").unwrap();
+        std::fs::write(
+            &f,
+            "on(every(10.0), \"tick\");\nfn tick(ev) { throw \"boom\"; }\n",
+        )
+        .unwrap();
         let ok = run(Options {
             file: f,
             name: None,

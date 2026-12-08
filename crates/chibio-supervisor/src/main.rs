@@ -34,7 +34,11 @@ enum BackendArg {
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "chibio-supervisor", version, about = "Chi.Bio supervisor: HAL and reactor processes, experiments, clock trust")]
+#[command(
+    name = "chibio-supervisor",
+    version,
+    about = "Chi.Bio supervisor: HAL and reactor processes, experiments, clock trust"
+)]
 struct Args {
     /// HAL backend (passed to `chibio-hal`).
     #[arg(long, value_enum, default_value = "real")]
@@ -168,10 +172,15 @@ fn main() -> anyhow::Result<()> {
     let rt = RpcRuntime::new().context("RPC runtime")?;
     let control_socket = chibio_rpc::control_socket(&cfg.socket_dir);
     let sup = Supervisor::new(cfg, SystemClock::shared(), rt.handle())?;
-    let listener = chibio_rpc::sock::bind(&control_socket)
-        .with_context(|| format!("binding {} (is another supervisor running?)", control_socket.display()))?;
-    let server = chibio_rpc::server::serve_supervisor(&rt.handle(), listener, Arc::new(Served(sup.clone())))
-        .context("serving ControlService")?;
+    let listener = chibio_rpc::sock::bind(&control_socket).with_context(|| {
+        format!(
+            "binding {} (is another supervisor running?)",
+            control_socket.display()
+        )
+    })?;
+    let server =
+        chibio_rpc::server::serve_supervisor(&rt.handle(), listener, Arc::new(Served(sup.clone())))
+            .context("serving ControlService")?;
     tracing::info!(socket = %control_socket.display(), "serving ControlService");
     sup.start();
 

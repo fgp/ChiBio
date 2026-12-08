@@ -24,8 +24,8 @@ use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use chibio_api::control::{
-    ControlError, ControlService, CreateExperiment, ExportRequest, ProcessState, ReactorControl, ReactorEntry,
-    RecordQuery, RunConfig, RunState, ScriptSource, ScriptSpec,
+    ControlError, ControlService, CreateExperiment, ExportRequest, ProcessState, ReactorControl,
+    ReactorEntry, RecordQuery, RunConfig, RunState, ScriptSource, ScriptSpec,
 };
 use chibio_api::data::{Record, RecordBody};
 use chibio_api::ids::DeviceId;
@@ -42,7 +42,10 @@ fn tick(ev) { state.n += 1; probe.n = state.n; }
 "#;
 
 fn bin_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_chibio-supervisor")).parent().unwrap().to_path_buf()
+    PathBuf::from(env!("CARGO_BIN_EXE_chibio-supervisor"))
+        .parent()
+        .unwrap()
+        .to_path_buf()
 }
 
 /// Builds `chibio-hal` and `chibio-reactor` next to the supervisor binary.
@@ -51,7 +54,15 @@ fn build_children() {
     ONCE.call_once(|| {
         let release = bin_dir().ends_with("release");
         let mut cmd = Command::new(env!("CARGO"));
-        cmd.args(["build", "-q", "-p", "chibio-hal", "-p", "chibio-control", "--bins"]);
+        cmd.args([
+            "build",
+            "-q",
+            "-p",
+            "chibio-hal",
+            "-p",
+            "chibio-control",
+            "--bins",
+        ]);
         if release {
             cmd.arg("--release");
         }
@@ -70,7 +81,10 @@ fn wait_for<T>(what: &str, timeout: Duration, mut f: impl FnMut() -> Option<T>) 
         if let Some(v) = f() {
             return v;
         }
-        assert!(t0.elapsed() < timeout, "timed out after {timeout:?} waiting for {what}");
+        assert!(
+            t0.elapsed() < timeout,
+            "timed out after {timeout:?} waiting for {what}"
+        );
         std::thread::sleep(Duration::from_millis(200));
     }
 }
@@ -88,7 +102,10 @@ fn sigkill(pid: u32) {
 fn alive(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
         .ok()
-        .and_then(|s| s.rsplit_once(')').map(|(_, r)| r.trim_start().chars().next() != Some('Z')))
+        .and_then(|s| {
+            s.rsplit_once(')')
+                .map(|(_, r)| !r.trim_start().starts_with('Z'))
+        })
         .unwrap_or(false)
 }
 
@@ -107,11 +124,22 @@ impl Stack {
         build_children();
         let tmp = tempfile::tempdir().unwrap();
         // Unix socket paths are short: use /tmp directly.
-        let sock = tempfile::Builder::new().prefix("cbfs").tempdir_in("/tmp").unwrap();
+        let sock = tempfile::Builder::new()
+            .prefix("cbfs")
+            .tempdir_in("/tmp")
+            .unwrap();
         let data = tmp.path().join("data");
         let log_dir = tmp.path().join("logs");
         std::fs::create_dir_all(&log_dir).unwrap();
-        Stack { ntp_flag: tmp.path().join("ntp-synchronized"), _tmp: tmp, sock, data, log_dir, sup: None, starts: 0 }
+        Stack {
+            ntp_flag: tmp.path().join("ntp-synchronized"),
+            _tmp: tmp,
+            sock,
+            data,
+            log_dir,
+            sup: None,
+            starts: 0,
+        }
     }
 
     fn set_ntp(&self, synced: bool) {
@@ -124,9 +152,18 @@ impl Stack {
 
     fn start(&mut self) {
         self.starts += 1;
-        let log = std::fs::File::create(self.log_dir.join(format!("supervisor-{}.log", self.starts))).unwrap();
+        let log =
+            std::fs::File::create(self.log_dir.join(format!("supervisor-{}.log", self.starts)))
+                .unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_chibio-supervisor"))
-            .args(["--backend", "sim", "--sim-reactors", "M0,M2", "--sim-seed", "5"])
+            .args([
+                "--backend",
+                "sim",
+                "--sim-reactors",
+                "M0,M2",
+                "--sim-seed",
+                "5",
+            ])
             .arg("--socket-dir")
             .arg(self.sock.path())
             .arg("--data-dir")
@@ -154,7 +191,9 @@ impl Stack {
             .spawn()
             .expect("spawning chibio-supervisor");
         self.sup = Some(child);
-        wait_for("the control socket", Duration::from_secs(20), || self.client().time_status().ok());
+        wait_for("the control socket", Duration::from_secs(20), || {
+            self.client().time_status().ok()
+        });
     }
 
     fn client(&self) -> SupervisorClient {
@@ -179,7 +218,10 @@ impl Stack {
                 assert!(st.success(), "supervisor exit status {st}");
                 return;
             }
-            assert!(t0.elapsed() < Duration::from_secs(90), "the supervisor did not stop");
+            assert!(
+                t0.elapsed() < Duration::from_secs(90),
+                "the supervisor did not stop"
+            );
             std::thread::sleep(Duration::from_millis(100));
         }
     }
@@ -192,16 +234,22 @@ impl Stack {
 
     /// Both reactors listed with a running process; returns them by slot.
     fn reactors_up(&self) -> Vec<ReactorEntry> {
-        wait_for("2 running reactor processes", Duration::from_secs(60), || {
-            let l = self.client().list_reactors().ok()?;
-            (l.len() == 2
-                && l.iter().all(|r| matches!(r.process, ProcessState::Running { .. }) && r.run_state.is_some()))
-            .then(|| {
-                let mut l = l;
-                l.sort_by_key(|r| r.slot);
-                l
-            })
-        })
+        wait_for(
+            "2 running reactor processes",
+            Duration::from_secs(60),
+            || {
+                let l = self.client().list_reactors().ok()?;
+                (l.len() == 2
+                    && l.iter().all(|r| {
+                        matches!(r.process, ProcessState::Running { .. }) && r.run_state.is_some()
+                    }))
+                .then(|| {
+                    let mut l = l;
+                    l.sort_by_key(|r| r.slot);
+                    l
+                })
+            },
+        )
     }
 
     fn print_logs(&self) {
@@ -258,15 +306,29 @@ fn pid_of(e: &ReactorEntry) -> u32 {
 }
 
 fn run_config() -> RunConfig {
-    let lib = |n: &str| ScriptSpec { name: n.into(), source: ScriptSource::Library { path: format!("std/{n}.rhai") } };
+    let lib = |n: &str| ScriptSpec {
+        name: n.into(),
+        source: ScriptSource::Library {
+            path: format!("std/{n}.rhai"),
+        },
+    };
     let mut init = BTreeMap::new();
-    init.insert(VarName::new("thermostat.target").unwrap(), Value::Float(30.0));
-    init.insert(VarName::new("cycle.mode").unwrap(), Value::String("off".into()));
+    init.insert(
+        VarName::new("thermostat.target").unwrap(),
+        Value::Float(30.0),
+    );
+    init.insert(
+        VarName::new("cycle.mode").unwrap(),
+        Value::String("off".into()),
+    );
     RunConfig {
         scripts: vec![
             lib("thermostat"),
             lib("cycle"),
-            ScriptSpec { name: "probe".into(), source: ScriptSource::Inline { code: PROBE.into() } },
+            ScriptSpec {
+                name: "probe".into(),
+                source: ScriptSource::Inline { code: PROBE.into() },
+            },
         ],
         initial_values: init,
     }
@@ -276,8 +338,15 @@ fn all_records(r: &ReactorClient) -> Vec<Record> {
     let mut out = Vec::new();
     let mut after = 0;
     loop {
-        let page = r.records(RecordQuery { after_seq: after, limit: 1000 }).unwrap();
-        let Some(last) = page.records.last() else { break };
+        let page = r
+            .records(RecordQuery {
+                after_seq: after,
+                limit: 1000,
+            })
+            .unwrap();
+        let Some(last) = page.records.last() else {
+            break;
+        };
         after = last.seq;
         out.extend(page.records);
     }
@@ -285,13 +354,19 @@ fn all_records(r: &ReactorClient) -> Vec<Record> {
 }
 
 fn events(recs: &[Record], name: &str) -> usize {
-    recs.iter().filter(|r| matches!(&r.body, RecordBody::Event { event, .. } if event == name)).count()
+    recs.iter()
+        .filter(|r| matches!(&r.body, RecordBody::Event { event, .. } if event == name))
+        .count()
 }
 
 fn probe_n(r: &ReactorClient) -> i64 {
     r.variables()
         .ok()
-        .and_then(|s| s.vars.into_iter().find(|v| v.meta.name.as_str() == "probe.n"))
+        .and_then(|s| {
+            s.vars
+                .into_iter()
+                .find(|v| v.meta.name.as_str() == "probe.n")
+        })
         .and_then(|v| match v.value {
             Value::Int(i) => Some(i),
             _ => None,
@@ -306,7 +381,9 @@ fn running(r: &ReactorClient) -> bool {
 /// Waits until the probe of `r` has advanced by `by` from now.
 fn probe_advances(r: &ReactorClient, by: i64, what: &str) {
     let n0 = probe_n(r);
-    wait_for(what, Duration::from_secs(30), || (probe_n(r) >= n0 + by && n0 >= 0).then_some(()));
+    wait_for(what, Duration::from_secs(30), || {
+        (probe_n(r) >= n0 + by && n0 >= 0).then_some(())
+    });
 }
 
 #[test]
@@ -320,17 +397,35 @@ fn kill_tests() {
     let (r0, r2) = (st.reactor(&m0), st.reactor(&m2));
 
     // An experiment: M0 starts first, M2 joins later.
-    let exp = sup.create_experiment(CreateExperiment { name: "full stack".into(), confirm_time: None }).unwrap();
+    let exp = sup
+        .create_experiment(CreateExperiment {
+            name: "full stack".into(),
+            confirm_time: None,
+        })
+        .unwrap();
     assert!(exp.current);
-    wait_for("both reactors joined the experiment", Duration::from_secs(20), || {
-        [&r0, &r2].iter().all(|r| r.status().is_ok_and(|s| s.experiment.is_some())).then_some(())
-    });
+    wait_for(
+        "both reactors joined the experiment",
+        Duration::from_secs(20),
+        || {
+            [&r0, &r2]
+                .iter()
+                .all(|r| r.status().is_ok_and(|s| s.experiment.is_some()))
+                .then_some(())
+        },
+    );
     r0.configure(run_config()).unwrap();
     r0.start().unwrap();
     probe_advances(&r0, 3, "M0's probe");
     let e = sup.current_experiment().unwrap().unwrap();
     wait_for("M0 in experiment.json", Duration::from_secs(10), || {
-        sup.current_experiment().unwrap().unwrap().file.devices.contains(&m0).then_some(())
+        sup.current_experiment()
+            .unwrap()
+            .unwrap()
+            .file
+            .devices
+            .contains(&m0)
+            .then_some(())
     });
     assert!(!e.file.devices.contains(&m2));
     r2.configure(run_config()).unwrap();
@@ -349,9 +444,14 @@ fn kill_tests() {
         (pid_of(&l[0]) != p0).then_some(l)
     });
     assert_eq!(pid_of(&l[1]), p2, "M2's process must not change");
-    wait_for("M0 resumed", Duration::from_secs(30), || running(&r0).then_some(()));
+    wait_for("M0 resumed", Duration::from_secs(30), || {
+        running(&r0).then_some(())
+    });
     probe_advances(&r0, 3, "M0's probe after the respawn");
-    assert!(events(&all_records(&r0), "resume") >= 1, "a resume event after the respawn");
+    assert!(
+        events(&all_records(&r0), "resume") >= 1,
+        "a resume event after the respawn"
+    );
 
     // --- kill -9 the HAL ---
     let hal_pid = match sup.health().unwrap().hal_process {
@@ -360,12 +460,18 @@ fn kill_tests() {
     };
     let reapplied_before = events(&all_records(&r0), "outputs_reapplied");
     sigkill(hal_pid);
-    let new_hal = wait_for("the HAL respawned", Duration::from_secs(60), || match sup.health().ok()?.hal_process {
-        ProcessState::Running { pid } if pid != hal_pid && sup.health().ok()?.hal.is_some() => Some(pid),
-        _ => None,
+    let new_hal = wait_for("the HAL respawned", Duration::from_secs(60), || {
+        match sup.health().ok()?.hal_process {
+            ProcessState::Running { pid } if pid != hal_pid && sup.health().ok()?.hal.is_some() => {
+                Some(pid)
+            }
+            _ => None,
+        }
     });
     assert_ne!(new_hal, hal_pid);
-    wait_for("both runs running again", Duration::from_secs(60), || (running(&r0) && running(&r2)).then_some(()));
+    wait_for("both runs running again", Duration::from_secs(60), || {
+        (running(&r0) && running(&r2)).then_some(())
+    });
     probe_advances(&r0, 2, "M0's probe after the HAL restart");
     probe_advances(&r2, 2, "M2's probe after the HAL restart");
     wait_for("outputs re-applied", Duration::from_secs(30), || {
@@ -375,7 +481,9 @@ fn kill_tests() {
     wait_for("outputs on in the new HAL", Duration::from_secs(30), || {
         use chibio_api::hal::Controller;
         let d = hal.devices().ok()?;
-        d.iter().all(|i| !i.outputs.is_empty() && !i.leases.is_empty()).then_some(())
+        d.iter()
+            .all(|i| !i.outputs.is_empty() && !i.leases.is_empty())
+            .then_some(())
     });
     let l = st.reactors_up();
     assert_eq!(pid_of(&l[1]), p2, "reactor processes survive a HAL restart");
@@ -386,34 +494,59 @@ fn kill_tests() {
     probe_advances(&r2, 2, "M2's probe without a supervisor");
     st.start();
     let l = st.reactors_up();
-    assert_eq!(l.iter().map(pid_of).collect::<Vec<_>>(), pids, "the new supervisor adopts the reactor processes");
-    assert!(matches!(st.client().health().unwrap().hal_process, ProcessState::Running { pid } if pid == new_hal));
+    assert_eq!(
+        l.iter().map(pid_of).collect::<Vec<_>>(),
+        pids,
+        "the new supervisor adopts the reactor processes"
+    );
+    assert!(
+        matches!(st.client().health().unwrap().hal_process, ProcessState::Running { pid } if pid == new_hal)
+    );
     assert!(running(&r0) && running(&r2));
 
     // --- clean supervisor restart: everything stops and resumes ---
     let n_before = probe_n(&r0);
     st.stop();
-    assert!(!alive(new_hal) && pids.iter().all(|p| !alive(*p)), "children stopped with the supervisor");
+    assert!(
+        !alive(new_hal) && pids.iter().all(|p| !alive(*p)),
+        "children stopped with the supervisor"
+    );
     st.start();
     let sup = st.client();
     st.reactors_up();
-    wait_for("runs resumed after the restart", Duration::from_secs(60), || {
-        (running(&r0) && running(&r2)).then_some(())
-    });
+    wait_for(
+        "runs resumed after the restart",
+        Duration::from_secs(60),
+        || (running(&r0) && running(&r2)).then_some(()),
+    );
     let recs = all_records(&r0);
-    assert!(events(&recs, "stop") >= 1 && events(&recs, "resume") >= 2, "stop (shutdown) and resume events");
+    assert!(
+        events(&recs, "stop") >= 1 && events(&recs, "resume") >= 2,
+        "stop (shutdown) and resume events"
+    );
     probe_advances(&r0, 2, "M0's probe after the clean restart");
     assert!(n_before > 0);
 
     // --- end the experiment ---
     let ended = sup.end_experiment().unwrap();
     assert!(ended.file.ended.is_some());
-    assert_eq!(ended.file.devices, vec![m0.clone(), m2.clone()], "join order");
-    assert_eq!(ended.file.reactor_names.get(&m0).map(String::as_str), Some("R-zero"));
+    assert_eq!(
+        ended.file.devices,
+        vec![m0.clone(), m2.clone()],
+        "join order"
+    );
+    assert_eq!(
+        ended.file.reactor_names.get(&m0).map(String::as_str),
+        Some("R-zero")
+    );
     assert!(sup.current_experiment().unwrap().is_none());
     for r in [&r0, &r2] {
         let s = r.status().unwrap();
-        assert!(matches!(s.run_state, RunState::Idle { .. }), "{:?}", s.run_state);
+        assert!(
+            matches!(s.run_state, RunState::Idle { .. }),
+            "{:?}",
+            s.run_state
+        );
         assert!(s.experiment.is_none());
     }
     assert!(!st.data.join("state/current_experiment.json").exists());
@@ -434,13 +567,18 @@ fn kill_tests() {
         assert!(std::fs::read_dir(dd.join("data")).unwrap().count() >= 1);
     }
     let x = sup
-        .export_csv(ExportRequest { experiment: Some(ended.file.folder.clone()), devices: None, include_unresolved: false })
+        .export_csv(ExportRequest {
+            experiment: Some(ended.file.folder.clone()),
+            devices: None,
+            include_unresolved: false,
+        })
         .unwrap();
     assert_eq!(x.files.len(), 2);
     assert!(x.rows > 20);
     assert!(x.files.iter().any(|f| f.ends_with("R-zero.csv")));
     assert!(x.files.iter().any(|f| f.ends_with(&format!("{m2}.csv"))));
-    let csv = std::fs::read_to_string(x.files.iter().find(|f| f.ends_with("R-zero.csv")).unwrap()).unwrap();
+    let csv = std::fs::read_to_string(x.files.iter().find(|f| f.ends_with("R-zero.csv")).unwrap())
+        .unwrap();
     assert!(csv.starts_with("reactor,device_id,seq,"));
     assert!(csv.contains("probe.n") && csv.contains("thermostat.target"));
 
@@ -461,7 +599,11 @@ fn clock_trust_and_pointer_repair() {
     assert_eq!(sup.time_status().unwrap().trust, ClockTrust::Unconfirmed);
     assert!(sup.time_status().unwrap().unconfirmed_since.is_some());
     assert_eq!(
-        sup.create_experiment(CreateExperiment { name: "x".into(), confirm_time: None }).unwrap_err(),
+        sup.create_experiment(CreateExperiment {
+            name: "x".into(),
+            confirm_time: None
+        })
+        .unwrap_err(),
         ControlError::ClockUnconfirmed
     );
     assert!(matches!(
@@ -469,13 +611,22 @@ fn clock_trust_and_pointer_repair() {
         ControlError::InvalidArgument { .. }
     ));
     let now = SystemClock.wall();
-    let e = sup.create_experiment(CreateExperiment { name: "clock test".into(), confirm_time: Some(now) }).unwrap();
+    let e = sup
+        .create_experiment(CreateExperiment {
+            name: "clock test".into(),
+            confirm_time: Some(now),
+        })
+        .unwrap();
     assert_eq!(e.file.created_clock, ClockTrust::UserConfirmed);
     let t = sup.time_status().unwrap();
     assert_eq!(t.trust, ClockTrust::UserConfirmed);
     assert_eq!(t.last_confirmation.map(|c| c.0), Some(now));
     assert!(matches!(
-        sup.create_experiment(CreateExperiment { name: "y".into(), confirm_time: None }).unwrap_err(),
+        sup.create_experiment(CreateExperiment {
+            name: "y".into(),
+            confirm_time: None
+        })
+        .unwrap_err(),
         ControlError::ExperimentActive { .. }
     ));
 
@@ -486,14 +637,21 @@ fn clock_trust_and_pointer_repair() {
     st.start();
     let sup = st.client();
     assert_eq!(sup.time_status().unwrap().trust, ClockTrust::UserConfirmed);
-    let cur = sup.current_experiment().unwrap().expect("pointer rebuilt by the scan");
+    let cur = sup
+        .current_experiment()
+        .unwrap()
+        .expect("pointer rebuilt by the scan");
     assert_eq!(cur.file.folder, e.file.folder);
     assert!(st.data.join("state/current_experiment.json").is_file());
     let l = st.reactors_up();
     for r in &l {
         let rc = st.reactor(&r.device_id);
         wait_for("reactor joined", Duration::from_secs(20), || {
-            rc.status().ok()?.experiment.filter(|x| x.folder == e.file.folder).map(|_| ())
+            rc.status()
+                .ok()?
+                .experiment
+                .filter(|x| x.folder == e.file.folder)
+                .map(|_| ())
         });
     }
 
@@ -504,7 +662,10 @@ fn clock_trust_and_pointer_repair() {
     });
     let ended = sup.end_experiment().unwrap();
     assert!(ended.file.devices.is_empty(), "nobody started a run");
-    assert_eq!(sup.end_experiment().unwrap_err(), ControlError::NoExperiment);
+    assert_eq!(
+        sup.end_experiment().unwrap_err(),
+        ControlError::NoExperiment
+    );
     let sup_pid = st.sup_pid();
     st.stop();
     assert!(!alive(sup_pid));

@@ -10,7 +10,11 @@ pub fn process(p: &ProcessState) -> String {
     match p {
         ProcessState::Starting => "starting".into(),
         ProcessState::Running { pid } => format!("running (pid {pid})"),
-        ProcessState::Restarting { attempt, next_in_s, last_exit } => {
+        ProcessState::Restarting {
+            attempt,
+            next_in_s,
+            last_exit,
+        } => {
             format!("restarting #{attempt} in {next_in_s:.0} s ({last_exit})")
         }
         ProcessState::Stopped => "stopped".into(),
@@ -19,7 +23,9 @@ pub fn process(p: &ProcessState) -> String {
 
 pub fn run_state(r: &RunState) -> String {
     match r {
-        RunState::WaitingForReactor { resume_pending: true } => "waiting (resume pending)".into(),
+        RunState::WaitingForReactor {
+            resume_pending: true,
+        } => "waiting (resume pending)".into(),
         RunState::WaitingForReactor { .. } => "waiting".into(),
         RunState::Idle { error: Some(e) } => format!("idle (error: {e})"),
         RunState::Idle { error: None } => "idle".into(),
@@ -33,7 +39,10 @@ pub fn hal_state(s: &ReactorState) -> String {
     match s {
         ReactorState::Ready => "ready".into(),
         ReactorState::Absent => "absent".into(),
-        ReactorState::Faulted { reason } => format!("faulted ({})", serde_json::to_string(reason).unwrap_or_default()),
+        ReactorState::Faulted { reason } => format!(
+            "faulted ({})",
+            serde_json::to_string(reason).unwrap_or_default()
+        ),
     }
 }
 
@@ -49,9 +58,11 @@ pub fn script_state(s: &ScriptState) -> String {
 /// One line per record: `seq t_exp slot source kind payload`.
 pub fn record_line(r: &Record) -> String {
     let payload = match &r.body {
-        RecordBody::Sample { values } => {
-            values.iter().map(|(k, v)| format!("{k}={}", value(v))).collect::<Vec<_>>().join(" ")
-        }
+        RecordBody::Sample { values } => values
+            .iter()
+            .map(|(k, v)| format!("{k}={}", value(v)))
+            .collect::<Vec<_>>()
+            .join(" "),
         other => {
             let v = serde_json::to_value(other).unwrap_or_default();
             let mut m = v.as_object().cloned().unwrap_or_default();
@@ -76,7 +87,10 @@ pub fn record_line(r: &Record) -> String {
 
 pub fn value(v: &Value) -> String {
     match v {
-        Value::Float(x) => format!("{x:.4}").trim_end_matches('0').trim_end_matches('.').to_string(),
+        Value::Float(x) => format!("{x:.4}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string(),
         other => other.to_string(),
     }
 }
@@ -97,15 +111,27 @@ pub fn parse_time(s: &str) -> anyhow::Result<EpochMs> {
     let err = || anyhow::anyhow!("time {s:?}: expected epoch ms or YYYY-MM-DDTHH:MM:SS[.fff]Z");
     let s2 = s.strip_suffix('Z').ok_or_else(err)?;
     let (date, time) = s2.split_once('T').ok_or_else(err)?;
-    let d: Vec<i64> = date.split('-').map(|x| x.parse()).collect::<Result<_, _>>().map_err(|_| err())?;
+    let d: Vec<i64> = date
+        .split('-')
+        .map(|x| x.parse())
+        .collect::<Result<_, _>>()
+        .map_err(|_| err())?;
     let (hms, frac) = time.split_once('.').unwrap_or((time, "0"));
-    let t: Vec<i64> = hms.split(':').map(|x| x.parse()).collect::<Result<_, _>>().map_err(|_| err())?;
+    let t: Vec<i64> = hms
+        .split(':')
+        .map(|x| x.parse())
+        .collect::<Result<_, _>>()
+        .map_err(|_| err())?;
     if d.len() != 3 || t.len() != 3 || !(1..=12).contains(&d[1]) || !(1..=31).contains(&d[2]) {
         return Err(err());
     }
-    let ms_frac: i64 = format!("{:0<3}", &frac[..frac.len().min(3)]).parse().map_err(|_| err())?;
+    let ms_frac: i64 = format!("{:0<3}", &frac[..frac.len().min(3)])
+        .parse()
+        .map_err(|_| err())?;
     let days = days_from_civil(d[0], d[1], d[2]);
-    Ok(EpochMs(((days * 86_400 + t[0] * 3600 + t[1] * 60 + t[2]) * 1000) + ms_frac))
+    Ok(EpochMs(
+        ((days * 86_400 + t[0] * 3600 + t[1] * 60 + t[2]) * 1000) + ms_frac,
+    ))
 }
 
 /// H. Hinnant's days_from_civil.
@@ -135,7 +161,10 @@ pub fn parse_value(s: &str) -> Value {
             return Value::Float(f);
         }
     }
-    let t = s.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(s);
+    let t = s
+        .strip_prefix('"')
+        .and_then(|t| t.strip_suffix('"'))
+        .unwrap_or(s);
     Value::String(t.to_string())
 }
 
@@ -148,7 +177,9 @@ pub fn parse_duration(s: &str) -> anyhow::Result<std::time::Duration> {
         Some('d') => (&s[..s.len() - 1], 86_400.0),
         _ => (s, 1.0),
     };
-    let v: f64 = num.parse().map_err(|_| anyhow::anyhow!("duration {s:?}: expected e.g. 90s, 15m, 2h"))?;
+    let v: f64 = num
+        .parse()
+        .map_err(|_| anyhow::anyhow!("duration {s:?}: expected e.g. 90s, 15m, 2h"))?;
     if !(v.is_finite() && v >= 0.0) {
         anyhow::bail!("duration {s:?} must be ≥ 0");
     }
@@ -161,10 +192,22 @@ mod tests {
 
     #[test]
     fn times() {
-        assert_eq!(parse_time("1796743800000").unwrap(), EpochMs(1_796_743_800_000));
-        assert_eq!(parse_time("2026-12-08T15:30:00Z").unwrap(), EpochMs(1_796_743_800_000));
-        assert_eq!(parse_time("2026-12-08T15:30:00.25Z").unwrap(), EpochMs(1_796_743_800_250));
-        assert_eq!(parse_time("2000-02-29T00:00:00Z").unwrap(), EpochMs(951_782_400_000));
+        assert_eq!(
+            parse_time("1796743800000").unwrap(),
+            EpochMs(1_796_743_800_000)
+        );
+        assert_eq!(
+            parse_time("2026-12-08T15:30:00Z").unwrap(),
+            EpochMs(1_796_743_800_000)
+        );
+        assert_eq!(
+            parse_time("2026-12-08T15:30:00.25Z").unwrap(),
+            EpochMs(1_796_743_800_250)
+        );
+        assert_eq!(
+            parse_time("2000-02-29T00:00:00Z").unwrap(),
+            EpochMs(951_782_400_000)
+        );
         assert!(parse_time("2026-12-08 15:30").is_err());
         assert_eq!(iso(EpochMs(1_796_743_800_000)), "2026-12-08T15:30:00Z");
     }

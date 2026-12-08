@@ -36,7 +36,12 @@ fn proc_stat(pid: u32) -> Option<(char, u64)> {
 /// The command line of `pid` (arguments joined with spaces).
 pub fn proc_cmdline(pid: u32) -> Option<String> {
     let b = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-    Some(b.split(|c| *c == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect::<Vec<_>>().join(" "))
+    Some(
+        b.split(|c| *c == 0)
+            .map(|a| String::from_utf8_lossy(a).into_owned())
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 fn describe(status: ExitStatus) -> String {
@@ -63,7 +68,10 @@ impl Proc {
 
     /// Adopts a running process.
     pub fn adopt(pid: u32) -> Proc {
-        Proc::Adopted { pid, start_time: proc_stat(pid).map(|s| s.1) }
+        Proc::Adopted {
+            pid,
+            start_time: proc_stat(pid).map(|s| s.1),
+        }
     }
 
     pub fn pid(&self) -> u32 {
@@ -124,14 +132,18 @@ impl Proc {
         if let Some(d) = self.wait_timeout(grace) {
             return d;
         }
-        tracing::warn!(pid = self.pid(), "did not exit within {grace:?} after SIGTERM: SIGKILL");
+        tracing::warn!(
+            pid = self.pid(),
+            "did not exit within {grace:?} after SIGTERM: SIGKILL"
+        );
         self.kill()
     }
 
     /// SIGKILL and wait (up to 5 s).
     pub fn kill(&mut self) -> String {
         self.signal(libc::SIGKILL);
-        self.wait_timeout(Duration::from_secs(5)).unwrap_or_else(|| "did not die after SIGKILL".into())
+        self.wait_timeout(Duration::from_secs(5))
+            .unwrap_or_else(|| "did not die after SIGKILL".into())
     }
 }
 
@@ -139,7 +151,11 @@ impl Proc {
 pub fn socket_peer_pid(path: &Path) -> Option<u32> {
     use std::os::fd::AsRawFd;
     let s = std::os::unix::net::UnixStream::connect(path).ok()?;
-    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: getsockopt with a correctly sized ucred buffer.
     let r = unsafe {
@@ -165,7 +181,11 @@ pub struct Backoff {
 
 impl Backoff {
     pub fn new(max: Duration) -> Self {
-        Backoff { attempt: 0, max, stable: Duration::from_secs(60) }
+        Backoff {
+            attempt: 0,
+            max,
+            stable: Duration::from_secs(60),
+        }
     }
 
     /// The delay before the next spawn, given how long the child ran.
@@ -204,7 +224,10 @@ mod tests {
         assert!(a.try_exited().is_none());
         // (right after the fork the child may not have exec'd yet)
         let t0 = Instant::now();
-        while !proc_cmdline(p.pid()).unwrap_or_default().contains("sleep 30") {
+        while !proc_cmdline(p.pid())
+            .unwrap_or_default()
+            .contains("sleep 30")
+        {
             assert!(t0.elapsed() < Duration::from_secs(5));
             std::thread::sleep(Duration::from_millis(10));
         }

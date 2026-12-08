@@ -47,7 +47,9 @@ use chibio_rpc::client::{HalClient, ReactorClient};
 use tokio::runtime::Handle;
 
 use crate::children::{Backoff, Proc, proc_cmdline, socket_peer_pid};
-use crate::trust::{ConfirmationFile, NtpProbe, TrustEvent, TrustTracker, boot_id, newest_commit_wall};
+use crate::trust::{
+    ConfirmationFile, NtpProbe, TrustEvent, TrustTracker, boot_id, newest_commit_wall,
+};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const TICK: Duration = Duration::from_millis(250);
@@ -144,10 +146,14 @@ pub struct Supervisor {
 
 fn io_err(e: StorageError) -> ControlError {
     match e {
-        StorageError::NotFound(p) => ControlError::NotFound { what: p.display().to_string() },
+        StorageError::NotFound(p) => ControlError::NotFound {
+            what: p.display().to_string(),
+        },
         StorageError::Invalid(m) if m == "no current experiment" => ControlError::NoExperiment,
         StorageError::Invalid(m) => ControlError::InvalidArgument { message: m },
-        e => ControlError::Io { message: e.to_string() },
+        e => ControlError::Io {
+            message: e.to_string(),
+        },
     }
 }
 
@@ -159,7 +165,11 @@ impl Supervisor {
     /// Start-up steps that need no child: cleanup of `state/` leftovers, the
     /// current experiment (repairing a missing or corrupt pointer *before*
     /// any reactor reads it), its device list, and the clock trust state.
-    pub fn new(mut cfg: Config, clock: Arc<dyn Clock>, rt: Handle) -> anyhow::Result<Arc<Supervisor>> {
+    pub fn new(
+        mut cfg: Config,
+        clock: Arc<dyn Clock>,
+        rt: Handle,
+    ) -> anyhow::Result<Arc<Supervisor>> {
         cfg.data_dir = std::path::absolute(&cfg.data_dir)?;
         cfg.socket_dir = std::path::absolute(&cfg.socket_dir)?;
         let store = ExperimentStore::new(Layout::new(&cfg.data_dir), Io::new(), clock.clone());
@@ -353,7 +363,11 @@ impl Supervisor {
                     }
                 }
             }
-            let interval = if h.ready { self.cfg.ping_interval } else { Duration::from_millis(500) };
+            let interval = if h.ready {
+                self.cfg.ping_interval
+            } else {
+                Duration::from_millis(500)
+            };
             poll_due = h.proc.is_some() && h.last_poll.is_none_or(|t| t.elapsed() >= interval);
             if poll_due {
                 h.last_poll = Some(now);
@@ -364,7 +378,9 @@ impl Supervisor {
         }
         let health = self.hal.health();
         let mut h = lock(&self.hal_child);
-        let Some(pid) = h.proc.as_ref().map(Proc::pid) else { return };
+        let Some(pid) = h.proc.as_ref().map(Proc::pid) else {
+            return;
+        };
         match health {
             Ok(health) => {
                 h.failures = 0;
@@ -378,7 +394,10 @@ impl Supervisor {
                         "chibio-hal ready"
                     );
                     if health.version != VERSION {
-                        tracing::warn!("chibio-hal version {} differs from ours ({VERSION})", health.version);
+                        tracing::warn!(
+                            "chibio-hal version {} differs from ours ({VERSION})",
+                            health.version
+                        );
                     }
                     self.rescan_requested.store(true, Ordering::SeqCst);
                 }
@@ -386,7 +405,11 @@ impl Supervisor {
             Err(e) => {
                 if h.ready {
                     h.failures += 1;
-                    tracing::warn!("chibio-hal health failed ({}/{}): {e}", h.failures, self.cfg.max_poll_failures);
+                    tracing::warn!(
+                        "chibio-hal health failed ({}/{}): {e}",
+                        h.failures,
+                        self.cfg.max_poll_failures
+                    );
                     if h.failures >= self.cfg.max_poll_failures {
                         tracing::error!("chibio-hal is unresponsive: killing it");
                         if let Some(p) = h.proc.as_mut() {
@@ -394,7 +417,10 @@ impl Supervisor {
                         }
                     }
                 } else if h.spawned_at.elapsed() > self.cfg.hal_ready_timeout {
-                    tracing::error!("chibio-hal not ready after {:?}: killing it", self.cfg.hal_ready_timeout);
+                    tracing::error!(
+                        "chibio-hal not ready after {:?}: killing it",
+                        self.cfg.hal_ready_timeout
+                    );
                     if let Some(p) = h.proc.as_mut() {
                         p.signal(libc::SIGKILL);
                     }
@@ -479,7 +505,9 @@ impl Supervisor {
             });
             reactors.insert(d.device_id.clone(), child.clone());
             let s = self.clone();
-            spawn_thread(&format!("sup-r-{}", short(&d.device_id)), move || s.reactor_loop(child));
+            spawn_thread(&format!("sup-r-{}", short(&d.device_id)), move || {
+                s.reactor_loop(child)
+            });
         }
     }
 
@@ -606,7 +634,9 @@ impl Supervisor {
         let mut check_version = false;
         {
             let mut i = lock(&r.inner);
-            let Some(pid) = i.proc.as_ref().map(Proc::pid) else { return };
+            let Some(pid) = i.proc.as_ref().map(Proc::pid) else {
+                return;
+            };
             match &res {
                 Ok(st) => {
                     i.failures = 0;
@@ -656,7 +686,9 @@ impl Supervisor {
                 self.note_joined(&e.folder, &r.device);
             }
         }
-        let Ok(_g) = self.exp_op.try_read() else { return };
+        let Ok(_g) = self.exp_op.try_read() else {
+            return;
+        };
         let current = lock(&self.current).clone();
         match (&current, &st.experiment) {
             (Some(c), e) if e.as_ref().map(|e| &e.folder) != Some(&c.folder) => {
@@ -694,10 +726,14 @@ impl Supervisor {
     /// Adds every device folder with a `reactor.json` to `devices`.
     fn sync_devices(&self, folder: &str) {
         let dir = self.store.layout().experiment_dir(folder);
-        let Ok(rd) = std::fs::read_dir(&dir) else { return };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            return;
+        };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            let Ok(dev) = DeviceId::new(name) else { continue };
+            let Ok(dev) = DeviceId::new(name) else {
+                continue;
+            };
             if e.path().join("reactor.json").is_file() {
                 self.note_joined(folder, &dev);
             }
@@ -707,13 +743,27 @@ impl Supervisor {
     fn exp_ref(&self, e: &ExperimentFile) -> ExperimentRef {
         ExperimentRef {
             folder: e.folder.clone(),
-            path: self.store.layout().experiment_dir(&e.folder).display().to_string(),
+            path: self
+                .store
+                .layout()
+                .experiment_dir(&e.folder)
+                .display()
+                .to_string(),
             name: e.name.clone(),
         }
     }
 
     fn info(&self, e: ExperimentFile, current: bool) -> ExperimentInfo {
-        ExperimentInfo { path: self.store.layout().experiment_dir(&e.folder).display().to_string(), file: e, current }
+        ExperimentInfo {
+            path: self
+                .store
+                .layout()
+                .experiment_dir(&e.folder)
+                .display()
+                .to_string(),
+            file: e,
+            current,
+        }
     }
 
     fn running_reactors(&self) -> Vec<Arc<ReactorChild>> {
@@ -754,14 +804,25 @@ impl Supervisor {
     fn log_trust_events(&self, ev: &[TrustEvent]) {
         for e in ev {
             match e {
-                TrustEvent::Changed { from, to } => tracing::info!("clock trust: {from:?} -> {to:?}"),
-                TrustEvent::Stepped { delta_ms, discrepancy: true } => tracing::warn!(
+                TrustEvent::Changed { from, to } => {
+                    tracing::info!("clock trust: {from:?} -> {to:?}")
+                }
+                TrustEvent::Stepped {
+                    delta_ms,
+                    discrepancy: true,
+                } => tracing::warn!(
                     delta_s = *delta_ms as f64 / 1000.0,
                     "clock_discrepancy: NTP corrected the user-confirmed time by {:.3} s (no data is rewritten)",
                     *delta_ms as f64 / 1000.0
                 ),
-                TrustEvent::Stepped { delta_ms, discrepancy: false } => {
-                    tracing::warn!("the wall clock stepped by {:.3} s", *delta_ms as f64 / 1000.0)
+                TrustEvent::Stepped {
+                    delta_ms,
+                    discrepancy: false,
+                } => {
+                    tracing::warn!(
+                        "the wall clock stepped by {:.3} s",
+                        *delta_ms as f64 / 1000.0
+                    )
                 }
                 TrustEvent::NtpBeforeCommit { wall, newest } => tracing::warn!(
                     "NTP reports synchronisation, but the wall clock ({}) is before the newest checkpoint ({}): \
@@ -784,11 +845,17 @@ impl Supervisor {
             return Ok(t.status(self.clock.wall()));
         }
         if now < MIN_PLAUSIBLE_WALL || now > MAX_PLAUSIBLE_WALL {
-            return Err(ControlError::InvalidArgument { message: format!("implausible time {} ms", now.0) });
+            return Err(ControlError::InvalidArgument {
+                message: format!("implausible time {} ms", now.0),
+            });
         }
         let before = self.clock.wall();
         if self.cfg.set_system_clock {
-            self.clock.set_system_time(now).map_err(|e| ControlError::Internal { message: e.to_string() })?;
+            self.clock
+                .set_system_time(now)
+                .map_err(|e| ControlError::Internal {
+                    message: e.to_string(),
+                })?;
         } else {
             tracing::warn!("--no-set-system-clock: the system clock is NOT set");
         }
@@ -801,12 +868,19 @@ impl Supervisor {
         );
         if let Some(b) = boot_id() {
             let path = Self::confirmation_path(self.store.layout());
-            let f = ConfirmationFile { boot_id: b, confirmed_at: now };
+            let f = ConfirmationFile {
+                boot_id: b,
+                confirmed_at: now,
+            };
             let res = self
                 .store
                 .io()
                 .create_dir_all(&self.store.layout().root_state_dir())
-                .and_then(|()| self.store.io().write_atomic(&path, &serde_json::to_vec_pretty(&f).unwrap_or_default()));
+                .and_then(|()| {
+                    self.store
+                        .io()
+                        .write_atomic(&path, &serde_json::to_vec_pretty(&f).unwrap_or_default())
+                });
             if let Err(e) = res {
                 tracing::warn!("writing {}: {e}", path.display());
             }
@@ -877,7 +951,10 @@ fn short(d: &DeviceId) -> String {
 }
 
 fn spawn_thread(name: &str, f: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new().name(name.to_string()).spawn(f).expect("spawning a supervisor thread");
+    std::thread::Builder::new()
+        .name(name.to_string())
+        .spawn(f)
+        .expect("spawning a supervisor thread");
 }
 
 fn validate_name(name: &str, max: usize, what: &str) -> ControlResult<()> {
@@ -900,21 +977,33 @@ pub struct Served(pub Arc<Supervisor>);
 impl ControlService for Served {
     fn list_reactors(&self) -> ControlResult<Vec<ReactorEntry>> {
         let s = &self.0;
-        let names = lock(&s.current).as_ref().map(|c| c.reactor_names.clone()).unwrap_or_default();
+        let names = lock(&s.current)
+            .as_ref()
+            .map(|c| c.reactor_names.clone())
+            .unwrap_or_default();
         let reactors: Vec<Arc<ReactorChild>> = lock(&s.reactors).values().cloned().collect();
-        Ok(reactors.iter().map(|r| s.reactor_entry(r, &names)).collect())
+        Ok(reactors
+            .iter()
+            .map(|r| s.reactor_entry(r, &names))
+            .collect())
     }
 
     fn rescan(&self) -> ControlResult<ScanResult> {
         if !self.0.hal_ready() {
-            return Err(ControlError::Unavailable { message: "the HAL is not running".into() });
+            return Err(ControlError::Unavailable {
+                message: "the HAL is not running".into(),
+            });
         }
         self.0.do_rescan().map_err(hal_err)
     }
 
     fn health(&self) -> ControlResult<SystemHealth> {
         let s = &self.0;
-        let hal = if s.hal_ready() { s.hal.health().ok() } else { None };
+        let hal = if s.hal_ready() {
+            s.hal.health().ok()
+        } else {
+            None
+        };
         let experiment = lock(&s.current).clone().map(|e| s.info(e, true));
         Ok(SystemHealth {
             hal_process: lock(&s.hal_child).state.clone(),
@@ -932,9 +1021,13 @@ impl ControlService for Served {
         let r = lock(&s.reactors)
             .get(device)
             .cloned()
-            .ok_or_else(|| ControlError::NotFound { what: format!("reactor process for {device}") })?;
+            .ok_or_else(|| ControlError::NotFound {
+                what: format!("reactor process for {device}"),
+            })?;
         if s.stopping() {
-            return Err(ControlError::InvalidState { message: "the supervisor is shutting down".into() });
+            return Err(ControlError::InvalidState {
+                message: "the supervisor is shutting down".into(),
+            });
         }
         let _op = lock(&r.op);
         let old = lock(&r.inner).proc.take();
@@ -963,7 +1056,9 @@ impl ControlService for Served {
                     next_in_s: 1.0,
                     last_exit: format!("spawn failed: {e}"),
                 };
-                Err(ControlError::Internal { message: format!("spawning chibio-reactor: {e}") })
+                Err(ControlError::Internal {
+                    message: format!("spawning chibio-reactor: {e}"),
+                })
             }
         }
     }
@@ -983,7 +1078,10 @@ impl ControlService for Served {
         let s = &self.0;
         let mut cur = lock(&s.current);
         let c = cur.as_mut().ok_or(ControlError::NoExperiment)?;
-        *c = s.store.set_reactor_name(&c.folder, device, name.as_deref()).map_err(io_err)?;
+        *c = s
+            .store
+            .set_reactor_name(&c.folder, device, name.as_deref())
+            .map_err(io_err)?;
         Ok(())
     }
 
@@ -1048,7 +1146,11 @@ impl ControlService for Served {
     fn end_experiment(&self) -> ControlResult<ExperimentInfo> {
         let s = &self.0;
         let _w = s.exp_op.write().unwrap_or_else(|e| e.into_inner());
-        let cur = s.store.current_experiment().map_err(io_err)?.ok_or(ControlError::NoExperiment)?;
+        let cur = s
+            .store
+            .current_experiment()
+            .map_err(io_err)?
+            .ok_or(ControlError::NoExperiment)?;
         tracing::info!(folder = %cur.folder, "ending the experiment");
         let reactors = s.running_reactors();
         let errors: Vec<String> = std::thread::scope(|sc| {
@@ -1070,14 +1172,20 @@ impl ControlService for Served {
         });
         if !errors.is_empty() {
             return Err(ControlError::Internal {
-                message: format!("leave_experiment failed ({}); the experiment is still current", errors.join("; ")),
+                message: format!(
+                    "leave_experiment failed ({}); the experiment is still current",
+                    errors.join("; ")
+                ),
             });
         }
         // The reactors have recorded their final state: complete the device
         // list, mark the experiment ended, clear the pointer.
         *lock(&s.current) = Some(cur.experiment.clone());
         s.sync_devices(&cur.folder);
-        let ended = s.store.end_experiment(&cur.folder, s.clock.wall()).map_err(io_err)?;
+        let ended = s
+            .store
+            .end_experiment(&cur.folder, s.clock.wall())
+            .map_err(io_err)?;
         s.store.clear_current().map_err(io_err)?;
         *lock(&s.current) = None;
         tracing::info!(folder = %ended.folder, devices = ended.devices.len(), "experiment ended");
@@ -1087,7 +1195,11 @@ impl ControlService for Served {
     fn export_csv(&self, request: ExportRequest) -> ControlResult<ExportResult> {
         let s = &self.0;
         let current = lock(&s.current).as_ref().map(|c| c.folder.clone());
-        let folder = request.experiment.clone().or(current.clone()).ok_or(ControlError::NoExperiment)?;
+        let folder = request
+            .experiment
+            .clone()
+            .or(current.clone())
+            .ok_or(ControlError::NoExperiment)?;
         if Some(&folder) == current.as_ref() {
             s.sync_devices(&folder);
         }

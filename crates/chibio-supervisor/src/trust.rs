@@ -51,7 +51,11 @@ pub struct NtpProbe {
 
 impl NtpProbe {
     pub fn new(flag: impl Into<PathBuf>, timedatectl: bool) -> Self {
-        NtpProbe { flag: flag.into(), timedatectl, cache: Mutex::new(None) }
+        NtpProbe {
+            flag: flag.into(),
+            timedatectl,
+            cache: Mutex::new(None),
+        }
     }
 
     pub fn synchronized(&self) -> bool {
@@ -87,7 +91,9 @@ pub struct ConfirmationFile {
 
 /// The kernel's boot ID (changes at every boot).
 pub fn boot_id() -> Option<String> {
-    std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok().map(|s| s.trim().to_string())
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .ok()
+        .map(|s| s.trim().to_string())
 }
 
 /// What an update observed (for logging by the caller).
@@ -155,7 +161,10 @@ impl TrustTracker {
         if let Some(prev) = self.offset_ms {
             let delta = offset - prev;
             if delta.abs() > STEP_THRESHOLD_MS {
-                ev.push(TrustEvent::Stepped { delta_ms: delta, discrepancy: self.user_confirmed && ntp });
+                ev.push(TrustEvent::Stepped {
+                    delta_ms: delta,
+                    discrepancy: self.user_confirmed && ntp,
+                });
             }
         }
         self.offset_ms = Some(offset);
@@ -175,7 +184,10 @@ impl TrustTracker {
         };
         if ntp && before_commit && !self.warned_before_commit {
             self.warned_before_commit = true;
-            ev.push(TrustEvent::NtpBeforeCommit { wall, newest: self.newest_commit_wall.unwrap_or(wall) });
+            ev.push(TrustEvent::NtpBeforeCommit {
+                wall,
+                newest: self.newest_commit_wall.unwrap_or(wall),
+            });
         }
         if to != from {
             if to == ClockTrust::Synced && !from.is_trusted() {
@@ -219,23 +231,35 @@ impl TrustTracker {
 
 /// The newest `last_commit_wall` in the newest checkpoint of every device
 /// folder of the given experiment folders (unvalidated: `run.json` only).
-pub fn newest_commit_wall<'a>(experiment_dirs: impl IntoIterator<Item = &'a Path>) -> Option<EpochMs> {
+pub fn newest_commit_wall<'a>(
+    experiment_dirs: impl IntoIterator<Item = &'a Path>,
+) -> Option<EpochMs> {
     let mut best: Option<EpochMs> = None;
     for exp in experiment_dirs {
-        let Ok(devs) = std::fs::read_dir(exp) else { continue };
+        let Ok(devs) = std::fs::read_dir(exp) else {
+            continue;
+        };
         for d in devs.flatten() {
             let state = d.path().join("state");
-            let Ok(ckpts) = std::fs::read_dir(&state) else { continue };
+            let Ok(ckpts) = std::fs::read_dir(&state) else {
+                continue;
+            };
             let newest = ckpts
                 .flatten()
                 .filter_map(|c| {
                     let n = c.file_name().to_string_lossy().into_owned();
-                    n.strip_prefix("ckpt-").and_then(|s| s.parse::<u64>().ok()).map(|seq| (seq, c.path()))
+                    n.strip_prefix("ckpt-")
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .map(|seq| (seq, c.path()))
                 })
                 .max_by_key(|(seq, _)| *seq);
             let Some((_, path)) = newest else { continue };
-            let Ok(bytes) = std::fs::read(path.join("run.json")) else { continue };
-            let Ok(run) = serde_json::from_slice::<chibio_api::data::RunCheckpoint>(&bytes) else { continue };
+            let Ok(bytes) = std::fs::read(path.join("run.json")) else {
+                continue;
+            };
+            let Ok(run) = serde_json::from_slice::<chibio_api::data::RunCheckpoint>(&bytes) else {
+                continue;
+            };
             if best.is_none_or(|b| run.last_commit_wall > b) {
                 best = Some(run.last_commit_wall);
             }
@@ -253,15 +277,25 @@ mod tests {
     #[test]
     fn unconfirmed_until_ntp() {
         let mut t = TrustTracker::new(None, None);
-        assert!(t.update(false, T, 0).iter().all(|e| !matches!(e, TrustEvent::Changed { .. })));
+        assert!(
+            t.update(false, T, 0)
+                .iter()
+                .all(|e| !matches!(e, TrustEvent::Changed { .. }))
+        );
         assert_eq!(t.trust(), ClockTrust::Unconfirmed);
         assert_eq!(t.status(T).unconfirmed_since, Some(T));
         let ev = t.update(true, EpochMs(T.0 + 2000), 2000);
-        assert!(ev.contains(&TrustEvent::Changed { from: ClockTrust::Unconfirmed, to: ClockTrust::Synced }));
+        assert!(ev.contains(&TrustEvent::Changed {
+            from: ClockTrust::Unconfirmed,
+            to: ClockTrust::Synced
+        }));
         let s = t.status(T);
         assert_eq!(s.trust, ClockTrust::Synced);
         assert_eq!(s.unconfirmed_since, None);
-        assert_eq!(s.last_confirmation, Some((EpochMs(T.0 + 2000), TimeSource::Ntp)));
+        assert_eq!(
+            s.last_confirmation,
+            Some((EpochMs(T.0 + 2000), TimeSource::Ntp))
+        );
         // sticky
         t.update(false, EpochMs(T.0 + 4000), 4000);
         assert_eq!(t.trust(), ClockTrust::Synced);
@@ -289,9 +323,21 @@ mod tests {
         assert!(t.update(false, EpochMs(T.0 + 1000), 2000).is_empty());
         // NTP corrects it by +30 s
         let ev = t.update(true, EpochMs(T.0 + 2000 + 30_000), 3000);
-        assert!(ev.contains(&TrustEvent::Stepped { delta_ms: 30_000, discrepancy: true }), "{ev:?}");
-        assert!(ev.contains(&TrustEvent::Changed { from: ClockTrust::UserConfirmed, to: ClockTrust::Synced }));
-        assert_eq!(t.status(T).last_confirmation.map(|c| c.1), Some(TimeSource::User));
+        assert!(
+            ev.contains(&TrustEvent::Stepped {
+                delta_ms: 30_000,
+                discrepancy: true
+            }),
+            "{ev:?}"
+        );
+        assert!(ev.contains(&TrustEvent::Changed {
+            from: ClockTrust::UserConfirmed,
+            to: ClockTrust::Synced
+        }));
+        assert_eq!(
+            t.status(T).last_confirmation.map(|c| c.1),
+            Some(TimeSource::User)
+        );
     }
 
     #[test]

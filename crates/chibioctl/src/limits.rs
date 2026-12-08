@@ -36,7 +36,9 @@ pub fn check_set(entry: &VarEntry, value: &Value, profile: Option<SafetyProfile>
     }
     if matches!(entry.meta.kind, VarKind::Raw | VarKind::RawConfig) {
         if ns == "heater" {
-            bail!("test limits: the heater is only driven through a thermostat set-point (≤ {MAX_SETPOINT_C} °C)");
+            bail!(
+                "test limits: the heater is only driven through a thermostat set-point (≤ {MAX_SETPOINT_C} °C)"
+            );
         }
         if ns == "uv" || ns.starts_with("pump") {
             bail!("test limits: no direct {ns} control (pumps/UV)");
@@ -54,7 +56,9 @@ pub fn check_set(entry: &VarEntry, value: &Value, profile: Option<SafetyProfile>
 
 fn check_setpoint(name: &str, value: &Value, profile: Option<SafetyProfile>) -> Result<()> {
     if profile != Some(SafetyProfile::Test) {
-        bail!("test limits: set-points only while the HAL runs the test safety profile (it reports {profile:?})");
+        bail!(
+            "test limits: set-points only while the HAL runs the test safety profile (it reports {profile:?})"
+        );
     }
     match value.as_f64() {
         Some(x) if x <= MAX_SETPOINT_C => Ok(()),
@@ -76,7 +80,10 @@ pub fn check_run_config(cfg: &RunConfig, profile: Option<SafetyProfile>) -> Resu
         }
     }
     if has_thermostat {
-        let target = cfg.initial_values.iter().find(|(n, _)| n.as_str() == "thermostat.target");
+        let target = cfg
+            .initial_values
+            .iter()
+            .find(|(n, _)| n.as_str() == "thermostat.target");
         if target.is_none() {
             bail!(
                 "test limits: the thermostat needs an explicit --init thermostat.target=<°C ≤ {MAX_SETPOINT_C}> \
@@ -84,7 +91,9 @@ pub fn check_run_config(cfg: &RunConfig, profile: Option<SafetyProfile>) -> Resu
             );
         }
         if profile != Some(SafetyProfile::Test) {
-            bail!("test limits: a thermostat run needs the HAL's test safety profile (it reports {profile:?})");
+            bail!(
+                "test limits: a thermostat run needs the HAL's test safety profile (it reports {profile:?})"
+            );
         }
     }
     Ok(())
@@ -122,30 +131,90 @@ mod tests {
     #[test]
     fn direct_writes() {
         let t = Some(SafetyProfile::Test);
-        assert!(check_set(&entry("heater.duty", VarKind::Raw, None), &Value::Float(0.1), t).is_err());
-        assert!(check_set(&entry("pump1.rate", VarKind::Raw, None), &Value::Float(0.1), t).is_err());
-        assert!(check_set(&entry("uv.level", VarKind::Raw, None), &Value::Float(0.1), t).is_err());
-        assert!(check_set(&entry("stir.level", VarKind::Raw, None), &Value::Float(0.5), t).is_ok());
-        assert!(check_set(&entry("stir.level", VarKind::Raw, None), &Value::Float(0.6), t).is_err());
-        let sp = entry("thermostat.target", VarKind::Exported, Some(VarRole::TemperatureSetpoint));
+        assert!(
+            check_set(
+                &entry("heater.duty", VarKind::Raw, None),
+                &Value::Float(0.1),
+                t
+            )
+            .is_err()
+        );
+        assert!(
+            check_set(
+                &entry("pump1.rate", VarKind::Raw, None),
+                &Value::Float(0.1),
+                t
+            )
+            .is_err()
+        );
+        assert!(
+            check_set(
+                &entry("uv.level", VarKind::Raw, None),
+                &Value::Float(0.1),
+                t
+            )
+            .is_err()
+        );
+        assert!(
+            check_set(
+                &entry("stir.level", VarKind::Raw, None),
+                &Value::Float(0.5),
+                t
+            )
+            .is_ok()
+        );
+        assert!(
+            check_set(
+                &entry("stir.level", VarKind::Raw, None),
+                &Value::Float(0.6),
+                t
+            )
+            .is_err()
+        );
+        let sp = entry(
+            "thermostat.target",
+            VarKind::Exported,
+            Some(VarRole::TemperatureSetpoint),
+        );
         assert!(check_set(&sp, &Value::Float(30.0), t).is_ok());
         assert!(check_set(&sp, &Value::Float(36.0), t).is_err());
         assert!(check_set(&sp, &Value::Float(30.0), Some(SafetyProfile::Production)).is_err());
-        assert!(check_set(&entry("cycle.mode", VarKind::Option, None), &Value::from("off"), t).is_ok());
+        assert!(
+            check_set(
+                &entry("cycle.mode", VarKind::Option, None),
+                &Value::from("off"),
+                t
+            )
+            .is_ok()
+        );
     }
 
     #[test]
     fn run_configs() {
         let t = Some(SafetyProfile::Test);
         let mut cfg = RunConfig::standard();
-        assert!(check_run_config(&cfg, t).is_err(), "thermostat without a target");
-        cfg.initial_values.insert(VarName::new("thermostat.target").unwrap(), Value::Float(30.0));
+        assert!(
+            check_run_config(&cfg, t).is_err(),
+            "thermostat without a target"
+        );
+        cfg.initial_values.insert(
+            VarName::new("thermostat.target").unwrap(),
+            Value::Float(30.0),
+        );
         assert!(check_run_config(&cfg, t).is_ok());
         assert!(check_run_config(&cfg, None).is_err());
-        cfg.initial_values.insert(VarName::new("thermostat.target").unwrap(), Value::Float(37.0));
+        cfg.initial_values.insert(
+            VarName::new("thermostat.target").unwrap(),
+            Value::Float(37.0),
+        );
         assert!(check_run_config(&cfg, t).is_err());
         let probe = RunConfig {
-            scripts: vec![ScriptSpec { name: "probe".into(), source: ScriptSource::Inline { code: String::new() } }],
+            scripts: vec![ScriptSpec {
+                name: "probe".into(),
+                source: ScriptSource::Inline {
+                    code: String::new(),
+                },
+            }],
             initial_values: BTreeMap::new(),
         };
         assert!(check_run_config(&probe, None).is_ok());
