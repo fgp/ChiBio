@@ -1,6 +1,6 @@
 # Chi.Bio OS — Refactoring Plan
 
-**Status: DRAFT v0.6.** This plan is still being worked out. Section 10 lists
+**Status: DRAFT v0.10.** This plan is still being worked out. Section 10 lists
 the decisions that are still open, and nothing should be implemented until
 they are settled.
 
@@ -9,6 +9,43 @@ current system and is cited below by its section numbers (e.g. "ARCH §6.1").
 The plan is meant to become detailed enough that each work package in §9 can be
 handed to a separate agent or developer. Each work package states what it
 depends on, what it delivers and when it is done.
+
+### Changes since v0.8 (v0.9–v0.10)
+* **Persistent script values live in a `state` namespace** (`state.integral +=
+  e`), not in top-level globals. Helper functions can access them, and
+  top-level `let` is not allowed (§5.4.3, §5.4.5; verified in §5.4.10).
+  Fields are declared by assigning their defaults at the top level. Writing an
+  undeclared field is an error, and each field keeps its default's type.
+* **Scripts access device variables directly** (`heater.duty = u`,
+  `if temp.ir > thermostat.target`), with no `get`/`set` and no string names.
+  This was verified in a local experiment, including in helper functions
+  (§5.4.3, §5.4.10, D16).
+* **The UI keeps working through a best-effort legacy adapter** (§5.6). It
+  maps the old UI's routes onto the new API, with no aim for perfect
+  fidelity. A proper UI redesign is a separate follow-up project, built on the
+  `/api/v1` JSON API that this refactor delivers.
+
+### Changes since v0.7
+* **Reactors are identified by their device ID** (the IR thermometer serial),
+  not by the slot they are plugged into (§3.8):
+  * the HAL routes by device ID;
+  * reactor processes and experiment folders are keyed by the raw device ID;
+  * a reactor can move to another slot and resume there;
+  * experiments may give reactors readable names, which are used in the UI
+    and CSV exports;
+  * the slot is kept only as part of the recorded data, in every record.
+
+### Changes since v0.6
+* **Experiments are device-wide** (§5.4.7, §5.4.8):
+  * an experiment has a user-chosen name and a creation timestamp;
+  * there is at most one current experiment;
+  * each reactor takes part as a *reactor run* with its own start and stop.
+* **On-disk layout.** Everything for an experiment lives under
+  `experiments/<created>_<name>/<device-id>/`: the script snapshots, the
+  checkpoints (`state/`) and the data packets (`data/`).
+  `state/current_experiment.json` points to the current experiment.
+* **Scripts are snapshotted once per reactor run.** Checkpoints record their
+  hashes instead of copying them.
 
 ### Changes since v0.5
 * **At most one checkpoint per minute** (§5.4.8).
@@ -96,9 +133,9 @@ depends on, what it delivers and when it is done.
 
 ### Non-goals (for now)
 * **Security and authentication.** The device is not exposed to the internet.
-* **A UI redesign.** The existing `index.html` and `HTMLScripts.js` keep working
-  through legacy-compatible endpoints. Small additions are allowed: fault
-  banners and the time-confirmation dialog.
+* **A UI redesign.** That is a separate follow-up project. Here the existing
+  UI keeps working through a **best-effort** adapter (§5.6), plus the few
+  additions the new behaviour needs.
 * **Changing the control algorithms.** They are ported so that they behave the
   same, which characterisation tests check. Fixing bugs and races is in scope.
 * **Upgrading the operating system.**
@@ -281,16 +318,53 @@ re-applied on resume. The details are in §5.4.5 and §5.4.8:
 4. **The `chibioctl` CLI**, for poking at the HAL and the reactors and for
    `script test` runs on the simulator.
 
+### 3.8 Reactor identity: device ID, not slot (decided)
+A **reactor is identified by its `device_id`**: the unique ID of its IR
+thermometer, read from four MLX90614 registers, as the legacy `GetID()` does.
+For example, the reactor currently on M0 reports `49163623021729157794`.
+
+The **slot** (`M0`…`M7`, the multiplexer channel) is only where the reactor is
+plugged in right now. Concretely:
+* **The HAL** finds the `device_id` in each slot when it scans, and **routes
+  every operation by `device_id`** to whatever slot that device is in now. No
+  layer above the HAL addresses slots. `ReactorInfo` reports the current slot,
+  for information and recording.
+* **Reactor processes** are spawned per present device
+  (`chibio-reactor --device <id>`).
+* **Experiment folders** use the **raw device ID**:
+  `experiments/<exp>/<device-id>/`. Readable names are never used in paths,
+  so renaming can't break anything.
+* **Readable names** are optional, set per experiment in `experiment.json`
+  (`reactor_names: {device_id: "R3"}`). They can be changed at any time. The
+  UI and the CSV exports use them; nothing else depends on them.
+* **The current slot is not stored in any state file.** Every data record
+  carries the `slot` it was produced on (§5.4.11), so the connection history
+  is part of the data.
+* **Moving a reactor** to another slot, even during a run, is not an error.
+  After the next scan the HAL routes to the new slot, re-initialises the chips
+  there, and bumps `boot_epoch`. The reactor process re-applies its outputs
+  and carries on. The data shows the new `slot` from then on.
+* **Error cases:**
+  * **The same `device_id` in two slots.** That is physically implausible and
+    means a bad ID read. The HAL marks both `Faulted (duplicate id)` until a
+    rescan resolves it.
+  * **A slot whose ID can't be read.** The internal thermometer answers but the
+    IR thermometer doesn't. The HAL reports it as `Unidentified` in `scan` and
+    `health`. It is usable only for diagnostics, not in experiments.
+  * **A replaced IR thermometer** is out of scope (decided). It doesn't happen
+    during experiments, and a reactor with a new thermometer is simply a new
+    device.
+
 ---
 
 ## 4. Target architecture overview
 
 ```
- Browser (legacy UI + time-confirm dialog)          chibioctl (CLI, tests)
+ Browser (legacy UI via adapter)                     chibioctl (CLI, tests)
      │ HTTP                                              │
      ▼                                                   │ RPC: JSON over Unix sockets
  ┌──────── chibio-web (axum) ────────┐                   │
- │ stateless; legacy routes + /api   │                   │
+ │ stateless; legacy adapter+/api/v1 │                   │
  └───────────────┬───────────────────┘                   │
                  │ RPC                                   │
  ┌───────────────▼───────────────────────────────────────▼───────────────────────┐
@@ -307,14 +381,14 @@ re-applied on resume. The details are in §5.4.5 and §5.4.8:
  │   │                      └ API threads (ReactorControl) ── never block scripts│
  │   └── chibio-reactor M1 … (one per present reactor)                            │
  └────────────────────────────────────────────────────────────────────────────────┘
-   /root/chibio/state/<slot>/ckpt-<seq>/ (latest + previous)   /root/chibio/data/<slot>/<experiment>/packet-*.json
+   /root/chibio/state/current_experiment.json → /root/chibio/experiments/<created>_<name>/<device-id>/{scripts,state,data}/
 ```
 
 | Caller | Callee | Interface |
 |---|---|---|
-| web, chibioctl | supervisor | `ControlService`: list reactors (with socket paths), rescan, health, time status, confirm time |
+| web, chibioctl | supervisor | `ControlService`: list reactors (with socket paths), rescan, health, time status, confirm time, create, query and end the experiment |
 | web, chibioctl | reactor Mx | `ReactorControl`: status, history, config, lifecycle, manual commands |
-| reactor Mx | hal | `Reactor` trait for slot Mx (lease-checked) |
+| reactor process (device D) | hal | `Reactor` trait for device D, routed by the HAL to its current slot (lease-checked) |
 | supervisor | hal | `Controller` trait: scan, health |
 
 ---
@@ -365,9 +439,11 @@ The message rate is tiny.
 pub enum Output   { Led(Led), Uv, Laser650, Stir, Heat }          // physical only; Led = A..I
 pub enum Resource { Output(Output), Pump(PumpId) }               // PumpId = 1..=4
 pub enum ReactorState { Absent, Ready, Faulted { reason: String } }
+pub struct DeviceId(String);                     // raw IR-thermometer ID, e.g. "49163623021729157794"
 
 pub struct ReactorInfo {
-    pub slot: Slot, pub state: ReactorState, pub device_id: Option<String>,
+    pub device_id: DeviceId, pub slot: Option<Slot>,   // current slot (informational; may change)
+    pub state: ReactorState,
     pub led_version: Option<u8>, pub outputs: Vec<Output>,
     pub leases: Vec<LeaseInfo>,          // holder, resources, expiry
     pub boot_epoch: u64,                 // bumps whenever the HAL (re)initialises this reactor's chips
@@ -379,9 +455,9 @@ pub struct SpectrumRequest {
 }
 
 pub trait Controller: Send + Sync {
-    fn slots(&self) -> Vec<Slot>;
-    fn reactor(&self, slot: Slot) -> Arc<dyn Reactor>;
-    fn scan(&self, slot: Option<Slot>) -> Result<BTreeMap<Slot, ReactorInfo>>;
+    fn devices(&self) -> Vec<ReactorInfo>;                    // all known devices, present or not
+    fn reactor(&self, id: &DeviceId) -> Arc<dyn Reactor>;     // routed to the device's current slot
+    fn scan(&self) -> Result<ScanResult>;                     // per slot: device_id | Empty | Unidentified | Duplicate
     fn health(&self) -> Result<HalHealth>;          // bus status, mux resets, watchdog, uptime
 }
 
@@ -404,7 +480,7 @@ pub trait Reactor: Send + Sync {
 `NotLeased`, `InvalidArgument`, `Bus`, `Unavailable`, `Timeout`.
 
 **Admin operations** are on a separate `HalAdmin` trait for the supervisor:
-force-release leases, all-off for a slot, and reset a fault.
+force-release leases, all-off for a device, and reset a fault.
 
 **What stays inside the HAL:**
 * PWM frequencies and PCA9685 initialisation;
@@ -421,7 +497,10 @@ force-release leases, all-off for a slot, and reset a fault.
 * every controller.
 
 #### 5.2.2 Concurrency
-* **RPC threads** submit operations to their slot's **executor** (a thread with a
+* **Routing.** The HAL keeps a `device_id → slot` table, updated by each scan.
+  An operation for a device goes to the executor of the device's current slot.
+  For a device that is not present, it fails with `Absent`.
+* **RPC threads** submit operations to that slot's **executor** (a thread with a
   channel queue) and wait on a reply channel with the call's timeout.
 * **One executor per slot** runs operations in order, so operations are atomic
   for the reactor.
@@ -461,16 +540,18 @@ force-release leases, all-off for a slot, and reset a fault.
 | Failure | Response | Scope |
 |---|---|---|
 | A transient I2C error | Retry the burst up to 3 times with backoff of 10, 20 and 40 ms. | operation |
-| Retries exhausted, or a PWM read-back mismatch after retries | The operation fails with `Bus`. The slot's failure counter increments. | operation |
-| N consecutive failed operations on a slot (default 5), or the internal thermometer stops responding | The slot becomes `Faulted`. The HAL makes one best-effort all-off attempt and drops its leases. Every later operation fails with `Faulted`, until `scan(slot)` succeeds again, which re-initialises the chips and bumps `boot_epoch`. | **one reactor** |
+| Retries exhausted, or a PWM read-back mismatch after retries | The operation fails with `Bus`. The reactor's failure counter increments. | operation |
+| N consecutive failed operations on a reactor (default 5), or the internal thermometer stops responding | The reactor becomes `Faulted`. The HAL makes one best-effort all-off attempt and drops its leases. Every later operation fails with `Faulted`, until a scan finds it healthy again, which re-initialises the chips and bumps `boot_epoch`. | **one reactor** |
 | The multiplexer won't switch or verify | Retry; then reset the multiplexer through P8_15. Bus health degrades. | bus |
 | The bus is unrecoverable for longer than T (10 s), or an executor is stuck (§5.2.6) | `BusFault`. Stop kicking the watchdog, which powers down every reactor. Keep trying to recover, and kick again once healthy. | **global (deliberate)** |
-| A request for an absent or faulted slot | Return an error. The process never exits. | call |
+| A request for an absent or faulted device | Return an error. The process never exits. | call |
+| The same `device_id` in two slots, or an unreadable ID | `Faulted (duplicate id)` or `Unidentified` (§3.8). | those slots |
 
 #### 5.2.5 Recovery after a watchdog trip or a HAL restart
-The rule: **a slot's chips are (re)initialised every time the slot goes from
-not-Ready to Ready.** That covers HAL start, `scan`, recovery from `Faulted`,
-and a detected power loss: PCA9685 MODE1 or the prescaler reading back their
+The rule: **a reactor's chips are (re)initialised every time the reactor goes
+from not-Ready to Ready, or shows up in a different slot.** That covers HAL
+start, `scan`, recovery from `Faulted`, moving to another slot, and a detected
+power loss: PCA9685 MODE1 or the prescaler reading back their
 defaults is checked on `renew`.
 
 Every such transition bumps `boot_epoch`. Reactor processes watch it and
@@ -514,7 +595,9 @@ idempotent, and fixes the PWM-frequency-after-power-loss bug noted in
   * a first-order thermal model with heater input;
   * fluorescence.
 * Fault injection:
-  * absent slot;
+  * an absent device;
+  * moving a device to another slot;
+  * a duplicate or unreadable ID;
   * fail the next N operations;
   * hang an operation;
   * power-cycle (bumps `boot_epoch`).
@@ -529,24 +612,30 @@ idempotent, and fixes the PWM-frequency-after-power-loss bug noted in
   1. Determine the clock trust state (§5.5).
   2. Spawn `chibio-hal` and wait until it is ready.
   3. Run `scan`.
-  4. Spawn one `chibio-reactor --slot Mx` per Ready slot.
+  4. Spawn one `chibio-reactor --device <id>` per present device (§3.8).
 * **Monitoring:** it watches its children by exit status and a periodic
   `ping`.
   * A dead reactor process is respawned with backoff. Before that, the
-    supervisor force-releases that slot's leases through `HalAdmin`.
+    supervisor force-releases that device's leases through `HalAdmin`.
   * If the HAL dies, it is respawned. Reactor processes keep their state, see
     `Unavailable`, and recover when the HAL returns (§5.2.5).
-* **Rescanning:** every 60 s and when asked. New slots get a process. Processes
-  whose slot has become Absent stay alive in `WaitingForReactor`.
+* **Rescanning:** every 60 s and when asked. A newly seen device gets a
+  process. A process whose device has become Absent stays alive in
+  `WaitingForReactor`. A device that moved slots keeps its process, because
+  the HAL re-routes it.
 * **It serves `ControlService`:**
-  * `list_reactors()`, which includes each reactor's socket path;
+  * `list_reactors()`: device ID, current slot, readable name (from the current experiment) and socket path;
   * `rescan()`;
   * `health()`;
-  * `restart_reactor(slot)`;
+  * `restart_reactor(device_id)`;
   * `time_status()`;
-  * `confirm_time(epoch_ms)`.
+  * `confirm_time(epoch_ms)`;
+  * `set_reactor_name(device_id, name)`, which writes it into the current experiment;
+  * `create_experiment(name)`, `current_experiment()` and `end_experiment()`
+    (§5.4.7). The supervisor writes `state/current_experiment.json` and the
+    experiment-level `experiment.json`, and tells the reactor processes.
 * **On SIGTERM:** reactor processes persist their state and exit, then the HAL
-  switches every slot off and exits (D4).
+  switches every reactor off and exits (D4).
 
 ### 5.4 Reactor process (`crates/chibio-control`, binary `chibio-reactor`)
 
@@ -617,16 +706,16 @@ export("target", #{ unit: "°C", min: 0.0, max: 50.0, default: 37.0, writable: t
 own(["heater"]);
 on(every(30.0), "control");
 
-let integral = 0.0;                           // script globals: private, persisted
-let last_target = -1.0;
+state.integral = 0.0;                         // defaults for persisted values (overridden on restore)
+state.last_target = -1.0;
+const GAIN_P = 0.25;                          // constants are fine at top level
 
 fn control(ev) {                              // ev: #{ now, dt, dt_reliable, missed, first }
-    let t = get("temp.ir");
-    let target = get("thermostat.target");
-    // PI + MPC, ported from legacy Thermostat()
+    let e = thermostat.target - temp.ir;      // device variables: read directly
+    // PI + MPC, ported from legacy Thermostat(); MPC term reads pump1.rate
     ...
-    set("heater.duty", u);
-    last_target = target;
+    heater.duty = u;                          // write directly (owned; checked against metadata)
+    state.last_target = thermostat.target;    // persisted; also usable from helpers
 }
 ```
 ```rhai
@@ -635,38 +724,82 @@ own(["stir", "pump1", "pump2"]);
 export("od_target", #{ min: 0.0, max: 10.0, default: 0.5, writable: true, record: true });
 export("od", #{ record: true });
 on(every(60.0), "cycle");
-let cycles = 0; let integral = 0.0; let integral2 = 0.0;
+state.cycles = 0; state.integral = 0.0; state.integral2 = 0.0;
 
 fn cycle(ev) {
-    set("stir.level", 0.0);
+    stir.level = 0.0;
     sleep(5.0);                               // settle; only this script's thread waits
-    let od = measure_od(4);
-    set("cycle.od", od);
-    // RegulateOD port: compute p1 from od, od_target, ev.dt, integrators
-    set("pump1.rate", p1);
-    set("pump2.rate", p1 * 4.0 + 0.07);
-    sleep(get_pump2_ontime());
-    set("stir.level", get("cycle.stir_level"));
-    cycles += 1;
+    cycle.od = measure_od(4);
+    // RegulateOD port: compute p1 from cycle.od, cycle.od_target, ev.dt, integrators
+    pump1.rate = p1;
+    pump2.rate = p1 * 4.0 + 0.07;
+    sleep(pump2_ontime(pump2.rate));          // helper function: device variables work there too
+    stir.level = cycle.stir_level;
+    state.cycles += 1;
 }
 ```
 * **The top level is declarative only.** It may call `export`, `own`,
-  `option`, `on` and initialise globals. The hardware and measurement
-  functions are not registered while a script loads, so calling one at the top
-  level is an error. The top level runs again on every restart.
-* **Globals** are the top-level `let` variables. They are private to the
-  script.
-  * A handler can read and write them, and they carry over between runs.
-  * They may only hold plain data: numbers, bools, strings, arrays and maps of
-    those. The runtime checks this when saving.
-* **Rhai caveat (verified, §5.4.10).** Globals are visible in **handlers**
-  (the functions called by the runtime). They are **not** visible in helper
-  functions that a handler calls. Helpers must take values as arguments. The
-  runtime turns the resulting "Variable not found" error into a message that
-  explains this.
-* **Device access** uses registered native functions: `get`, `set`,
-  `measure_*`, `sleep`, `after`, `log` and `now`. Native functions are visible
-  everywhere, including helpers.
+  `option`, `on`, define `const`s, and assign **defaults** to `state.*`. The
+  hardware and measurement functions are not registered while a script loads,
+  so calling one at the top level is an error. The top level runs again on
+  every restart.
+* **Persistent values live in the `state` namespace** (decided):
+  * **Private.** `state` refers to the running script's own state map.
+    Scripts share data only through exported variables.
+  * **Accessible everywhere.** `state.x` works in handlers **and** in helper
+    functions. It is resolved like a device namespace (see below), so the Rhai
+    rule that helpers can't see globals does not matter for it.
+  * **Full mutation support (verified):** `state.count += 1`,
+    `state.list.push(x)` and `state.m.x = 3` all write back.
+  * **Declared through their defaults** (decided). Assigning `state.x = …`
+    while the script loads *declares* `x`, and the value is its default.
+    * **After loading, only declared fields exist.** Writing an undeclared field
+      is an error, e.g. *"state.integal is not declared (declared: integral,
+      history)"*, so a typo can't silently create a new field. Reading an
+      undeclared field is also an error.
+    * **Each field keeps the type of its default.** Integers and floats may
+      convert into each other. Arrays and maps aren't checked inside, only
+      against the size limits. Assigning a different type is an error at the
+      assignment.
+  * **Plain data only:** numbers, bools, strings, and arrays and maps of those.
+    The setter rejects anything else, such as function pointers.
+  * **Visible for debugging.** The committed state can be read through the API,
+    but not written.
+* **No top-level `let`.** The loader rejects non-`const` top-level variables,
+  because they would silently not persist. Ordinary `let` locals inside
+  functions are fine.
+* **Device variables are accessed directly** as `<namespace>.<name>`, for
+  example `heater.duty`, `temp.ir`, `pump1.rate`, `thermostat.target` and
+  `cycle.od`. There is no `get`/`set` and no string names (D16). This works in
+  handlers **and** in helper functions. Implementation (verified, §5.4.10):
+  * **A variable resolver** (`Engine::on_var`) turns each namespace name
+    (`heater`, `temp`, `thermostat`, …) into a lightweight handle object. The
+    set of namespaces is taken from the store: raw resources plus exported
+    script namespaces. The resolver is engine-level, so it also works in
+    helper functions, which can't see globals.
+  * **Property access falls back to an indexer** registered on the handle
+    type. So `heater.duty` reads the store, and `heater.duty = u` writes it.
+    No per-variable registration is needed.
+  * **Writes are checked** in the indexer setter: ownership, type and range
+    against the metadata. A violation becomes an ordinary script error, e.g.
+    *"'thermostat.target' is not owned by this script"*, or *"'heater.duty' = 3
+    out of range [0,1]"*. Reading an unknown name fails with *"unknown variable
+    'temp.irr'"*.
+  * **Writability.** The resolver hands out the handle as a *shared* value.
+    Rhai marks every resolver result read-only, but for shared values it
+    checks the inner value, which stays writable. This relies on documented
+    Rhai semantics, but it is subtle, so the Rhai version is pinned and a
+    regression test covers it.
+  * **Shadowing.** The resolver ignores a name when a local or global variable
+    of that name is in scope. A script's own `let temp = …` therefore wins
+    (verified). Top-level `let` is rejected anyway (§5.4.3), so a clash can only
+    come from a function-local variable named like a namespace. Inside that
+    function, the local then wins.
+  * **Numbers.** The indexer setters accept both `i64` and `f64`, so
+    `heater.duty = 1` works.
+* **Other runtime functions** stay native functions: `measure_*`, `sleep`,
+  `after`, `log`, `now` and `record`. Native functions are visible everywhere,
+  including helpers.
 
 #### 5.4.4 Events and execution model
 * **Event declarations** use the generic form `on(<event>, "<handler>")`.
@@ -689,7 +822,7 @@ fn cycle(ev) {
   `missed` to handle gaps; for example, growth estimation skips a large `dt`.
 * **Threads:**
   * Each script has **one thread** that runs its handlers in order. Handlers
-    of one script never run at the same time, so globals need no locking.
+    of one script never run at the same time, so its `state` needs no locking.
     Different scripts, such as the thermostat and the cycle, run in parallel.
   * `sleep(s)` blocks only that script's thread. Events for that script that
     fall due meanwhile are queued, with the "missed" rule applied.
@@ -702,28 +835,36 @@ fn cycle(ev) {
     when every script thread is blocked in a runtime call, so simulations are
     deterministic.
 
-#### 5.4.5 Persistence of globals and experiment state
-* **Changes to globals are saved when a handler run completes.** This works
+#### 5.4.5 Persistence of script state and experiment state
+* **Changes to `state` are committed when a handler run completes.** This works
   like a transaction.
-  * The runtime then snapshots the script's globals and the variables flagged
-    `persist`, and writes them as the next checkpoint (§5.4.8).
+  * During a run, `state` writes go to a working copy.
+  * When the run completes, the working copy becomes the committed state. The
+    checkpoint writer picks it up, together with the variables flagged
+    `persist` (§5.4.8).
+  * If a run fails or is stopped, the working copy is reset to the committed
+    state.
   * If a handler is interrupted mid-run (by a crash, stop or restart), its
-    changes since the last completed run are lost. The handler runs again from
-    the top at its next event.
+    `state` changes since the last completed run are lost. The handler runs
+    again from the top at its next event.
   * A Rhai handler cannot be resumed from the middle of a `sleep()`. The
     hardware side of the interruption is covered: on resume, the desired
     values are re-applied first.
 * **Restoring:**
-  1. Run the top level, which re-declares globals with their defaults.
-  2. Overwrite them with the saved values.
+  1. Run the top level, which declares the `state` fields and writes their
+     defaults.
+  2. Overwrite them with the saved state. Script sources are snapshotted per
+     experiment, so the saved and declared fields normally match. If they
+     don't, saved fields that are no longer declared are dropped with a
+     warning event, and newly declared fields keep their defaults.
   3. Schedule the events. The first run of each handler sees the gap in
      `ev.dt` and `ev.missed`.
 
   The experiment in §5.4.10 confirmed this round-trip through JSON.
-* **Script sources are part of the experiment state.** When an experiment
-  starts, the sources of all attached scripts are copied into
-  `state/<slot>/scripts/`. Edits to library scripts after that are ignored
-  until the next experiment (decided).
+* **Script sources are part of the experiment state.** When a reactor first
+  starts in an experiment, the sources of all its attached scripts are copied
+  into `experiments/<exp>/<device-id>/scripts/`. Edits to library scripts after
+  that are ignored until the next experiment (decided).
 
 #### 5.4.6 Safety, limits and liveness
 * **Engine limits for each script:**
@@ -740,7 +881,7 @@ fn cycle(ev) {
   * HAL calls have RPC timeouts.
 * **Stopping:** the stop flag makes the next runtime call (`sleep`, `set`,
   `measure_*`) or the progress callback return a termination error. The
-  handler unwinds, its uncommitted changes to globals are discarded (§5.4.5),
+  handler unwinds, its uncommitted `state` changes are discarded (§5.4.5),
   and the thread exits.
 * **Liveness rule:**
   * The runtime keeps a script's owned outputs at their desired values (TTL
@@ -758,55 +899,110 @@ fn cycle(ev) {
     supervisor restart the reactor process. All scripts then resume from their
     last completed runs.
 
-#### 5.4.7 Experiments and lifecycle
-* **What an experiment is:**
-  * a set of attached scripts, with their source snapshots;
-  * the initial values of their exported variables;
-  * a recording session: the JSON data stream in
-    `data/<slot>/<experiment-id>/`.
-* **The standard experiment** is `cycle.rhai` + `thermostat.rhai`, plus
-  optional `light.rhai` and `custom/*.rhai`. Together they reproduce the legacy
-  behaviour.
-* **Lifecycle** (per reactor):
-  ```
-  WaitingForReactor ─(slot Ready)─► Idle ─start─► Running ─stop─► Stopping ─► Idle
-         ▲                           ▲               │  ▲
-         └── slot Absent ◄───────────┴── Faulted ◄───┘  └── resume (from persisted Running; never waits for the clock)
-  ```
-* **Start:**
-  1. Validate the scripts: load them and check the ownership conflicts.
-  2. Take ownership. `manual` gives up resources that a script needs, which
-     matches the legacy `turnEverythingOff`.
-  3. Run the `first` events.
+#### 5.4.7 Experiments, reactor runs and lifecycle
+**An experiment is device-wide.**
+* It has a **user-chosen name** and a **creation timestamp**, which is trusted
+  time (§5.5).
+* It contains the data of **every reactor** that takes part. Independent
+  experiments running in parallel on one device are not supported.
+* There is **at most one current experiment** at a time.
+* The supervisor owns it, through these `ControlService` calls:
+  * `create_experiment(name)`;
+  * `current_experiment()`;
+  * `end_experiment()`.
+
+**A reactor run** is one reactor's part in the current experiment:
+* its attached scripts, with source snapshots taken at its first start;
+* the initial values of their exported variables;
+* its data stream, checkpoints, and start and stop events.
+
+Reactors join and leave independently:
+* M0 can start when the experiment is created, M2 can join an hour later, and
+  M0 can stop early.
+* A stopped reactor can be started again within the same experiment. It
+  continues the same data stream and reuses its script snapshots; later
+  library edits are ignored (§5.4.5).
+* A reactor that is not part of the current experiment, or any reactor when
+  there is no experiment, only allows manual control. It writes no
+  checkpoints or data.
+
+**Ending an experiment:**
+1. Stop every running reactor.
+2. Write the final checkpoints and flush the data (D20).
+3. Mark the experiment `ended` in its `experiment.json`.
+4. Clear `state/current_experiment.json`.
+
+Only then can a new experiment be created.
+
+**The standard reactor run** is `cycle.rhai` + `thermostat.rhai`, plus
+optional `light.rhai` and `custom/*.rhai`. Together they reproduce the legacy
+control behaviour.
+
+**Lifecycle** (per reactor):
+```
+WaitingForReactor ─(device Ready)─► Idle ─start─► Running ─stop─► Stopping ─► Idle
+       ▲                           ▲               │  ▲
+       └── device Absent ◄─────────┴── Faulted ◄───┘  └── resume (from persisted Running; never waits for the clock)
+```
+* **Start** requires a current experiment:
+  1. On the first start in this experiment, snapshot the scripts.
+  2. Validate the scripts: load them and check the ownership conflicts.
+  3. Take ownership. `manual` gives up resources that a script needs.
+  4. Write the checkpoint and a `start` record.
+  5. Run the `first` events.
 * **Stop:** the stop flag is set, the threads exit, ownership is released, and
-  the outputs go safe. There are no generation counters, so ARCH §6.3 cannot
-  happen.
-* **When the HAL slot is `Faulted`:** the scripts pause with their state kept.
-  When the slot is Ready again, the experiment resumes (D5).
+  the outputs go safe. A checkpoint and a `stop` record are written. There are
+  no generation counters, so ARCH §6.3 cannot happen.
+* **When the HAL reports the device `Faulted`:** the scripts pause with their
+  state kept. When the device is Ready again, possibly in another slot, the
+  run resumes (D5).
 
 #### 5.4.8 State on disk and resume
-**Checkpoints.** A reactor's state is written as a complete
-**checkpoint directory**, never updated in place:
-
+**Layout:**
 ```
-state/<slot>/
-  ckpt-000123/                 # previous valid checkpoint (kept)
-  ckpt-000124/                 # latest checkpoint
-    experiment.json            # lifecycle, attached scripts, device_id, start_wall,
-                               #   accumulated elapsed time, last_commit_wall,
-                               #   provisional-segment info (§5.5), last flushed data seq
-    scripts/*.rhai             # source snapshots taken at experiment start (§5.4.5)
-    globals/<script>.json      # committed globals of each script
-    vars.json                  # persist-flagged variables: calibration, desired outputs, exported values
-    history.json               # downsampled (≤ 200 points) UI history
-    MANIFEST.json              # written last: seq, schema_version, file list with size + SHA-256
-  ckpt-000125.tmp/             # a checkpoint being written (ignored on load, deleted at start-up)
+/root/chibio/
+  state/
+    current_experiment.json             # pointer: folder name of the current experiment (absent = none)
+  experiments/
+    2026-12-08T15-30-00_glucose-pulse/  # <creation time>_<sanitised name>; sorts chronologically
+      experiment.json                   # name as typed, created (trusted wall time), participating device_ids,
+                                        #   optional reactor_names {device_id: name}, ended
+      49163623021729157794/             # raw device ID (§3.8)
+        reactor.json                    # attached scripts (names + SHA-256), first start time
+        scripts/*.rhai                  # source snapshots, written once at the first start
+        state/
+          ckpt-000123/                  # previous valid checkpoint (kept)
+          ckpt-000124/                  # latest checkpoint
+            run.json                    # lifecycle, accumulated elapsed time, last_commit_wall,
+                                        #   provisional-segment info (§5.5), last flushed data seq
+            script_state/<script>.json  # committed `state` map of each script
+            vars.json                   # persist-flagged variables: calibration, desired outputs, exported values
+            history.json                # downsampled (≤ 200 points) UI history
+            MANIFEST.json               # written last: seq, schema_version, script hashes, file list with size + SHA-256
+          ckpt-000125.tmp/              # a checkpoint being written (ignored on load, deleted at start-up)
+        data/                           # JSON packet stream (§5.4.11)
+      50211184023317560213/
+        …
 ```
+* **Folder names.** The name of an experiment folder is its creation time
+  followed by the user's name for it. The name is reduced to `[A-Za-z0-9._-]`;
+  the exact text is kept in `experiment.json`. If the name already exists, a
+  suffix is added.
+* **`state/current_experiment.json`** is written atomically: write to a
+  temporary file, `fsync`, rename, `fsync` the directory. If it is missing or
+  unreadable, the supervisor scans `experiments/` for the newest experiment
+  that is not `ended` and logs that it fell back.
+* **The experiment's own files.** `experiment.json`, `reactor.json` and
+  `scripts/` change rarely: at creation, when a reactor joins, and at the end.
+  They are written atomically in the same way.
+* **Each checkpoint** records the script hashes. When it is loaded, the hashes
+  are checked against `scripts/`.
 
 **Writing a checkpoint** (single writer thread):
 1. Create `ckpt-<seq+1>.tmp/` and write every file into it. `fsync` each file.
 2. Write `MANIFEST.json` last, then `fsync` it and the directory.
-3. Rename `ckpt-<seq+1>.tmp` to `ckpt-<seq+1>`, and `fsync` `state/<slot>/`.
+3. Rename `ckpt-<seq+1>.tmp` to `ckpt-<seq+1>`, and `fsync` the `state/`
+   directory.
 4. Delete every checkpoint older than the two newest **valid** ones. A
    checkpoint is valid if it passed validation when it was loaded, or if this
    process wrote it.
@@ -818,17 +1014,14 @@ state/<slot>/
   * The writer writes a checkpoint when the state is dirty and at least 60 s
     have passed since the last one.
 * **A crash loses at most about 1 minute of controller state.** Scripts then
-  resume from slightly older globals. Data is handled separately (§5.4.11).
+  resume from slightly older `state`. Data is handled separately (§5.4.11).
 * **Exception (D20, decided):** a checkpoint is written immediately, regardless
   of the limit, on experiment start, experiment stop and clean shutdown
   (SIGTERM). These are rare and deliberate, so planned restarts lose nothing.
   The pending data records are flushed at the same moments (§5.4.11).
 * Each checkpoint is a full snapshot of the reactor: the latest committed
-  globals of *every* script, plus the variables. The state is a few tens of kB,
+  `state` of *every* script, plus the variables. The state is a few tens of kB,
   so the wear on the eMMC is negligible.
-* Script sources are small and don't change during an experiment, so copying
-  them into every checkpoint keeps each checkpoint self-contained. That is
-  simpler than referencing them from elsewhere.
 
 **Loading** (at start-up of the reactor process):
 1. Delete leftover `*.tmp` directories.
@@ -836,7 +1029,8 @@ state/<slot>/
    * `MANIFEST.json` parses;
    * the schema version is supported;
    * every listed file exists with the right size and SHA-256;
-   * every JSON file parses and deserialises.
+   * every JSON file parses and deserialises;
+   * the script hashes match `scripts/`.
 3. Use the first valid one.
    * **If the latest is corrupt:** rename it to `ckpt-<seq>.corrupt` for
      diagnosis, use the previous one, and write a `checkpoint_fallback` event
@@ -851,8 +1045,12 @@ Directories marked `.corrupt` are kept and never count towards the two kept
 versions. A size cap removes the oldest ones beyond 5.
 
 **Resume:**
-1. Wait until the slot is Ready.
-2. Check the device ID. On a mismatch, archive the state and go to Idle.
+1. The supervisor reads `state/current_experiment.json` and passes the
+   experiment folder to each reactor process. A reactor whose run was
+   `Running` resumes. The others start Idle.
+2. Each process handles exactly one device, so there is nothing to check for
+   a mismatched reactor. A process waits in `WaitingForReactor` until its
+   device is Ready, in whatever slot.
 3. If the clock is `Unconfirmed`, assume a zero gap and open a provisional
    segment (§5.5). Otherwise compute the real gap, which scripts see through
    `ev.dt` and `ev.missed`.
@@ -876,9 +1074,8 @@ the resume.
   UI shows as "controlled by thermostat".
 * **Manual measurements** run on the API thread directly against the HAL.
   They are atomic and use `exclusive_optics`.
-* **The UI can be generated from the metadata** (follow-up WP 5.2). Until then,
-  the legacy adapter maps the old UI's controls onto the standard scripts'
-  variables, e.g. `/SetOutputTarget/Thermostat/…` → `thermostat.target`.
+* **The variable metadata** (unit, range, writable, owner) is exposed through
+  the API, so the future UI can be generated largely from it.
 
 #### 5.4.10 Rhai facts verified (2026-12-08, rhai 1.x, local experiment)
 | Fact | Result |
@@ -888,6 +1085,11 @@ the resume.
 | A `Scope` saved as JSON and restored after the top level runs again | It works. The handler continues from the restored values. |
 | A runaway loop with `set_max_operations` | Aborted with "Too many operations" |
 | `global::CONST` in functions | It works, but only for constants |
+| A `state` namespace (resolver + shared handle + `Dynamic` indexer) | `state.count += 1`, `state.list.push(x)`, `state.m.x = 3` and mutations from a helper function all write back. An undefined field is a clean error. |
+| Device variables through `on_var` plus a string indexer on a handle type: reads in handlers and helpers | They work, e.g. `thermostat.target - temp.ir` inside a helper |
+| Writing `heater.duty = u` when `on_var` returns a plain value | **Fails** with "Cannot assign to indexer of constant", because resolver results are forced read-only |
+| The same write when `on_var` returns a **shared** value | It works. The setter's ownership and range checks surface as script errors. |
+| A local `let temp = 5` while `temp` is a namespace | The local wins when the resolver checks `ctx.scope().contains(name)`, both at top level and inside functions |
 
 Still open for WP 0.3:
 * cross-compiling to armv7 and the binary size;
@@ -904,10 +1106,10 @@ demand by an exporter (D12).
 **Records.** Every record has a timestamp. The stream also carries the events
 that used to go to the events log, so there is one stream:
 ```json
-{ "seq": 18342, "kind": "sample", "source": "cycle",
+{ "seq": 18342, "kind": "sample", "source": "cycle", "slot": "M0",
   "t_wall": 1765180800123, "t_exp": 86400.12, "t_tentative": false, "segment": 3,
   "values": { "cycle.od": 0.512, "cycle.od_target": 0.5, "pump1.rate": 0.013, "temp.ir": 37.02 } }
-{ "seq": 18343, "kind": "event", "source": "runtime", "t_wall": …, "t_exp": …, "t_tentative": false,
+{ "seq": 18343, "kind": "event", "source": "runtime", "slot": "M0", "t_wall": …, "t_exp": …, "t_tentative": false,
   "segment": 3, "event": "script_failed", "data": { "script": "light", "error": "…" } }
 ```
 * **Fields:**
@@ -915,23 +1117,25 @@ that used to go to the events log, so there is one stream:
   * `t_wall` is epoch ms and `t_exp` is the elapsed experiment time in
     seconds;
   * `t_tentative` is true while the clock is unconfirmed (§5.5);
-  * `segment` counts resumes. It identifies which time correction applies.
+  * `segment` counts resumes. It identifies which time correction applies;
+  * `slot` is the slot the reactor was plugged into when the record was
+    produced. This is the only place the slot is kept (§3.8). Because of it,
+    packets don't need a slot in their header.
 * **Sample records** contain the variables flagged `record`. A script can also
   log its own records with `record(#{...})`.
 * **Event records** cover resumes and gaps, checkpoint fallbacks, script
   failures and ownership changes. Clock confirmations are their own record
   kind (§5.5).
 
-**Layout:**
+**Layout** (inside the reactor's folder in the experiment, §5.4.8):
 ```
-data/<slot>/<experiment-id>/          # experiment-id = trusted start time + short random suffix
-  experiment.json                     # written once at start: slot, device_id, scripts (names + hashes), start time
+experiments/<created>_<name>/<device-id>/data/
   packet-000041.json                  # older packets: final version only
   packet-000042.v000017.json          # newest packet: previous version
   packet-000042.v000018.json          # newest packet: latest version
 ```
 Each packet version is **one JSON document**:
-`{"experiment": id, "packet": 42, "version": 18, "first_seq": …, "last_seq": …, "records": [ … ]}`.
+`{"experiment": "<folder name>", "device_id": "…", "packet": 42, "version": 18, "first_seq": …, "last_seq": …, "records": [ … ]}`.
 Finalised older packets are renamed to `packet-<n>.json` without the version
 number.
 
@@ -986,7 +1190,9 @@ newer records.
 
 **Exports:**
 * `chibioctl export <experiment> --csv`, and a download in the web UI, write
-  a CSV with one column per recorded variable.
+  a CSV with one column per recorded variable, plus `slot`. Reactors are
+  labelled with their readable names from `experiment.json` where set, and by
+  device ID otherwise.
 * There is **no compatibility with the legacy output formats** (decided). The
   legacy CSV columns and file names are not reproduced.
 * The exporter applies the clock corrections (§5.5), and can flag or exclude
@@ -1044,11 +1250,11 @@ rewritten**:
   the zero-gap assumption, and the exporter flags them or excludes them on
   request.
 
-**Starting a new experiment while `Unconfirmed`.** A user is present at the UI
-in this case. The start dialog asks them to confirm the time, with the
-browser's time as the default, before the experiment starts. New experiments
-therefore always begin with a trusted start time, which also names the
-experiment folder.
+**Creating a new experiment while `Unconfirmed`.** A user is present at the UI
+in this case. The create dialog, where the user types the experiment's name,
+also asks them to confirm the time, with the browser's time as the default.
+Experiments therefore always have a trusted creation time, which also names
+the experiment folder.
 
 **The web UI:**
 * While `Unconfirmed`, it shows a non-blocking banner: "Device clock not
@@ -1066,30 +1272,48 @@ The system clock is **not** changed (D14).
   discrepancy is logged as an event, and no data is re-written.
 
 ### 5.6 Web service (`crates/chibio-web`, axum)
-* It is stateless and serves the existing `templates/index.html`. The only
-  template expression in it is `url_for` for `HTMLScripts.js`, which becomes a
+The UI will be redesigned in a separate project after this refactor. Here the
+web service is **stateless** and has two parts:
+* **`/api/v1` (JSON) is the lasting interface.** It covers everything the
+  future UI needs, as a thin layer over `ControlService` and `ReactorControl`:
+  * reactors (device ID, slot, name, state);
+  * variable snapshots with metadata and owners, and writing variables;
+  * lifecycle: start and stop a reactor; create, end and query the
+    experiment;
+  * reactor names;
+  * script status and errors;
+  * history and data records;
+  * manual measurements and manual output control;
+  * time status and confirmation;
+  * CSV export.
+* **The legacy UI adapter is best-effort** (decided: kept, but not
+  perfected). It serves the existing `templates/index.html`, where the only
+  template expression is `url_for` for `HTMLScripts.js`, which becomes a
   static path. It also serves `static/`.
-* **Legacy routes** (ARCH §4) are reimplemented against `ControlService` and
-  `ReactorControl`.
-  * `/getSysdata/` returns the legacy JSON shape, built from the reactor's
-    `status()` + `history()`. A JSON-shape comparison test checks it against
-    the legacy output.
-  * The global `UIDevice` is kept in the web process to start with, which
-    matches legacy behaviour. Selecting the reactor per tab is follow-up WP 5.2.
-* **New endpoints:** `/api/v1/...` for the time status and confirmation,
-  variable snapshots with their metadata, writing variables, script status,
-  faults, and owners.
-* **Small UI additions:**
-  * the "clock unconfirmed" banner with Confirm time (§5.5);
-  * time confirmation in the start-experiment dialog;
-  * fault and "reactor waiting" banners;
+  * It reimplements the legacy routes (ARCH §4) against `/api/v1`, or
+    directly against `ControlService` and `ReactorControl`.
+  * `/getSysdata/` returns roughly the legacy JSON shape, built from the
+    reactor's variables and history, so `HTMLScripts.js` keeps working.
+  * The UI's M0–M7 buttons map to whichever device is currently in that
+    slot. `UIDevice` is kept in the web process, as in the legacy code.
+  * Controls are mapped onto the standard scripts' variables, e.g.
+    `/SetOutputTarget/Thermostat/…` → `thermostat.target`, and manual output
+    routes → the `manual` owner.
+  * **Gaps are acceptable.** Legacy features that don't map cleanly may be
+    approximated or left out, as long as they are listed in
+    `docs/UI-ADAPTER.md`.
+* **Small UI additions** for the new behaviour:
+  * the clock-unconfirmed banner with Confirm time (§5.5);
+  * a create-experiment dialog (name plus time confirmation), and end
+    experiment;
+  * fault and script-error banners;
   * "controlled by …" on rejected manual commands.
 
 ### 5.7 Workspace layout
 ```
 Cargo.toml                    # workspace
 crates/
-  chibio-types/               # Slot, Output, Band, Resource, ReactorInfo, Spectrum, errors, config (serde)
+  chibio-types/               # DeviceId, Slot, Output, Band, Resource, ReactorInfo, Spectrum, errors, config (serde)
   chibio-rpc/                 # framing, server, client, service enums
   chibio-hal-api/             # Controller, Reactor, HalAdmin traits + RPC client impls
   chibio-hal-core/            # lease/TTL table, safety logic, executor framework (shared by real + sim)
@@ -1099,7 +1323,7 @@ crates/
   chibio-control/             # bin chibio-reactor: variable store, raw adapters, Rhai script runtime,
                               #   experiment coordinator, persistence, recorder, ReactorControl API
   chibio-supervisor/          # bin: process mgmt, ControlService, clock trust
-  chibio-web/                 # bin: axum, legacy adapter, static UI
+  chibio-web/                 # bin: axum, /api/v1, best-effort legacy UI adapter, static UI
   chibioctl/                  # bin: CLI
 tools/legacy_harness/         # Python: fake hw modules, trace recorder, vector export → tests/fixtures/
 scripts/std/                  # standard Rhai scripts: thermostat, cycle, light, custom/c1..c6
@@ -1119,7 +1343,7 @@ app.py, templates/, static/   # legacy, untouched until cutover
 | §6.3 generation-counter races | Explicit lifecycle transitions, one thread per script, and a stop flag. No respawning threads. |
 | §6.4 gunicorn timeout kills everything | The web service is a separate, stateless process. |
 | §6.5 silent thread death leaves actuators on | Script errors are values, and native panics are caught. Failed or hung scripts lose ownership, so the HAL's leases and TTLs safe their actuators. |
-| §6.6 inconsistent shared state | One variable store with snapshots under a lock. Script globals are private to their script thread. |
+| §6.6 inconsistent shared state | One variable store with snapshots under a lock. Each script's `state` is private to its script thread. |
 | §6.7 the watchdog only checks the process is alive | The watchdog is gated on executor progress and bus health. |
 | §7 one reactor kills all | Per-reactor `Faulted` state, with no process exit. The watchdog is only stopped for global bus faults. |
 | a crash or reboot loses everything | Atomic persistence after each handler run, immediate resume, `boot_epoch` re-application, and provisional timestamps until the clock is confirmed. |
@@ -1168,7 +1392,7 @@ run in parallel, on separate agents in separate worktrees.
   * the Cargo workspace with empty crates;
   * `.cargo/config.toml` for the armv7 target;
   * `deploy/deploy.sh`, which builds with `cargo zigbuild --release` and copies to `chibio:/root/chibio/bin/`;
-  * `.gitignore` (`target/`, `bin/`, `data/`, `state/`, `__pycache__/`);
+  * `.gitignore` (`target/`, `bin/`, `experiments/`, `state/`, `__pycache__/`);
   * `docs/DEVELOPMENT.md`.
 * Done: a hello-world binary built for armv7 runs on the device from `/root/chibio/bin`; a cross-compiled `cargo test` binary also runs there.
 
@@ -1183,7 +1407,7 @@ run in parallel, on separate agents in separate worktrees.
   * a thread per script with `sleep`;
   * abort through the progress callback and the stop flag;
   * catching panics in native functions;
-  * saving and restoring globals (extending §5.4.10);
+  * saving and restoring `state` (extending §5.4.10);
   * a prototype of the thermostat ported as a script.
 * Done: the findings are added to §5.4.10, and any changes to the script API are fed into WP 1.2.
 
@@ -1217,8 +1441,7 @@ implementations.
   * the events and the `ev` fields;
   * the native functions;
   * `sleep` semantics;
-  * how globals are committed and restored;
-  * the helper-scope caveat;
+  * the `state` namespace: declaration through defaults, type rules, how it is committed and restored, and the allowed types;
   * the limits and deadlines;
   * the naming of raw variables;
   * worked thermostat and turbidostat examples.
@@ -1265,17 +1488,19 @@ implementations.
   * `sleep`;
   * the stop flag and termination;
   * the deadlines and the liveness rule;
-  * committing and restoring globals;
-  * the clearer helper-scope error message.
+  * the `state` namespace with a working copy and commit or rollback, declaration through the top-level defaults, and type enforcement;
+  * the loader rule against top-level `let`;
+  * direct device-variable access (§5.4.3): the namespace resolver, shared handles, the indexer get and set with ownership, type and range checks, and the shadowing rule.
 * Done:
   * the runtime behaviour in §5.4.3–§5.4.6 is covered by tests on virtual time;
   * a runaway script, a hung handler and a failing script each end in `Failed` while the other scripts carry on;
-  * a restore after a mid-handler kill discards the uncommitted changes to globals.
+  * a restore after a mid-handler kill discards the uncommitted `state` changes.
+  * regression tests pin the Rhai behaviours this relies on: shared resolver values are writable, and resolver lookups work inside helper functions.
 
 **WP 3.2 Experiment coordinator, persistence, recording, API**
 * Dep: 3.1.
 * Out:
-  * the lifecycle and coordinator, with ownership validation at start and script source snapshots;
+  * the per-reactor run lifecycle and coordinator inside an experiment folder, with ownership validation at start and script source snapshots at the first start;
   * the checkpoint writer and loader (§5.4.8), including the fallback to the previous checkpoint;
   * resume;
   * the packet writer and reader (§5.4.11) with recovery;
@@ -1305,16 +1530,18 @@ implementations.
 
 **WP 4.2 Supervisor, clock trust and CLI**
 * Dep: 4.1.
-* Out: `chibio-supervisor` and `chibioctl`.
-* Done: the full-stack kill tests and the clock-trust tests pass on the simulator.
+* Out:
+  * `chibio-supervisor`, including experiment management: `create_experiment`, `end_experiment`, `state/current_experiment.json`, folder naming, and the fallback scan when the pointer is missing or corrupt;
+  * `chibioctl`.
+* Done: the full-stack kill tests and the clock-trust tests pass on the simulator; an experiment created with M0 that M2 joins later, and that is then ended, gives the documented folder tree; after a supervisor restart the current experiment's runs resume.
 
 ### Phase 5 — Web
 **WP 5.1 Web service**
 * Dep: 4.2 (it can start earlier against fake trait implementations).
-* Out: `chibio-web`: the legacy routes, `/api/v1`, the time-confirm modal and the banners.
-* Done: every legacy UI action works against the simulated stack; the `/getSysdata/` shape test passes; the time-confirm flow works end to end.
+* Out: `chibio-web`: `/api/v1`, the best-effort legacy UI adapter, and the small UI additions (§5.6); `docs/UI-ADAPTER.md`, listing the legacy features that are approximated or missing.
+* Done: API tests cover every endpoint against the simulated stack; with the legacy UI on the simulated stack, a standard experiment can be created, started, adjusted, stopped and ended; the time-confirm flow works end to end. Perfect fidelity to the legacy UI is not required.
 
-**WP 5.2 (follow-up)** Explicit reactor selection in the UI.
+**Follow-up project (not part of this plan):** the UI redesign, built on `/api/v1`.
 
 ### Phase 6 — On the device
 **WP 6.1 Validation** *(needs you for anything that actuates)*
@@ -1350,7 +1577,7 @@ in parallel.
 | D4 | On a normal stop, switch everything off? | Yes. The watchdog trips anyway when the HAL exits. |
 | D5 | Auto-resume after a reactor `Faulted` → Ready? | Yes, with a gap note in the events log. |
 | D6 | Static musl binary, or glibc 2.28? | musl static. |
-| D7 | Paths for data, state and sockets | `/root/chibio/{data,state}` (gitignored), `/tmp/chibio` during development, `/run/chibio` in production (needs permission). |
+| D7 | Paths for data, state and sockets | **Decided for data and state:** `/root/chibio/experiments/` and `/root/chibio/state/current_experiment.json`, both gitignored (§5.4.8). Sockets: `/tmp/chibio` during development, `/run/chibio` in production (needs permission). |
 | D8 | Diverge from upstream `HarrisonSteel/ChiBio` | Accept. |
 | D9 | Hardware watchdog parameters | **Decided:** reuse the legacy timing (50 ms high, ~200 ms period, 2 s start-up wait) as config defaults. The trip time is still unknown, so the design assumes a HAL restart may trip it and fully reset the reactors. |
 | D10 | Legacy hotfixes | **Decided:** none. |
@@ -1359,7 +1586,7 @@ in parallel.
 | D13 | Language | **Rust for the system, Rhai for control loops** (tentative). Python only for offline tooling. |
 | D14 | Apply the confirmed time as an app-level offset, or set the system clock? | An app-level offset: no permission needed, and no conflict with timesyncd. |
 | D15 | Manual output commands while a script owns that resource | Reject with "controlled by X". |
-| D16 | Syntax for device access in scripts: `get("x")`/`set("x", v)` native functions, or property style (`dev.heater.duty = u`) | Native functions, because they also work in helper functions. Property style would be a `dev` object in scope, which helpers can't see (§5.4.10). Revisit after WP 0.3. |
+| D16 | Syntax for device access in scripts | **Decided:** direct access (`heater.duty = u`), through a variable resolver, shared namespace handles and indexer fallback (§5.4.3). Verified to work in helper functions too. |
 | D17 | The standard experiment as one `cycle.rhai`, or split into `measure.rhai` + `turbidostat.rhai` + … | **Decided:** one script in v1. Splitting it needs a "variable updated" event, so the turbidostat can react to new OD values, and that is a later event type. |
 | D18 | Script sources at experiment start | **Decided:** they are snapshotted into the experiment state, and later edits are ignored. |
 | D20 | Exceptions to the one-checkpoint-per-minute limit | **Decided:** an immediate checkpoint on experiment start, stop and clean shutdown. |
@@ -1376,11 +1603,10 @@ in parallel.
 | Problems with the armv7 musl cross-toolchain | WP 0.1 proves the toolchain end to end before anything else is built. |
 | Golden traces are timing-dependent | Record them with no faults; test retry paths separately. |
 | The persisted state is corrupted | Versioned checkpoint directories committed by a manifest with SHA-256 checksums, written last. The latest and the previous checkpoints are kept, with automatic fallback. Plus a schema version and `device_id` binding (§5.4.8). |
-| The clock is wrong after boot | Monotonic time for intervals. Provisional data timestamps, corrected on NTP sync or user confirmation (§5.5). Time confirmation when a new experiment starts. |
+| The clock is wrong after boot | Monotonic time for intervals. Provisional data timestamps, corrected on NTP sync or user confirmation (§5.5). Time confirmation when a new experiment is created. |
 | The turbidostat behaviour drifts | Characterisation vectors, and a side-by-side simulated comparison before cutover. |
 | Script bugs only show at run time (dynamic typing) | The store checks types and ranges on every `set`. `chibioctl script test` on the simulator before deploying. A script that fails repeatedly becomes `Failed` and its outputs go safe. |
-| Users hit the helper-scope caveat | Documented in SCRIPTING.md, and the runtime explains it in the error message. Native functions work everywhere. |
-| A handler interrupted mid-`sleep` repeats work on resume | Changes to globals are committed only when a handler completes. The standard scripts are written so that re-running a cycle from the top is harmless. |
+| A handler interrupted mid-`sleep` repeats work on resume | `state` changes are committed only when a handler completes. The standard scripts are written so that re-running a cycle from the top is harmless. |
 | eMMC wear from rewriting packets (~46 MB a day per reactor with 64 KB packets) | The flush interval and packet size can be configured. WP 6.1 measures it, and the defaults are revisited (D21). |
 | Rhai on armv7: size and speed | WP 0.3 measures this early. Control loops do very little compute per minute. |
 | Agents diverge from the contracts | Phase 1 is a review gate. Traits are compiled and shared. CI runs `cargo test`, `clippy` and the fixtures. |
