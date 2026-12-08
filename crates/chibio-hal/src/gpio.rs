@@ -1,0 +1,96 @@
+//! GPIO outputs (sysfs) and the sleep abstraction.
+//!
+//! | Pin | Legacy name | Use |
+//! |---|---|---|
+//! | `gpio45` | P8_11 | hardware watchdog: the reactors are powered only while it toggles |
+//! | `gpio47` | P8_15 | multiplexer RESET (active low; keep high). Control board V1.2+ only |
+//! | `gpio27` | P8_17 | D-latch D input (legacy: set high at start-up) |
+//!
+//! The pins are already exported as outputs on the device; this module never
+//! exports pins or changes their direction (that would be a system change),
+//! it only checks the direction and writes `value`.
+
+use std::cell::Cell;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::FileExt;
+use std::path::PathBuf;
+use std::time::Duration;
+
+pub const WATCHDOG_GPIO: u32 = 45;
+pub const MUX_RESET_GPIO: u32 = 47;
+pub const LATCH_GPIO: u32 = 27;
+
+/// A digital output.
+pub trait OutputPin: Send + 'static {
+    fn set(&mut self, high: bool) -> io::Result<()>;
+}
+
+/// A sysfs GPIO (`/sys/class/gpio/gpioN/value`), already exported as output.
+pub struct SysfsPin {
+    number: u32,
+    value: File,
+}
+
+impl SysfsPin {
+    pub fn open(number: u32) -> io::Result<SysfsPin> {
+        let dir = PathBuf::from(format!("/sys/class/gpio/gpio{number}"));
+        let direction = std::fs::read_to_string(dir.join("direction"))
+            .map_err(|e| io::Error::new(e.kind(), format!("gpio{number}: {e} (not exported?)")))?;
+        if direction.trim() != "out" {
+            return Err(io::Error::other(format!(
+                "gpio{number} is not configured as output (direction = {:?})",
+                direction.trim()
+            )));
+        }
+        let value = OpenOptions::new().read(true).write(true).open(dir.join("value"))?;
+        Ok(SysfsPin { number, value })
+    }
+
+    pub fn number(&self) -> u32 {
+        self.number
+    }
+}
+
+impl OutputPin for SysfsPin {
+    fn set(&mut self, high: bool) -> io::Result<()> {
+        let b: &[u8] = if high { b"1" } else { b"0" };
+        self.value.write_all_at(b, 0)?;
+        self.value.flush()
+    }
+}
+
+/// Sleeping, injectable so that tests run without real delays.
+pub trait Sleeper: Send + Sync + 'static {
+    fn sleep(&self, d: Duration);
+}
+
+/// `std::thread::sleep`.
+pub struct RealSleeper;
+
+impl Sleeper for RealSleeper {
+    fn sleep(&self, d: Duration) {
+        std::thread::sleep(d);
+    }
+}
+
+thread_local! {
+    static IN_BURST: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Marks the current thread as holding the bus lock (set by `Bus` only).
+pub(crate) fn set_in_burst(v: bool) {
+    IN_BURST.with(|c| c.set(v));
+}
+
+/// `true` while the current thread holds the bus lock.
+pub fn in_burst() -> bool {
+    IN_BURST.with(|c| c.get())
+}
+
+/// Sleeps through `sleeper`. **Panics** if the calling thread holds the bus
+/// lock: sleeping inside a burst is a bug (REFACTORING.md §5.2.2).
+pub fn sleep(sleeper: &dyn Sleeper, d: Duration) {
+    assert!(!in_burst(), "sleep of {d:?} while holding the bus lock");
+    sleeper.sleep(d);
+}
