@@ -65,14 +65,35 @@ fn bench_handler_overhead_and_rss() {
         assert!(h.errors(&format!("s{i}")).is_empty());
     }
     let rss2 = rss_kb();
+
+    // The handler call alone (engine, resolver, store, state commit), no
+    // thread hand-off or virtual-clock driving.
+    let c: Arc<dyn Clock> = h.clock.clone();
+    let env = Env::new(RuntimeEnv::new(h.store.clone(), c, h.health.clone()));
+    let ns: Arc<std::collections::HashSet<String>> = Arc::new(
+        ["led_a", "temp", "s0"].iter().map(|s| s.to_string()).collect(),
+    );
+    let mut comp = super::super::engine::load("s0", &script(0), &env, &ns).unwrap();
+    h.host.stop();
+    h.store.claim(&["led_a"], &Owner::Script("s0".into())).unwrap();
+    let m = 2000u32;
+    let t = Instant::now();
+    for _ in 0..m {
+        comp.ctx.state.lock().unwrap().begin();
+        comp.call("control", rhai::Map::new()).unwrap();
+        comp.ctx.state.lock().unwrap().commit(1 << 20).unwrap();
+    }
+    let call = t.elapsed().as_secs_f64() * 1e6 / f64::from(m);
     println!(
         "BENCH: load 4 scripts (validate + compile) {:.1} ms; {} handler runs in {:.1} ms \
          → {:.0} µs per run (incl. thread hand-off, timers, state commit); \
+         handler call alone {:.0} µs; \
          RSS before {:?} kB, with 4 scripts loaded/started {:?} kB, after runs {:?} kB",
         load.as_secs_f64() * 1e3,
         runs,
         el.as_secs_f64() * 1e3,
         el.as_secs_f64() * 1e6 / runs as f64,
+        call,
         rss0,
         rss1,
         rss2
