@@ -503,6 +503,11 @@ impl Sim {
         let v: Vec<(String, String)> =
             scripts.iter().map(|n| (n.to_string(), src(n).to_string())).collect();
         self.host.load(&v).unwrap();
+        // The OD calibration of the simulated blank (`od0_counts` x laser 0.5), as a user
+        // would calibrate a real device (legacy OD0 = 65000 is for real optics).
+        self.store
+            .write("od.zero", Value::Float(20_000.0), Writer::Api)
+            .unwrap();
         let mut iv = std::collections::BTreeMap::new();
         for (k, x) in initial {
             iv.insert(chibio_api::vars::VarName::new(*k).unwrap(), x.clone());
