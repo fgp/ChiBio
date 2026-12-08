@@ -4,10 +4,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chibio_api::backend::{Backend, BackendError, PumpDrive, SlotBackend, SpectrumShot, TempSensor};
+use chibio_api::backend::{
+    Backend, BackendError, PumpDrive, SlotBackend, SpectrumShot, TempSensor,
+};
 use chibio_api::hal::{
-    BandReading, FaultReason, HalError, HalResult, LeaseGrant, OutputLevel, Reactor, ReactorInfo, ReactorState,
-    Spectrum, SpectrumRequest, Temperatures,
+    BandReading, FaultReason, HalError, HalResult, LeaseGrant, OutputLevel, Reactor, ReactorInfo,
+    ReactorState, Spectrum, SpectrumRequest, Temperatures,
 };
 use chibio_api::safety::stir_spinup;
 use chibio_api::{DeviceId, Direction, LeaseId, Output, PumpId, Resource, Slot};
@@ -29,7 +31,11 @@ impl<B: Backend> ReactorHandle<B> {
 }
 
 fn covers(l: &Lease, lease: LeaseId, r: Resource) -> Result<(), HalError> {
-    if l.resources.contains(&r) { Ok(()) } else { Err(HalError::NotLeased { lease, resource: r }) }
+    if l.resources.contains(&r) {
+        Ok(())
+    } else {
+        Err(HalError::NotLeased { lease, resource: r })
+    }
 }
 
 /// One planned output change of a `set_outputs` call.
@@ -51,7 +57,12 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
         Ok(self.inner.lock().device(&self.id)?.info(now))
     }
 
-    fn acquire(&self, holder: &str, resources: &[Resource], duration: Duration) -> HalResult<LeaseGrant> {
+    fn acquire(
+        &self,
+        holder: &str,
+        resources: &[Resource],
+        duration: Duration,
+    ) -> HalResult<LeaseGrant> {
         let i = &self.inner;
         i.check_running()?;
         envelope::holder(holder)?;
@@ -65,26 +76,45 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
             return Err(e);
         }
         // Reap expired leases first (they do not conflict).
-        let expired: Vec<_> = d.leases.iter().filter(|(_, l)| l.expires <= now).map(|(k, _)| *k).collect();
+        let expired: Vec<_> = d
+            .leases
+            .iter()
+            .filter(|(_, l)| l.expires <= now)
+            .map(|(k, _)| *k)
+            .collect();
         for l in &expired {
             d.drop_lease(*l);
         }
         for r in resources {
             if let Some(l) = d.leases.values().find(|l| l.resources.contains(r)) {
-                let e = HalError::LeaseConflict { resource: *r, holder: l.holder.clone() };
+                let e = HalError::LeaseConflict {
+                    resource: *r,
+                    holder: l.holder.clone(),
+                };
                 if !expired.is_empty() {
                     i.request_pass(&mut st, &self.id);
                 }
                 return Err(e);
             }
         }
-        d.leases.insert(lease, Lease { holder: holder.to_string(), resources: resources.to_vec(), expires: now + duration });
+        d.leases.insert(
+            lease,
+            Lease {
+                holder: holder.to_string(),
+                resources: resources.to_vec(),
+                expires: now + duration,
+            },
+        );
         let boot_epoch = d.boot_epoch;
         if !expired.is_empty() {
             i.request_pass(&mut st, &self.id);
         }
         tracing::debug!(device = %self.id, %lease, holder, ?resources, "lease acquired");
-        Ok(LeaseGrant { lease, duration, boot_epoch })
+        Ok(LeaseGrant {
+            lease,
+            duration,
+            boot_epoch,
+        })
     }
 
     fn renew(&self, lease: LeaseId, duration: Duration) -> HalResult<LeaseGrant> {
@@ -118,7 +148,11 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
             }
             Ok(inner.lock().device(&id)?.boot_epoch)
         })?;
-        Ok(LeaseGrant { lease, duration, boot_epoch })
+        Ok(LeaseGrant {
+            lease,
+            duration,
+            boot_epoch,
+        })
     }
 
     fn release(&self, lease: LeaseId) -> HalResult<()> {
@@ -144,7 +178,12 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
         }
     }
 
-    fn set_outputs(&self, lease: LeaseId, levels: &[OutputLevel], ttl: Option<Duration>) -> HalResult<()> {
+    fn set_outputs(
+        &self,
+        lease: LeaseId,
+        levels: &[OutputLevel],
+        ttl: Option<Duration>,
+    ) -> HalResult<()> {
         let i = &self.inner;
         envelope::set_outputs(&i.cfg.safety, levels, ttl)?;
         let levels = levels.to_vec();
@@ -161,7 +200,10 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                 for lv in &levels {
                     covers(l, lease, Resource::Output(lv.output))?;
                 }
-                if levels.iter().any(|l| l.output == Output::Heat && l.level > 0.0) {
+                if levels
+                    .iter()
+                    .any(|l| l.output == Output::Heat && l.level > 0.0)
+                {
                     d.interlock.heater_allowed()?;
                     if d.interlock.check_before_heating(cfg, now, wall) {
                         d.safe_resource(Resource::Output(Output::Heat));
@@ -174,28 +216,49 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                     .iter()
                     .map(|lv| {
                         let (write, spinup) = match (lv.output, d.outputs.get(&lv.output)) {
-                            (Output::Stir, cur) if lv.level > 0.0 => match cur.and_then(|c| c.spinup.clone()) {
-                                // Spinning up: replace the target (and the step list).
-                                Some(sp) => {
-                                    let steps = stir_spinup(lv.level);
-                                    if sp.idx < steps.len() {
-                                        (None, Some(Spinup { steps, idx: sp.idx, step_until: sp.step_until }))
-                                    } else {
-                                        (Some(lv.level), None)
+                            (Output::Stir, cur) if lv.level > 0.0 => {
+                                match cur.and_then(|c| c.spinup.clone()) {
+                                    // Spinning up: replace the target (and the step list).
+                                    Some(sp) => {
+                                        let steps = stir_spinup(lv.level);
+                                        if sp.idx < steps.len() {
+                                            (
+                                                None,
+                                                Some(Spinup {
+                                                    steps,
+                                                    idx: sp.idx,
+                                                    step_until: sp.step_until,
+                                                }),
+                                            )
+                                        } else {
+                                            (Some(lv.level), None)
+                                        }
+                                    }
+                                    // Running: change directly.
+                                    None if cur.is_some() => (Some(lv.level), None),
+                                    // From standstill: legacy spin-up.
+                                    None => {
+                                        let steps = stir_spinup(lv.level);
+                                        let (first, hold) = steps[0];
+                                        (
+                                            Some(first),
+                                            Some(Spinup {
+                                                steps,
+                                                idx: 0,
+                                                step_until: now + hold,
+                                            }),
+                                        )
                                     }
                                 }
-                                // Running: change directly.
-                                None if cur.is_some() => (Some(lv.level), None),
-                                // From standstill: legacy spin-up.
-                                None => {
-                                    let steps = stir_spinup(lv.level);
-                                    let (first, hold) = steps[0];
-                                    (Some(first), Some(Spinup { steps, idx: 0, step_until: now + hold }))
-                                }
-                            },
+                            }
                             _ => (Some(lv.level), None),
                         };
-                        Planned { output: lv.output, level: lv.level, write, spinup }
+                        Planned {
+                            output: lv.output,
+                            level: lv.level,
+                            write,
+                            spinup,
+                        }
                     })
                     .collect()
             };
@@ -222,7 +285,14 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                             d.interlock.heat_on_since = Some(now);
                         }
                         let ttl = ttl.map(|t| now + t);
-                        d.outputs.insert(p.output, OutState { level: p.level, ttl, spinup: p.spinup });
+                        d.outputs.insert(
+                            p.output,
+                            OutState {
+                                level: p.level,
+                                ttl,
+                                spinup: p.spinup,
+                            },
+                        );
                     } else {
                         d.safe_resource(Resource::Output(p.output));
                         d.dirty.remove(&Resource::Output(p.output));
@@ -244,7 +314,13 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
         })
     }
 
-    fn run_pump(&self, lease: LeaseId, pump: PumpId, direction: Direction, duration: Duration) -> HalResult<()> {
+    fn run_pump(
+        &self,
+        lease: LeaseId,
+        pump: PumpId,
+        direction: Direction,
+        duration: Duration,
+    ) -> HalResult<()> {
         let i = &self.inner;
         envelope::pump_duration(&i.cfg.safety, duration)?;
         let id = self.id.clone();
@@ -255,7 +331,11 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                 let l = st.device(&id)?.live_lease(lease, now)?;
                 covers(l, lease, Resource::Pump(pump))?;
             }
-            let drv = if duration.is_zero() { PumpDrive::Off } else { drive(direction) };
+            let drv = if duration.is_zero() {
+                PumpDrive::Off
+            } else {
+                drive(direction)
+            };
             let r = sb.set_pump(pump, drv);
             let mut st = inner.lock();
             let d = st.device_mut(&id)?;
@@ -263,7 +343,13 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                 if duration.is_zero() {
                     d.pumps.remove(&pump);
                 } else {
-                    d.pumps.insert(pump, crate::state::PumpState { dir: direction, until: now + duration });
+                    d.pumps.insert(
+                        pump,
+                        crate::state::PumpState {
+                            dir: direction,
+                            until: now + duration,
+                        },
+                    );
                 }
             } else {
                 d.dirty.insert(Resource::Pump(pump));
@@ -275,63 +361,81 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
 
     fn stop_pumps(&self, lease: LeaseId) -> HalResult<()> {
         let id = self.id.clone();
-        self.inner.device_op(&self.id, "stop_pumps", move |inner, sb, _slot| {
-            let now = inner.now();
-            let pumps: Vec<PumpId> = {
-                let st = inner.lock();
-                let l = st.device(&id)?.live_lease(lease, now)?;
-                l.resources.iter().filter_map(|r| if let Resource::Pump(p) = r { Some(*p) } else { None }).collect()
-            };
-            let mut first_err = None;
-            for p in pumps {
-                let r = sb.set_pump(p, PumpDrive::Off);
-                let mut st = inner.lock();
-                let d = st.device_mut(&id)?;
-                d.pumps.remove(&p);
-                if let Err(e) = r {
-                    d.dirty.insert(Resource::Pump(p));
-                    first_err.get_or_insert(e);
+        self.inner
+            .device_op(&self.id, "stop_pumps", move |inner, sb, _slot| {
+                let now = inner.now();
+                let pumps: Vec<PumpId> = {
+                    let st = inner.lock();
+                    let l = st.device(&id)?.live_lease(lease, now)?;
+                    l.resources
+                        .iter()
+                        .filter_map(|r| {
+                            if let Resource::Pump(p) = r {
+                                Some(*p)
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                };
+                let mut first_err = None;
+                for p in pumps {
+                    let r = sb.set_pump(p, PumpDrive::Off);
+                    let mut st = inner.lock();
+                    let d = st.device_mut(&id)?;
+                    d.pumps.remove(&p);
+                    if let Err(e) = r {
+                        d.dirty.insert(Resource::Pump(p));
+                        first_err.get_or_insert(e);
+                    }
                 }
-            }
-            match first_err {
-                Some(e) => {
-                    inner.request_pass(&mut inner.lock(), &id);
-                    Err(e.into())
+                match first_err {
+                    Some(e) => {
+                        inner.request_pass(&mut inner.lock(), &id);
+                        Err(e.into())
+                    }
+                    None => Ok(()),
                 }
-                None => Ok(()),
-            }
-        })
+            })
     }
 
     fn read_temperatures(&self) -> HalResult<Temperatures> {
         let id = self.id.clone();
-        self.inner.device_op(&self.id, "read_temperatures", move |inner, sb, _slot| {
-            let int = sb.read_temperature(TempSensor::Internal);
-            let ext = sb.read_temperature(TempSensor::External);
-            let ir = sb.read_temperature(TempSensor::Ir);
-            // Slot- or bus-level errors win over everything else.
-            for r in [&int, &ext, &ir] {
-                if let Err(e @ (BackendError::BusJam { .. } | BackendError::Mux { .. })) = r {
+        self.inner
+            .device_op(&self.id, "read_temperatures", move |inner, sb, _slot| {
+                let int = sb.read_temperature(TempSensor::Internal);
+                let ext = sb.read_temperature(TempSensor::External);
+                let ir = sb.read_temperature(TempSensor::Ir);
+                // Slot- or bus-level errors win over everything else.
+                for r in [&int, &ext, &ir] {
+                    if let Err(e @ (BackendError::BusJam { .. } | BackendError::Mux { .. })) = r {
+                        return Err(e.clone().into());
+                    }
+                }
+                let (reading, prev) = inner.feed_ir(&id, ir.as_ref().ok().copied());
+                let (ir_val, ir_glitch) = match reading {
+                    Reading::Failed => (None, false),
+                    Reading::Glitch(raw) => {
+                        tracing::debug!(device = %id, raw, "IR glitch discarded");
+                        (prev, true)
+                    }
+                    Reading::Good(v) | Reading::Implausible { value: v, .. } => (Some(v), false),
+                };
+                if let (Err(e), Ok(_)) = (&int, &ir) {
+                    return Err(OpError::Fault(FaultReason::InternalThermometer {
+                        detail: e.to_string(),
+                    }));
+                }
+                if let (Err(e), Err(_), Err(_)) = (&int, &ext, &ir) {
                     return Err(e.clone().into());
                 }
-            }
-            let (reading, prev) = inner.feed_ir(&id, ir.as_ref().ok().copied());
-            let (ir_val, ir_glitch) = match reading {
-                Reading::Failed => (None, false),
-                Reading::Glitch(raw) => {
-                    tracing::debug!(device = %id, raw, "IR glitch discarded");
-                    (prev, true)
-                }
-                Reading::Good(v) | Reading::Implausible { value: v, .. } => (Some(v), false),
-            };
-            if let (Err(e), Ok(_)) = (&int, &ir) {
-                return Err(OpError::Fault(FaultReason::InternalThermometer { detail: e.to_string() }));
-            }
-            if let (Err(e), Err(_), Err(_)) = (&int, &ext, &ir) {
-                return Err(e.clone().into());
-            }
-            Ok(Temperatures { internal: int.ok(), external: ext.ok(), ir: ir_val, ir_glitch })
-        })
+                Ok(Temperatures {
+                    internal: int.ok(),
+                    external: ext.ok(),
+                    ir: ir_val,
+                    ir_glitch,
+                })
+            })
     }
 
     fn measure_spectrum(&self, req: &SpectrumRequest) -> HalResult<Spectrum> {
@@ -410,14 +514,22 @@ impl<B: Backend> Inner<B> {
     /// Feeds an IR read attempt to the interlock; on a trip HEAT is safed
     /// and a pass queued. Returns the classification and the previous good
     /// value (for the glitch filter).
-    pub(crate) fn feed_ir(self: &Arc<Self>, id: &DeviceId, raw: Option<f64>) -> (Reading, Option<f64>) {
+    pub(crate) fn feed_ir(
+        self: &Arc<Self>,
+        id: &DeviceId,
+        raw: Option<f64>,
+    ) -> (Reading, Option<f64>) {
         let now = self.now();
         let wall = self.clock.wall();
         let mut st = self.lock();
-        let Some(d) = st.devices.get_mut(id) else { return (Reading::Failed, None) };
+        let Some(d) = st.devices.get_mut(id) else {
+            return (Reading::Failed, None);
+        };
         let prev = d.interlock.last_good.map(|(v, _)| v);
         let heating = d.heating();
-        let (r, tripped) = d.interlock.on_read(&self.cfg.safety, &self.tuning, raw, now, wall, heating);
+        let (r, tripped) =
+            d.interlock
+                .on_read(&self.cfg.safety, &self.tuning, raw, now, wall, heating);
         if tripped {
             d.safe_resource(Resource::Output(Output::Heat));
             self.request_pass(&mut st, id);
@@ -427,15 +539,23 @@ impl<B: Backend> Inner<B> {
 
     /// The safety pass (front of the queue): interlock read if due, then
     /// write every dirty resource's desired value.
-    pub(crate) fn safety_pass(self: &Arc<Self>, sb: &mut B::Slot, slot: Slot, id: &DeviceId) -> HalResult<()> {
+    pub(crate) fn safety_pass(
+        self: &Arc<Self>,
+        sb: &mut B::Slot,
+        slot: Slot,
+        id: &DeviceId,
+    ) -> HalResult<()> {
         let due = {
             let mut st = self.lock();
-            let Some(d) = st.devices.get_mut(id) else { return Ok(()) };
+            let Some(d) = st.devices.get_mut(id) else {
+                return Ok(());
+            };
             d.pass_pending = false;
             if !d.is_ready() || d.slot != Some(slot) || d.init_pending {
                 return Ok(());
             }
-            d.interlock.read_due(&self.cfg.safety, &self.tuning, self.now(), d.heating())
+            d.interlock
+                .read_due(&self.cfg.safety, &self.tuning, self.now(), d.heating())
         };
         let r = (|| -> Result<(), OpError> {
             let mut read_err = None;
@@ -452,14 +572,22 @@ impl<B: Backend> Inner<B> {
             loop {
                 let next = {
                     let mut st = self.lock();
-                    let Some(d) = st.devices.get_mut(id) else { return Ok(()) };
+                    let Some(d) = st.devices.get_mut(id) else {
+                        return Ok(());
+                    };
                     if !d.is_ready() {
                         return Ok(());
                     }
                     let Some(r) = d.dirty.pop_first() else { break };
                     let v = match r {
-                        Resource::Output(o) => Ok(d.outputs.get(&o).map(|s| s.effective()).unwrap_or(0.0)),
-                        Resource::Pump(p) => Err(d.pumps.get(&p).map(|s| drive(s.dir)).unwrap_or(PumpDrive::Off)),
+                        Resource::Output(o) => {
+                            Ok(d.outputs.get(&o).map(|s| s.effective()).unwrap_or(0.0))
+                        }
+                        Resource::Pump(p) => Err(d
+                            .pumps
+                            .get(&p)
+                            .map(|s| drive(s.dir))
+                            .unwrap_or(PumpDrive::Off)),
                     };
                     (r, v)
                 };
@@ -475,8 +603,13 @@ impl<B: Backend> Inner<B> {
                     return Err(e.into());
                 }
             }
+            // A failed interlock read is handled by the stale rule; it does
+            // not count towards the failure counter (and is no success).
             match read_err {
-                Some(e) => Err(e.into()),
+                Some(e) => Err(HalError::Bus {
+                    message: format!("interlock IR read failed: {e}"),
+                }
+                .into()),
                 None => Ok(()),
             }
         })();
@@ -489,7 +622,12 @@ impl<B: Backend> Inner<B> {
 
     /// (Re)initialises the chips of `id` in `slot` (on the executor):
     /// Ready, `boot_epoch` + 1, outputs forgotten (they are off now).
-    pub(crate) fn init_device(self: &Arc<Self>, sb: &mut B::Slot, slot: Slot, id: &DeviceId) -> Result<(), OpError> {
+    pub(crate) fn init_device(
+        self: &Arc<Self>,
+        sb: &mut B::Slot,
+        slot: Slot,
+        id: &DeviceId,
+    ) -> Result<(), OpError> {
         {
             let st = self.lock();
             match st.devices.get(id) {
@@ -518,11 +656,17 @@ impl<B: Backend> Inner<B> {
                 Ok(())
             }
             Err(BackendError::BusJam { detail }) => {
-                self.lock().jam_slot(slot, &detail, self.now(), &self.opts.jam_backoff);
-                Err(HalError::Bus { message: format!("slot jams the bus: {detail}") }.into())
+                self.lock()
+                    .jam_slot(slot, &detail, self.now(), &self.opts.jam_backoff);
+                Err(HalError::Bus {
+                    message: format!("slot jams the bus: {detail}"),
+                }
+                .into())
             }
             Err(e) => {
-                let reason = FaultReason::InitFailed { detail: e.to_string() };
+                let reason = FaultReason::InitFailed {
+                    detail: e.to_string(),
+                };
                 {
                     let mut st = self.lock();
                     if matches!(e, BackendError::Mux { .. }) {
@@ -536,12 +680,20 @@ impl<B: Backend> Inner<B> {
                 if !matches!(e, BackendError::Mux { .. }) {
                     best_effort_all_off(sb, slot);
                 }
-                Err(HalError::Faulted { device_id: id.clone(), reason }.into())
+                Err(HalError::Faulted {
+                    device_id: id.clone(),
+                    reason,
+                }
+                .into())
             }
         }
     }
 
-    pub(crate) fn force_release(self: &Arc<Self>, id: &DeviceId, prefix: Option<&str>) -> HalResult<u32> {
+    pub(crate) fn force_release(
+        self: &Arc<Self>,
+        id: &DeviceId,
+        prefix: Option<&str>,
+    ) -> HalResult<u32> {
         let pass = {
             let mut st = self.lock();
             let d = st.device_mut(id)?;
@@ -565,7 +717,10 @@ impl<B: Backend> Inner<B> {
 
     /// Submits an all-off job for the device in `slot` (bypassing the Ready
     /// check; never for a jammed slot).
-    fn submit_all_off(self: &Arc<Self>, slot: Slot) -> std::sync::Arc<crate::oneshot::OneShot<HalResult<()>>> {
+    fn submit_all_off(
+        self: &Arc<Self>,
+        slot: Slot,
+    ) -> std::sync::Arc<crate::oneshot::OneShot<HalResult<()>>> {
         self.submit_slot(slot, "all_off", true, move |inner, sb| {
             sb.all_off().map_err(|e| {
                 // Hardware state unknown: let the safety pass retry.
@@ -575,7 +730,9 @@ impl<B: Backend> Inner<B> {
                         d.dirty.extend(Resource::all());
                     }
                 }
-                HalError::Bus { message: e.to_string() }
+                HalError::Bus {
+                    message: e.to_string(),
+                }
             })
         })
     }
@@ -588,7 +745,12 @@ impl<B: Backend> Inner<B> {
             d.reset_outputs();
             let slot = d.slot;
             match slot {
-                Some(s) if !matches!(st.slots.get(&s), Some(crate::state::SlotKind::Jammed { .. })) => {
+                Some(s)
+                    if !matches!(
+                        st.slots.get(&s),
+                        Some(crate::state::SlotKind::Jammed { .. })
+                    ) =>
+                {
                     Some(self.submit_all_off(s))
                 }
                 _ => None,
@@ -611,7 +773,10 @@ impl<B: Backend> Inner<B> {
                 .slots
                 .iter()
                 .filter(|(_, k)| {
-                    !matches!(k, crate::state::SlotKind::Empty | crate::state::SlotKind::Jammed { .. })
+                    !matches!(
+                        k,
+                        crate::state::SlotKind::Empty | crate::state::SlotKind::Jammed { .. }
+                    )
                 })
                 .map(|(s, _)| *s)
                 .collect();
@@ -642,7 +807,14 @@ impl<B: Backend> Inner<B> {
                 .map(|(s, _)| *s)
                 .collect()
         };
-        self.run_scan(scan::ScanReq { only: None, force_probe: force, force_reinit: false }, false)?;
+        self.run_scan(
+            scan::ScanReq {
+                only: None,
+                force_probe: force,
+                force_reinit: false,
+            },
+            false,
+        )?;
         let st = self.lock();
         let d = st.device(id)?;
         match d.not_ready_error() {

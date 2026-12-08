@@ -56,12 +56,18 @@ fn probe<S: SlotBackend>(sb: &mut S) -> Probe {
 impl<B: Backend> Inner<B> {
     /// Runs a scan. With `coalesce`, a call made while another scan runs
     /// returns that scan's result; otherwise it waits and runs its own.
-    pub(crate) fn run_scan(self: &Arc<Self>, req: ScanReq, coalesce: bool) -> HalResult<ScanResult> {
+    pub(crate) fn run_scan(
+        self: &Arc<Self>,
+        req: ScanReq,
+        coalesce: bool,
+    ) -> HalResult<ScanResult> {
         loop {
             let mine = {
                 let mut st = self.lock();
                 if st.shutting_down {
-                    return Err(HalError::Unavailable { message: "HAL is shutting down".into() });
+                    return Err(HalError::Unavailable {
+                        message: "HAL is shutting down".into(),
+                    });
                 }
                 match st.scan.clone() {
                     Some(running) => Err(running),
@@ -97,7 +103,9 @@ impl<B: Backend> Inner<B> {
                 .iter()
                 .filter(|(s, _)| req.only.as_ref().is_none_or(|o| o.contains(s)))
                 .filter(|(s, k)| match k {
-                    SlotKind::Jammed { next_probe, .. } => req.force_probe.contains(s) || *next_probe <= now,
+                    SlotKind::Jammed { next_probe, .. } => {
+                        req.force_probe.contains(s) || *next_probe <= now
+                    }
                     _ => true,
                 })
                 .map(|(s, _)| *s)
@@ -165,7 +173,9 @@ impl<B: Backend> Inner<B> {
                             (_, Some(SlotKind::Device(id))) => {
                                 if let Some(d) = st.devices.get_mut(&id) {
                                     d.consecutive_failures += 1;
-                                    if d.is_ready() && d.consecutive_failures >= self.cfg.fault_after_failures {
+                                    if d.is_ready()
+                                        && d.consecutive_failures >= self.cfg.fault_after_failures
+                                    {
                                         d.fault(FaultReason::OperationFailures {
                                             consecutive: d.consecutive_failures,
                                             last_error: e.to_string(),
@@ -175,7 +185,10 @@ impl<B: Backend> Inner<B> {
                                 }
                             }
                             _ => {
-                                st.slots.insert(s, SlotKind::Unidentified(format!("probe failed: {e}")));
+                                st.slots.insert(
+                                    s,
+                                    SlotKind::Unidentified(format!("probe failed: {e}")),
+                                );
                             }
                         }
                     }
@@ -188,9 +201,18 @@ impl<B: Backend> Inner<B> {
                     st.slots.insert(*s, SlotKind::Duplicate(id.clone()));
                     waits.push(self.all_off_job(*s));
                 }
-                let d = st.devices.entry(id.clone()).or_insert_with(|| Device::new(id.clone()));
-                let reason = FaultReason::DuplicateId { slots: slots.clone() };
-                if d.state != (ReactorState::Faulted { reason: reason.clone() }) {
+                let d = st
+                    .devices
+                    .entry(id.clone())
+                    .or_insert_with(|| Device::new(id.clone()));
+                let reason = FaultReason::DuplicateId {
+                    slots: slots.clone(),
+                };
+                if d.state
+                    != (ReactorState::Faulted {
+                        reason: reason.clone(),
+                    })
+                {
                     d.fault(reason);
                 }
                 d.slot = None;
@@ -218,7 +240,10 @@ impl<B: Backend> Inner<B> {
                     continue;
                 }
                 st.slots.insert(s, SlotKind::Device(id.clone()));
-                let d = st.devices.entry(id.clone()).or_insert_with(|| Device::new(id.clone()));
+                let d = st
+                    .devices
+                    .entry(id.clone())
+                    .or_insert_with(|| Device::new(id.clone()));
                 let needs = !d.is_ready() || d.slot != Some(s) || req.force_reinit;
                 if d.slot.is_some_and(|old| old != s) {
                     tracing::info!(device = %id, from = ?d.slot, to = %s, "reactor moved");
@@ -231,8 +256,13 @@ impl<B: Backend> Inner<B> {
                     waits.push(self.submit_slot(s, "init", false, move |inner, sb| {
                         inner.init_device(sb, s, &id2).map_err(|e| match e {
                             crate::OpError::Hal(h) => h,
-                            crate::OpError::Backend(b) => HalError::Bus { message: b.to_string() },
-                            crate::OpError::Fault(r) => HalError::Faulted { device_id: id2.clone(), reason: r },
+                            crate::OpError::Backend(b) => HalError::Bus {
+                                message: b.to_string(),
+                            },
+                            crate::OpError::Fault(r) => HalError::Faulted {
+                                device_id: id2.clone(),
+                                reason: r,
+                            },
                         })
                     }));
                 }
@@ -245,7 +275,11 @@ impl<B: Backend> Inner<B> {
         }
         let now = self.now();
         let st = self.lock();
-        Ok(ScanResult { slots: st.slot_statuses(now), devices: st.infos(now), at: self.clock.wall() })
+        Ok(ScanResult {
+            slots: st.slot_statuses(now),
+            devices: st.infos(now),
+            at: self.clock.wall(),
+        })
     }
 
     fn all_off_job(self: &Arc<Self>, slot: Slot) -> Arc<OneShot<HalResult<()>>> {

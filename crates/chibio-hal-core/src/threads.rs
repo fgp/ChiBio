@@ -46,19 +46,35 @@ impl<B: Backend> Inner<B> {
         let mut st = self.lock();
         let ids: Vec<DeviceId> = st.devices.keys().cloned().collect();
         for id in ids {
-            let Some(d) = st.devices.get_mut(&id) else { continue };
-            let expired: Vec<_> = d.leases.iter().filter(|(_, l)| l.expires <= now).map(|(k, _)| *k).collect();
+            let Some(d) = st.devices.get_mut(&id) else {
+                continue;
+            };
+            let expired: Vec<_> = d
+                .leases
+                .iter()
+                .filter(|(_, l)| l.expires <= now)
+                .map(|(k, _)| *k)
+                .collect();
             for l in expired {
                 tracing::info!(device = %id, lease = %l, "lease expired: resources safed");
                 d.drop_lease(l);
             }
-            let ttl_out: Vec<Output> =
-                d.outputs.iter().filter(|(_, s)| s.ttl.is_some_and(|t| t <= now)).map(|(o, _)| *o).collect();
+            let ttl_out: Vec<Output> = d
+                .outputs
+                .iter()
+                .filter(|(_, s)| s.ttl.is_some_and(|t| t <= now))
+                .map(|(o, _)| *o)
+                .collect();
             for o in ttl_out {
                 tracing::debug!(device = %id, output = %o, "TTL expired");
                 d.safe_resource(Resource::Output(o));
             }
-            let done: Vec<PumpId> = d.pumps.iter().filter(|(_, p)| p.until <= now).map(|(p, _)| *p).collect();
+            let done: Vec<PumpId> = d
+                .pumps
+                .iter()
+                .filter(|(_, p)| p.until <= now)
+                .map(|(p, _)| *p)
+                .collect();
             for p in done {
                 d.safe_resource(Resource::Pump(p));
             }
@@ -129,7 +145,13 @@ impl<B: Backend> Inner<B> {
             // healthy again, wait for the boot delay and re-initialise all.
             {
                 let mut st = self.lock();
-                if st.watchdog_stopped && self.watchdog.lock().unwrap_or_else(|e| e.into_inner()).kicking {
+                if st.watchdog_stopped
+                    && self
+                        .watchdog
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .kicking
+                {
                     st.watchdog_stopped = false;
                     reinit_at = Some(now + self.cfg.watchdog.boot_wait);
                 }
@@ -137,7 +159,10 @@ impl<B: Backend> Inner<B> {
             if reinit_at.is_some_and(|t| t <= now) {
                 reinit_at = None;
                 tracing::info!("watchdog resumed: re-initialising all reactors");
-                let req = ScanReq { force_reinit: true, ..ScanReq::all() };
+                let req = ScanReq {
+                    force_reinit: true,
+                    ..ScanReq::all()
+                };
                 if let Err(e) = self.run_scan(req, false) {
                     tracing::warn!(error = %e, "re-initialisation scan failed");
                 }
@@ -149,12 +174,18 @@ impl<B: Backend> Inner<B> {
                 .lock()
                 .slots
                 .iter()
-                .filter(|(_, k)| matches!(k, SlotKind::Jammed { next_probe, .. } if *next_probe <= now))
+                .filter(
+                    |(_, k)| matches!(k, SlotKind::Jammed { next_probe, .. } if *next_probe <= now),
+                )
                 .map(|(s, _)| *s)
                 .collect();
             for s in due {
                 tracing::info!(slot = %s, "re-probing quarantined slot");
-                let req = ScanReq { only: Some(vec![s]), force_probe: vec![s], force_reinit: false };
+                let req = ScanReq {
+                    only: Some(vec![s]),
+                    force_probe: vec![s],
+                    force_reinit: false,
+                };
                 if let Err(e) = self.run_scan(req, false) {
                     tracing::warn!(slot = %s, error = %e, "re-probe failed");
                 }
@@ -205,7 +236,10 @@ impl<B: Backend> Inner<B> {
                         break;
                     }
                     set_pin(false);
-                    self.watchdog.lock().unwrap_or_else(|e| e.into_inner()).kicks += 1;
+                    self.watchdog
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .kicks += 1;
                     if !self.sleep_until(self.now() + wd.low) {
                         break;
                     }

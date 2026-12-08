@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use chibio_api::backend::PumpDrive;
 use chibio_api::hal::{
-    FaultReason, HalError, LeaseInfo, LedVersion, OutputState, PumpRun, ReactorInfo, ReactorState, SlotContent,
-    SlotStatus,
+    FaultReason, HalError, LeaseInfo, LedVersion, OutputState, PumpRun, ReactorInfo, ReactorState,
+    SlotContent, SlotStatus,
 };
 use chibio_api::{DeviceId, Direction, LeaseId, Output, PumpId, Resource, Slot};
 use chibio_clock::{EpochMs, MonoTime};
@@ -120,10 +120,13 @@ impl Device {
     pub fn not_ready_error(&self) -> Option<HalError> {
         match &self.state {
             ReactorState::Ready => None,
-            ReactorState::Absent => Some(HalError::Absent { device_id: self.id.clone() }),
-            ReactorState::Faulted { reason } => {
-                Some(HalError::Faulted { device_id: self.id.clone(), reason: reason.clone() })
-            }
+            ReactorState::Absent => Some(HalError::Absent {
+                device_id: self.id.clone(),
+            }),
+            ReactorState::Faulted { reason } => Some(HalError::Faulted {
+                device_id: self.id.clone(),
+                reason: reason.clone(),
+            }),
         }
     }
 
@@ -218,7 +221,11 @@ impl Device {
             pumps: self
                 .pumps
                 .iter()
-                .map(|(p, s)| PumpRun { pump: *p, direction: s.dir, remaining: s.until - now })
+                .map(|(p, s)| PumpRun {
+                    pump: *p,
+                    direction: s.dir,
+                    remaining: s.until - now,
+                })
                 .collect(),
             heater_lock: self.interlock.info(),
             consecutive_failures: self.consecutive_failures,
@@ -236,7 +243,11 @@ pub(crate) enum SlotKind {
     Duplicate(DeviceId),
     /// Quarantined (bus jam). Never selected except by the backed-off
     /// re-probe (or an explicit re-probe request).
-    Jammed { device: Option<DeviceId>, next_probe: MonoTime, attempts: u32 },
+    Jammed {
+        device: Option<DeviceId>,
+        next_probe: MonoTime,
+        attempts: u32,
+    },
 }
 
 impl SlotKind {
@@ -251,12 +262,23 @@ impl SlotKind {
     pub fn status(&self, slot: Slot, now: MonoTime) -> SlotStatus {
         let content = match self {
             SlotKind::Empty => SlotContent::Empty,
-            SlotKind::Device(d) => SlotContent::Device { device_id: d.clone() },
-            SlotKind::Unidentified(detail) => SlotContent::Unidentified { detail: detail.clone() },
-            SlotKind::Duplicate(d) => SlotContent::Duplicate { device_id: d.clone() },
-            SlotKind::Jammed { device, next_probe, .. } => {
+            SlotKind::Device(d) => SlotContent::Device {
+                device_id: d.clone(),
+            },
+            SlotKind::Unidentified(detail) => SlotContent::Unidentified {
+                detail: detail.clone(),
+            },
+            SlotKind::Duplicate(d) => SlotContent::Duplicate {
+                device_id: d.clone(),
+            },
+            SlotKind::Jammed {
+                device, next_probe, ..
+            } => {
                 let left = *next_probe - now;
-                SlotContent::Jammed { device_id: device.clone(), retry_in_s: left.as_secs() + u64::from(left.subsec_nanos() > 0) }
+                SlotContent::Jammed {
+                    device_id: device.clone(),
+                    retry_in_s: left.as_secs() + u64::from(left.subsec_nanos() > 0),
+                }
             }
         };
         SlotStatus { slot, content }
@@ -268,7 +290,11 @@ pub(crate) struct State {
     pub slots: BTreeMap<Slot, SlotKind>,
     pub next_lease: u64,
     /// The running scan, joined by concurrent `scan` calls.
-    pub scan: Option<std::sync::Arc<crate::oneshot::OneShot<chibio_api::hal::HalResult<chibio_api::hal::ScanResult>>>>,
+    pub scan: Option<
+        std::sync::Arc<
+            crate::oneshot::OneShot<chibio_api::hal::HalResult<chibio_api::hal::ScanResult>>,
+        >,
+    >,
     /// The core's own view of bus usability: set on the first `Mux` error,
     /// cleared by any successful slot operation or `recover_bus`.
     pub bus_unusable_since: Option<MonoTime>,
@@ -292,11 +318,15 @@ impl State {
     }
 
     pub fn device(&self, id: &DeviceId) -> Result<&Device, HalError> {
-        self.devices.get(id).ok_or_else(|| HalError::Absent { device_id: id.clone() })
+        self.devices.get(id).ok_or_else(|| HalError::Absent {
+            device_id: id.clone(),
+        })
     }
 
     pub fn device_mut(&mut self, id: &DeviceId) -> Result<&mut Device, HalError> {
-        self.devices.get_mut(id).ok_or_else(|| HalError::Absent { device_id: id.clone() })
+        self.devices.get_mut(id).ok_or_else(|| HalError::Absent {
+            device_id: id.clone(),
+        })
     }
 
     pub fn new_lease_id(&mut self) -> LeaseId {
@@ -308,23 +338,43 @@ impl State {
     /// `Faulted (bus jam)`; no all-off (selecting the slot jams the bus).
     pub fn jam_slot(&mut self, slot: Slot, detail: &str, now: MonoTime, backoff: &[Duration]) {
         let (device, attempts) = match self.slots.get(&slot) {
-            Some(SlotKind::Jammed { device, attempts, .. }) => (device.clone(), attempts + 1),
+            Some(SlotKind::Jammed {
+                device, attempts, ..
+            }) => (device.clone(), attempts + 1),
             Some(k) => (k.device().cloned(), 0),
             None => (None, 0),
         };
-        let delay = backoff.get(attempts as usize).or(backoff.last()).copied().unwrap_or(Duration::from_secs(300));
+        let delay = backoff
+            .get(attempts as usize)
+            .or(backoff.last())
+            .copied()
+            .unwrap_or(Duration::from_secs(300));
         tracing::warn!(%slot, attempts, retry_in = ?delay, detail, "slot jams the bus: quarantined");
         if let Some(id) = &device {
             if let Some(d) = self.devices.get_mut(id) {
                 if d.slot == Some(slot) {
-                    if !matches!(d.state, ReactorState::Faulted { reason: FaultReason::BusJam { .. } }) {
-                        d.fault(FaultReason::BusJam { detail: detail.to_string() });
+                    if !matches!(
+                        d.state,
+                        ReactorState::Faulted {
+                            reason: FaultReason::BusJam { .. }
+                        }
+                    ) {
+                        d.fault(FaultReason::BusJam {
+                            detail: detail.to_string(),
+                        });
                     }
                     d.init_pending = false;
                 }
             }
         }
-        self.slots.insert(slot, SlotKind::Jammed { device, next_probe: now + delay, attempts });
+        self.slots.insert(
+            slot,
+            SlotKind::Jammed {
+                device,
+                next_probe: now + delay,
+                attempts,
+            },
+        );
     }
 
     pub fn slot_statuses(&self, now: MonoTime) -> Vec<SlotStatus> {

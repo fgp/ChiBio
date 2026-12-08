@@ -44,7 +44,11 @@ impl<S: SlotBackend> Exec<S> {
     pub(crate) fn new(slot: Slot) -> Arc<Self> {
         Arc::new(Exec {
             slot,
-            state: Mutex::new(ExecState { queue: VecDeque::new(), current: None, stopped: false }),
+            state: Mutex::new(ExecState {
+                queue: VecDeque::new(),
+                current: None,
+                stopped: false,
+            }),
             signal: Signal::new(),
         })
     }
@@ -61,7 +65,11 @@ impl<S: SlotBackend> Exec<S> {
                 return false;
             }
             let q = Queued { name, job };
-            if front { st.queue.push_front(q) } else { st.queue.push_back(q) }
+            if front {
+                st.queue.push_front(q)
+            } else {
+                st.queue.push_back(q)
+            }
         }
         self.signal.raise();
         true

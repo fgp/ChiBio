@@ -54,7 +54,11 @@ fn unit_level(what: &str, l: f64) -> Result<(), HalError> {
 }
 
 /// `set_outputs` arguments (everything except lease/lock checks).
-pub(crate) fn set_outputs(cfg: &SafetyConfig, levels: &[OutputLevel], ttl: Option<Duration>) -> Result<(), HalError> {
+pub(crate) fn set_outputs(
+    cfg: &SafetyConfig,
+    levels: &[OutputLevel],
+    ttl: Option<Duration>,
+) -> Result<(), HalError> {
     if levels.is_empty() {
         return Err(bad("no outputs given"));
     }
@@ -70,12 +74,18 @@ pub(crate) fn set_outputs(cfg: &SafetyConfig, levels: &[OutputLevel], ttl: Optio
         match l.output {
             Output::Heat if l.level > 0.0 => {
                 if l.level > cfg.max_heater_duty {
-                    return Err(bad(format!("HEAT {} exceeds max_heater_duty {}", l.level, cfg.max_heater_duty)));
+                    return Err(bad(format!(
+                        "HEAT {} exceeds max_heater_duty {}",
+                        l.level, cfg.max_heater_duty
+                    )));
                 }
                 match ttl {
                     None => return Err(bad("HEAT > 0 requires a ttl")),
                     Some(t) if t > cfg.max_heat_ttl => {
-                        return Err(bad(format!("HEAT ttl {t:?} exceeds max_heat_ttl {:?}", cfg.max_heat_ttl)));
+                        return Err(bad(format!(
+                            "HEAT ttl {t:?} exceeds max_heat_ttl {:?}",
+                            cfg.max_heat_ttl
+                        )));
                     }
                     _ => {}
                 }
@@ -83,12 +93,18 @@ pub(crate) fn set_outputs(cfg: &SafetyConfig, levels: &[OutputLevel], ttl: Optio
             Output::Uv if l.level > 0.0 => match ttl {
                 None => return Err(bad("UV > 0 requires a ttl")),
                 Some(t) if t > cfg.max_uv_ttl => {
-                    return Err(bad(format!("UV ttl {t:?} exceeds max_uv_ttl {:?}", cfg.max_uv_ttl)));
+                    return Err(bad(format!(
+                        "UV ttl {t:?} exceeds max_uv_ttl {:?}",
+                        cfg.max_uv_ttl
+                    )));
                 }
                 _ => {}
             },
             Output::Stir if l.level > cfg.max_stir => {
-                return Err(bad(format!("STIR {} exceeds max_stir {}", l.level, cfg.max_stir)));
+                return Err(bad(format!(
+                    "STIR {} exceeds max_stir {}",
+                    l.level, cfg.max_stir
+                )));
             }
             _ => {}
         }
@@ -98,7 +114,10 @@ pub(crate) fn set_outputs(cfg: &SafetyConfig, levels: &[OutputLevel], ttl: Optio
 
 pub(crate) fn pump_duration(cfg: &SafetyConfig, d: Duration) -> Result<(), HalError> {
     if d > cfg.max_pump_run {
-        return Err(bad(format!("pump duration {d:?} exceeds max_pump_run {:?}", cfg.max_pump_run)));
+        return Err(bad(format!(
+            "pump duration {d:?} exceeds max_pump_run {:?}",
+            cfg.max_pump_run
+        )));
     }
     Ok(())
 }
@@ -120,7 +139,10 @@ pub(crate) fn spectrum(req: &SpectrumRequest) -> Result<(), HalError> {
     }
     for l in &req.illumination {
         if !l.output.is_illumination() {
-            return Err(bad(format!("{} cannot be used as illumination (LEDs and LASER650 only)", l.output)));
+            return Err(bad(format!(
+                "{} cannot be used as illumination (LEDs and LASER650 only)",
+                l.output
+            )));
         }
         unit_level(&l.output.to_string(), l.level)?;
     }
@@ -142,12 +164,24 @@ mod tests {
         let s = Some(Duration::from_secs(10));
         assert!(set_outputs(&c, &[ol(Output::Led(Led::A), 0.5)], None).is_ok());
         for bad_level in [-0.1, 1.01, f64::NAN, f64::INFINITY] {
-            assert!(set_outputs(&c, &[ol(Output::Led(Led::A), bad_level)], None).is_err(), "{bad_level}");
+            assert!(
+                set_outputs(&c, &[ol(Output::Led(Led::A), bad_level)], None).is_err(),
+                "{bad_level}"
+            );
         }
-        assert!(set_outputs(&c, &[ol(Output::Heat, 0.5)], None).is_err(), "heat needs ttl");
-        assert!(set_outputs(&c, &[ol(Output::Heat, 0.5)], Some(Duration::from_secs(31))).is_err(), "test cap 30 s");
+        assert!(
+            set_outputs(&c, &[ol(Output::Heat, 0.5)], None).is_err(),
+            "heat needs ttl"
+        );
+        assert!(
+            set_outputs(&c, &[ol(Output::Heat, 0.5)], Some(Duration::from_secs(31))).is_err(),
+            "test cap 30 s"
+        );
         assert!(set_outputs(&c, &[ol(Output::Heat, 0.5)], s).is_ok());
-        assert!(set_outputs(&c, &[ol(Output::Heat, 0.0)], None).is_ok(), "heat 0 needs no ttl");
+        assert!(
+            set_outputs(&c, &[ol(Output::Heat, 0.0)], None).is_ok(),
+            "heat 0 needs no ttl"
+        );
         assert!(set_outputs(&c, &[ol(Output::Uv, 0.5)], None).is_err());
         assert!(set_outputs(&c, &[ol(Output::Uv, 0.5)], Some(Duration::from_secs(121))).is_err());
         assert!(set_outputs(&c, &[ol(Output::Uv, 0.5)], s).is_ok());

@@ -14,7 +14,10 @@ pub(crate) struct OneShot<T> {
 
 impl<T> OneShot<T> {
     pub(crate) fn new() -> Arc<Self> {
-        Arc::new(OneShot { val: Mutex::new(None), sig: Signal::new() })
+        Arc::new(OneShot {
+            val: Mutex::new(None),
+            sig: Signal::new(),
+        })
     }
 
     /// Sets the value (first set wins) and wakes the waiters.
@@ -61,7 +64,12 @@ pub(crate) struct Reply<T> {
 impl<T> Reply<T> {
     pub(crate) fn new() -> (Self, Arc<OneShot<HalResult<T>>>) {
         let o = OneShot::new();
-        (Reply { slot: Some(o.clone()) }, o)
+        (
+            Reply {
+                slot: Some(o.clone()),
+            },
+            o,
+        )
     }
 
     pub(crate) fn send(mut self, v: HalResult<T>) {
@@ -74,7 +82,9 @@ impl<T> Reply<T> {
 impl<T> Drop for Reply<T> {
     fn drop(&mut self) {
         if let Some(o) = self.slot.take() {
-            o.set(Err(HalError::Unavailable { message: "HAL executor stopped or the operation panicked".into() }));
+            o.set(Err(HalError::Unavailable {
+                message: "HAL executor stopped or the operation panicked".into(),
+            }));
         }
     }
 }
