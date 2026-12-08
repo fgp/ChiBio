@@ -304,10 +304,13 @@ impl Bus {
                         attempt += 1;
                         continue;
                     }
-                    let mut t = lock(&self.track);
-                    t.stats.failed_bursts += 1;
                     let detail = format!("{slot}: {e} (after {} attempts)", attempt + 1);
-                    t.last_error = Some(detail.clone());
+                    if !(retry == Retry::Probe && nack) {
+                        // An empty slot is not a bus problem.
+                        let mut t = lock(&self.track);
+                        t.stats.failed_bursts += 1;
+                        t.last_error = Some(detail.clone());
+                    }
                     return Err(if nack { BackendError::NoDevice { detail } } else { BackendError::Bus { detail } });
                 }
             }

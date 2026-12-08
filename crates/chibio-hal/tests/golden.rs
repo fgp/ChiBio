@@ -276,7 +276,8 @@ fn absent_slot_probe() {
     let f = Filter { sleeps: true, errors: true };
     assert_ops_eq("initialise_absent_slot", &ours(&fake.take_trace(), &f), &golden(trace(c), &f));
     // An empty slot is normal: no transient errors counted.
-    assert_eq!(be.bus_health().transient_errors, 0);
+    let h = be.bus_health();
+    assert_eq!((h.transient_errors, h.failed_bursts, h.last_error), (0, 0, None));
 }
 
 #[test]
