@@ -43,7 +43,9 @@ in `chibio-api` (`Controller`, `Reactor`, `HalAdmin`, `ReactorControl`,
   management stay plain threads.
 * **Server side:** each connection is a `BaseChannel` with default config;
   requests are executed concurrently (`spawn` per request), max 32 in flight
-  per channel. Handlers that block (all HAL operations, all `ReactorControl`
+  per channel (tarpc's `max_concurrent_requests`: the 33rd concurrent request
+  is *rejected*, not queued; the client reports it as `Unavailable` "server
+  busy", and the request was not executed). Handlers that block (all HAL operations, all `ReactorControl`
   methods except trivial reads) run through `tokio::task::spawn_blocking` or
   hand the work to the owning thread over a channel and await the reply. A
   handler must never block a runtime worker.
@@ -79,7 +81,9 @@ client facade maps transport-level failures into the same enum:
 |---|---|---|
 | `RpcError::DeadlineExceeded` | `Timeout {message}` | `Timeout {message}` |
 | connect failed (no socket, `ECONNREFUSED`, …) | `Unavailable {message}` | `Unavailable {message}` |
-| `RpcError::Shutdown`, `Send`, `Receive`, codec/IO error mid-call | `Unavailable {message}` | `Unavailable {message}` |
+| `RpcError::Shutdown`, `Send`, `Channel`, codec/IO error mid-call | `Unavailable {message}` | `Unavailable {message}` |
+| server throttled the request (above 32 in flight on the connection; not executed) | `Unavailable {message}` ("server busy") | `Unavailable {message}` |
+| server rejected the request (`RpcError::Server` other than throttling) | `Internal {message}` | `Internal {message}` |
 | server-side panic in a handler (caught, request dropped) | `Internal {message}` | `Internal {message}` |
 
 `Timeout` and `Unavailable` mean **the outcome is unknown** — the operation
@@ -91,7 +95,10 @@ through a reactor process or the supervisor unchanged.
 
 * The client connects **lazily** on the first call and after any transport
   failure (the connection is dropped and re-established on the next call).
-  Connect timeout: 1 s (counts against the call's deadline).
+  A connection whose dispatch task has ended (the peer closed it, e.g. the
+  server restarted while the client was idle) is detected before the next call
+  and replaced, so that call does not fail. Connect timeout: 1 s (counts
+  against the call's deadline).
 * **No automatic retries of calls** (operations are not idempotent in
   general). The only retry is the reconnect at the start of a call.
 * Reactor processes treat HAL `Unavailable` as "HAL down": they pause
@@ -102,12 +109,22 @@ through a reactor process or the supervisor unchanged.
 ## 6. Blocking facades
 
 `chibio-rpc` provides `HalClient` (implements `Controller` + `HalAdmin`, and
-`Reactor` via `reactor(id)`), `ReactorClient` (`ReactorControl`) and
-`SupervisorClient` (`ControlService`). They own a handle to the process's RPC
-runtime and `block_on` the async call, so they can be used from plain
-threads. Calling them from inside a tokio worker is a bug (they panic in
-debug builds); async code uses the generated async clients
-(`HalServiceClient`, …) directly.
+`Reactor` via `reactor(id)` / `device(id)` = `HalClientReactor`),
+`ReactorClient` (`ReactorControl`) and `SupervisorClient` (`ControlService`).
+They hold a handle to the process's RPC runtime (`RpcRuntime`, or the lazily
+created `runtime::global_handle()`), spawn the async call on it and wait on
+the calling thread, so they can be used from plain threads. Calling them from
+inside a tokio runtime thread panics (it would block a worker); async code
+uses `AsyncHalClient`, `AsyncReactorClient`, `AsyncSupervisorClient` — the
+same reconnecting, deadline-aware clients with one `async fn` per service
+method — instead of the raw generated `*ServiceClient`s.
+
+Deadline overrides: `client.with_deadline(d)` (every method) or
+`client.with_options(ClientOptions { method_deadlines, .. })` (per method name);
+both return a handle sharing the connection. Servers: `sock::bind(path)` then
+`server::serve_hal` / `serve_reactor` / `serve_supervisor(&runtime_handle,
+listener, Arc<dyn …>)`; `ServerHandle::shutdown()` closes all connections at
+once and removes the socket file.
 
 ## 7. Versioning
 
@@ -135,3 +152,28 @@ smoke test, ≈ 0.5 ms per call). Then `chibio-rpc` changes, nothing else:
   `{"v": 1, "id": n, "ok": …}` or `{"v": 1, "id": n, "err": {"kind": …, "message": …}}`;
 * one thread per connection on the server; the client struct implements the
   same trait, with lazy reconnect and per-call timeouts as above.
+
+## 10. Measured latency (WP 2.1)
+
+`crates/chibio-rpc/tests/latency.rs`: blocking facade, JSON codec, Unix
+socket, `spawn_blocking` handler, trivial fake implementation, one caller.
+Release build, `cargo test --release --test latency -- --nocapture`
+(device: `deploy/device-test.sh -p chibio-rpc --release -- --nocapture`).
+
+| Call (payload) | Host (median / p99) | BeagleBone Black armv7, 1 core (median / p99) |
+|---|---|---|
+| unit-returning (`release`, `all_off`; `ping` is the same) | 43 / 69 us | 1.6 / 1.9 ms |
+| `read_temperatures` | 42 / 62 us | 1.7 / 2.0 ms |
+| `info` (one `ReactorInfo`) | 61 / 93 us | 2.3 / 2.5 ms |
+| `variables` (4 variables) / `records` (4) | 66 / 93 us | 2.3 / 2.6 ms |
+| `health` (`HalHealth`) | 79 / 110 us | 2.7 / 3.5 ms |
+| `devices` (8 x `ReactorInfo`) | 126 / 177 us | 3.5 / 4.0 ms |
+| `status` (full `ReactorStatus`, 4 scripts) | 139 / 200 us | 3.8 / 4.1 ms |
+| throughput, 4 caller threads, one connection | about 56 000 calls/s | about 790 calls/s |
+
+On the device a trivial call costs about 1.6 ms, of which most is CPU time on
+the single 1 GHz core (client thread, two runtime threads, blocking pool
+thread, JSON encode/decode); that is about 3x the 0.5 ms of the WP 0.1 smoke
+test, which used the raw generated client in one async task. It is far below
+the cycle times that matter (2 s samples, 1 s measurements): a reactor's
+per-second traffic is a handful of calls.
