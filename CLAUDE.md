@@ -84,8 +84,10 @@ HAL enforces these in code (REFACTORING.md §5.2.3a).
 - **Use git in `/root/chibio`:** fetch, pull, switch branches and so on.
   Agent forwarding (`ssh -A chibio`) gives access to GitHub. Remember that
   `/root/chibio.old*` are not repositories, and must not be touched.
-- **The legacy `chibio` service:** you may stop it at the start of your work
-  and leave it stopped. It's the old code and doesn't need to run.
+- **The legacy `chibio` service:** you may stop and start it
+  (`systemctl stop|start|status chibio`). **Recommended: stop it at the
+  beginning of your work** (`systemctl stop chibio`) and leave it stopped.
+  It's the old code, doesn't need to run, and would only get in your way.
   - **It must not run while new code uses the I2C bus,** because two processes
     driving the multiplexer corrupt each other's transfers.
   - It is still *enabled*, so it starts again after a reboot. After a reboot,
