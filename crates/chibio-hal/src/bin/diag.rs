@@ -18,8 +18,6 @@
 //! temperature monitored, never above 35 °C.
 
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
-use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -84,34 +82,13 @@ enum Cmd {
 
 // ---------------------------------------------------------------------------
 // Lock, legacy check, watchdog
-// ---------------------------------------------------------------------------
+use chibio_hal::hwlock::{self, HW_LOCK_PATH, legacy_running};
 
-fn legacy_running() -> bool {
-    let Ok(dir) = std::fs::read_dir("/proc") else { return false };
-    dir.flatten().any(|e| {
-        std::fs::read(e.path().join("cmdline"))
-            .map(|c| c.split(|b| *b == 0).any(|a| a.ends_with(b"app.py")))
-            .unwrap_or(false)
-    })
+fn hardware_lock() -> Result<hwlock::HwLock> {
+    eprintln!("taking {HW_LOCK_PATH} (waiting up to 10 min) ...");
+    hwlock::HwLock::acquire_wait(std::path::Path::new(HW_LOCK_PATH), Duration::from_secs(600)).context("hardware lock")
 }
 
-fn hardware_lock() -> Result<std::fs::File> {
-    let f = OpenOptions::new().create(true).append(true).open("/tmp/chibio-hw.lock").context("lock file")?;
-    let start = Instant::now();
-    loop {
-        // SAFETY: plain flock on an open fd.
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(f);
-        }
-        if start.elapsed() > Duration::from_secs(600) {
-            bail!("hardware lock busy for 10 min");
-        }
-        if start.elapsed() < Duration::from_millis(100) {
-            eprintln!("waiting for /tmp/chibio-hw.lock ...");
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
-}
 
 struct Watchdog {
     run: Arc<AtomicBool>,
