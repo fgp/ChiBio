@@ -1,0 +1,466 @@
+//! The physics of one simulated reactor: growth, dilution, optics, heat.
+//!
+//! The model is evaluated *lazily*: a [`ReactorState`] is brought up to the
+//! current clock time (`advance`) whenever something touches it, integrating
+//! with the inputs (heater level, pump drive) that were set at the previous
+//! touch. Inputs only change through backend operations, so this is exact up
+//! to the integration step.
+
+use chibio_api::backend::{PumpDrive, SpectrumShot};
+use chibio_api::hal::LedVersion;
+use chibio_api::ids::{Band, Led, Output, PumpId};
+use chibio_clock::MonoTime;
+
+use crate::rng::Rng;
+
+/// What a pump does to the culture vessel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PumpRole {
+    /// Adds sterile medium when driven forward (removes liquid in reverse).
+    Inflow,
+    /// Removes culture when driven forward (adds sterile liquid in reverse).
+    Outflow,
+}
+
+/// Parameters of one reactor's physics. `Default` gives a plausible
+/// *E. coli*-like culture in a 20 ml vial at 25 °C ambient.
+#[derive(Clone, Debug)]
+pub struct PhysicsParams {
+    // --- growth ---
+    /// Maximum specific growth rate (1/h) at `t_opt_c`.
+    pub mu_max_per_h: f64,
+    /// Optimum temperature (°C).
+    pub t_opt_c: f64,
+    /// Half width of the growth-vs-temperature parabola (°C): growth is zero
+    /// at `t_opt_c ± t_width_c`.
+    pub t_width_c: f64,
+    /// Carrying capacity (OD units) of the logistic growth.
+    pub carrying_capacity_od: f64,
+    /// Stirring off slows growth (oxygen limitation) when `true`.
+    pub stir_affects_growth: bool,
+    /// Growth factor with the stirrer off (only if `stir_affects_growth`).
+    pub no_stir_growth_factor: f64,
+    // --- fluidics ---
+    /// Initial culture volume (ml).
+    pub volume_ml: f64,
+    /// Overflow level (ml): anything above leaves through the waste tube.
+    pub max_volume_ml: f64,
+    /// Level (ml) below which a forward-driven outflow pump only draws air
+    /// (the waste tube sits at the surface), so it cannot empty the vessel.
+    pub outflow_floor_ml: f64,
+    /// Per-pump flow at full drive (ml/s), indexed P1..P4.
+    pub pump_flow_ml_s: [f64; 4],
+    /// Per-pump role, indexed P1..P4 (legacy: P1 medium in, P2 waste out).
+    pub pump_roles: [PumpRole; 4],
+    // --- thermal ---
+    /// Ambient temperature (°C).
+    pub ambient_c: f64,
+    /// Time constant of the vial (s).
+    pub thermal_tau_s: f64,
+    /// Steady-state temperature rise at heater level 1 (K).
+    pub heater_max_rise_c: f64,
+    /// Time constant of the board thermometer (internal MCP9808) (s).
+    pub board_tau_s: f64,
+    /// Fraction of the vial's excess temperature seen by the board.
+    pub board_coupling: f64,
+    /// Time constant of the external MCP9808 (s).
+    pub ext_tau_s: f64,
+    /// Fraction of the vial's excess temperature seen by the external sensor.
+    pub ext_coupling: f64,
+    /// Noise (σ, °C) of the IR thermometer.
+    pub ir_noise_c: f64,
+    /// Noise (σ, °C) of the MCP9808 thermometers.
+    pub mcp_noise_c: f64,
+    // --- optics ---
+    /// Laser counts through a blank (`OD0` raw of the legacy calibration) at
+    /// laser level 1, CLEAR band, gain 1, 255 steps.
+    pub od0_counts: f64,
+    /// Legacy calibration `LASERa` (quadratic term).
+    pub laser_a: f64,
+    /// Legacy calibration `LASERb` (linear term).
+    pub laser_b: f64,
+    /// Counts of a populated LED at level 1 in its main band (gain 1, 255
+    /// steps, blank).
+    pub led_full_scale_counts: f64,
+    /// Fluorescence counts per OD unit at full excitation (gain 1, 255 steps).
+    pub fluor_counts_per_od: f64,
+    /// Dark counts (offset) of every channel.
+    pub dark_counts: f64,
+    /// Relative noise (σ) of spectrometer counts.
+    pub count_noise_rel: f64,
+    /// Absolute noise (σ, counts) of the spectrometer.
+    pub count_noise_abs: f64,
+}
+
+impl Default for PhysicsParams {
+    fn default() -> Self {
+        PhysicsParams {
+            mu_max_per_h: 1.2,
+            t_opt_c: 37.0,
+            t_width_c: 22.0,
+            carrying_capacity_od: 4.0,
+            stir_affects_growth: false,
+            no_stir_growth_factor: 0.6,
+            volume_ml: 20.0,
+            max_volume_ml: 20.0,
+            outflow_floor_ml: 19.0,
+            pump_flow_ml_s: [0.5, 1.0, 0.5, 0.5],
+            pump_roles: [PumpRole::Inflow, PumpRole::Outflow, PumpRole::Inflow, PumpRole::Inflow],
+            ambient_c: 25.0,
+            thermal_tau_s: 300.0,
+            heater_max_rise_c: 25.0,
+            board_tau_s: 900.0,
+            board_coupling: 0.35,
+            ext_tau_s: 600.0,
+            ext_coupling: 0.15,
+            ir_noise_c: 0.05,
+            mcp_noise_c: 0.03,
+            od0_counts: 40_000.0,
+            laser_a: 0.226,
+            laser_b: 1.833,
+            led_full_scale_counts: 30_000.0,
+            fluor_counts_per_od: 800.0,
+            dark_counts: 4.0,
+            count_noise_rel: 0.003,
+            count_noise_abs: 3.0,
+        }
+    }
+}
+
+impl PhysicsParams {
+    /// Laser counts for a culture of `od` (true, calibrated OD) at laser
+    /// `level`, CLEAR band, gain 1, 255 steps, no noise: the inverse of the
+    /// legacy `MeasureOD`, `OD = r·b + r²·a` with `r = log10(OD0 / counts)`.
+    pub fn laser_counts(&self, od: f64, level: f64) -> f64 {
+        self.od0_counts * level * 10f64.powf(-self.laser_r(od))
+    }
+
+    /// `r = log10(OD0 / counts)` for a given OD (positive root of
+    /// `a·r² + b·r = od`).
+    fn laser_r(&self, od: f64) -> f64 {
+        let (a, b) = (self.laser_a, self.laser_b);
+        let od = od.max(0.0);
+        if a.abs() < 1e-12 { od / b } else { (-b + (b * b + 4.0 * a * od).sqrt()) / (2.0 * a) }
+    }
+
+    /// The legacy calibrated OD for a raw laser reading (what a controller
+    /// computes): `r = log10(OD0 / counts)`, `OD = r·b + r²·a`. `od0` is the
+    /// controller's blank reading (the legacy `OD0['target']`).
+    pub fn od_from_counts(&self, counts: f64, od0: f64) -> f64 {
+        if counts.abs() <= 0.001 {
+            return 0.0;
+        }
+        let r = (od0 / counts).log10();
+        r * self.laser_b + r * r * self.laser_a
+    }
+}
+
+/// Which LEDs are populated on a board version.
+pub fn led_populated(version: LedVersion, led: Led) -> bool {
+    match led {
+        Led::A | Led::B | Led::C | Led::D | Led::E | Led::F => true,
+        Led::G => version == LedVersion::V1,
+        Led::H | Led::I => version == LedVersion::V2,
+    }
+}
+
+/// Spectral weights of a light source into the AS7341 bands (the `Clear` and
+/// `Nir` channels are derived separately).
+fn emission(out: Output) -> &'static [(Band, f64)] {
+    use Band::*;
+    match out {
+        Output::Led(Led::A) => &[(Nm410, 1.0)],
+        Output::Led(Led::B) => &[(Nm440, 0.7), (Nm470, 1.0)],
+        Output::Led(Led::C) => &[(Nm470, 0.3), (Nm510, 1.0)],
+        Output::Led(Led::D) => &[(Nm510, 0.6), (Nm550, 1.0)],
+        Output::Led(Led::E) => &[(Nm550, 0.2), (Nm583, 1.0), (Nm620, 0.3)],
+        Output::Led(Led::F) => &[(Nm620, 1.0), (Nm670, 0.2)],
+        Output::Led(Led::G) => {
+            &[(Nm410, 0.5), (Nm440, 0.6), (Nm470, 0.6), (Nm510, 0.7), (Nm550, 0.8), (Nm583, 0.8), (Nm620, 0.7), (Nm670, 0.4)]
+        }
+        Output::Led(Led::H) => &[(Nm583, 0.8), (Nm620, 0.6)],
+        Output::Led(Led::I) => &[(Nm550, 1.0), (Nm583, 0.3)],
+        Output::Uv => &[(Nm410, 0.5)],
+        Output::Laser650 => &[(Nm620, 0.25), (Nm670, 0.8)],
+        Output::Stir | Output::Heat => &[],
+    }
+}
+
+/// Index of an output in [`Output::ALL`].
+pub fn output_index(o: Output) -> usize {
+    Output::ALL.iter().position(|x| *x == o).unwrap_or(0)
+}
+
+/// The simulated state of one reactor's vessel and electronics.
+#[derive(Clone, Debug)]
+pub struct ReactorState {
+    /// True culture density (calibrated OD units).
+    pub od: f64,
+    /// Culture volume (ml).
+    pub volume_ml: f64,
+    /// Vial / culture temperature (°C), what the IR thermometer sees.
+    pub temp_c: f64,
+    /// Board temperature (°C), the internal MCP9808.
+    pub board_c: f64,
+    /// External MCP9808 temperature (°C).
+    pub ext_c: f64,
+    /// Ambient temperature (°C).
+    pub ambient_c: f64,
+    /// Raw register value per output (`OFF` count for PWM, DAC code for the
+    /// laser), indexed like [`Output::ALL`].
+    pub raw: [u16; 13],
+    /// Pump drive, indexed P1..P4.
+    pub pumps: [PumpDrive; 4],
+    last_update: MonoTime,
+}
+
+impl ReactorState {
+    /// A reactor at rest at `now`.
+    pub fn new(p: &PhysicsParams, od: f64, temp_c: Option<f64>, now: MonoTime) -> Self {
+        let t = temp_c.unwrap_or(p.ambient_c);
+        ReactorState {
+            od,
+            volume_ml: p.volume_ml,
+            temp_c: t,
+            board_c: p.ambient_c + p.board_coupling * (t - p.ambient_c),
+            ext_c: p.ambient_c + p.ext_coupling * (t - p.ambient_c),
+            ambient_c: p.ambient_c,
+            raw: [0; 13],
+            pumps: [PumpDrive::Off; 4],
+            last_update: now,
+        }
+    }
+
+    /// Effective output level in `[0, 1]` (undoing the register quantisation
+    /// and, for the laser, the `sf = 0.303` DAC scaling).
+    pub fn level(&self, o: Output) -> f64 {
+        let raw = self.raw[output_index(o)] as f64;
+        match o {
+            Output::Laser650 => (raw / (0.303 * 4095.9)).min(1.0),
+            _ => raw / 4096.0,
+        }
+    }
+
+    /// Everything off (outputs 0, pumps off); the physics continues.
+    pub fn switch_off(&mut self) {
+        self.raw = [0; 13];
+        self.pumps = [PumpDrive::Off; 4];
+    }
+
+    /// Stores a level as the chip would (legacy `setPWM` / DAC scaling).
+    pub fn set_level(&mut self, o: Output, level: f64) {
+        let level = level.clamp(0.0, 1.0);
+        self.raw[output_index(o)] = match o {
+            Output::Laser650 => (level * 0.303 * 4095.9) as u16,
+            _ => (level * 4095.99) as u16,
+        };
+    }
+
+    /// Integrates the physics up to `now`.
+    pub fn advance(&mut self, p: &PhysicsParams, now: MonoTime) {
+        let total = now.saturating_duration_since(self.last_update).as_secs_f64();
+        self.last_update = self.last_update.max(now);
+        if total <= 0.0 {
+            return;
+        }
+        let max_step = if self.pumps.iter().any(|d| *d != PumpDrive::Off) { 1.0 } else { 10.0 };
+        let n = (total / max_step).ceil().max(1.0);
+        let dt = total / n;
+        for _ in 0..n as u64 {
+            self.step(p, dt);
+        }
+    }
+
+    fn step(&mut self, p: &PhysicsParams, dt: f64) {
+        // --- fluidics ---
+        let (mut add, mut rem) = (0.0, 0.0);
+        for (i, d) in self.pumps.iter().enumerate() {
+            let sign = match d {
+                PumpDrive::Off => continue,
+                PumpDrive::Forward => 1.0,
+                PumpDrive::Reverse => -1.0,
+            };
+            let flow = sign * p.pump_flow_ml_s[i];
+            match p.pump_roles[i] {
+                PumpRole::Inflow => {
+                    if flow > 0.0 { add += flow } else { rem -= flow }
+                }
+                PumpRole::Outflow => {
+                    if flow > 0.0 { rem += flow } else { add -= flow }
+                }
+            }
+        }
+        if rem > 0.0 {
+            // The waste tube sits at the surface: removal stops at its floor.
+            self.volume_ml = (self.volume_ml - rem * dt).max(0.0).max(p.outflow_floor_ml.min(self.volume_ml));
+        }
+        if add > 0.0 {
+            let vadd = add * dt;
+            let v1 = self.volume_ml + vadd;
+            self.od *= self.volume_ml / v1; // sterile medium dilutes the cells
+            self.volume_ml = v1.min(p.max_volume_ml.max(self.volume_ml));
+        }
+
+        // --- growth (exact logistic step) ---
+        let f_temp = (1.0 - ((self.temp_c - p.t_opt_c) / p.t_width_c).powi(2)).max(0.0);
+        let f_stir = if p.stir_affects_growth && self.level(Output::Stir) <= 0.0 { p.no_stir_growth_factor } else { 1.0 };
+        let mu = p.mu_max_per_h / 3600.0 * f_temp * f_stir;
+        if self.od > 0.0 && mu > 0.0 {
+            let k = p.carrying_capacity_od;
+            self.od = k / (1.0 + (k / self.od - 1.0) * (-mu * dt).exp());
+        }
+
+        // --- heat ---
+        let duty = self.level(Output::Heat);
+        let t_inf = self.ambient_c + p.heater_max_rise_c * duty;
+        self.temp_c = t_inf + (self.temp_c - t_inf) * (-dt / p.thermal_tau_s).exp();
+        let board_target = self.ambient_c + p.board_coupling * (self.temp_c - self.ambient_c);
+        self.board_c = board_target + (self.board_c - board_target) * (-dt / p.board_tau_s).exp();
+        let ext_target = self.ambient_c + p.ext_coupling * (self.temp_c - self.ambient_c);
+        self.ext_c = ext_target + (self.ext_c - ext_target) * (-dt / p.ext_tau_s).exp();
+    }
+
+    /// Noise-free expected counts for each band of `shot` with the current
+    /// illumination (call after `advance`). Returns un-clamped floats.
+    pub fn expected_counts(&self, p: &PhysicsParams, version: LedVersion, shot: &SpectrumShot) -> Vec<f64> {
+        let gain_factor = 2f64.powi(shot.gain as i32 - 1);
+        let int_factor = (shot.steps as f64 + 1.0) / 256.0;
+        let scale = gain_factor * int_factor;
+        let led_att = 10f64.powf(-0.8 * self.od);
+        let laser_t = 10f64.powf(-p.laser_r(self.od));
+
+        let mut bands = [0.0f64; 11]; // indexed like Band::ALL
+        let idx = |b: Band| Band::ALL.iter().position(|x| *x == b).unwrap_or(0);
+        for out in Output::ALL {
+            let level = self.level(out);
+            if level <= 0.0 {
+                continue;
+            }
+            if let Output::Led(l) = out {
+                if !led_populated(version, l) {
+                    continue;
+                }
+            }
+            let (full, att) = match out {
+                Output::Laser650 => (p.od0_counts, laser_t),
+                _ => (p.led_full_scale_counts, led_att),
+            };
+            let mut clear = 0.0;
+            for (b, w) in emission(out) {
+                let c = full * level * att * w;
+                bands[idx(*b)] += c;
+                clear += c;
+            }
+            if out == Output::Laser650 {
+                bands[idx(Band::Clear)] += full * level * att;
+                bands[idx(Band::Nir)] += 0.05 * full * level * att;
+            } else {
+                bands[idx(Band::Clear)] += 0.8 * clear;
+                bands[idx(Band::Nir)] += 0.02 * clear;
+            }
+        }
+        // Fluorescence (GFP-like): blue/UV excitation, green emission.
+        let exc = self.level(Output::Led(Led::B)) * f64::from(led_populated(version, Led::B))
+            + 0.6 * self.level(Output::Led(Led::A))
+            + 0.6 * self.level(Output::Uv);
+        if exc > 0.0 {
+            let f = p.fluor_counts_per_od * self.od * exc;
+            bands[idx(Band::Nm510)] += 0.6 * f;
+            bands[idx(Band::Nm550)] += f;
+            bands[idx(Band::Nm583)] += 0.3 * f;
+            bands[idx(Band::Clear)] += 0.8 * 1.9 * f;
+        }
+        shot.bands
+            .iter()
+            .map(|b| if *b == Band::Dark { 0.0 } else { bands[idx(*b)] * scale })
+            .collect()
+    }
+
+    /// One noisy, clamped reading for `expected`; the flag is "saturated".
+    pub fn noisy_counts(p: &PhysicsParams, rng: &mut Rng, expected: &[f64]) -> (Vec<u16>, bool) {
+        let mut sat = false;
+        let v = expected
+            .iter()
+            .map(|e| {
+                let mean = e + p.dark_counts;
+                let sigma = (p.count_noise_abs.powi(2) + (p.count_noise_rel * mean).powi(2)).sqrt();
+                let x = (mean + rng.noise(sigma)).round().clamp(0.0, 65535.0);
+                if x >= 65535.0 {
+                    sat = true;
+                }
+                x as u16
+            })
+            .collect();
+        (v, sat)
+    }
+}
+
+/// Convenience: the pump's index.
+pub fn pump_index(p: PumpId) -> usize {
+    p.number() as usize - 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chibio_api::ids::Band;
+    use std::time::Duration;
+
+    fn t(s: u64) -> MonoTime {
+        MonoTime::ZERO + Duration::from_secs(s)
+    }
+
+    #[test]
+    fn calibration_roundtrip() {
+        let p = PhysicsParams::default();
+        for od in [0.0, 0.05, 0.3, 0.8, 1.5, 3.0] {
+            let c = p.laser_counts(od, 1.0);
+            let back = p.od_from_counts(c, p.od0_counts);
+            assert!((back - od).abs() < 1e-9, "{od} -> {c} -> {back}");
+        }
+    }
+
+    #[test]
+    fn heater_warms_and_cools() {
+        let p = PhysicsParams::default();
+        let mut s = ReactorState::new(&p, 0.1, None, t(0));
+        s.set_level(Output::Heat, 0.4);
+        s.advance(&p, t(3600));
+        // Steady state = 25 + 0.4*25 = 35.
+        assert!((s.temp_c - 35.0).abs() < 0.05, "{}", s.temp_c);
+        assert!(s.board_c > 25.5 && s.board_c < s.temp_c);
+        s.set_level(Output::Heat, 0.0);
+        s.advance(&p, t(3600 + 3600));
+        assert!((s.temp_c - 25.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn dilution_follows_flow() {
+        let p = PhysicsParams::default();
+        let mut s = ReactorState::new(&p, 1.0, None, t(0));
+        s.od = 1.0;
+        // Both pumps for 10 s: 5 ml in (overflow), culture replaced partially.
+        s.pumps = [PumpDrive::Forward, PumpDrive::Forward, PumpDrive::Off, PumpDrive::Off];
+        s.advance(&p, t(10));
+        assert!(s.od < 1.0 && s.od > 0.5, "{}", s.od);
+        assert!(s.volume_ml <= 20.0 + 1e-9);
+    }
+
+    #[test]
+    fn spectrum_has_laser_in_clear_and_leds_by_version() {
+        let p = PhysicsParams::default();
+        let mut s = ReactorState::new(&p, 0.0, None, t(0));
+        let shot = SpectrumShot { bands: vec![Band::Clear, Band::Nm583], gain: 1, steps: 255 };
+        s.set_level(Output::Laser650, 1.0);
+        let e = s.expected_counts(&p, LedVersion::V1, &shot);
+        assert!((e[0] - p.od0_counts).abs() / p.od0_counts < 0.01, "{e:?}");
+        s.switch_off();
+        s.set_level(Output::Led(Led::G), 0.1);
+        assert!(s.expected_counts(&p, LedVersion::V1, &shot)[1] > 1000.0);
+        assert_eq!(s.expected_counts(&p, LedVersion::V2, &shot)[1], 0.0);
+        s.switch_off();
+        s.set_level(Output::Led(Led::H), 0.1);
+        assert!(s.expected_counts(&p, LedVersion::V2, &shot)[1] > 1000.0);
+        assert_eq!(s.expected_counts(&p, LedVersion::V1, &shot)[1], 0.0);
+    }
+}
