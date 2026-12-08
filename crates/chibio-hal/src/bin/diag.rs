@@ -18,8 +18,6 @@
 //! temperature monitored, never above 35 °C.
 
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
-use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -80,38 +78,21 @@ enum Cmd {
     /// spin-up, a 1 s pump run, a heater pulse with a 1 s TTL, envelope
     /// rejections. Actuation on M0 only; other slots are read.
     Core,
+    /// Verify `emergency_off` electrically on the first slot (M0): init, LEDA
+    /// 0.1 and a ≈ 30 ms heater pulse at 0.1 (only with IR ≤ 33 °C), then the
+    /// single-burst emergency off and a read-back of the PWM registers.
+    EmergencyOff,
 }
 
 // ---------------------------------------------------------------------------
 // Lock, legacy check, watchdog
-// ---------------------------------------------------------------------------
+use chibio_hal::hwlock::{self, HW_LOCK_PATH, legacy_running};
 
-fn legacy_running() -> bool {
-    let Ok(dir) = std::fs::read_dir("/proc") else { return false };
-    dir.flatten().any(|e| {
-        std::fs::read(e.path().join("cmdline"))
-            .map(|c| c.split(|b| *b == 0).any(|a| a.ends_with(b"app.py")))
-            .unwrap_or(false)
-    })
+fn hardware_lock() -> Result<hwlock::HwLock> {
+    eprintln!("taking {HW_LOCK_PATH} (waiting up to 10 min) ...");
+    hwlock::HwLock::acquire_wait(std::path::Path::new(HW_LOCK_PATH), Duration::from_secs(600)).context("hardware lock")
 }
 
-fn hardware_lock() -> Result<std::fs::File> {
-    let f = OpenOptions::new().create(true).append(true).open("/tmp/chibio-hw.lock").context("lock file")?;
-    let start = Instant::now();
-    loop {
-        // SAFETY: plain flock on an open fd.
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(f);
-        }
-        if start.elapsed() > Duration::from_secs(600) {
-            bail!("hardware lock busy for 10 min");
-        }
-        if start.elapsed() < Duration::from_millis(100) {
-            eprintln!("waiting for /tmp/chibio-hw.lock ...");
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
-}
 
 struct Watchdog {
     run: Arc<AtomicBool>,
@@ -235,6 +216,7 @@ fn main() -> Result<()> {
         Cmd::Outputs { heat, pumps, stir } => outputs(&be, &slots, heat, pumps, stir, &stats),
         Cmd::Stress { iterations } => stress(&be, &slots, iterations, &stats, &wd),
         Cmd::Jam { off_secs } => jam(&be, &slots, off_secs, &stats, &wd),
+        Cmd::EmergencyOff => emergency_off(&be, &slots),
         Cmd::Core => unreachable!(),
     };
     // Everything off, always.
@@ -629,4 +611,76 @@ fn core_test(be: Arc<RealBackend>) -> Result<()> {
     core.shutdown();
     println!("core shut down; bus {:?}", be.bus().stats());
     res
+}
+
+// ---------------------------------------------------------------------------
+// emergency_off
+// ---------------------------------------------------------------------------
+
+/// Raw `(ON, OFF)` 16-bit register pairs of a reactor PCA9685 channel.
+fn read_channel(be: &RealBackend, slot: Slot, ch: chibio_hal::drivers::pca9685::Channel) -> Result<(u16, u16)> {
+    use chibio_hal::bus::Retry;
+    use chibio_hal::drivers::pca9685::REACTOR_ADDR;
+    be.bus()
+        .burst(slot, Retry::Standard, |d| {
+            let on = u16::from(d.read8(REACTOR_ADDR, ch.on_l)?) | (u16::from(d.read8(REACTOR_ADDR, ch.on_h())?) << 8);
+            let off = u16::from(d.read8(REACTOR_ADDR, ch.off_l())?) | (u16::from(d.read8(REACTOR_ADDR, ch.off_h())?) << 8);
+            Ok((on, off))
+        })
+        .map_err(|e| anyhow::anyhow!("read-back: {e}"))
+}
+
+/// Sets LEDA 0.1 and the heater 0.1 (a few ms: the pulse ends with the
+/// emergency off itself; IR is checked <= 33 C first), calls
+/// `emergency_off`, and reads the PWM registers back before any other write.
+fn emergency_off(be: &RealBackend, slots: &[Slot]) -> Result<()> {
+    use chibio_hal::drivers::pca9685::output_channel;
+    let watched = [Output::Led(Led::A), Output::Heat, Output::Uv, Output::Stir];
+    let mut failures = 0;
+    for &slot in slots {
+        let mut h = be.slot(slot);
+        let e = |e: BackendError| anyhow::anyhow!("{e}");
+        if !h.probe().map_err(e)? {
+            println!("{slot}: empty, skipped");
+            continue;
+        }
+        println!("{slot}: init {:?}", h.init().map_err(e)?);
+        let ir = h.read_temperature(TempSensor::Ir).map_err(e)?;
+        if !(5.0..=33.0).contains(&ir) {
+            bail!("{slot}: IR {ir} C: no heating");
+        }
+        let run = (|| -> Result<()> {
+            h.set_output(Output::Led(Led::A), 0.1).map_err(e)?;
+            h.set_output(Output::Heat, 0.1).map_err(e)?;
+            let before: Vec<_> = watched.iter().map(|o| (*o, read_channel(be, slot, output_channel(*o).unwrap()))).collect();
+            let t = Instant::now();
+            h.emergency_off().map_err(|x| anyhow::anyhow!("emergency_off: {x}"))?;
+            println!("{slot}: emergency_off took {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+            let after: Vec<_> = watched.iter().map(|o| (*o, read_channel(be, slot, output_channel(*o).unwrap()))).collect();
+            println!("{slot}: before (ON, OFF) = {before:?}");
+            println!("{slot}: after  (ON, OFF) = {after:?}");
+            for (o, r) in &after {
+                if !matches!(r, Ok((0, 0))) {
+                    failures += 1;
+                    println!("{slot}: {o} NOT off after emergency_off: {r:?}");
+                }
+            }
+            let heater_was_on = before.iter().any(|(o, r)| *o == Output::Heat && matches!(r, Ok((0, off)) if *off > 0));
+            let led_was_on = before.iter().any(|(o, r)| matches!(o, Output::Led(_)) && matches!(r, Ok((0, off)) if *off > 0));
+            if !heater_was_on || !led_was_on {
+                failures += 1;
+                println!("{slot}: heater/LED were not on before emergency_off: the check proves nothing");
+            }
+            Ok(())
+        })();
+        // Whatever happened: everything off again (with read-back).
+        let off = h.all_off();
+        run?;
+        off.map_err(e)?;
+    }
+    if failures > 0 {
+        bail!("emergency_off check failed ({failures})");
+    }
+    println!("emergency_off: PASS (heater and LED channels read back 0 right after the call)");
+    Ok(())
 }

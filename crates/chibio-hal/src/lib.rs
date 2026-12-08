@@ -16,7 +16,9 @@ pub mod bus;
 pub mod drivers;
 pub mod fake;
 pub mod gpio;
+pub mod hwlock;
 pub mod i2c;
+pub mod server;
 
 pub use backend::{LinuxConfig, RealBackend, RealSlot};
 pub use bus::{Bus, BusConfig, BusStats};

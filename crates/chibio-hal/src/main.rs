@@ -1,11 +1,156 @@
-//! `chibio-hal` — owns `/dev/i2c-2` and the GPIOs (WP 2.2 drivers, WP 4.1
-//! wiring). Placeholder until then: prints its version and exits.
+//! `chibio-hal` — the HAL process (WP 4.1a): owns `/dev/i2c-2` and the GPIOs
+//! (real backend) or runs the simulator (`--backend sim`), and serves the HAL
+//! RPC on `<socket-dir>/hal.sock`. See `chibio_hal::server` for the start-up
+//! and shutdown sequences and docs/DEVELOPMENT.md for how to run it.
+//!
+//! Exit codes: 0 after a graceful shutdown on SIGTERM/SIGINT, 1 if it could
+//! not start (invalid configuration, legacy service running, hardware lock
+//! held, hardware not accessible, socket in use). A second signal during
+//! shutdown exits at once; a panic in a HAL thread aborts the process. In
+//! every case the watchdog then stops toggling and the reactors lose power
+//! (the documented safe state).
 
-fn main() {
-    println!(
-        "chibio-hal {} ({}-{}): not implemented yet (WP 2.2 / 4.1)",
-        env!("CARGO_PKG_VERSION"),
-        std::env::consts::ARCH,
-        std::env::consts::OS
-    );
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use chibio_hal::server::{self, SimOptions};
+use clap::{Parser, ValueEnum};
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum BackendArg {
+    /// The Linux I2C/GPIO hardware (the device). Takes the hardware lock.
+    Real,
+    /// The simulator on the system clock (any machine).
+    Sim,
+}
+
+#[derive(Parser)]
+#[command(version, about = "Chi.Bio HAL server: hardware (or simulator) behind the HAL RPC")]
+struct Cli {
+    /// Which backend to run.
+    #[arg(long, value_enum, default_value = "real")]
+    backend: BackendArg,
+    /// HAL configuration (TOML, `HalConfig`, including `[safety]`). Without
+    /// it the defaults apply: the **test** safety profile.
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Socket directory (default `$CHIBIO_SOCKET_DIR` or `/tmp/chibio`).
+    #[arg(long)]
+    socket_dir: Option<PathBuf>,
+    /// Log filter (`error|warn|info|debug|trace` or an `EnvFilter` string);
+    /// `RUST_LOG` overrides it.
+    #[arg(long, default_value = "info")]
+    log_level: String,
+    /// Sim: occupied slots, optionally with fixed device IDs
+    /// (`M0,M2` or `M0=4916…,M2=1229…`).
+    #[arg(long, default_value = "M0,M2")]
+    sim_reactors: String,
+    /// Sim: seed of noise and generated device IDs.
+    #[arg(long, default_value_t = 0)]
+    sim_seed: u64,
+    /// Sim: model the hardware watchdog (reactors lose power when the HAL
+    /// stops toggling it).
+    #[arg(long)]
+    sim_watchdog_powers_reactors: bool,
+    /// Sim: operations take their real-hardware durations.
+    #[arg(long)]
+    sim_nominal_latency: bool,
+    /// Sim: initial reactor temperature in °C (default ambient 25 °C).
+    #[arg(long)]
+    sim_initial_temp: Option<f64>,
+}
+
+static SIGNALS: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" fn on_signal(_: libc::c_int) {
+    // A second signal means the shutdown hangs: leave at once. The watchdog
+    // stops toggling with the process, so the reactors lose power.
+    if SIGNALS.fetch_add(1, Ordering::SeqCst) >= 1 {
+        // SAFETY: _exit is async-signal-safe.
+        unsafe { libc::_exit(1) };
+    }
+}
+
+fn install_signal_handlers() {
+    let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: installing a handler that only touches an atomic / calls _exit.
+    unsafe {
+        libc::signal(libc::SIGTERM, handler);
+        libc::signal(libc::SIGINT, handler);
+    }
+}
+
+/// A panic in a HAL thread (safety, executors, maintenance, watchdog) must
+/// not leave a process running that no longer enforces TTLs or leases: abort,
+/// which stops the watchdog toggling and so removes power from the reactors.
+/// Panics in RPC handlers are caught per request by the RPC layer and are
+/// not affected (those threads are not named `hal-*`).
+fn install_panic_hook() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("<unnamed>").to_string();
+        tracing::error!(thread = %name, "panic: {info}");
+        default(info);
+        if name.starts_with("hal-") {
+            eprintln!("chibio-hal: panic in HAL thread {name}: aborting (the watchdog stops, reactors lose power)");
+            std::process::abort();
+        }
+    }));
+}
+
+fn init_logging(level: &str) {
+    use tracing_subscriber::EnvFilter;
+    let filter = EnvFilter::try_from_default_env().or_else(|_| EnvFilter::try_new(level)).unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).with_ansi(false).init();
+}
+
+/// Blocks until SIGTERM/SIGINT.
+fn wait_for_signal() {
+    while SIGNALS.load(Ordering::SeqCst) == 0 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    tracing::info!("signal received: shutting down");
+}
+
+fn run(cli: Cli) -> Result<()> {
+    let cfg = server::load_config(cli.config.as_deref())?;
+    let socket_dir = chibio_rpc::socket_dir(cli.socket_dir.as_deref());
+    match cli.backend {
+        BackendArg::Real => {
+            let mut hal = server::start_real(cfg, &socket_dir)?;
+            wait_for_signal();
+            hal.stop();
+        }
+        BackendArg::Sim => {
+            let sim = SimOptions {
+                reactors: server::parse_sim_reactors(&cli.sim_reactors).context("--sim-reactors")?,
+                seed: cli.sim_seed,
+                watchdog_powers_reactors: cli.sim_watchdog_powers_reactors,
+                nominal_latency: cli.sim_nominal_latency,
+                initial_temp_c: cli.sim_initial_temp,
+            };
+            let mut hal = server::start_sim(cfg, &sim, &socket_dir)?;
+            wait_for_signal();
+            hal.stop();
+        }
+    }
+    tracing::info!("chibio-hal stopped");
+    Ok(())
+}
+
+fn main() -> std::process::ExitCode {
+    let cli = Cli::parse();
+    init_logging(&cli.log_level);
+    install_panic_hook();
+    install_signal_handlers();
+    match run(cli) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            tracing::error!("chibio-hal: {e:#}");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }

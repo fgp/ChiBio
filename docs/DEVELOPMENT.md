@@ -98,6 +98,51 @@ Heating tests: see CLAUDE.md. They must check `HalHealth::safety.profile ==
 Test` and refuse to run otherwise; the default `SafetyConfig` is the test
 profile.
 
+## Running the HAL server (`chibio-hal`)
+
+```sh
+# Anywhere (simulator on the system clock; no hardware, no lock):
+cargo run -p chibio-hal -- --backend sim --socket-dir /tmp/chibio
+cargo run -p chibio-hal --bin chibio-hal-client -- devices
+
+# On the device (legacy service stopped; holds /tmp/chibio-hw.lock for its lifetime):
+systemctl stop chibio
+/root/chibio/dev/<branch>/bin/chibio-hal --backend real --socket-dir /tmp/chibio
+```
+Options: `--backend real|sim` (default `real`), `--config <hal.toml>` (a
+`HalConfig`: `[safety]`, `[watchdog]`, …; **without it the test safety
+profile is active**; an unreadable, unknown-key or invalid file makes the HAL
+refuse to start), `--socket-dir` (else `$CHIBIO_SOCKET_DIR`, else
+`/tmp/chibio`), `--log-level` / `RUST_LOG`. Sim only: `--sim-reactors
+M0,M2` (optionally `M0=<device-id>`), `--sim-seed`, `--sim-initial-temp`,
+`--sim-nominal-latency`, `--sim-watchdog-powers-reactors`. Logs go to stderr
+(journald); the active safety profile is logged at start. The socket
+`<dir>/hal.sock` appears only once the HAL is ready (watchdog running, boot
+wait done, initial scan done).
+
+* **Start-up (real):** refuses if `app.py`/gunicorn runs, if the hardware
+  lock is held, or if a HAL already serves the socket. Exit code 1 for every
+  start-up failure.
+* **Shutdown:** SIGTERM/SIGINT → stop serving, all-off on every reactor, stop
+  the watchdog (reactors lose power: the documented safe state), watchdog pin
+  low, remove the socket, release the lock, exit 0. A second signal exits at
+  once. A panic in a `hal-*` thread aborts the process (watchdog stops).
+* **Sim:** the watchdog `boot_wait` is cut to 0.1 s unless
+  `--sim-watchdog-powers-reactors` is given or the config sets it.
+
+`chibio-hal-client` (a test client; the real CLI is `chibioctl`, WP 4.2):
+`devices | health | scan | info M0 | temps M0 | spectrum M0 --light
+LASER650=0.5 | set M0 LEDA=0.1 --hold 2 | set M0 HEAT=0.3 --ttl 1 --hold 3 |
+pump M0 P1 forward 1.5 | all-off M0 | reprobe M2 | stress --secs 300 M0 M2`.
+A device is a slot name or a device ID. The client itself enforces the
+CLAUDE.md test limits (heater only with the test profile, ≤ 0.3 duty and
+≤ 1 s TTL with an IR cut-off; stirrer, LEDs, laser ≤ 0.5; pumps ≤ 2 s; no UV).
+`chibio-hal-diag emergency-off` checks `emergency_off` electrically (backend
+directly, under the lock, with its own watchdog).
+
+Tests: `cargo test -p chibio-hal --test server_sim` starts the binary and the
+in-process server on the simulator.
+
 ## Device directories
 
 | Path | Use |

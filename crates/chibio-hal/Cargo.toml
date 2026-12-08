@@ -9,6 +9,8 @@ publish.workspace = true
 [lib]
 path = "src/lib.rs"
 
+# The HAL server (WP 4.1a): `chibio-hal --backend real|sim`; the logic is in
+# src/server.rs.
 [[bin]]
 name = "chibio-hal"
 path = "src/main.rs"
@@ -19,6 +21,11 @@ path = "src/main.rs"
 name = "chibio-hal-diag"
 path = "src/bin/diag.rs"
 
+# A small test client of the running HAL server (the real `chibioctl` is WP 4.2).
+[[bin]]
+name = "chibio-hal-client"
+path = "src/bin/client.rs"
+
 [dependencies]
 chibio-api = { workspace = true }
 chibio-clock = { workspace = true }
@@ -28,11 +35,15 @@ chibio-rpc = { workspace = true }
 libc = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true
