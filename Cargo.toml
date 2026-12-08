@@ -66,6 +66,7 @@ crossbeam-channel = "0.5"
 # --- web (WP 5.1) ---
 axum = "0.8"
 tower-http = { version = "0.6", features = ["fs"] }
+tower = { version = "0.5", features = ["util"] }
 
 # --- tests ---
 tempfile = "3"
