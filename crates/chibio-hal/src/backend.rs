@@ -182,6 +182,28 @@ impl RealSlot {
         }
     }
 
+    /// Minimal emergency stop for a slot that may be jamming the bus with its
+    /// heater or UV on: **one** burst, a single attempt (no retries), reactor
+    /// PCA9685 heater, UV and ALL_LED channels to 0 (ON and OFF registers),
+    /// no read-back. Intended for a future `SlotBackend::emergency_off`
+    /// (to be called once after a jam, followed by `recover_bus`). A jam
+    /// during this burst is still handled (mux reset) and reported.
+    pub fn emergency_off(&mut self) -> Result<(), BackendError> {
+        let chans = [
+            pca9685::output_channel(Output::Heat).expect("PWM"),
+            pca9685::output_channel(Output::Uv).expect("PWM"),
+            pca9685::ALL,
+        ];
+        self.burst(Retry::Once, |d| {
+            for ch in chans {
+                for reg in [ch.on_l, ch.on_h(), ch.off_l(), ch.off_h()] {
+                    d.write8(pca9685::REACTOR_ADDR, reg, 0)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// One LED probe of the version detection: `(baseline, lit)`.
     fn led_probe(&mut self, led: Output) -> Result<(u16, u16), BackendError> {
         let shot = leds::detection_shot();

@@ -362,3 +362,22 @@ fn concurrent_slots_do_not_interfere() {
     let st = be.bus().stats();
     assert_eq!((st.transient_errors, st.failed_bursts), (0, 0));
 }
+
+#[test]
+fn emergency_off_is_one_burst_without_readback() {
+    let (fake, be) = two_reactors();
+    let mut m0 = be.slot(Slot::M0);
+    m0.set_output(Output::Heat, 0.4).unwrap();
+    m0.set_output(Output::Uv, 0.2).unwrap();
+    m0.set_output(Output::Led(Led::B), 0.3).unwrap();
+    fake.clear_trace();
+    m0.emergency_off().unwrap();
+    let t = fake.take_trace();
+    assert_eq!(t.iter().filter(|r| matches!(r.event, Event::MuxWrite(m) if m != 0)).count(), 1);
+    assert!(!t.iter().any(|r| matches!(r.event, Event::Read8 { .. })));
+    let d = fake.with_reactor(Slot::M0, |r| (r.pwm.duty(0x3E), r.pwm.duty(0x42), r.pwm.duty(0x16)));
+    assert_eq!(d, (0.0, 0.0, 0.0));
+    // On a jammed slot: one attempt, reported as BusJam.
+    fake.set_jam(Slot::M0, true);
+    assert!(matches!(m0.emergency_off(), Err(BackendError::BusJam { .. })));
+}
