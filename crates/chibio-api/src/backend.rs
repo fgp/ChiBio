@@ -260,12 +260,12 @@ pub trait SlotBackend: Send + 'static {
     fn read_spectrum(&mut self, shot: &SpectrumShot) -> Result<ShotResult, BackendError>;
 
     /// **Emergency off for a jammed slot** (docs/SAFETY.md §6.5): ONE
-    /// select–write–deselect burst, **no retries, no mux reset** (the core
-    /// calls [`Backend::recover_bus`] right afterwards, whatever the
-    /// outcome): select this slot and write the reactor PCA9685 (`0x60`)
-    /// `ALL_LED_OFF_H` full-off bit (register `0xFD` = `0x10`), which switches
-    /// every PWM output (HEAT, UV, LEDs, STIR) off. `Ok` only if the write was
-    /// acknowledged.
+    /// select–write–deselect burst, a single attempt, **no read-back and no
+    /// retries** (the core calls [`Backend::recover_bus`] right afterwards,
+    /// whatever the outcome): select this slot and switch the reactor
+    /// PCA9685 (`0x60`) HEAT and UV channels and the `ALL_LED` registers to 0
+    /// (the real backend: `RealSlot::emergency_off`). `Ok` only if the writes
+    /// were acknowledged.
     ///
     /// The core calls this only right after the slot reported
     /// [`BackendError::BusJam`] while HEAT or UV may be on. It is the one

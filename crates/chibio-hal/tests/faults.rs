@@ -377,6 +377,10 @@ fn emergency_off_is_one_burst_without_readback() {
     assert!(!t.iter().any(|r| matches!(r.event, Event::Read8 { .. })));
     let d = fake.with_reactor(Slot::M0, |r| (r.pwm.duty(0x3E), r.pwm.duty(0x42), r.pwm.duty(0x16)));
     assert_eq!(d, (0.0, 0.0, 0.0));
+    // The trait method (what hal-core calls) is the same burst.
+    m0.set_output(Output::Heat, 0.4).unwrap();
+    SlotBackend::emergency_off(&mut m0).unwrap();
+    assert_eq!(fake.with_reactor(Slot::M0, |r| r.pwm.duty(0x3E)), 0.0);
     // On a jammed slot: one attempt, reported as BusJam.
     fake.set_jam(Slot::M0, true);
     assert!(matches!(m0.emergency_off(), Err(BackendError::BusJam { .. })));
