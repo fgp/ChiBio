@@ -67,8 +67,8 @@ pub enum FaultReason {
     /// Chip initialisation (PWM set-up, all-off, LED detection) failed.
     InitFailed { detail: String },
     /// Selecting this reactor's channel jams the bus (SDA/SCL held low). The
-    /// slot is quarantined: no traffic except back-off re-probes (10 s,
-    /// doubling, at most every 5 min); other slots are unaffected.
+    /// slot is quarantined: no traffic except back-off re-probes (after 30 s,
+    /// then 1 min, then every 5 min); other slots are unaffected.
     BusJam { detail: String },
 }
 
