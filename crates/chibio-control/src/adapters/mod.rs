@@ -947,12 +947,17 @@ impl RawAdapters {
 
     /// Starts the adapter thread. Stop it with [`AdapterThread::stop`] (or by
     /// dropping the handle).
+    ///
+    /// The thread is registered as a clock participant before this returns
+    /// (so a virtual-time driver never advances past its first step).
     pub fn spawn(self: &Arc<Self>) -> AdapterThread {
         let this = self.clone();
+        let (reg_tx, reg_rx) = std::sync::mpsc::channel::<()>();
         let handle = std::thread::Builder::new()
             .name("adapters".into())
             .spawn(move || {
                 let _p = this.clock.participant("adapters");
+                let _ = reg_tx.send(());
                 while !this.stopped.load(Ordering::SeqCst) {
                     // Clear first: changes made during the step raise it again.
                     this.wake.clear();
@@ -964,6 +969,7 @@ impl RawAdapters {
                 }
             })
             .expect("spawn adapter thread");
+        let _ = reg_rx.recv();
         AdapterThread {
             adapters: self.clone(),
             handle: Some(handle),

@@ -117,12 +117,12 @@ use std::time::Duration;
 
 use chibio_api::RAW_RESOURCES;
 use chibio_api::control::{
-    CheckpointInfo, ControlError, ControlResult, ExperimentRef, RunConfig, RunState, ScriptSource as ApiScriptSource,
-    ScriptSpec,
+    CheckpointInfo, ControlError, ControlResult, ExperimentRef, RunConfig, RunState,
+    ScriptSource as ApiScriptSource, ScriptSpec,
 };
 use chibio_api::data::{
-    HistoryFile, PersistedLifecycle, PersistedScriptState, ReactorFile, Record, RunCheckpoint, SCHEMA_VERSION,
-    ScriptStateFile, VarsFile, events,
+    HistoryFile, PersistedLifecycle, PersistedScriptState, ReactorFile, Record, RunCheckpoint,
+    SCHEMA_VERSION, ScriptStateFile, VarsFile, events,
 };
 use chibio_api::hal::{Controller, LedVersion, Reactor, ReactorInfo, ReactorState};
 use chibio_api::ids::DeviceId;
@@ -136,9 +136,9 @@ use crate::adapters::vars::{DeviceFacts, declare_standard};
 use crate::adapters::{AdapterConfig, AdapterThread, HealthRegistry, RawAdapters};
 use crate::runtime::{Hardware, Limits, RestoreData, RuntimeEnv, ScriptHost, StartOptions};
 use crate::storage::{
-    CheckpointLoader, CheckpointPayload, CheckpointWriter, ClockCorrections, ExperimentStore, Io, Layout,
-    LoadOutcome, LoadedCheckpoint, RecordReader, RecordWriter, ScriptSource, StorageConfig, StorageError,
-    WriteOutcome,
+    CheckpointLoader, CheckpointPayload, CheckpointWriter, ClockCorrections, ExperimentStore, Io,
+    Layout, LoadOutcome, LoadedCheckpoint, RecordReader, RecordWriter, ScriptSource, StorageConfig,
+    StorageError, WriteOutcome,
 };
 use crate::store::{Store, StoreEvent, Writer};
 use sink::{Anchor, DataSink, RunRecorder, Stream};
@@ -152,7 +152,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn io_error(e: impl std::fmt::Display) -> ControlError {
-    ControlError::Io { message: e.to_string() }
+    ControlError::Io {
+        message: e.to_string(),
+    }
 }
 
 /// Settings of a coordinator.
@@ -280,7 +282,10 @@ impl Coordinator {
     ) -> ControlResult<Arc<Coordinator>> {
         let device = cfg.device_id.clone();
         let reactor = hal.reactor(&device);
-        let safety = hal.health().map(|h| h.safety).unwrap_or_else(|_| SafetyConfig::test());
+        let safety = hal
+            .health()
+            .map(|h| h.safety)
+            .unwrap_or_else(|_| SafetyConfig::test());
         let info = reactor.info().ok();
         let store = Store::new(clock.clone(), &safety);
         declare_standard(
@@ -288,7 +293,11 @@ impl Coordinator {
             &safety,
             &DeviceFacts {
                 id: device.to_string(),
-                slot: info.as_ref().and_then(|i| i.slot).map(|s| s.to_string()).unwrap_or_default(),
+                slot: info
+                    .as_ref()
+                    .and_then(|i| i.slot)
+                    .map(|s| s.to_string())
+                    .unwrap_or_default(),
                 led_version: match info.as_ref().and_then(|i| i.led_version) {
                     Some(LedVersion::V2) => 2,
                     _ => 1,
@@ -304,7 +313,12 @@ impl Coordinator {
             health.clone(),
             AdapterConfig::from_safety(&safety),
         );
-        let hw = Hardware::new(reactor.clone(), store.clone(), clock.clone(), adapters.clone());
+        let hw = Hardware::new(
+            reactor.clone(),
+            store.clone(),
+            clock.clone(),
+            adapters.clone(),
+        );
         let sink = DataSink::new(clock.clone(), store.clone(), cfg.storage.flush_interval());
         sink.set_slot(info.as_ref().and_then(|i| i.slot));
         let trusted = Arc::new(AtomicBool::new(trust_src.trust().is_trusted()));
@@ -335,7 +349,9 @@ impl Coordinator {
             exps,
             life: Mutex::new(Life::default()),
             status: RwLock::new(StatusCell {
-                run_state: RunState::WaitingForReactor { resume_pending: false },
+                run_state: RunState::WaitingForReactor {
+                    resume_pending: false,
+                },
                 info,
                 hal_ok,
                 experiment: None,
@@ -356,9 +372,14 @@ impl Coordinator {
         let mh = std::thread::Builder::new()
             .name("coordinator".into())
             .spawn(move || maintenance(i2, reg_tx))
-            .map_err(|e| ControlError::Internal { message: format!("spawning the coordinator thread: {e}") })?;
+            .map_err(|e| ControlError::Internal {
+                message: format!("spawning the coordinator thread: {e}"),
+            })?;
         let _ = reg_rx.recv();
-        Ok(Arc::new(Coordinator { inner, threads: Mutex::new((Some(mh), Some(adt))) }))
+        Ok(Arc::new(Coordinator {
+            inner,
+            threads: Mutex::new((Some(mh), Some(adt))),
+        }))
     }
 
     /// The variable store (tests, diagnostics).
@@ -428,14 +449,20 @@ impl Drop for Coordinator {
 }
 
 fn abs(p: PathBuf) -> String {
-    std::path::absolute(&p).unwrap_or(p).to_string_lossy().into_owned()
+    std::path::absolute(&p)
+        .unwrap_or(p)
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Records `ownership_changed` events (and marks the state dirty) from the
 /// store's change hook.
 fn subscribe_ownership(store: &Arc<Store>, sink: &Arc<DataSink>) {
     let prev: Mutex<BTreeMap<String, Owner>> = Mutex::new(
-        RAW_RESOURCES.iter().filter_map(|(ns, _)| store.owner_of(ns).map(|o| (ns.to_string(), o))).collect(),
+        RAW_RESOURCES
+            .iter()
+            .filter_map(|(ns, _)| store.owner_of(ns).map(|o| (ns.to_string(), o)))
+            .collect(),
     );
     let sink = Arc::downgrade(sink);
     store.subscribe(Arc::new(move |ev: &StoreEvent| {
@@ -485,7 +512,9 @@ fn maintenance(inner: Arc<Inner>, registered: std::sync::mpsc::Sender<()>) {
         if inner.stop.load(Ordering::SeqCst) {
             break;
         }
-        inner.clock.wait_until(Some(deadline.max(inner.clock.now())), Some(&inner.wake));
+        inner
+            .clock
+            .wait_until(Some(deadline.max(inner.clock.now())), Some(&inner.wake));
     }
 }
 
@@ -495,16 +524,27 @@ impl Inner {
     }
 
     fn set_run_state(&self, s: RunState) {
-        self.status.write().unwrap_or_else(|e| e.into_inner()).run_state = s;
+        self.status
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .run_state = s;
     }
 
     fn run_state(&self) -> RunState {
-        self.status.read().unwrap_or_else(|e| e.into_inner()).run_state.clone()
+        self.status
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .run_state
+            .clone()
     }
 
     fn device_ready(&self) -> bool {
         let st = self.status.read().unwrap_or_else(|e| e.into_inner());
-        st.hal_ok && st.info.as_ref().is_some_and(|i| i.state == ReactorState::Ready)
+        st.hal_ok
+            && st
+                .info
+                .as_ref()
+                .is_some_and(|i| i.state == ReactorState::Ready)
     }
 
     /// Why the device is not usable (`None` = Ready).
@@ -517,7 +557,9 @@ impl Inner {
             None => Some(("unknown".into(), "device not known to the HAL".into())),
             Some(ReactorState::Ready) => None,
             Some(ReactorState::Absent) => Some(("absent".into(), "device absent".into())),
-            Some(ReactorState::Faulted { reason }) => Some(("faulted".into(), format!("device faulted: {reason}"))),
+            Some(ReactorState::Faulted { reason }) => {
+                Some(("faulted".into(), format!("device faulted: {reason}")))
+            }
         }
     }
 
@@ -555,13 +597,21 @@ impl Inner {
                     if p.boot_epoch != info.boot_epoch && info.state == ReactorState::Ready {
                         self.adapters.observe_boot_epoch(info.boot_epoch);
                         if lock_try(&self.life).is_none_or(|l| l.active) {
-                            self.sink.event("runtime", events::OUTPUTS_REAPPLIED, json!({"boot_epoch": info.boot_epoch}));
+                            self.sink.event(
+                                "runtime",
+                                events::OUTPUTS_REAPPLIED,
+                                json!({"boot_epoch": info.boot_epoch}),
+                            );
                         }
                     }
                     match (&p.heater_lock, &info.heater_lock) {
                         (None, Some(l)) => {
                             self.sink.alert(format!("heater locked: {:?}", l));
-                            self.sink.event("hal", events::HEATER_LOCKED, serde_json::to_value(l).unwrap_or_default());
+                            self.sink.event(
+                                "hal",
+                                events::HEATER_LOCKED,
+                                serde_json::to_value(l).unwrap_or_default(),
+                            );
                         }
                         (Some(_), None) => {
                             self.sink.event("hal", events::HEATER_UNLOCKED, json!({}));
@@ -604,11 +654,18 @@ impl Inner {
             }
             *at = Some(now);
         }
-        let folder = self.status.read().unwrap_or_else(|e| e.into_inner()).experiment.as_ref().map(|e| e.folder.clone());
+        let folder = self
+            .status
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .experiment
+            .as_ref()
+            .map(|e| e.folder.clone());
         if let Some(f) = folder
             && let Ok(e) = self.exps.read_experiment(&f)
         {
-            self.status.write().unwrap_or_else(|e| e.into_inner()).name = e.reactor_names.get(&self.device).cloned();
+            self.status.write().unwrap_or_else(|e| e.into_inner()).name =
+                e.reactor_names.get(&self.device).cloned();
         }
     }
 
@@ -634,22 +691,35 @@ impl Inner {
                 if resume_pending && life.resume_pending {
                     self.do_resume(&mut life);
                 } else {
-                    self.set_run_state(RunState::Idle { error: life.error.clone() });
+                    self.set_run_state(RunState::Idle {
+                        error: life.error.clone(),
+                    });
                 }
             }
             RunState::Idle { .. } if !ready => {
-                self.set_run_state(RunState::WaitingForReactor { resume_pending: false });
+                self.set_run_state(RunState::WaitingForReactor {
+                    resume_pending: false,
+                });
             }
             RunState::Running if !ready => {
                 let (state, reason) = self.unavailable_reason().unwrap_or_default();
                 tracing::warn!("pausing the run: {reason}");
                 self.host.pause();
                 self.sink.alert(format!("run paused: {reason}"));
-                self.sink.event("runtime", events::DEVICE_UNAVAILABLE, json!({"state": state, "reason": reason}));
+                self.sink.event(
+                    "runtime",
+                    events::DEVICE_UNAVAILABLE,
+                    json!({"state": state, "reason": reason}),
+                );
                 self.set_run_state(RunState::Paused { reason });
             }
             RunState::Paused { .. } if ready => {
-                let info = self.status.read().unwrap_or_else(|e| e.into_inner()).info.clone();
+                let info = self
+                    .status
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .info
+                    .clone();
                 tracing::info!("device ready again: resuming the run");
                 self.sink.event(
                     "runtime",
@@ -702,7 +772,11 @@ impl Inner {
 
     pub(crate) fn join(&self, r: ExperimentRef) -> ControlResult<()> {
         let mut life = self.life();
-        if life.experiment.as_ref().is_some_and(|e| e.folder == r.folder) {
+        if life
+            .experiment
+            .as_ref()
+            .is_some_and(|e| e.folder == r.folder)
+        {
             return Ok(());
         }
         if life.active {
@@ -711,16 +785,22 @@ impl Inner {
             });
         }
         let file = self.exps.read_experiment(&r.folder).map_err(|e| match e {
-            StorageError::NotFound(_) => ControlError::NotFound { what: format!("experiment {}", r.folder) },
+            StorageError::NotFound(_) => ControlError::NotFound {
+                what: format!("experiment {}", r.folder),
+            },
             e => io_error(e),
         })?;
         if file.ended.is_some() {
-            return Err(ControlError::InvalidArgument { message: format!("experiment {} has ended", r.folder) });
+            return Err(ControlError::InvalidArgument {
+                message: format!("experiment {} has ended", r.folder),
+            });
         }
         if life.experiment.is_some() {
             self.leave_locked(&mut life);
         }
-        self.exps.cleanup_device_tmp(&r.folder, &self.device).map_err(io_error)?;
+        self.exps
+            .cleanup_device_tmp(&r.folder, &self.device)
+            .map_err(io_error)?;
         tracing::info!(experiment = %r.folder, "joining experiment");
         life.experiment = Some(r.clone());
         life.error = None;
@@ -735,7 +815,10 @@ impl Inner {
         if let Some(rf) = rf {
             match self.open_existing(&r.folder, rf, &mut life) {
                 Ok(run) => {
-                    resume = run.loaded.as_ref().is_some_and(|c| c.run.lifecycle == PersistedLifecycle::Running);
+                    resume = run
+                        .loaded
+                        .as_ref()
+                        .is_some_and(|c| c.run.lifecycle == PersistedLifecycle::Running);
                     life.run = Some(run);
                 }
                 Err(msg) => {
@@ -752,7 +835,9 @@ impl Inner {
             st.joined = life.run.as_ref().is_some_and(|run| run.reactor.is_some());
             st.run_config = life.config.clone();
             st.name = file.reactor_names.get(&self.device).cloned();
-            st.run_state = RunState::WaitingForReactor { resume_pending: resume };
+            st.run_state = RunState::WaitingForReactor {
+                resume_pending: resume,
+            };
         }
         drop(life);
         self.wake.raise();
@@ -763,37 +848,65 @@ impl Inner {
     /// the checkpoint, opens the packet writer (with recovery), restores
     /// calibration, rebuilds history, tail and corrections.
     fn open_existing(&self, folder: &str, rf: ReactorFile, life: &mut Life) -> Result<Run, String> {
-        self.exps.verify_snapshot(folder, &self.device, &rf).map_err(|e| format!("script snapshot: {e}"))?;
+        self.exps
+            .verify_snapshot(folder, &self.device, &rf)
+            .map_err(|e| format!("script snapshot: {e}"))?;
         let mut pairs = Vec::new();
         let mut specs = Vec::new();
         for s in &rf.scripts {
-            let src = self.exps.read_script(folder, &self.device, s).map_err(|e| format!("script {}: {e}", s.name))?;
+            let src = self
+                .exps
+                .read_script(folder, &self.device, s)
+                .map_err(|e| format!("script {}: {e}", s.name))?;
             let source = match s.origin.strip_prefix("library:") {
-                Some(p) => ApiScriptSource::Library { path: p.to_string() },
+                Some(p) => ApiScriptSource::Library {
+                    path: p.to_string(),
+                },
                 None => ApiScriptSource::Inline { code: src.clone() },
             };
-            specs.push(ScriptSpec { name: s.name.clone(), source });
+            specs.push(ScriptSpec {
+                name: s.name.clone(),
+                source,
+            });
             pairs.push((s.name.clone(), src));
         }
-        self.host.load(&pairs).map_err(|e| format!("loading the snapshotted scripts: {e}"))?;
-        life.config = Some(RunConfig { scripts: specs, initial_values: rf.initial_values.clone() });
+        self.host
+            .load(&pairs)
+            .map_err(|e| format!("loading the snapshotted scripts: {e}"))?;
+        life.config = Some(RunConfig {
+            scripts: specs,
+            initial_values: rf.initial_values.clone(),
+        });
 
         let layout = self.layout().clone();
         let state_dir = layout.checkpoint_dir(folder, &self.device);
         let hashes = ExperimentStore::script_hashes(&rf);
         let io = self.exps.io().clone();
-        let (loaded, ck_fallbacks) =
-            match CheckpointLoader::load(&io, &state_dir, &self.device, folder, Some(&hashes), &self.cfg.storage) {
-                Ok(LoadOutcome::Fresh) => (None, Vec::new()),
-                Ok(LoadOutcome::Loaded { checkpoint, fallbacks }) => (Some(*checkpoint), fallbacks),
-                Err(StorageError::NoValidCheckpoint { errors }) => {
-                    return Err(format!(
-                        "no valid checkpoint ({}); not resuming, directories left for inspection",
-                        errors.iter().map(|(s, e)| format!("{s}: {e}")).collect::<Vec<_>>().join("; ")
-                    ));
-                }
-                Err(e) => return Err(format!("loading checkpoints: {e}")),
-            };
+        let (loaded, ck_fallbacks) = match CheckpointLoader::load(
+            &io,
+            &state_dir,
+            &self.device,
+            folder,
+            Some(&hashes),
+            &self.cfg.storage,
+        ) {
+            Ok(LoadOutcome::Fresh) => (None, Vec::new()),
+            Ok(LoadOutcome::Loaded {
+                checkpoint,
+                fallbacks,
+            }) => (Some(*checkpoint), fallbacks),
+            Err(StorageError::NoValidCheckpoint { errors }) => {
+                return Err(format!(
+                    "no valid checkpoint ({}); not resuming, directories left for inspection",
+                    errors
+                        .iter()
+                        .map(|(s, e)| format!("{s}: {e}"))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ));
+            }
+            Err(e) => return Err(format!("loading checkpoints: {e}")),
+        };
         let min_seq = loaded.as_ref().map(|c| c.run.last_flushed_seq).unwrap_or(0);
         let data_dir = layout.data_dir(folder, &self.device);
         let (writer, report) = RecordWriter::open(
@@ -813,7 +926,10 @@ impl Inner {
 
         let mut pending = Vec::new();
         for f in &ck_fallbacks {
-            let msg = format!("checkpoint {} was invalid ({}); resumed from {}", f.bad_seq, f.error, f.used_seq);
+            let msg = format!(
+                "checkpoint {} was invalid ({}); resumed from {}",
+                f.bad_seq, f.error, f.used_seq
+            );
             tracing::warn!("{msg}");
             self.sink.alert(msg);
             pending.push((
@@ -836,13 +952,18 @@ impl Inner {
         }
         for p in &report.problems {
             tracing::error!("data packet {}: {}", p.file, p.error);
-            self.sink.alert(format!("data packet {}: {}", p.file, p.error));
+            self.sink
+                .alert(format!("data packet {}: {}", p.file, p.error));
         }
 
         let (history, base, unresolved) = match &loaded {
             Some(cp) => {
                 let mut h = cp.history.points.clone();
-                for r in all.records.iter().filter(|r| r.seq > cp.run.last_flushed_seq) {
+                for r in all
+                    .records
+                    .iter()
+                    .filter(|r| r.seq > cp.run.last_flushed_seq)
+                {
                     if let Some(p) = history::point_of(r, Some(&corrections)) {
                         history::push(&mut h, p);
                     }
@@ -871,7 +992,14 @@ impl Inner {
                 (h, base, Vec::new())
             }
         };
-        let tail: Vec<Record> = all.records.iter().rev().take(sink::TAIL_LEN).rev().cloned().collect();
+        let tail: Vec<Record> = all
+            .records
+            .iter()
+            .rev()
+            .take(sink::TAIL_LEN)
+            .rev()
+            .cloned()
+            .collect();
         self.sink.attach(writer, history, tail, corrections);
 
         // Calibration and pump/LED configuration survive while idle.
@@ -922,7 +1050,8 @@ impl Inner {
             0,
         )
         .map_err(io_error)?;
-        self.sink.attach(writer, Vec::new(), Vec::new(), ClockCorrections::default());
+        self.sink
+            .attach(writer, Vec::new(), Vec::new(), ClockCorrections::default());
         let ckpt = CheckpointWriter::new(
             io,
             layout.checkpoint_dir(folder, &self.device),
@@ -975,7 +1104,13 @@ impl Inner {
         st.run_config = None;
         st.name = None;
         st.last_checkpoint = None;
-        st.run_state = if ready { RunState::Idle { error: None } } else { RunState::WaitingForReactor { resume_pending: false } };
+        st.run_state = if ready {
+            RunState::Idle { error: None }
+        } else {
+            RunState::WaitingForReactor {
+                resume_pending: false,
+            }
+        };
     }
 
     // -----------------------------------------------------------------------
@@ -1000,7 +1135,16 @@ impl Inner {
         let (stream, gap, unconfirmed) = match run.base.clone() {
             None => {
                 let seg = run.max_segment.map(|m| m + 1).unwrap_or(0);
-                (Stream { mono_base: now, base_exp: 0.0, segment: seg, anchor: None }, None, false)
+                (
+                    Stream {
+                        mono_base: now,
+                        base_exp: 0.0,
+                        segment: seg,
+                        anchor: None,
+                    },
+                    None,
+                    false,
+                )
             }
             Some(b) => {
                 let seg = b.segment.max(run.max_segment.unwrap_or(0)) + 1;
@@ -1008,14 +1152,36 @@ impl Inner {
                 let wall = self.clock.wall();
                 if trusted && !b.tentative && wall >= b.last_commit_wall {
                     let gap = wall.seconds_since(b.last_commit_wall);
-                    (Stream { mono_base: now, base_exp: b.elapsed_s + gap, segment: seg, anchor: None }, Some(gap), false)
+                    (
+                        Stream {
+                            mono_base: now,
+                            base_exp: b.elapsed_s + gap,
+                            segment: seg,
+                            anchor: None,
+                        },
+                        Some(gap),
+                        false,
+                    )
                 } else {
                     if b.tentative && !run.unresolved.contains(&b.segment) {
                         unresolved_now = Some(b.segment);
                         run.unresolved.push(b.segment);
                     }
-                    let anchor = Anchor { mono: now, wall_before: b.last_commit_wall, segments: vec![seg] };
-                    (Stream { mono_base: now, base_exp: b.elapsed_s, segment: seg, anchor: Some(anchor) }, None, true)
+                    let anchor = Anchor {
+                        mono: now,
+                        wall_before: b.last_commit_wall,
+                        segments: vec![seg],
+                    };
+                    (
+                        Stream {
+                            mono_base: now,
+                            base_exp: b.elapsed_s,
+                            segment: seg,
+                            anchor: Some(anchor),
+                        },
+                        None,
+                        true,
+                    )
                 }
             }
         };
@@ -1031,7 +1197,11 @@ impl Inner {
 
     fn restore_from(&self, cp: &LoadedCheckpoint, keep_failed: bool) -> RestoreData {
         RestoreData {
-            states: cp.script_state.iter().map(|(k, v)| (k.clone(), v.state.clone())).collect(),
+            states: cp
+                .script_state
+                .iter()
+                .map(|(k, v)| (k.clone(), v.state.clone()))
+                .collect(),
             timers: cp.run.timers.clone(),
             failed: if keep_failed {
                 cp.run
@@ -1061,7 +1231,9 @@ impl Inner {
     fn do_resume(&self, life: &mut Life) {
         life.resume_pending = false;
         let Some(run) = life.run.as_mut() else {
-            self.set_run_state(RunState::Idle { error: life.error.clone() });
+            self.set_run_state(RunState::Idle {
+                error: life.error.clone(),
+            });
             return;
         };
         let Some(cp) = run.loaded.clone() else {
@@ -1113,20 +1285,29 @@ impl Inner {
                 ApiScriptSource::Inline { code } => ("inline".to_string(), code.clone()),
                 ApiScriptSource::Library { path } => {
                     let p = Path::new(path);
-                    if p.is_absolute() || p.components().any(|c| !matches!(c, Component::Normal(_))) {
+                    if p.is_absolute() || p.components().any(|c| !matches!(c, Component::Normal(_)))
+                    {
                         return Err(ControlError::InvalidArgument {
-                            message: format!("script {}: library path {path:?} must be relative, without '..'", s.name),
+                            message: format!(
+                                "script {}: library path {path:?} must be relative, without '..'",
+                                s.name
+                            ),
                         });
                     }
                     let full = self.cfg.script_dir.join(p);
-                    let code = std::fs::read_to_string(&full).map_err(|e| ControlError::Script {
-                        script: s.name.clone(),
-                        message: format!("reading {}: {e}", full.display()),
-                    })?;
+                    let code =
+                        std::fs::read_to_string(&full).map_err(|e| ControlError::Script {
+                            script: s.name.clone(),
+                            message: format!("reading {}: {e}", full.display()),
+                        })?;
                     (format!("library:{path}"), code)
                 }
             };
-            out.push(ScriptSource { name: s.name.clone(), origin, source });
+            out.push(ScriptSource {
+                name: s.name.clone(),
+                origin,
+                source,
+            });
         }
         Ok(out)
     }
@@ -1134,7 +1315,9 @@ impl Inner {
     pub(crate) fn configure(&self, config: RunConfig) -> ControlResult<()> {
         let mut life = self.life();
         if life.active {
-            return Err(ControlError::InvalidState { message: "cannot configure while the run is active".into() });
+            return Err(ControlError::InvalidState {
+                message: "cannot configure while the run is active".into(),
+            });
         }
         if life.run.as_ref().is_some_and(|r| r.reactor.is_some()) {
             return Err(ControlError::InvalidState {
@@ -1142,10 +1325,16 @@ impl Inner {
             });
         }
         let sources = self.resolve_sources(&config)?;
-        let pairs: Vec<(String, String)> = sources.iter().map(|s| (s.name.clone(), s.source.clone())).collect();
+        let pairs: Vec<(String, String)> = sources
+            .iter()
+            .map(|s| (s.name.clone(), s.source.clone()))
+            .collect();
         self.host.validate(&pairs)?;
         life.config = Some(config.clone());
-        self.status.write().unwrap_or_else(|e| e.into_inner()).run_config = Some(config);
+        self.status
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .run_config = Some(config);
         Ok(())
     }
 
@@ -1155,13 +1344,20 @@ impl Inner {
         match self.run_state() {
             RunState::Running | RunState::Paused { .. } => return Ok(()),
             RunState::Stopping => {
-                return Err(ControlError::InvalidState { message: "the run is stopping".into() });
+                return Err(ControlError::InvalidState {
+                    message: "the run is stopping".into(),
+                });
             }
             _ => {}
         }
         if !self.device_ready() {
-            let why = self.unavailable_reason().map(|(_, r)| r).unwrap_or_default();
-            return Err(ControlError::InvalidState { message: format!("device not ready: {why}") });
+            let why = self
+                .unavailable_reason()
+                .map(|(_, r)| r)
+                .unwrap_or_default();
+            return Err(ControlError::InvalidState {
+                message: format!("device not ready: {why}"),
+            });
         }
         if let Some(e) = &life.error {
             return Err(ControlError::InvalidState { message: e.clone() });
@@ -1181,7 +1377,10 @@ impl Inner {
         }
         let config = life.config.clone().unwrap_or_else(RunConfig::standard);
         let sources = self.resolve_sources(&config)?;
-        let pairs: Vec<(String, String)> = sources.iter().map(|s| (s.name.clone(), s.source.clone())).collect();
+        let pairs: Vec<(String, String)> = sources
+            .iter()
+            .map(|s| (s.name.clone(), s.source.clone()))
+            .collect();
         let infos = self.host.load(&pairs)?;
         if life.run.is_none() {
             life.run = Some(self.open_fresh(&exp.folder)?);
@@ -1189,8 +1388,15 @@ impl Inner {
         let run = life.run.as_mut().expect("opened above");
         let (_, _) = self.go_live(run);
         self.sink.set_samples(true);
-        let scripts: BTreeMap<String, String> = infos.iter().map(|i| (i.name.clone(), i.sha256.clone())).collect();
-        self.sink.event("runtime", events::START, json!({"scripts": scripts, "initial_values": config.initial_values}));
+        let scripts: BTreeMap<String, String> = infos
+            .iter()
+            .map(|i| (i.name.clone(), i.sha256.clone()))
+            .collect();
+        self.sink.event(
+            "runtime",
+            events::START,
+            json!({"scripts": scripts, "initial_values": config.initial_values}),
+        );
         let t_exp = self.sink.t_exp().unwrap_or(0.0);
         if let Err(e) = self.host.start(StartOptions {
             t_exp,
@@ -1232,7 +1438,9 @@ impl Inner {
 
     fn restart(&self, life: &mut Life) -> ControlResult<()> {
         let host_started = life.host_started;
-        let run = life.run.as_mut().ok_or_else(|| ControlError::Internal { message: "no run".into() })?;
+        let run = life.run.as_mut().ok_or_else(|| ControlError::Internal {
+            message: "no run".into(),
+        })?;
         let restore = if host_started {
             let mut r = self.host.snapshot();
             r.failed.clear();
@@ -1244,9 +1452,17 @@ impl Inner {
             RestoreData::default()
         };
         let (gap, unconfirmed) = self.go_live(run);
-        let hashes = run.reactor.as_ref().map(ExperimentStore::script_hashes).unwrap_or_default();
+        let hashes = run
+            .reactor
+            .as_ref()
+            .map(ExperimentStore::script_hashes)
+            .unwrap_or_default();
         self.sink.set_samples(true);
-        self.sink.event("runtime", events::START, json!({"scripts": hashes, "initial_values": {}, "gap_s": gap}));
+        self.sink.event(
+            "runtime",
+            events::START,
+            json!({"scripts": hashes, "initial_values": {}, "gap_s": gap}),
+        );
         let t_exp = self.sink.t_exp().unwrap_or(0.0);
         if let Err(e) = self.host.start(StartOptions {
             t_exp,
@@ -1255,7 +1471,11 @@ impl Inner {
             clock_unconfirmed: unconfirmed,
         }) {
             self.sink.set_samples(false);
-            self.sink.event("runtime", events::STOP, json!({"reason": "start_failed", "error": e.to_string()}));
+            self.sink.event(
+                "runtime",
+                events::STOP,
+                json!({"reason": "start_failed", "error": e.to_string()}),
+            );
             return Err(e);
         }
         run.loaded = None;
@@ -1280,13 +1500,16 @@ impl Inner {
         self.set_run_state(RunState::Stopping);
         self.host.stop();
         self.sink.set_samples(false);
-        self.sink.event("runtime", events::STOP, json!({"reason": reason}));
+        self.sink
+            .event("runtime", events::STOP, json!({"reason": reason}));
         life.active = false;
         let ready = self.device_ready();
         self.set_run_state(if ready {
             RunState::Idle { error: None }
         } else {
-            RunState::WaitingForReactor { resume_pending: false }
+            RunState::WaitingForReactor {
+                resume_pending: false,
+            }
         });
         self.persist(life, true, None);
     }
@@ -1300,7 +1523,8 @@ impl Inner {
             self.set_run_state(RunState::Stopping);
             self.host.stop();
             self.sink.set_samples(false);
-            self.sink.event("runtime", events::STOP, json!({"reason": "shutdown"}));
+            self.sink
+                .event("runtime", events::STOP, json!({"reason": "shutdown"}));
             // Still `running` on disk: the run resumes after the restart.
             self.persist(&mut life, true, Some((values, manual)));
         } else if life.run.is_some() && (self.sink.stream().is_some() || self.sink.is_dirty()) {
@@ -1317,7 +1541,12 @@ impl Inner {
 
     /// Flush → payload → write. `over`: values and manual ownership to store
     /// instead of the current ones (shutdown).
-    fn persist(&self, life: &mut Life, force: bool, over: Option<(BTreeMap<VarName, Value>, Vec<String>)>) {
+    fn persist(
+        &self,
+        life: &mut Life,
+        force: bool,
+        over: Option<(BTreeMap<VarName, Value>, Vec<String>)>,
+    ) {
         if let Err(e) = self.sink.flush() {
             tracing::error!("flushing records before a checkpoint: {e}");
             self.sink.alert(format!("writing data failed: {e}"));
@@ -1333,8 +1562,13 @@ impl Inner {
         match run.ckpt.write(&payload, force) {
             Ok(WriteOutcome::Written { seq }) => {
                 run.last_ckpt_mono = Some(self.clock.now());
-                self.status.write().unwrap_or_else(|e| e.into_inner()).last_checkpoint =
-                    Some(CheckpointInfo { seq, at: self.clock.wall() });
+                self.status
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .last_checkpoint = Some(CheckpointInfo {
+                    seq,
+                    at: self.clock.wall(),
+                });
                 if let Some(cp) = run.loaded.as_mut() {
                     // An idle run written without a live stream: keep the
                     // loaded state in step with what is on disk.
@@ -1359,22 +1593,37 @@ impl Inner {
     ) -> Option<CheckpointPayload> {
         let script_hashes = run.reactor.as_ref().map(ExperimentStore::script_hashes)?;
         let names: Vec<String> = script_hashes.keys().cloned().collect();
-        let lifecycle = if active { PersistedLifecycle::Running } else { PersistedLifecycle::Idle };
-        let history = HistoryFile { schema: SCHEMA_VERSION, points: self.sink.history() };
+        let lifecycle = if active {
+            PersistedLifecycle::Running
+        } else {
+            PersistedLifecycle::Idle
+        };
+        let history = HistoryFile {
+            schema: SCHEMA_VERSION,
+            points: self.sink.history(),
+        };
         let (over_values, over_manual) = match over {
             Some((v, m)) => (Some(v), Some(m)),
             None => (None, None),
         };
         let manual = over_manual.unwrap_or_else(|| manual_owned(&self.store));
         let last_flushed_seq = self.sink.last_flushed_seq();
-        let state_files = |states: &BTreeMap<String, serde_json::Map<String, serde_json::Value>>| {
-            states
-                .iter()
-                .map(|(k, v)| {
-                    (k.clone(), ScriptStateFile { schema: SCHEMA_VERSION, script: k.clone(), state: v.clone() })
-                })
-                .collect::<BTreeMap<_, _>>()
-        };
+        let state_files =
+            |states: &BTreeMap<String, serde_json::Map<String, serde_json::Value>>| {
+                states
+                    .iter()
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            ScriptStateFile {
+                                schema: SCHEMA_VERSION,
+                                script: k.clone(),
+                                state: v.clone(),
+                            },
+                        )
+                    })
+                    .collect::<BTreeMap<_, _>>()
+            };
         match self.sink.now() {
             Some((t_wall, t_exp, tentative, segment)) if host_started => {
                 let snap = self.host.snapshot();
@@ -1394,7 +1643,10 @@ impl Inner {
                         scripts: snap.persisted_scripts(&names),
                         manual_owned: manual,
                     },
-                    vars: VarsFile { schema: SCHEMA_VERSION, values },
+                    vars: VarsFile {
+                        schema: SCHEMA_VERSION,
+                        values,
+                    },
                     history,
                     script_state: state_files(&snap.states),
                     script_hashes,
@@ -1412,12 +1664,16 @@ impl Inner {
                         values.insert(n, v);
                     }
                 }
+                // The lifecycle stays as loaded: only a start makes the run
+                // live, and a pending resume must survive this checkpoint.
                 let mut r = cp.run.clone();
-                r.lifecycle = lifecycle;
                 r.last_flushed_seq = r.last_flushed_seq.max(last_flushed_seq);
                 Some(CheckpointPayload {
                     run: r,
-                    vars: VarsFile { schema: SCHEMA_VERSION, values },
+                    vars: VarsFile {
+                        schema: SCHEMA_VERSION,
+                        values,
+                    },
                     history,
                     script_state: cp.script_state.clone(),
                     script_hashes,

@@ -9,8 +9,9 @@
 use std::sync::Arc;
 
 use chibio_api::control::{
-    CalibrateOd, ControlError, ControlResult, ExperimentRef, History, HistoryQuery, MeasureRequest, MeasureResult,
-    OdCalibration, PingInfo, ReactorControl, ReactorStatus, RecordPage, RecordQuery, RunConfig,
+    CalibrateOd, ControlError, ControlResult, ExperimentRef, History, HistoryQuery, MeasureRequest,
+    MeasureResult, OdCalibration, PingInfo, ReactorControl, ReactorStatus, RecordPage, RecordQuery,
+    RunConfig,
 };
 use chibio_api::vars::{Value, VarName, VarSnapshot};
 
@@ -31,9 +32,15 @@ impl Served {
         std::thread::Builder::new()
             .name("api-hal".into())
             .spawn(move || f(&c))
-            .map_err(|e| ControlError::Internal { message: format!("spawning a thread: {e}") })?
+            .map_err(|e| ControlError::Internal {
+                message: format!("spawning a thread: {e}"),
+            })?
             .join()
-            .unwrap_or_else(|_| Err(ControlError::Internal { message: "panic in a HAL call".into() }))
+            .unwrap_or_else(|_| {
+                Err(ControlError::Internal {
+                    message: "panic in a HAL call".into(),
+                })
+            })
     }
 }
 
@@ -53,7 +60,10 @@ impl ReactorControl for Served {
     fn release_manual(&self, resource: &str) -> ControlResult<()> {
         self.0.release_manual(resource)
     }
-    fn script_state(&self, script: &str) -> ControlResult<serde_json::Map<String, serde_json::Value>> {
+    fn script_state(
+        &self,
+        script: &str,
+    ) -> ControlResult<serde_json::Map<String, serde_json::Value>> {
         self.0.script_state(script)
     }
     fn configure(&self, config: RunConfig) -> ControlResult<()> {
@@ -84,4 +94,3 @@ impl ReactorControl for Served {
         self.off_runtime(|c| c.leave_experiment())
     }
 }
-

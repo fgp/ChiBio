@@ -13,7 +13,10 @@ fn standard_experiment_48h() {
     let hours = 48.0;
     let rig = Rig::with_poll(Duration::from_secs(10));
     let c = rig.coordinator();
-    assert!(matches!(c.status().unwrap().run_state, RunState::Idle { .. }));
+    assert!(matches!(
+        c.status().unwrap().run_state,
+        RunState::Idle { .. }
+    ));
     rig.start(&c, &[("thermostat", THERMOSTAT), ("cycle", CYCLE)]);
     assert!(running(&c));
     let st = c.status().unwrap();
@@ -37,29 +40,49 @@ fn standard_experiment_48h() {
     let ckpts = st.last_checkpoint.as_ref().unwrap().seq;
     let minutes = (hours * 60.0) as u64;
     assert!(ckpts <= minutes + 2, "{ckpts} checkpoints in {minutes} min");
-    assert!(ckpts >= minutes - 5, "only {ckpts} checkpoints in {minutes} min (dirty every minute)");
+    assert!(
+        ckpts >= minutes - 5,
+        "only {ckpts} checkpoints in {minutes} min (dirty every minute)"
+    );
     // Only the two newest are kept.
     let state_dir = rig.exps.layout().checkpoint_dir(&rig.exp.folder, &rig.id);
-    let kept: Vec<_> = std::fs::read_dir(&state_dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let kept: Vec<_> = std::fs::read_dir(&state_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
     assert_eq!(kept.len(), 2, "{kept:?}");
     let newest = state_dir.join(format!("ckpt-{ckpts:06}/MANIFEST.json"));
     let m: CheckpointManifest = serde_json::from_slice(&std::fs::read(newest).unwrap()).unwrap();
     assert_eq!(m.script_hashes.len(), 2);
 
     rig.stop(&c);
-    assert!(matches!(c.status().unwrap().run_state, RunState::Idle { .. }));
+    assert!(matches!(
+        c.status().unwrap().run_state,
+        RunState::Idle { .. }
+    ));
 
     // Data: every record, contiguous, with slot and segment.
     let recs = all_records(&c);
     assert_contiguous(&recs);
     assert_eq!(recs[0].seq, 1);
-    assert!(recs.iter().all(|r| r.slot == Some(Slot::M0) && r.segment == 0 && !r.t_tentative));
+    assert!(
+        recs.iter()
+            .all(|r| r.slot == Some(Slot::M0) && r.segment == 0 && !r.t_tentative)
+    );
     let thermo = samples(&recs, "thermostat");
     let cycle = samples(&recs, "cycle");
     let expect_t = (hours * 120.0) as usize;
     let expect_c = (hours * 60.0) as usize;
-    assert!(thermo.len().abs_diff(expect_t) <= 2, "{} thermostat samples", thermo.len());
-    assert!(cycle.len().abs_diff(expect_c) <= 2, "{} cycle samples", cycle.len());
+    assert!(
+        thermo.len().abs_diff(expect_t) <= 2,
+        "{} thermostat samples",
+        thermo.len()
+    );
+    assert!(
+        cycle.len().abs_diff(expect_c) <= 2,
+        "{} cycle samples",
+        cycle.len()
+    );
     assert!(f(cycle.last().unwrap(), "cycle.od") > 0.0);
     assert_eq!(events(&recs, "start").len(), 1);
     assert_eq!(events(&recs, "stop").len(), 1);
@@ -72,8 +95,10 @@ fn standard_experiment_48h() {
 
     // Packets: ≤ 64 KiB each (one flush is far smaller), contiguous.
     let data_dir = rig.exps.layout().data_dir(&rig.exp.folder, &rig.id);
-    let mut names: Vec<String> =
-        std::fs::read_dir(&data_dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    let mut names: Vec<String> = std::fs::read_dir(&data_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
     names.sort();
     assert!(names.len() > 20, "{} packet files", names.len());
     for n in &names {
@@ -89,16 +114,36 @@ fn standard_experiment_48h() {
 
     // CSV export (the supervisor adds joined devices to experiment.json).
     rig.exps.add_device(&rig.exp.folder, &rig.id).unwrap();
-    rig.exps.set_reactor_name(&rig.exp.folder, &rig.id, Some("R1")).unwrap();
-    let res = export_csv(&rig.exps, &ExportRequest { experiment: None, devices: None, include_unresolved: false })
+    rig.exps
+        .set_reactor_name(&rig.exp.folder, &rig.id, Some("R1"))
         .unwrap();
+    let res = export_csv(
+        &rig.exps,
+        &ExportRequest {
+            experiment: None,
+            devices: None,
+            include_unresolved: false,
+        },
+    )
+    .unwrap();
     assert_eq!(res.files.len(), 1);
     assert_eq!(res.rows as usize, thermo.len() + cycle.len());
     let csv = std::fs::read_to_string(&res.files[0]).unwrap();
     let mut lines = csv.lines();
     let header = lines.next().unwrap();
-    for col in ["reactor", "device_id", "seq", "slot", "cycle.od", "thermostat.temp", "heater.duty"] {
-        assert!(header.split(',').any(|h| h == col), "{col} missing in {header}");
+    for col in [
+        "reactor",
+        "device_id",
+        "seq",
+        "slot",
+        "cycle.od",
+        "thermostat.temp",
+        "heater.duty",
+    ] {
+        assert!(
+            header.split(',').any(|h| h == col),
+            "{col} missing in {header}"
+        );
     }
     assert!(lines.next().unwrap().starts_with("R1,"));
     assert!(res.files[0].ends_with("/R1.csv"));

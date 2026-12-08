@@ -60,13 +60,19 @@ pub const TIMESYNC_FLAG: &str = "/run/systemd/timesync/synchronized";
 
 impl Default for TimesyncFile {
     fn default() -> Self {
-        TimesyncFile { path: PathBuf::from(TIMESYNC_FLAG) }
+        TimesyncFile {
+            path: PathBuf::from(TIMESYNC_FLAG),
+        }
     }
 }
 
 impl ClockTrustSource for TimesyncFile {
     fn trust(&self) -> ClockTrust {
-        if self.path.exists() { ClockTrust::Synced } else { ClockTrust::Unconfirmed }
+        if self.path.exists() {
+            ClockTrust::Synced
+        } else {
+            ClockTrust::Unconfirmed
+        }
     }
 }
 

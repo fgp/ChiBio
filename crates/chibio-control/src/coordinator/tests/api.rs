@@ -40,18 +40,34 @@ fn manual_control_and_conflicts() {
     let rig = Rig::new();
     let c = rig.coordinator();
     // Before any run: manual control is always possible.
-    assert_eq!(c.set_variable(&name("stir.level"), Value::Float(0.5)).unwrap(), Value::Float(0.5));
+    assert_eq!(
+        c.set_variable(&name("stir.level"), Value::Float(0.5))
+            .unwrap(),
+        Value::Float(0.5)
+    );
     assert_eq!(c.store().owner_of("stir"), Some(Owner::Manual));
     rig.run_for(5.0);
-    assert!(rig.sim.output_level(Slot::M0, chibio_api::ids::Output::Stir).unwrap() > 0.0);
+    assert!(
+        rig.sim
+            .output_level(Slot::M0, chibio_api::ids::Output::Stir)
+            .unwrap()
+            > 0.0
+    );
     c.release_manual("stir").unwrap();
     assert_eq!(c.store().owner_of("stir"), Some(Owner::None));
-    assert!(matches!(c.release_manual("nonsense"), Err(ControlError::InvalidArgument { .. })));
+    assert!(matches!(
+        c.release_manual("nonsense"),
+        Err(ControlError::InvalidArgument { .. })
+    ));
 
     // Manual holds stir; the run's script takes it (manual yields).
-    c.set_variable(&name("stir.level"), Value::Float(0.5)).unwrap();
+    c.set_variable(&name("stir.level"), Value::Float(0.5))
+        .unwrap();
     rig.start(&c, &[("heat", HEAT), ("stirrer", STIRRER)]);
-    assert_eq!(c.store().owner_of("stir"), Some(Owner::Script("stirrer".into())));
+    assert_eq!(
+        c.store().owner_of("stir"),
+        Some(Owner::Script("stirrer".into()))
+    );
     // A script-owned resource: ResourceBusy naming the owner.
     match c.set_variable(&name("heater.duty"), Value::Float(0.2)) {
         Err(ControlError::ResourceBusy { resource, owner }) => {
@@ -61,17 +77,27 @@ fn manual_control_and_conflicts() {
         r => panic!("{r:?}"),
     }
     // Sensors are read-only, ranges are checked.
-    assert!(matches!(c.set_variable(&name("temp.ir"), Value::Float(1.0)), Err(ControlError::ReadOnly { .. })));
-    assert!(matches!(c.set_variable(&name("uv.level"), Value::Float(3.0)), Err(ControlError::OutOfRange { .. })));
+    assert!(matches!(
+        c.set_variable(&name("temp.ir"), Value::Float(1.0)),
+        Err(ControlError::ReadOnly { .. })
+    ));
+    assert!(matches!(
+        c.set_variable(&name("uv.level"), Value::Float(3.0)),
+        Err(ControlError::OutOfRange { .. })
+    ));
     // A free resource is taken by manual during the run.
-    c.set_variable(&name("led_a.level"), Value::Float(0.2)).unwrap();
+    c.set_variable(&name("led_a.level"), Value::Float(0.2))
+        .unwrap();
     rig.run_for(65.0);
     let recs = all_records(&c);
     let own = events(&recs, "ownership_changed");
     assert!(own.iter().any(|r| event_data(r)["resource"] == "stir"
         && event_data(r)["from"] == "manual"
         && event_data(r)["to"] == "script:stirrer"));
-    assert!(own.iter().any(|r| event_data(r)["resource"] == "led_a" && event_data(r)["to"] == "manual"));
+    assert!(
+        own.iter()
+            .any(|r| event_data(r)["resource"] == "led_a" && event_data(r)["to"] == "manual")
+    );
     let vs = events(&recs, "variable_set");
     assert!(vs.iter().any(|r| event_data(r)["name"] == "led_a.level"));
     // Manual ownership survives in the checkpoint.
@@ -80,7 +106,10 @@ fn manual_control_and_conflicts() {
     assert!(running(&c));
     assert_eq!(c.store().owner_of("led_a"), Some(Owner::Manual));
     assert_eq!(c.store().get_f64("led_a.level"), Some(0.2));
-    assert_eq!(c.store().owner_of("heater"), Some(Owner::Script("heat".into())));
+    assert_eq!(
+        c.store().owner_of("heater"),
+        Some(Owner::Script("heat".into()))
+    );
 }
 
 /// Runs `f` on another thread and fails if it does not return within 10 s
@@ -90,7 +119,8 @@ fn quick<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) 
     std::thread::spawn(move || {
         let _ = tx.send(f());
     });
-    rx.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| panic!("{what} blocked"))
+    rx.recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("{what} blocked"))
 }
 
 #[test]
@@ -103,7 +133,10 @@ fn api_calls_do_not_block_while_scripts_sleep_or_measure() {
     // readings of a measurement.
     let st = c.status().unwrap();
     for s in &st.scripts {
-        assert!(matches!(s.state, chibio_api::control::ScriptState::InHandler { .. }), "{s:?}");
+        assert!(
+            matches!(s.state, chibio_api::control::ScriptState::InHandler { .. }),
+            "{s:?}"
+        );
     }
     let c2 = c.clone();
     quick("status", move || c2.status().unwrap());
@@ -112,32 +145,69 @@ fn api_calls_do_not_block_while_scripts_sleep_or_measure() {
     let c2 = c.clone();
     quick("variables", move || c2.variables().unwrap());
     let c2 = c.clone();
-    let v = quick("set_variable", move || c2.set_variable(&name("sleeper.knob"), Value::Float(2.5)).unwrap());
+    let v = quick("set_variable", move || {
+        c2.set_variable(&name("sleeper.knob"), Value::Float(2.5))
+            .unwrap()
+    });
     assert_eq!(v, Value::Float(2.5));
     let c2 = c.clone();
-    quick("history", move || c2.history(HistoryQuery::default()).unwrap());
+    quick("history", move || {
+        c2.history(HistoryQuery::default()).unwrap()
+    });
     let c2 = c.clone();
-    quick("records", move || c2.records(RecordQuery { after_seq: 0, limit: 10 }).unwrap());
+    quick("records", move || {
+        c2.records(RecordQuery {
+            after_seq: 0,
+            limit: 10,
+        })
+        .unwrap()
+    });
     let c2 = c.clone();
     quick("script_state", move || c2.script_state("sleeper").unwrap());
     let c2 = c.clone();
-    let t = quick("measure temperatures", move || c2.measure(MeasureRequest::Temperatures).unwrap());
+    let t = quick("measure temperatures", move || {
+        c2.measure(MeasureRequest::Temperatures).unwrap()
+    });
     assert!(matches!(t, MeasureResult::Temperatures { temperatures } if temperatures.ir.is_some()));
     let c2 = c.clone();
-    let od = quick("measure od", move || c2.measure(MeasureRequest::Od { n: 1 }).unwrap());
+    let od = quick("measure od", move || {
+        c2.measure(MeasureRequest::Od { n: 1 }).unwrap()
+    });
     assert!(matches!(od, MeasureResult::Od { od, .. } if od.is_finite()));
     let c2 = c.clone();
-    let cal = quick("calibrate", move || c2.calibrate_od(CalibrateOd { actual_od: 0.0, raw: Some(60000.0) }).unwrap());
+    let cal = quick("calibrate", move || {
+        c2.calibrate_od(CalibrateOd {
+            actual_od: 0.0,
+            raw: Some(60000.0),
+        })
+        .unwrap()
+    });
     assert_eq!(c.store().get_f64("od.zero"), Some(cal.od_zero));
     // The scripts are still in their handlers.
-    assert!(c.status().unwrap().scripts.iter().all(|s| matches!(s.state, chibio_api::control::ScriptState::InHandler { .. })));
+    assert!(
+        c.status()
+            .unwrap()
+            .scripts
+            .iter()
+            .all(|s| matches!(s.state, chibio_api::control::ScriptState::InHandler { .. }))
+    );
     // Stopping interrupts the sleep at once (time runs for the measurement).
     rig.stop(&c);
     let recs = all_records(&c);
     let manual = samples(&recs, "manual");
-    assert_eq!(manual.len(), 2, "temperatures and od recorded as manual samples");
+    assert_eq!(
+        manual.len(),
+        2,
+        "temperatures and od recorded as manual samples"
+    );
     assert!(events(&recs, "od_calibrated").len() == 1);
-    assert!(c.records(RecordQuery { after_seq: 0, limit: 0 }).is_err());
+    assert!(
+        c.records(RecordQuery {
+            after_seq: 0,
+            limit: 0
+        })
+        .is_err()
+    );
 }
 
 #[test]
@@ -150,7 +220,9 @@ fn status_reports_the_run() {
     assert!(st.experiment.is_some());
     assert!(!st.joined);
     assert!(st.t_exp.is_none());
-    rig.exps.set_reactor_name(&rig.exp.folder, &rig.id, Some("R7")).unwrap();
+    rig.exps
+        .set_reactor_name(&rig.exp.folder, &rig.id, Some("R7"))
+        .unwrap();
     rig.start(&c, &[("probe", PROBE)]);
     rig.run_for(61.0);
     let st = c.status().unwrap();
@@ -162,7 +234,12 @@ fn status_reports_the_run() {
     assert!(st.last_checkpoint.is_some());
     assert!(c.ping().unwrap().uptime_s >= 61.0);
     assert_eq!(c.script_state("probe").unwrap()["n"], 2);
-    let h = c.history(HistoryQuery { since_t_exp: Some(30.0), names: Some(vec!["probe.n".into()]) }).unwrap();
+    let h = c
+        .history(HistoryQuery {
+            since_t_exp: Some(30.0),
+            names: Some(vec!["probe.n".into()]),
+        })
+        .unwrap();
     assert_eq!(h.points.len(), 1);
     assert_eq!(h.points[0].values.len(), 1);
     // Joining the same experiment again is a no-op; another is refused while running.
@@ -171,5 +248,9 @@ fn status_reports_the_run() {
     other.folder = "nope".into();
     assert!(c.join_experiment(other).is_err());
     // Names are refreshed on join (the supervisor re-joins after renames).
-    assert_eq!(c.status().unwrap().name.as_deref(), Some("R7"), "names are re-read from experiment.json");
+    assert_eq!(
+        c.status().unwrap().name.as_deref(),
+        Some("R7"),
+        "names are re-read from experiment.json"
+    );
 }

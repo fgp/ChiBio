@@ -13,7 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chibio_api::control::{
-    ExperimentRef, ReactorControl, RecordQuery, RunConfig, RunState, ScriptSource as ApiSource, ScriptSpec,
+    ExperimentRef, ReactorControl, RecordQuery, RunConfig, RunState, ScriptSource as ApiSource,
+    ScriptSpec,
 };
 use chibio_api::data::{Record, RecordBody};
 use chibio_api::hal::{Controller, HalConfig};
@@ -92,7 +93,12 @@ pub(super) fn inline(scripts: &[(&str, &str)]) -> RunConfig {
     RunConfig {
         scripts: scripts
             .iter()
-            .map(|(n, c)| ScriptSpec { name: n.to_string(), source: ApiSource::Inline { code: c.to_string() } })
+            .map(|(n, c)| ScriptSpec {
+                name: n.to_string(),
+                source: ApiSource::Inline {
+                    code: c.to_string(),
+                },
+            })
             .collect(),
         initial_values: BTreeMap::new(),
     }
@@ -108,6 +114,20 @@ fn test_dir() -> tempfile::TempDir {
         }
     }
     tempfile::tempdir().unwrap()
+}
+
+/// The HAL configuration of the tests: test safety profile; the watchdog
+/// (not under test here) off and a 1 s safety tick, which makes long
+/// simulations several times faster.
+fn hal_config() -> HalConfig {
+    HalConfig {
+        watchdog: chibio_api::hal::WatchdogConfig {
+            enabled: false,
+            ..Default::default()
+        },
+        safety_tick: Duration::from_secs(1),
+        ..HalConfig::default()
+    }
 }
 
 pub(super) struct Rig {
@@ -134,18 +154,32 @@ impl Rig {
         let sim = SimBuilder::new(c.clone()).seed(7).first_n(1).build();
         sim.set_temp(Slot::M0, 25.0);
         clock.set_auto_advance(true);
-        let hal = HalCore::start(Arc::new(sim.clone()), c.clone(), HalConfig::default(), HalCoreOptions::default())
-            .expect("HAL core");
+        let hal = HalCore::start(
+            Arc::new(sim.clone()),
+            c.clone(),
+            hal_config(),
+            HalCoreOptions::default(),
+        )
+        .expect("HAL core");
         clock.set_auto_advance(false);
         let safety = hal.health().unwrap().safety;
-        assert!(safety.max_setpoint_c <= 35.0, "the test profile is required");
+        assert!(
+            safety.max_setpoint_c <= 35.0,
+            "the test profile is required"
+        );
         let id = hal.devices().unwrap()[0].device_id.clone();
         let dir = test_dir();
         let exps = ExperimentStore::new(Layout::new(dir.path()), Io::new(), c);
-        let e = exps.create_experiment("test run", T0, ClockTrust::Synced, vec![], BTreeMap::new()).unwrap();
+        let e = exps
+            .create_experiment("test run", T0, ClockTrust::Synced, vec![], BTreeMap::new())
+            .unwrap();
         exps.set_current(&e.folder, T0).unwrap();
         let exp = ExperimentRef {
-            path: exps.layout().experiment_dir(&e.folder).to_string_lossy().into_owned(),
+            path: exps
+                .layout()
+                .experiment_dir(&e.folder)
+                .to_string_lossy()
+                .into_owned(),
             folder: e.folder.clone(),
             name: e.name,
         };
@@ -170,7 +204,13 @@ impl Rig {
 
     /// A coordinator that has joined the experiment (as at process start).
     pub fn coordinator(&self) -> Arc<Coordinator> {
-        let c = Coordinator::new(self.config(), self.clock.clone(), self.hal.clone(), self.trust.clone()).unwrap();
+        let c = Coordinator::new(
+            self.config(),
+            self.clock.clone(),
+            self.hal.clone(),
+            self.trust.clone(),
+        )
+        .unwrap();
         let joined = c.join_current().unwrap();
         assert_eq!(joined.map(|e| e.folder), Some(self.exp.folder.clone()));
         self.settle();
@@ -188,28 +228,40 @@ impl Rig {
         assert_eq!(reached, t, "simulation stalled:\n{}", self.clock.describe());
     }
 
-    /// Simulates a crash: drops the coordinator without a shutdown (time
-    /// runs meanwhile so script threads in HAL calls can unwind).
+    /// Runs `f` on a helper thread while advancing virtual time in small
+    /// steps until it returns (for calls that wait for a script inside a
+    /// measurement). Time moves only as far as needed.
+    pub fn drive<T: Send>(&self, f: impl FnOnce() -> T + Send) -> T {
+        std::thread::scope(|s| {
+            let h = s.spawn(f);
+            loop {
+                // Give it real time first: most calls need no virtual time.
+                std::thread::sleep(Duration::from_millis(20));
+                if h.is_finished() {
+                    break;
+                }
+                self.clock.advance(Duration::from_millis(100));
+            }
+            h.join().unwrap()
+        })
+    }
+
+    /// Simulates a crash: drops the coordinator without a shutdown.
     pub fn crash(&self, c: Arc<Coordinator>) {
         assert_eq!(Arc::strong_count(&c), 1);
-        self.clock.set_auto_advance(true);
-        drop(c);
-        self.clock.set_auto_advance(false);
+        self.drive(move || drop(c));
     }
 
     /// Clean shutdown (SIGTERM path).
     pub fn shutdown(&self, c: Arc<Coordinator>) {
-        self.clock.set_auto_advance(true);
-        c.shutdown();
-        drop(c);
-        self.clock.set_auto_advance(false);
+        self.drive(move || {
+            c.shutdown();
+            drop(c)
+        });
     }
 
-    /// Stops with time running (handlers inside measurements need it).
     pub fn stop(&self, c: &Coordinator) {
-        self.clock.set_auto_advance(true);
-        c.stop().unwrap();
-        self.clock.set_auto_advance(false);
+        self.drive(|| c.stop().unwrap());
     }
 
     pub fn start(&self, c: &Coordinator, scripts: &[(&str, &str)]) {
@@ -232,7 +284,12 @@ pub(super) fn all_records(c: &Coordinator) -> Vec<Record> {
     let mut out = Vec::new();
     let mut after = 0;
     loop {
-        let page = c.records(RecordQuery { after_seq: after, limit: 1000 }).unwrap();
+        let page = c
+            .records(RecordQuery {
+                after_seq: after,
+                limit: 1000,
+            })
+            .unwrap();
         if page.records.is_empty() {
             break;
         }
@@ -243,7 +300,9 @@ pub(super) fn all_records(c: &Coordinator) -> Vec<Record> {
 }
 
 pub(super) fn events<'a>(recs: &'a [Record], name: &str) -> Vec<&'a Record> {
-    recs.iter().filter(|r| matches!(&r.body, RecordBody::Event { event, .. } if event == name)).collect()
+    recs.iter()
+        .filter(|r| matches!(&r.body, RecordBody::Event { event, .. } if event == name))
+        .collect()
 }
 
 pub(super) fn event_data(r: &Record) -> &serde_json::Value {
@@ -255,12 +314,17 @@ pub(super) fn event_data(r: &Record) -> &serde_json::Value {
 
 /// Sample records of `source`.
 pub(super) fn samples<'a>(recs: &'a [Record], source: &str) -> Vec<&'a Record> {
-    recs.iter().filter(|r| r.source == source && matches!(r.body, RecordBody::Sample { .. })).collect()
+    recs.iter()
+        .filter(|r| r.source == source && matches!(r.body, RecordBody::Sample { .. }))
+        .collect()
 }
 
 pub(super) fn val(r: &Record, key: &str) -> Value {
     match &r.body {
-        RecordBody::Sample { values } => values.get(key).cloned().unwrap_or_else(|| panic!("no {key} in {r:?}")),
+        RecordBody::Sample { values } => values
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {key} in {r:?}")),
         _ => panic!("not a sample"),
     }
 }
@@ -272,7 +336,13 @@ pub(super) fn f(r: &Record, key: &str) -> f64 {
 /// `seq` strictly increasing by 1.
 pub(super) fn assert_contiguous(recs: &[Record]) {
     for w in recs.windows(2) {
-        assert_eq!(w[1].seq, w[0].seq + 1, "gap or disorder between {:?} and {:?}", w[0], w[1]);
+        assert_eq!(
+            w[1].seq,
+            w[0].seq + 1,
+            "gap or disorder between {:?} and {:?}",
+            w[0],
+            w[1]
+        );
     }
 }
 

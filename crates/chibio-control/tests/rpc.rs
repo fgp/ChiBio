@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chibio_api::control::{
-    MeasureRequest, MeasureResult, ReactorControl, RecordQuery, RunConfig, RunState, ScriptSource, ScriptSpec,
+    MeasureRequest, MeasureResult, ReactorControl, RecordQuery, RunConfig, RunState, ScriptSource,
+    ScriptSpec,
 };
 use chibio_api::hal::{Controller, HalConfig, WatchdogConfig};
 use chibio_api::ids::Slot;
@@ -35,7 +36,10 @@ fn tick(ev) { state.n += 1; probe.n = state.n; }
 fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
     let t0 = Instant::now();
     while !f() {
-        assert!(t0.elapsed() < Duration::from_secs(10), "timed out waiting for {what}");
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "timed out waiting for {what}"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -48,8 +52,22 @@ fn reactor_control_over_rpc_with_a_simulated_hal() {
     let clock: Arc<dyn Clock> = SystemClock::shared();
     let sim = SimBuilder::new(clock.clone()).seed(3).first_n(1).build();
     sim.set_temp(Slot::M0, 25.0);
-    let cfg = HalConfig { watchdog: WatchdogConfig { enabled: false, ..Default::default() }, ..Default::default() };
-    let hal = Arc::new(HalCore::start(Arc::new(sim.clone()), clock.clone(), cfg, HalCoreOptions::default()).unwrap());
+    let cfg = HalConfig {
+        watchdog: WatchdogConfig {
+            enabled: false,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let hal = Arc::new(
+        HalCore::start(
+            Arc::new(sim.clone()),
+            clock.clone(),
+            cfg,
+            HalCoreOptions::default(),
+        )
+        .unwrap(),
+    );
     let id = hal.devices().unwrap()[0].device_id.clone();
     let rt = RpcRuntime::new().unwrap();
     let hal_srv = chibio_rpc::server::serve_hal(
@@ -61,14 +79,30 @@ fn reactor_control_over_rpc_with_a_simulated_hal() {
     .unwrap();
 
     let exps = ExperimentStore::new(Layout::new(&data_dir), Io::new(), clock.clone());
-    let e = exps.create_experiment("rpc", clock.wall(), ClockTrust::Synced, vec![], BTreeMap::new()).unwrap();
+    let e = exps
+        .create_experiment(
+            "rpc",
+            clock.wall(),
+            ClockTrust::Synced,
+            vec![],
+            BTreeMap::new(),
+        )
+        .unwrap();
     exps.set_current(&e.folder, clock.wall()).unwrap();
 
-    let hal_client: Arc<dyn Controller> =
-        Arc::new(HalClient::with_runtime(chibio_rpc::hal_socket(&sock_dir), rt.handle()));
+    let hal_client: Arc<dyn Controller> = Arc::new(HalClient::with_runtime(
+        chibio_rpc::hal_socket(&sock_dir),
+        rt.handle(),
+    ));
     let mut ccfg = CoordinatorConfig::new(id.clone(), &data_dir);
     ccfg.poll_interval = Duration::from_millis(100);
-    let c = Coordinator::new(ccfg, clock.clone(), hal_client, FixedTrust::new(ClockTrust::Synced)).unwrap();
+    let c = Coordinator::new(
+        ccfg,
+        clock.clone(),
+        hal_client,
+        FixedTrust::new(ClockTrust::Synced),
+    )
+    .unwrap();
     assert_eq!(c.join_current().unwrap().unwrap().folder, e.folder);
     let rsock = chibio_rpc::reactor_socket(&sock_dir, &id);
     let srv = chibio_rpc::server::serve_reactor(
@@ -79,27 +113,45 @@ fn reactor_control_over_rpc_with_a_simulated_hal() {
     .unwrap();
     let client = ReactorClient::with_runtime(&rsock, rt.handle());
 
-    wait_for("idle", || matches!(client.status().unwrap().run_state, RunState::Idle { .. }));
+    wait_for("idle", || {
+        matches!(client.status().unwrap().run_state, RunState::Idle { .. })
+    });
     client
         .configure(RunConfig {
-            scripts: vec![ScriptSpec { name: "probe".into(), source: ScriptSource::Inline { code: PROBE.into() } }],
+            scripts: vec![ScriptSpec {
+                name: "probe".into(),
+                source: ScriptSource::Inline { code: PROBE.into() },
+            }],
             initial_values: BTreeMap::new(),
         })
         .unwrap();
     client.start().unwrap();
     assert_eq!(client.status().unwrap().run_state, RunState::Running);
-    wait_for("three runs", || c.store().get_f64("probe.n").unwrap_or(0.0) >= 3.0);
+    wait_for("three runs", || {
+        c.store().get_f64("probe.n").unwrap_or(0.0) >= 3.0
+    });
 
     // HAL-reaching calls from the RPC handler thread.
     let t = client.measure(MeasureRequest::Temperatures).unwrap();
     assert!(matches!(t, MeasureResult::Temperatures { temperatures } if temperatures.ir.is_some()));
     let od = client.measure(MeasureRequest::Od { n: 1 }).unwrap();
     assert!(matches!(od, MeasureResult::Od { od, .. } if od.is_finite()));
-    client.set_variable(&VarName::new("stir.level").unwrap(), Value::Float(0.5)).unwrap();
-    wait_for("stirring", || sim.output_level(Slot::M0, chibio_api::ids::Output::Stir).unwrap_or(0.0) > 0.0);
+    client
+        .set_variable(&VarName::new("stir.level").unwrap(), Value::Float(0.5))
+        .unwrap();
+    wait_for("stirring", || {
+        sim.output_level(Slot::M0, chibio_api::ids::Output::Stir)
+            .unwrap_or(0.0)
+            > 0.0
+    });
 
     client.stop().unwrap();
-    let page = client.records(RecordQuery { after_seq: 0, limit: 1000 }).unwrap();
+    let page = client
+        .records(RecordQuery {
+            after_seq: 0,
+            limit: 1000,
+        })
+        .unwrap();
     assert!(page.records.len() >= 5);
     assert_eq!(page.last_seq, page.records.last().unwrap().seq);
     client.leave_experiment().unwrap();

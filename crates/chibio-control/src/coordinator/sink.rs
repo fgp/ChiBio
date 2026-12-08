@@ -109,7 +109,11 @@ pub struct DataSink {
 }
 
 impl DataSink {
-    pub fn new(clock: Arc<dyn Clock>, store: Arc<Store>, flush_interval: Duration) -> Arc<DataSink> {
+    pub fn new(
+        clock: Arc<dyn Clock>,
+        store: Arc<Store>,
+        flush_interval: Duration,
+    ) -> Arc<DataSink> {
         Arc::new(DataSink {
             last_flush: Mutex::new(clock.now()),
             flush_interval,
@@ -144,7 +148,8 @@ impl DataSink {
         f.corrections = corrections;
         f.stream = None;
         f.samples = false;
-        self.flushed.store(writer.last_flushed_seq(), Ordering::SeqCst);
+        self.flushed
+            .store(writer.last_flushed_seq(), Ordering::SeqCst);
         *w = Some(writer);
     }
 
@@ -154,7 +159,10 @@ impl DataSink {
         let mut w = lock(&self.writer);
         let mut f = lock(&self.fast);
         let slot = f.slot;
-        *f = Fast { slot, ..Fast::default() };
+        *f = Fast {
+            slot,
+            ..Fast::default()
+        };
         self.dirty.store(false, Ordering::SeqCst);
         self.flushed.store(0, Ordering::SeqCst);
         w.take()
@@ -233,7 +241,13 @@ impl DataSink {
 
     // ---- records -----------------------------------------------------------
 
-    fn push_locked(&self, f: &mut Fast, body: RecordBody, source: &str, segment_override: Option<u32>) -> Option<u64> {
+    fn push_locked(
+        &self,
+        f: &mut Fast,
+        body: RecordBody,
+        source: &str,
+        segment_override: Option<u32>,
+    ) -> Option<u64> {
         if !f.attached {
             return None;
         }
@@ -269,7 +283,15 @@ impl DataSink {
     /// An event record (dropped while no stream is live).
     pub fn event(&self, source: &str, event: &str, data: serde_json::Value) -> Option<u64> {
         let mut f = lock(&self.fast);
-        self.push_locked(&mut f, RecordBody::Event { event: event.to_string(), data }, source, None)
+        self.push_locked(
+            &mut f,
+            RecordBody::Event {
+                event: event.to_string(),
+                data,
+            },
+            source,
+            None,
+        )
     }
 
     /// A sample record; non-finite floats are dropped. Only while samples are
@@ -301,7 +323,12 @@ impl DataSink {
     /// `clock_unresolved` for an earlier tentative segment.
     pub fn unresolved(&self, segment: u32) -> Option<u64> {
         let mut f = lock(&self.fast);
-        self.push_locked(&mut f, RecordBody::ClockUnresolved {}, "runtime", Some(segment))
+        self.push_locked(
+            &mut f,
+            RecordBody::ClockUnresolved {},
+            "runtime",
+            Some(segment),
+        )
     }
 
     /// The clock became trusted: shifts experiment time by the gap, writes one
@@ -320,13 +347,20 @@ impl DataSink {
         for seg in &a.segments {
             self.push_locked(
                 &mut f,
-                RecordBody::ClockConfirmed { gap_s, true_resume_wall },
+                RecordBody::ClockConfirmed {
+                    gap_s,
+                    true_resume_wall,
+                },
                 source.as_str(),
                 Some(*seg),
             );
         }
         history::correct(&mut f.history, &a.segments, gap_s);
-        Some(Confirmation { gap_s, segments: a.segments, true_resume_wall })
+        Some(Confirmation {
+            gap_s,
+            segments: a.segments,
+            true_resume_wall,
+        })
     }
 
     /// Moves the pending records into the writer and flushes it; returns
@@ -334,7 +368,9 @@ impl DataSink {
     /// the writer's buffer and the next flush retries.
     pub fn flush(&self) -> crate::storage::Result<u64> {
         let mut w = lock(&self.writer);
-        let Some(writer) = w.as_mut() else { return Ok(0) };
+        let Some(writer) = w.as_mut() else {
+            return Ok(0);
+        };
         let pending = std::mem::take(&mut lock(&self.fast).pending);
         for r in pending {
             let seq = r.seq;
@@ -363,9 +399,17 @@ impl DataSink {
         let due = {
             let f = lock(&self.fast);
             !f.pending.is_empty()
-                && self.clock.now().saturating_duration_since(*lock(&self.last_flush)) >= self.flush_interval
+                && self
+                    .clock
+                    .now()
+                    .saturating_duration_since(*lock(&self.last_flush))
+                    >= self.flush_interval
         };
-        if due { self.flush().map(|_| ()) } else { Ok(()) }
+        if due {
+            self.flush().map(|_| ())
+        } else {
+            Ok(())
+        }
     }
 
     /// When the next periodic flush is due (`None`: nothing waiting).
@@ -391,12 +435,24 @@ impl DataSink {
             Some(first) => first.seq <= after + 1,
             None => true,
         };
-        covered.then(|| f.tail.iter().filter(|r| r.seq > after).take(limit).cloned().collect())
+        covered.then(|| {
+            f.tail
+                .iter()
+                .filter(|r| r.seq > after)
+                .take(limit)
+                .cloned()
+                .collect()
+        })
     }
 
     /// All records in the tail newer than `after` (to merge with packet reads).
     pub fn tail_newer(&self, after: u64) -> Vec<Record> {
-        lock(&self.fast).tail.iter().filter(|r| r.seq > after).cloned().collect()
+        lock(&self.fast)
+            .tail
+            .iter()
+            .filter(|r| r.seq > after)
+            .cloned()
+            .collect()
     }
 
     pub fn history(&self) -> Vec<HistoryPoint> {
@@ -446,9 +502,16 @@ impl Recorder for RunRecorder {
     fn event(&self, source: &str, event: &str, data: serde_json::Value) {
         use chibio_api::data::events;
         if event == events::SCRIPT_FAILED || event == events::SCRIPT_ERROR {
-            let script = data.get("script").and_then(|v| v.as_str()).unwrap_or(source);
+            let script = data
+                .get("script")
+                .and_then(|v| v.as_str())
+                .unwrap_or(source);
             let err = data.get("error").and_then(|v| v.as_str()).unwrap_or("");
-            let what = if event == events::SCRIPT_FAILED { "failed" } else { "error" };
+            let what = if event == events::SCRIPT_FAILED {
+                "failed"
+            } else {
+                "error"
+            };
             self.sink.alert(format!("script {script} {what}: {err}"));
         }
         self.sink.event(source, event, data);

@@ -8,8 +8,9 @@
 use std::collections::BTreeMap;
 
 use chibio_api::control::{
-    CalibrateOd, ControlError, ControlResult, ExperimentRef, History, HistoryQuery, MeasureRequest, MeasureResult,
-    OdCalibration, PingInfo, ReactorControl, ReactorStatus, RecordPage, RecordQuery, RunConfig,
+    CalibrateOd, ControlError, ControlResult, ExperimentRef, History, HistoryQuery, MeasureRequest,
+    MeasureResult, OdCalibration, PingInfo, ReactorControl, ReactorStatus, RecordPage, RecordQuery,
+    RunConfig,
 };
 use chibio_api::data::events;
 use chibio_api::vars::{Owner, Value, VarName, VarSnapshot};
@@ -32,7 +33,11 @@ impl ReactorControl for Coordinator {
             device_id: Some(i.device.clone()),
             pid: std::process::id(),
             version: env!("CARGO_PKG_VERSION").to_string(),
-            uptime_s: i.clock.now().saturating_duration_since(i.started).as_secs_f64(),
+            uptime_s: i
+                .clock
+                .now()
+                .saturating_duration_since(i.started)
+                .as_secs_f64(),
         })
     }
 
@@ -47,7 +52,12 @@ impl ReactorControl for Coordinator {
             slot: info.and_then(|x| x.slot),
             hal_state: info.map(|x| x.state.clone()),
             led_version: info.and_then(|x| x.led_version),
-            boot_epoch: i.adapters.status().boot_epoch.or(info.map(|x| x.boot_epoch)).unwrap_or(0),
+            boot_epoch: i
+                .adapters
+                .status()
+                .boot_epoch
+                .or(info.map(|x| x.boot_epoch))
+                .unwrap_or(0),
             heater_lock: info.and_then(|x| x.heater_lock.clone()),
             run_state: st.run_state.clone(),
             experiment: st.experiment.clone(),
@@ -71,14 +81,23 @@ impl ReactorControl for Coordinator {
         let i = &self.inner;
         let old = i.store.get(name.as_str()).ok();
         let stored = i.store.write(name.as_str(), value, Writer::Api)?;
-        i.sink.event("manual", events::VARIABLE_SET, json!({"name": name, "value": stored, "old": old}));
+        i.sink.event(
+            "manual",
+            events::VARIABLE_SET,
+            json!({"name": name, "value": stored, "old": old}),
+        );
         i.sink.mark_dirty();
         Ok(stored)
     }
 
     fn release_manual(&self, resource: &str) -> ControlResult<()> {
-        if !chibio_api::RAW_RESOURCES.iter().any(|(n, _)| *n == resource) {
-            return Err(ControlError::InvalidArgument { message: format!("{resource:?} is not a raw resource") });
+        if !chibio_api::RAW_RESOURCES
+            .iter()
+            .any(|(n, _)| *n == resource)
+        {
+            return Err(ControlError::InvalidArgument {
+                message: format!("{resource:?} is not a raw resource"),
+            });
         }
         if self.inner.store.release(resource, &Owner::Manual) {
             self.inner.sink.mark_dirty();
@@ -86,7 +105,10 @@ impl ReactorControl for Coordinator {
         Ok(())
     }
 
-    fn script_state(&self, script: &str) -> ControlResult<serde_json::Map<String, serde_json::Value>> {
+    fn script_state(
+        &self,
+        script: &str,
+    ) -> ControlResult<serde_json::Map<String, serde_json::Value>> {
         self.inner.host.script_state(script)
     }
 
@@ -118,7 +140,9 @@ impl ReactorControl for Coordinator {
 
     fn records(&self, query: RecordQuery) -> ControlResult<RecordPage> {
         if !(1..=1000).contains(&query.limit) {
-            return Err(ControlError::InvalidArgument { message: format!("limit {} not in 1..=1000", query.limit) });
+            return Err(ControlError::InvalidArgument {
+                message: format!("limit {} not in 1..=1000", query.limit),
+            });
         }
         let i = &self.inner;
         let limit = query.limit as usize;
@@ -128,15 +152,32 @@ impl ReactorControl for Coordinator {
         }
         // Older than the in-memory tail: read the packets (read-only, safe
         // while the writer works), then the newer records from memory.
-        let folder = i.status.read().unwrap_or_else(|e| e.into_inner()).experiment.as_ref().map(|e| e.folder.clone());
-        let Some(folder) = folder else { return Ok(RecordPage { records: Vec::new(), last_seq }) };
+        let folder = i
+            .status
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .experiment
+            .as_ref()
+            .map(|e| e.folder.clone());
+        let Some(folder) = folder else {
+            return Ok(RecordPage {
+                records: Vec::new(),
+                last_seq,
+            });
+        };
         let dir = i.exps.layout().data_dir(&folder, &i.device);
-        let mut records: Vec<_> =
-            RecordReader::new(dir, folder, i.device.clone()).read_after(query.after_seq).records;
+        let mut records: Vec<_> = RecordReader::new(dir, folder, i.device.clone())
+            .read_after(query.after_seq)
+            .records;
         records.truncate(limit);
         if records.len() < limit {
             let after = records.last().map(|r| r.seq).unwrap_or(query.after_seq);
-            records.extend(i.sink.tail_newer(after).into_iter().take(limit - records.len()));
+            records.extend(
+                i.sink
+                    .tail_newer(after)
+                    .into_iter()
+                    .take(limit - records.len()),
+            );
         }
         Ok(RecordPage { records, last_seq })
     }
@@ -148,7 +189,11 @@ impl ReactorControl for Coordinator {
         let res = match request {
             MeasureRequest::Temperatures => {
                 let t = i.adapters.read_temperatures()?;
-                for (k, v) in [("temp.internal", t.internal), ("temp.external", t.external), ("temp.ir", t.ir)] {
+                for (k, v) in [
+                    ("temp.internal", t.internal),
+                    ("temp.external", t.external),
+                    ("temp.ir", t.ir),
+                ] {
                     if let Some(v) = v {
                         rec.insert(k.to_string(), Value::Float(v));
                     }
@@ -156,9 +201,17 @@ impl ReactorControl for Coordinator {
                 MeasureResult::Temperatures { temperatures: t }
             }
             MeasureRequest::Spectrum { request } => {
-                let s = m.measure_spectrum(&request.bands, request.gain, request.steps, &request.illumination)?;
+                let s = m.measure_spectrum(
+                    &request.bands,
+                    request.gain,
+                    request.steps,
+                    &request.illumination,
+                )?;
                 for r in &s.readings {
-                    rec.insert(format!("manual.{}", r.band.name()), Value::Int(i64::from(r.counts)));
+                    rec.insert(
+                        format!("manual.{}", r.band.name()),
+                        Value::Int(i64::from(r.counts)),
+                    );
                 }
                 MeasureResult::Spectrum { spectrum: s }
             }
@@ -166,7 +219,10 @@ impl ReactorControl for Coordinator {
                 let o = m.measure_od(n)?;
                 rec.insert("manual.od".into(), Value::Float(o.od));
                 rec.insert("manual.od_raw".into(), Value::Float(o.raw));
-                MeasureResult::Od { od: o.od, raw: o.raw }
+                MeasureResult::Od {
+                    od: o.od,
+                    raw: o.raw,
+                }
             }
             MeasureRequest::Fp { led, bands, gain } => {
                 let f = m.measure_fp(led, &bands, gain, None)?;
@@ -174,7 +230,10 @@ impl ReactorControl for Coordinator {
                 for (k, e) in f.emit.iter().enumerate() {
                     rec.insert(format!("manual.fp_emit{}", k + 1), Value::Float(*e));
                 }
-                MeasureResult::Fp { base: f.base, emit: f.emit }
+                MeasureResult::Fp {
+                    base: f.base,
+                    emit: f.emit,
+                }
             }
         };
         self.record_manual(rec);

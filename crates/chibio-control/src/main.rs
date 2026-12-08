@@ -28,7 +28,11 @@ use chibio_rpc::runtime::RpcRuntime;
 use clap::Parser;
 
 #[derive(Parser, Debug)]
-#[command(name = "chibio-reactor", version, about = "Chi.Bio reactor process (one per device)")]
+#[command(
+    name = "chibio-reactor",
+    version,
+    about = "Chi.Bio reactor process (one per device)"
+)]
 struct Args {
     /// Device ID of the reactor (the IR thermometer's ID).
     #[arg(long)]
@@ -59,9 +63,13 @@ fn main() -> anyhow::Result<()> {
         )
         .init();
     let args = Args::parse();
-    let device = DeviceId::new(args.device.clone()).map_err(|e| anyhow::anyhow!("--device: {e}"))?;
+    let device =
+        DeviceId::new(args.device.clone()).map_err(|e| anyhow::anyhow!("--device: {e}"))?;
     let socket_dir = chibio_rpc::socket_dir(args.socket_dir.as_deref());
-    let hal_socket = args.hal_socket.clone().unwrap_or_else(|| chibio_rpc::hal_socket(&socket_dir));
+    let hal_socket = args
+        .hal_socket
+        .clone()
+        .unwrap_or_else(|| chibio_rpc::hal_socket(&socket_dir));
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         device = %device,
@@ -77,7 +85,10 @@ fn main() -> anyhow::Result<()> {
         Arc::new(TimesyncFile::default())
     } else {
         Arc::new(SupervisorTrust {
-            supervisor: SupervisorClient::with_runtime(chibio_rpc::control_socket(&socket_dir), rt.handle()),
+            supervisor: SupervisorClient::with_runtime(
+                chibio_rpc::control_socket(&socket_dir),
+                rt.handle(),
+            ),
             fallback,
         })
     };
@@ -94,9 +105,14 @@ fn main() -> anyhow::Result<()> {
     }
 
     let socket = chibio_rpc::reactor_socket(&socket_dir, &device);
-    let listener = chibio_rpc::sock::bind(&socket).with_context(|| format!("binding {}", socket.display()))?;
-    let server = chibio_rpc::server::serve_reactor(&rt.handle(), listener, Arc::new(Served(coordinator.clone())))
-        .context("serving ReactorControl")?;
+    let listener =
+        chibio_rpc::sock::bind(&socket).with_context(|| format!("binding {}", socket.display()))?;
+    let server = chibio_rpc::server::serve_reactor(
+        &rt.handle(),
+        listener,
+        Arc::new(Served(coordinator.clone())),
+    )
+    .context("serving ReactorControl")?;
     tracing::info!(socket = %socket.display(), "serving");
 
     rt.handle().block_on(async {
