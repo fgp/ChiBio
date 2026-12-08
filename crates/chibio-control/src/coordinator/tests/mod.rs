@@ -1,1 +1,281 @@
-//! Coordinator tests.
+//! Coordinator tests: `HalCore<SimBackend>` in-process on a `VirtualClock`,
+//! a temporary data directory, inline scripts. Every thread that does
+//! simulated work (HAL core, adapters, scripts, monitor, coordinator) is a
+//! clock participant; the test thread drives time with `run_until`.
+
+mod api;
+mod lifecycle;
+mod resume;
+mod standard;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chibio_api::control::{
+    ExperimentRef, ReactorControl, RecordQuery, RunConfig, RunState, ScriptSource as ApiSource, ScriptSpec,
+};
+use chibio_api::data::{Record, RecordBody};
+use chibio_api::hal::{Controller, HalConfig};
+use chibio_api::ids::{DeviceId, Slot};
+use chibio_api::time::ClockTrust;
+use chibio_api::vars::Value;
+use chibio_clock::{Clock, EpochMs, VirtualClock};
+use chibio_hal_core::{HalCore, HalCoreOptions};
+use chibio_sim::{SimBackend, SimBuilder};
+
+use super::trust::FixedTrust;
+use super::{Coordinator, CoordinatorConfig};
+use crate::storage::{ExperimentStore, Io, Layout};
+
+/// 2026-12-08T15:30:00Z.
+pub(super) const T0: EpochMs = EpochMs(1_796_743_800_000);
+
+/// A script that records what its handler sees.
+pub(super) const PROBE: &str = r#"
+export("n", #{ default: 0, record: true });
+export("dt", #{ default: 0.0, record: true });
+export("missed", #{ default: 0, record: true });
+export("reliable", #{ default: true, record: true });
+export("first", #{ default: false, record: true });
+on(every(60.0), "tick");
+state.n = 0;
+fn tick(ev) {
+    state.n += 1;
+    probe.n = state.n;
+    probe.dt = ev.dt;
+    probe.missed = ev.missed;
+    probe.reliable = ev.dt_reliable;
+    probe.first = ev.first;
+}
+"#;
+
+/// Thermostat (test profile: target ≤ 35 °C) with a 1 s heater TTL-safe
+/// output written every 30 s.
+pub(super) const THERMOSTAT: &str = r#"
+export("target", #{ unit: "°C", min: 0.0, max: 50.0, default: 33.0, writable: true,
+                    record: true, role: "temperature_setpoint" });
+export("temp", #{ unit: "°C", default: 0.0, record: true });
+own(["heater"]);
+on(every(30.0), "control");
+state.integral = 0.0;
+fn control(ev) {
+    let t = read_temperatures();
+    if t.ir == () { throw "IR thermometer did not answer"; }
+    thermostat.temp = t.ir;
+    let e = thermostat.target - t.ir;
+    let p = if e.abs() < 2.0 { 0.25 * e } else { 0.5 * e };
+    if e.abs() < 2.0 { state.integral = clamp(state.integral + 0.0005 * 30.0 * e, 0.0, 1.0); }
+    heater.duty = clamp(p + state.integral, 0.0, 1.0);
+}
+"#;
+
+/// OD measurement cycle.
+pub(super) const CYCLE: &str = r#"
+own(["stir", "pump1", "pump2"]);
+export("od", #{ default: 0.0, record: true });
+export("od_target", #{ default: 0.5, min: 0.0, max: 10.0, writable: true, record: true });
+on(every(60.0), "cycle");
+state.cycles = 0;
+fn cycle(ev) {
+    stir.level = 0.0;
+    sleep(5.0);
+    cycle.od = measure_od(4);
+    pump1.rate = 0.05;
+    pump2.rate = 0.27;
+    stir.level = 0.5;
+    state.cycles += 1;
+}
+"#;
+
+pub(super) fn inline(scripts: &[(&str, &str)]) -> RunConfig {
+    RunConfig {
+        scripts: scripts
+            .iter()
+            .map(|(n, c)| ScriptSpec { name: n.to_string(), source: ApiSource::Inline { code: c.to_string() } })
+            .collect(),
+        initial_values: BTreeMap::new(),
+    }
+}
+
+/// A temporary data directory, on tmpfs if there is one (the tests fsync a
+/// lot; on a disk that dominates their run time).
+fn test_dir() -> tempfile::TempDir {
+    let shm = std::path::Path::new("/dev/shm");
+    if shm.is_dir() {
+        if let Ok(d) = tempfile::tempdir_in(shm) {
+            return d;
+        }
+    }
+    tempfile::tempdir().unwrap()
+}
+
+pub(super) struct Rig {
+    pub clock: Arc<VirtualClock>,
+    pub sim: SimBackend,
+    pub hal: Arc<HalCore<SimBackend>>,
+    pub dir: tempfile::TempDir,
+    pub trust: Arc<FixedTrust>,
+    pub id: DeviceId,
+    pub exp: ExperimentRef,
+    pub exps: ExperimentStore,
+    pub poll: Duration,
+}
+
+impl Rig {
+    pub fn new() -> Rig {
+        Rig::with_poll(Duration::from_secs(2))
+    }
+
+    pub fn with_poll(poll: Duration) -> Rig {
+        let clock = VirtualClock::new(T0);
+        clock.set_quiesce_timeout(Duration::from_secs(60));
+        let c: Arc<dyn Clock> = clock.clone();
+        let sim = SimBuilder::new(c.clone()).seed(7).first_n(1).build();
+        sim.set_temp(Slot::M0, 25.0);
+        clock.set_auto_advance(true);
+        let hal = HalCore::start(Arc::new(sim.clone()), c.clone(), HalConfig::default(), HalCoreOptions::default())
+            .expect("HAL core");
+        clock.set_auto_advance(false);
+        let safety = hal.health().unwrap().safety;
+        assert!(safety.max_setpoint_c <= 35.0, "the test profile is required");
+        let id = hal.devices().unwrap()[0].device_id.clone();
+        let dir = test_dir();
+        let exps = ExperimentStore::new(Layout::new(dir.path()), Io::new(), c);
+        let e = exps.create_experiment("test run", T0, ClockTrust::Synced, vec![], BTreeMap::new()).unwrap();
+        exps.set_current(&e.folder, T0).unwrap();
+        let exp = ExperimentRef {
+            path: exps.layout().experiment_dir(&e.folder).to_string_lossy().into_owned(),
+            folder: e.folder.clone(),
+            name: e.name,
+        };
+        Rig {
+            clock,
+            sim,
+            hal: Arc::new(hal),
+            dir,
+            trust: FixedTrust::new(ClockTrust::Synced),
+            id,
+            exp,
+            exps,
+            poll,
+        }
+    }
+
+    pub fn config(&self) -> CoordinatorConfig {
+        let mut cfg = CoordinatorConfig::new(self.id.clone(), self.dir.path());
+        cfg.poll_interval = self.poll;
+        cfg
+    }
+
+    /// A coordinator that has joined the experiment (as at process start).
+    pub fn coordinator(&self) -> Arc<Coordinator> {
+        let c = Coordinator::new(self.config(), self.clock.clone(), self.hal.clone(), self.trust.clone()).unwrap();
+        let joined = c.join_current().unwrap();
+        assert_eq!(joined.map(|e| e.folder), Some(self.exp.folder.clone()));
+        self.settle();
+        c
+    }
+
+    /// Lets every participant run until blocked (no time passes).
+    pub fn settle(&self) {
+        self.clock.advance(Duration::ZERO);
+    }
+
+    pub fn run_for(&self, secs: f64) {
+        let t = self.clock.now() + Duration::from_secs_f64(secs);
+        let reached = self.clock.run_until(t);
+        assert_eq!(reached, t, "simulation stalled:\n{}", self.clock.describe());
+    }
+
+    /// Simulates a crash: drops the coordinator without a shutdown (time
+    /// runs meanwhile so script threads in HAL calls can unwind).
+    pub fn crash(&self, c: Arc<Coordinator>) {
+        assert_eq!(Arc::strong_count(&c), 1);
+        self.clock.set_auto_advance(true);
+        drop(c);
+        self.clock.set_auto_advance(false);
+    }
+
+    /// Clean shutdown (SIGTERM path).
+    pub fn shutdown(&self, c: Arc<Coordinator>) {
+        self.clock.set_auto_advance(true);
+        c.shutdown();
+        drop(c);
+        self.clock.set_auto_advance(false);
+    }
+
+    /// Stops with time running (handlers inside measurements need it).
+    pub fn stop(&self, c: &Coordinator) {
+        self.clock.set_auto_advance(true);
+        c.stop().unwrap();
+        self.clock.set_auto_advance(false);
+    }
+
+    pub fn start(&self, c: &Coordinator, scripts: &[(&str, &str)]) {
+        if !c.status().unwrap().joined {
+            c.configure(inline(scripts)).unwrap();
+        }
+        c.start().unwrap();
+        self.settle();
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.clock.set_auto_advance(true);
+    }
+}
+
+/// Every record of the run (flushed and buffered).
+pub(super) fn all_records(c: &Coordinator) -> Vec<Record> {
+    let mut out = Vec::new();
+    let mut after = 0;
+    loop {
+        let page = c.records(RecordQuery { after_seq: after, limit: 1000 }).unwrap();
+        if page.records.is_empty() {
+            break;
+        }
+        after = page.records.last().unwrap().seq;
+        out.extend(page.records);
+    }
+    out
+}
+
+pub(super) fn events<'a>(recs: &'a [Record], name: &str) -> Vec<&'a Record> {
+    recs.iter().filter(|r| matches!(&r.body, RecordBody::Event { event, .. } if event == name)).collect()
+}
+
+pub(super) fn event_data(r: &Record) -> &serde_json::Value {
+    match &r.body {
+        RecordBody::Event { data, .. } => data,
+        _ => panic!("not an event"),
+    }
+}
+
+/// Sample records of `source`.
+pub(super) fn samples<'a>(recs: &'a [Record], source: &str) -> Vec<&'a Record> {
+    recs.iter().filter(|r| r.source == source && matches!(r.body, RecordBody::Sample { .. })).collect()
+}
+
+pub(super) fn val(r: &Record, key: &str) -> Value {
+    match &r.body {
+        RecordBody::Sample { values } => values.get(key).cloned().unwrap_or_else(|| panic!("no {key} in {r:?}")),
+        _ => panic!("not a sample"),
+    }
+}
+
+pub(super) fn f(r: &Record, key: &str) -> f64 {
+    val(r, key).as_f64().unwrap()
+}
+
+/// `seq` strictly increasing by 1.
+pub(super) fn assert_contiguous(recs: &[Record]) {
+    for w in recs.windows(2) {
+        assert_eq!(w[1].seq, w[0].seq + 1, "gap or disorder between {:?} and {:?}", w[0], w[1]);
+    }
+}
+
+pub(super) fn running(c: &Coordinator) -> bool {
+    c.status().unwrap().run_state == RunState::Running
+}

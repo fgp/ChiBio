@@ -99,6 +99,8 @@
 //! (records not yet flushed are lost). Tests use that to simulate crashes.
 
 mod control;
+mod served;
+pub use served::Served;
 pub mod history;
 pub mod sink;
 pub mod trust;
@@ -141,6 +143,9 @@ use crate::storage::{
 use crate::store::{Store, StoreEvent, Writer};
 use sink::{Anchor, DataSink, RunRecorder, Stream};
 use trust::ClockTrustSource;
+
+/// How often the readable name is re-read from `experiment.json`.
+const NAME_REFRESH: Duration = Duration::from_secs(30);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -254,6 +259,7 @@ pub(crate) struct Inner {
     wake: Signal,
     stop: AtomicBool,
     started: MonoTime,
+    names_at: Mutex<Option<MonoTime>>,
 }
 
 /// One reactor's coordinator. See the module docs.
@@ -341,6 +347,7 @@ impl Coordinator {
             wake: Signal::new(),
             stop: AtomicBool::new(false),
             started: clock.now(),
+            names_at: Mutex::new(None),
             cfg,
         });
         let adt = adapters.spawn();
@@ -463,6 +470,7 @@ fn maintenance(inner: Arc<Inner>, registered: std::sync::mpsc::Sender<()>) {
         if now >= next_poll {
             inner.poll_device();
             inner.poll_trust();
+            inner.refresh_name();
             next_poll = now + inner.cfg.poll_interval;
         }
         let mut deadline = next_poll;
@@ -582,6 +590,25 @@ impl Inner {
                     st.hal_ok = false;
                 }
             }
+        }
+    }
+
+    /// Re-reads the readable name from `experiment.json` (at most every 30 s;
+    /// the supervisor writes it, `set_reactor_name`).
+    fn refresh_name(&self) {
+        let now = self.clock.now();
+        {
+            let mut at = lock(&self.names_at);
+            if at.is_some_and(|t| now.saturating_duration_since(t) < NAME_REFRESH) {
+                return;
+            }
+            *at = Some(now);
+        }
+        let folder = self.status.read().unwrap_or_else(|e| e.into_inner()).experiment.as_ref().map(|e| e.folder.clone());
+        if let Some(f) = folder
+            && let Ok(e) = self.exps.read_experiment(&f)
+        {
+            self.status.write().unwrap_or_else(|e| e.into_inner()).name = e.reactor_names.get(&self.device).cloned();
         }
     }
 
