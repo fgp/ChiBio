@@ -1,0 +1,4776 @@
+{
+  "schema": "chibio-legacy-vectors/1",
+  "function": "Zigzag(M)",
+  "description": "Zigzag OD dithering and growth-rate estimation.",
+  "legacy_source": {"file": "app.py", "last_commit": "fbf29be825e78442894e1294be506e2b1986ddac"},
+  "input_fields": {
+    "defaults": {
+      "Experiment.cycles": 10,
+      "OD.current": 0.5,
+      "OD.target": 0.5,
+      "OD.record": [0.5],
+      "Zigzag.Zig": 0.04,
+      "Zigzag.target": 0.0,
+      "Zigzag.SwitchPoint": 0,
+      "GrowthRate.current": 2.0
+    },
+    "note": "OD.record: tail (last 1 entry, or empty)"
+  },
+  "output_fields": [
+    "OD.target",
+    "Zigzag.target",
+    "Zigzag.SwitchPoint",
+    "GrowthRate.current",
+    "set_output_calls",
+    "terminal",
+    "exception"
+  ],
+  "cases": [
+    {
+      "name": "empty_record_uses_current",
+      "description": "OD.record empty (zigzag enabled in the first iteration): last=current.",
+      "carried": false,
+      "steps": [
+        {
+          "input": {
+            "Experiment.cycles": 1,
+            "OD.current": 0.3,
+            "OD.target": 0.5,
+            "OD.record": [],
+            "Zigzag.Zig": 0.04,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 1,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "below_band_switch_to_growth",
+      "description": "current<centre-zig and last<centre: Zigzag.target=5.0 and, since it was not 5.0, SwitchPoint=iteration.",
+      "carried": false,
+      "steps": [
+        {
+          "input": {
+            "Experiment.cycles": 10,
+            "OD.current": 0.45,
+            "OD.target": 0.5,
+            "OD.record": [0.46],
+            "Zigzag.Zig": 0.04,
+            "Zigzag.target": 0.44,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 10,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "below_band_already_growing",
+      "description": "Already at 5.0: SwitchPoint unchanged.",
+      "carried": false,
+      "steps": [
+        {
+          "input": {
+            "Experiment.cycles": 10,
+            "OD.current": 0.45,
+            "OD.target": 0.5,
+            "OD.record": [0.46],
+            "Zigzag.Zig": 0.04,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.834063279843674,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "below_band_but_last_above_centre",
+      "description": "current below band but last>=centre: no switch.",
+      "carried": false,
+      "steps": [
+        {
+          "input": {
+            "Experiment.cycles": 10,
+            "OD.current": 0.45,
+            "OD.target": 0.5,
+            "OD.record": [0.51],
+            "Zigzag.Zig": 0.04,
+            "Zigzag.target": 0.44,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 0.44,
+            "Zigzag.target": 0.44,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "above_band_switch_to_dilute",
+      "description": "current>centre+zig and last>centre+zig: target=centre-1.5*zig, SwitchPoint=iteration.",
+      "carried": false,
+      "steps": [
+        {
+          "input": {
+            "Experiment.cycles": 10,
+            "OD.current": 0.55,
+            "OD.target": 0.5,
+            "OD.record": [0.56],
+            "Zigzag.Zig": 0.04,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 0.44,
+            "Zigzag.target": 0.44,
+            "Zigzag.SwitchPoint": 10,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "above_band_last_inside",
+      "description": "current above band but last inside: no switch.",
+      "carried": false,
+      "steps": [
+        {
+          "input": {
+            "Experiment.cycles": 10,
+            "OD.current": 0.55,
+            "OD.target": 0.5,
+            "OD.record": [0.53],
+            "Zigzag.Zig": 0.04,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.011123815041047,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "inside_band_hysteresis_keeps_target",
+      "description": "Inside the band the previous target is kept (5.0).",
+      "carried": false,
+      "steps": [
+        {
+          "input": {
+            "Experiment.cycles": 10,
+            "OD.current": 0.5,
+            "OD.target": 0.5,
+            "OD.record": [0.5],
+            "Zigzag.Zig": 0.04,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 1.9,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "inside_band_hysteresis_keeps_low_target",
+      "description": "Inside the band the previous (low) target is kept.",
+      "carried": false,
+      "steps": [
+        {
+          "input": {
+            "Experiment.cycles": 10,
+            "OD.current": 0.5,
+            "OD.target": 0.5,
+            "OD.record": [0.5],
+            "Zigzag.Zig": 0.04,
+            "Zigzag.target": 0.44,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 0.44,
+            "Zigzag.target": 0.44,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "initial_target_zero_inside_band",
+      "description": "Zigzag.target still 0.0 (never switched): OD.target becomes 0.0.",
+      "carried": false,
+      "steps": [
+        {
+          "input": {
+            "Experiment.cycles": 10,
+            "OD.current": 0.5,
+            "OD.target": 0.5,
+            "OD.record": [0.5],
+            "Zigzag.Zig": 0.04,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 0.0,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "growth_update",
+      "description": "iteration>6, TimeSinceSwitch>5, target==5.0: online estimate 0.95*old+0.05*(ln(cur)-ln(last))*60.",
+      "carried": false,
+      "steps": [
+        {
+          "input": {
+            "Experiment.cycles": 10,
+            "OD.current": 0.45,
+            "OD.target": 0.5,
+            "OD.record": [0.44],
+            "Zigzag.Zig": 0.04,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 2,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 2,
+            "GrowthRate.current": 1.9674185675561757,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "growth_no_update_iteration_6",
+      "description": "iteration==6: no update.",
+      "carried": false,
+      "steps": [
+        {
+          "input": {
+            "Experiment.cycles": 6,
+            "OD.current": 0.45,
+            "OD.target": 0.5,
+            "OD.record": [0.44],
+            "Zigzag.Zig": 0.04,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "growth_no_update_timesince_5",
+      "description": "TimeSinceSwitch==5: no update.",
+      "carried": false,
+      "steps": [
+        {
+          "input": {
+            "Experiment.cycles": 10,
+            "OD.current": 0.45,
+            "OD.target": 0.5,
+            "OD.record": [0.44],
+            "Zigzag.Zig": 0.04,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 5,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 5,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "growth_no_update_not_growing",
+      "description": "target != 5.0 after the logic (dilution phase): no update.",
+      "carried": false,
+      "steps": [
+        {
+          "input": {
+            "Experiment.cycles": 10,
+            "OD.current": 0.56,
+            "OD.target": 0.5,
+            "OD.record": [0.56],
+            "Zigzag.Zig": 0.04,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 2,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 0.44,
+            "Zigzag.target": 0.44,
+            "Zigzag.SwitchPoint": 10,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "growth_no_update_last_zero",
+      "description": "last==0: no update (log guard).",
+      "carried": false,
+      "steps": [
+        {
+          "input": {
+            "Experiment.cycles": 10,
+            "OD.current": 0.45,
+            "OD.target": 0.5,
+            "OD.record": [0.0],
+            "Zigzag.Zig": 0.04,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 2,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 2,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "growth_no_update_current_zero",
+      "description": "current==0: no update.",
+      "carried": false,
+      "steps": [
+        {
+          "input": {
+            "Experiment.cycles": 10,
+            "OD.current": 0.0,
+            "OD.target": 0.5,
+            "OD.record": [0.46],
+            "Zigzag.Zig": 0.04,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 2,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 2,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "growth_negative_rate",
+      "description": "OD falling during growth phase: negative dGrowthRate blended in.",
+      "carried": false,
+      "steps": [
+        {
+          "input": {
+            "Experiment.cycles": 10,
+            "OD.current": 0.44,
+            "OD.target": 0.5,
+            "OD.record": [0.45],
+            "Zigzag.Zig": 0.04,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 2,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 2,
+            "GrowthRate.current": 1.832581432443824,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "growth_switch_this_step_blocks_update",
+      "description": "A switch to growth at this very iteration sets SwitchPoint=iteration so TimeSinceSwitch=0: no update.",
+      "carried": false,
+      "steps": [
+        {
+          "input": {
+            "Experiment.cycles": 20,
+            "OD.current": 0.4,
+            "OD.target": 0.5,
+            "OD.record": [0.41],
+            "Zigzag.Zig": 0.04,
+            "Zigzag.target": 0.44,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 20,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "custom_zig_width",
+      "description": "Zig=0.1.",
+      "carried": false,
+      "steps": [
+        {
+          "input": {
+            "Experiment.cycles": 10,
+            "OD.current": 0.39,
+            "OD.target": 0.5,
+            "OD.record": [0.4],
+            "Zigzag.Zig": 0.1,
+            "Zigzag.target": 0.35,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 10,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "centre_modified_by_previous_target",
+      "description": "OD.target holds the previous zigzag target; the function treats it as the centre (legacy RegulateOD restores the user value after each call).",
+      "carried": false,
+      "steps": [
+        {
+          "input": {
+            "Experiment.cycles": 10,
+            "OD.current": 0.5,
+            "OD.target": 5.0,
+            "OD.record": [0.5],
+            "Zigzag.Zig": 0.04,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 10,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "seeded_plant_seed201",
+      "description": "Zigzag alone against a plant that grows freely when Zigzag.target==5.0 and is diluted otherwise (centre 0.40, zig 0.06); OD.target reset to the centre each step as RegulateOD does.",
+      "carried": true,
+      "steps": [
+        {
+          "input": {
+            "Experiment.cycles": 1,
+            "OD.current": 0.35943,
+            "OD.target": 0.4,
+            "OD.record": [],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 0.0,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 2,
+            "OD.current": 0.34944,
+            "OD.target": 0.4,
+            "OD.record": [0.35943],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 0.0,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 3,
+            "OD.current": 0.33773,
+            "OD.target": 0.4,
+            "OD.record": [0.34944],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 4,
+            "OD.current": 0.34244,
+            "OD.target": 0.4,
+            "OD.record": [0.33773],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 5,
+            "OD.current": 0.34928,
+            "OD.target": 0.4,
+            "OD.record": [0.34244],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 6,
+            "OD.current": 0.35387,
+            "OD.target": 0.4,
+            "OD.record": [0.34928],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 7,
+            "OD.current": 0.36142,
+            "OD.target": 0.4,
+            "OD.record": [0.35387],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 8,
+            "OD.current": 0.36639,
+            "OD.target": 0.4,
+            "OD.record": [0.36142],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 9,
+            "OD.current": 0.3706,
+            "OD.target": 0.4,
+            "OD.record": [0.36639],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.9342749220004571,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 10,
+            "OD.current": 0.37851,
+            "OD.target": 0.4,
+            "OD.record": [0.3706],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.9342749220004571
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.900918712169935,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 11,
+            "OD.current": 0.38444,
+            "OD.target": 0.4,
+            "OD.record": [0.37851],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.900918712169935
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.8525084886034104,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 12,
+            "OD.current": 0.39108,
+            "OD.target": 0.4,
+            "OD.record": [0.38444],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.8525084886034104
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.8112563022204,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 13,
+            "OD.current": 0.39631,
+            "OD.target": 0.4,
+            "OD.record": [0.39108],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.8112563022204
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.7605472590581663,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 14,
+            "OD.current": 0.40485,
+            "OD.target": 0.4,
+            "OD.record": [0.39631],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.7605472590581663
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.7364795806404303,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 15,
+            "OD.current": 0.40955,
+            "OD.target": 0.4,
+            "OD.record": [0.40485],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.7364795806404303
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.684282705096872,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 16,
+            "OD.current": 0.41683,
+            "OD.target": 0.4,
+            "OD.record": [0.40955],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.684282705096872
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.6529269764061247,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 17,
+            "OD.current": 0.42354,
+            "OD.target": 0.4,
+            "OD.record": [0.41683],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.6529269764061247
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.6181891150431964,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 18,
+            "OD.current": 0.43072,
+            "OD.target": 0.4,
+            "OD.record": [0.42354],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.6181891150431964
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.5877104584336537,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 19,
+            "OD.current": 0.43756,
+            "OD.target": 0.4,
+            "OD.record": [0.43072],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.5877104584336537
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.5555917722178165,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 20,
+            "OD.current": 0.44716,
+            "OD.target": 0.4,
+            "OD.record": [0.43756],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.5555917722178165
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.5429200830585303,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 21,
+            "OD.current": 0.45424,
+            "OD.target": 0.4,
+            "OD.record": [0.44716],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.5429200830585303
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.5129017398732116,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 22,
+            "OD.current": 0.45925,
+            "OD.target": 0.4,
+            "OD.record": [0.45424],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.5129017398732116
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.4701637469912732,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 23,
+            "OD.current": 0.46911,
+            "OD.target": 0.4,
+            "OD.record": [0.45925],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.4701637469912732
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.4603832349265904,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 24,
+            "OD.current": 0.47492,
+            "OD.target": 0.4,
+            "OD.record": [0.46911],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 3,
+            "GrowthRate.current": 1.4603832349265904
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 24,
+            "GrowthRate.current": 1.4603832349265904,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 25,
+            "OD.current": 0.46149,
+            "OD.target": 0.4,
+            "OD.record": [0.47492],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 24,
+            "GrowthRate.current": 1.4603832349265904
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 25,
+            "GrowthRate.current": 1.4603832349265904,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 26,
+            "OD.current": 0.44536,
+            "OD.target": 0.4,
+            "OD.record": [0.46149],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 25,
+            "GrowthRate.current": 1.4603832349265904
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 25,
+            "GrowthRate.current": 1.4603832349265904,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 27,
+            "OD.current": 0.43121,
+            "OD.target": 0.4,
+            "OD.record": [0.44536],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 25,
+            "GrowthRate.current": 1.4603832349265904
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 25,
+            "GrowthRate.current": 1.4603832349265904,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 28,
+            "OD.current": 0.4179,
+            "OD.target": 0.4,
+            "OD.record": [0.43121],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 25,
+            "GrowthRate.current": 1.4603832349265904
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 25,
+            "GrowthRate.current": 1.4603832349265904,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 29,
+            "OD.current": 0.40424,
+            "OD.target": 0.4,
+            "OD.record": [0.4179],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 25,
+            "GrowthRate.current": 1.4603832349265904
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 25,
+            "GrowthRate.current": 1.4603832349265904,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 30,
+            "OD.current": 0.39058,
+            "OD.target": 0.4,
+            "OD.record": [0.40424],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 25,
+            "GrowthRate.current": 1.4603832349265904
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 25,
+            "GrowthRate.current": 1.4603832349265904,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 31,
+            "OD.current": 0.37619,
+            "OD.target": 0.4,
+            "OD.record": [0.39058],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 25,
+            "GrowthRate.current": 1.4603832349265904
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 25,
+            "GrowthRate.current": 1.4603832349265904,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 32,
+            "OD.current": 0.36297,
+            "OD.target": 0.4,
+            "OD.record": [0.37619],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 25,
+            "GrowthRate.current": 1.4603832349265904
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 25,
+            "GrowthRate.current": 1.4603832349265904,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 33,
+            "OD.current": 0.35292,
+            "OD.target": 0.4,
+            "OD.record": [0.36297],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 25,
+            "GrowthRate.current": 1.4603832349265904
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 25,
+            "GrowthRate.current": 1.4603832349265904,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 34,
+            "OD.current": 0.34112,
+            "OD.target": 0.4,
+            "OD.record": [0.35292],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 25,
+            "GrowthRate.current": 1.4603832349265904
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 25,
+            "GrowthRate.current": 1.4603832349265904,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 35,
+            "OD.current": 0.33132,
+            "OD.target": 0.4,
+            "OD.record": [0.34112],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 25,
+            "GrowthRate.current": 1.4603832349265904
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.4603832349265904,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 36,
+            "OD.current": 0.33676,
+            "OD.target": 0.4,
+            "OD.record": [0.33132],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.4603832349265904
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.4603832349265904,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 37,
+            "OD.current": 0.33957,
+            "OD.target": 0.4,
+            "OD.record": [0.33676],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.4603832349265904
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.4603832349265904,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 38,
+            "OD.current": 0.34614,
+            "OD.target": 0.4,
+            "OD.record": [0.33957],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.4603832349265904
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.4603832349265904,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 39,
+            "OD.current": 0.3531,
+            "OD.target": 0.4,
+            "OD.record": [0.34614],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.4603832349265904
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.4603832349265904,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 40,
+            "OD.current": 0.3578,
+            "OD.target": 0.4,
+            "OD.record": [0.3531],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.4603832349265904
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.4603832349265904,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 41,
+            "OD.current": 0.36595,
+            "OD.target": 0.4,
+            "OD.record": [0.3578],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.4603832349265904
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.4549316960981127,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 42,
+            "OD.current": 0.36821,
+            "OD.target": 0.4,
+            "OD.record": [0.36595],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.4549316960981127
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.4006552578999254,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 43,
+            "OD.current": 0.37597,
+            "OD.target": 0.4,
+            "OD.record": [0.36821],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.4006552578999254
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.3931902711745467,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 44,
+            "OD.current": 0.38395,
+            "OD.target": 0.4,
+            "OD.record": [0.37597],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.3931902711745467
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.386539706027433,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 45,
+            "OD.current": 0.39074,
+            "OD.target": 0.4,
+            "OD.record": [0.38395],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.386539706027433
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.3698028448868715,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 46,
+            "OD.current": 0.39545,
+            "OD.target": 0.4,
+            "OD.record": [0.39074],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.3698028448868715
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.3372586420483392,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 47,
+            "OD.current": 0.40102,
+            "OD.target": 0.4,
+            "OD.record": [0.39545],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.3372586420483392
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.3123565431733168,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 48,
+            "OD.current": 0.40907,
+            "OD.target": 0.4,
+            "OD.record": [0.40102],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.3123565431733168
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.3063636835191137,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 49,
+            "OD.current": 0.41478,
+            "OD.target": 0.4,
+            "OD.record": [0.40907],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.3063636835191137
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.2826314052707075,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 50,
+            "OD.current": 0.42321,
+            "OD.target": 0.4,
+            "OD.record": [0.41478],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.2826314052707075
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.278860586715048,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 51,
+            "OD.current": 0.42883,
+            "OD.target": 0.4,
+            "OD.record": [0.42321],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.278860586715048
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.2544937381033878,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 52,
+            "OD.current": 0.43537,
+            "OD.target": 0.4,
+            "OD.record": [0.42883],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.2544937381033878
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.237176074013514,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 53,
+            "OD.current": 0.44423,
+            "OD.target": 0.4,
+            "OD.record": [0.43537],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.237176074013514
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.2357558764855687,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 54,
+            "OD.current": 0.45235,
+            "OD.target": 0.4,
+            "OD.record": [0.44423],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.2357558764855687
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.2283093931008615,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 55,
+            "OD.current": 0.45874,
+            "OD.target": 0.4,
+            "OD.record": [0.45235],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.2283093931008615
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.2089760763287756,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 56,
+            "OD.current": 0.46679,
+            "OD.target": 0.4,
+            "OD.record": [0.45874],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.2089760763287756
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.2007149034107538,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 57,
+            "OD.current": 0.47446,
+            "OD.target": 0.4,
+            "OD.record": [0.46679],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 35,
+            "GrowthRate.current": 1.2007149034107538
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 57,
+            "GrowthRate.current": 1.2007149034107538,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 58,
+            "OD.current": 0.45866,
+            "OD.target": 0.4,
+            "OD.record": [0.47446],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 57,
+            "GrowthRate.current": 1.2007149034107538
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 57,
+            "GrowthRate.current": 1.2007149034107538,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 59,
+            "OD.current": 0.44149,
+            "OD.target": 0.4,
+            "OD.record": [0.45866],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 57,
+            "GrowthRate.current": 1.2007149034107538
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 57,
+            "GrowthRate.current": 1.2007149034107538,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 60,
+            "OD.current": 0.42835,
+            "OD.target": 0.4,
+            "OD.record": [0.44149],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 57,
+            "GrowthRate.current": 1.2007149034107538
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 57,
+            "GrowthRate.current": 1.2007149034107538,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 61,
+            "OD.current": 0.41623,
+            "OD.target": 0.4,
+            "OD.record": [0.42835],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 57,
+            "GrowthRate.current": 1.2007149034107538
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 57,
+            "GrowthRate.current": 1.2007149034107538,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 62,
+            "OD.current": 0.40112,
+            "OD.target": 0.4,
+            "OD.record": [0.41623],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 57,
+            "GrowthRate.current": 1.2007149034107538
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 57,
+            "GrowthRate.current": 1.2007149034107538,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 63,
+            "OD.current": 0.389,
+            "OD.target": 0.4,
+            "OD.record": [0.40112],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 57,
+            "GrowthRate.current": 1.2007149034107538
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 57,
+            "GrowthRate.current": 1.2007149034107538,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 64,
+            "OD.current": 0.37691,
+            "OD.target": 0.4,
+            "OD.record": [0.389],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 57,
+            "GrowthRate.current": 1.2007149034107538
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 57,
+            "GrowthRate.current": 1.2007149034107538,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 65,
+            "OD.current": 0.36089,
+            "OD.target": 0.4,
+            "OD.record": [0.37691],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 57,
+            "GrowthRate.current": 1.2007149034107538
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 57,
+            "GrowthRate.current": 1.2007149034107538,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 66,
+            "OD.current": 0.35171,
+            "OD.target": 0.4,
+            "OD.record": [0.36089],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 57,
+            "GrowthRate.current": 1.2007149034107538
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 57,
+            "GrowthRate.current": 1.2007149034107538,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 67,
+            "OD.current": 0.3392,
+            "OD.target": 0.4,
+            "OD.record": [0.35171],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 57,
+            "GrowthRate.current": 1.2007149034107538
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.2007149034107538,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 68,
+            "OD.current": 0.3429,
+            "OD.target": 0.4,
+            "OD.record": [0.3392],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.2007149034107538
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.2007149034107538,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 69,
+            "OD.current": 0.34951,
+            "OD.target": 0.4,
+            "OD.record": [0.3429],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.2007149034107538
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.2007149034107538,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 70,
+            "OD.current": 0.35644,
+            "OD.target": 0.4,
+            "OD.record": [0.34951],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.2007149034107538
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.2007149034107538,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 71,
+            "OD.current": 0.36225,
+            "OD.target": 0.4,
+            "OD.record": [0.35644],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.2007149034107538
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.2007149034107538,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 72,
+            "OD.current": 0.36992,
+            "OD.target": 0.4,
+            "OD.record": [0.36225],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.2007149034107538
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.2007149034107538,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 73,
+            "OD.current": 0.37399,
+            "OD.target": 0.4,
+            "OD.record": [0.36992],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.2007149034107538
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.173506037375797,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 74,
+            "OD.current": 0.38196,
+            "OD.target": 0.4,
+            "OD.record": [0.37399],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.173506037375797
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1780912314855574,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 75,
+            "OD.current": 0.38679,
+            "OD.target": 0.4,
+            "OD.record": [0.38196],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1780912314855574
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1568847269378422,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 76,
+            "OD.current": 0.39537,
+            "OD.target": 0.4,
+            "OD.record": [0.38679],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1568847269378422
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1648608662901048,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 77,
+            "OD.current": 0.40206,
+            "OD.target": 0.4,
+            "OD.record": [0.39537],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1648608662901048
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1569557106432797,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 78,
+            "OD.current": 0.40546,
+            "OD.target": 0.4,
+            "OD.record": [0.40206],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1569557106432797
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1243706065918557,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 79,
+            "OD.current": 0.41485,
+            "OD.target": 0.4,
+            "OD.record": [0.40546],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1243706065918557
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1368364284730026,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 80,
+            "OD.current": 0.41892,
+            "OD.target": 0.4,
+            "OD.record": [0.41485],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1368364284730026
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1092834924333048,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 81,
+            "OD.current": 0.42681,
+            "OD.target": 0.4,
+            "OD.record": [0.41892],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1092834924333048
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1097962530903605,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 82,
+            "OD.current": 0.43613,
+            "OD.target": 0.4,
+            "OD.record": [0.42681],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1097962530903605
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1191106845750614,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 83,
+            "OD.current": 0.44156,
+            "OD.target": 0.4,
+            "OD.record": [0.43613],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1191106845750614
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1002757916639863,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 84,
+            "OD.current": 0.44726,
+            "OD.target": 0.4,
+            "OD.record": [0.44156],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1002757916639863
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.083740511626047,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 85,
+            "OD.current": 0.45467,
+            "OD.target": 0.4,
+            "OD.record": [0.44726],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.083740511626047
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.0788488863091987,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 86,
+            "OD.current": 0.46621,
+            "OD.target": 0.4,
+            "OD.record": [0.45467],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.0788488863091987
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1000993279127464,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 87,
+            "OD.current": 0.47342,
+            "OD.target": 0.4,
+            "OD.record": [0.46621],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 67,
+            "GrowthRate.current": 1.1000993279127464
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 87,
+            "GrowthRate.current": 1.1000993279127464,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 88,
+            "OD.current": 0.4583,
+            "OD.target": 0.4,
+            "OD.record": [0.47342],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 87,
+            "GrowthRate.current": 1.1000993279127464
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 87,
+            "GrowthRate.current": 1.1000993279127464,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 89,
+            "OD.current": 0.44077,
+            "OD.target": 0.4,
+            "OD.record": [0.4583],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 87,
+            "GrowthRate.current": 1.1000993279127464
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 87,
+            "GrowthRate.current": 1.1000993279127464,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 90,
+            "OD.current": 0.42609,
+            "OD.target": 0.4,
+            "OD.record": [0.44077],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 87,
+            "GrowthRate.current": 1.1000993279127464
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 87,
+            "GrowthRate.current": 1.1000993279127464,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 91,
+            "OD.current": 0.41356,
+            "OD.target": 0.4,
+            "OD.record": [0.42609],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 87,
+            "GrowthRate.current": 1.1000993279127464
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 87,
+            "GrowthRate.current": 1.1000993279127464,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 92,
+            "OD.current": 0.39742,
+            "OD.target": 0.4,
+            "OD.record": [0.41356],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 87,
+            "GrowthRate.current": 1.1000993279127464
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 87,
+            "GrowthRate.current": 1.1000993279127464,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 93,
+            "OD.current": 0.38647,
+            "OD.target": 0.4,
+            "OD.record": [0.39742],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 87,
+            "GrowthRate.current": 1.1000993279127464
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 87,
+            "GrowthRate.current": 1.1000993279127464,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 94,
+            "OD.current": 0.37197,
+            "OD.target": 0.4,
+            "OD.record": [0.38647],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 87,
+            "GrowthRate.current": 1.1000993279127464
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 87,
+            "GrowthRate.current": 1.1000993279127464,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 95,
+            "OD.current": 0.35981,
+            "OD.target": 0.4,
+            "OD.record": [0.37197],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 87,
+            "GrowthRate.current": 1.1000993279127464
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 87,
+            "GrowthRate.current": 1.1000993279127464,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 96,
+            "OD.current": 0.3502,
+            "OD.target": 0.4,
+            "OD.record": [0.35981],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 87,
+            "GrowthRate.current": 1.1000993279127464
+          },
+          "output": {
+            "OD.target": 0.31000000000000005,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 87,
+            "GrowthRate.current": 1.1000993279127464,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 97,
+            "OD.current": 0.33662,
+            "OD.target": 0.4,
+            "OD.record": [0.3502],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.31000000000000005,
+            "Zigzag.SwitchPoint": 87,
+            "GrowthRate.current": 1.1000993279127464
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 97,
+            "GrowthRate.current": 1.1000993279127464,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 98,
+            "OD.current": 0.34525,
+            "OD.target": 0.4,
+            "OD.record": [0.33662],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 97,
+            "GrowthRate.current": 1.1000993279127464
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 97,
+            "GrowthRate.current": 1.1000993279127464,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 99,
+            "OD.current": 0.34968,
+            "OD.target": 0.4,
+            "OD.record": [0.34525],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 97,
+            "GrowthRate.current": 1.1000993279127464
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 97,
+            "GrowthRate.current": 1.1000993279127464,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 100,
+            "OD.current": 0.35522,
+            "OD.target": 0.4,
+            "OD.record": [0.34968],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 97,
+            "GrowthRate.current": 1.1000993279127464
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 97,
+            "GrowthRate.current": 1.1000993279127464,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "seeded_plant_seed202",
+      "description": "Zigzag alone against a plant that grows freely when Zigzag.target==5.0 and is diluted otherwise (centre 0.50, zig 0.06); OD.target reset to the centre each step as RegulateOD does.",
+      "carried": true,
+      "steps": [
+        {
+          "input": {
+            "Experiment.cycles": 1,
+            "OD.current": 0.53609,
+            "OD.target": 0.5,
+            "OD.record": [],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 0.0,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 2,
+            "OD.current": 0.5207,
+            "OD.target": 0.5,
+            "OD.record": [0.53609],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 0.0,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 3,
+            "OD.current": 0.50361,
+            "OD.target": 0.5,
+            "OD.record": [0.5207],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 0.0,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 4,
+            "OD.current": 0.48992,
+            "OD.target": 0.5,
+            "OD.record": [0.50361],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 0.0,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 5,
+            "OD.current": 0.47517,
+            "OD.target": 0.5,
+            "OD.record": [0.48992],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 0.0,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 6,
+            "OD.current": 0.46263,
+            "OD.target": 0.5,
+            "OD.record": [0.47517],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 0.0,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 7,
+            "OD.current": 0.44643,
+            "OD.target": 0.5,
+            "OD.record": [0.46263],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 0.0,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 8,
+            "OD.current": 0.43259,
+            "OD.target": 0.5,
+            "OD.record": [0.44643],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.0,
+            "Zigzag.SwitchPoint": 0,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 9,
+            "OD.current": 0.44265,
+            "OD.target": 0.5,
+            "OD.record": [0.43259],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 10,
+            "OD.current": 0.4518,
+            "OD.target": 0.5,
+            "OD.record": [0.44265],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 11,
+            "OD.current": 0.46017,
+            "OD.target": 0.5,
+            "OD.record": [0.4518],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 12,
+            "OD.current": 0.46736,
+            "OD.target": 0.5,
+            "OD.record": [0.46017],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 13,
+            "OD.current": 0.47737,
+            "OD.target": 0.5,
+            "OD.record": [0.46736],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 2.0,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 14,
+            "OD.current": 0.48702,
+            "OD.target": 0.5,
+            "OD.record": [0.47737],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 2.0
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 1.960039955369111,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 15,
+            "OD.current": 0.49635,
+            "OD.target": 0.5,
+            "OD.record": [0.48702],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 1.960039955369111
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 1.9189663567044302,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 16,
+            "OD.current": 0.50734,
+            "OD.target": 0.5,
+            "OD.record": [0.49635],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 1.9189663567044302
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 1.888718240576973,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 17,
+            "OD.current": 0.51758,
+            "OD.target": 0.5,
+            "OD.record": [0.50734],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 1.888718240576973
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 1.854230465424565,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 18,
+            "OD.current": 0.527,
+            "OD.target": 0.5,
+            "OD.record": [0.51758],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 1.854230465424565
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 1.8156282800860262,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 19,
+            "OD.current": 0.53676,
+            "OD.target": 0.5,
+            "OD.record": [0.527],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 1.8156282800860262
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 1.779898422155909,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 20,
+            "OD.current": 0.54818,
+            "OD.target": 0.5,
+            "OD.record": [0.53676],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 1.779898422155909
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 1.7540613998531667,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 21,
+            "OD.current": 0.55767,
+            "OD.target": 0.5,
+            "OD.record": [0.54818],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 1.7540613998531667
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 1.717849398118671,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 22,
+            "OD.current": 0.57029,
+            "OD.target": 0.5,
+            "OD.record": [0.55767],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 1.717849398118671
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 1.6990897695848413,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 23,
+            "OD.current": 0.5799,
+            "OD.target": 0.5,
+            "OD.record": [0.57029],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 8,
+            "GrowthRate.current": 1.6990897695848413
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 23,
+            "GrowthRate.current": 1.6990897695848413,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 24,
+            "OD.current": 0.56431,
+            "OD.target": 0.5,
+            "OD.record": [0.5799],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 23,
+            "GrowthRate.current": 1.6990897695848413
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 24,
+            "GrowthRate.current": 1.6990897695848413,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 25,
+            "OD.current": 0.5472,
+            "OD.target": 0.5,
+            "OD.record": [0.56431],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 24,
+            "GrowthRate.current": 1.6990897695848413
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 24,
+            "GrowthRate.current": 1.6990897695848413,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 26,
+            "OD.current": 0.52773,
+            "OD.target": 0.5,
+            "OD.record": [0.5472],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 24,
+            "GrowthRate.current": 1.6990897695848413
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 24,
+            "GrowthRate.current": 1.6990897695848413,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 27,
+            "OD.current": 0.51358,
+            "OD.target": 0.5,
+            "OD.record": [0.52773],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 24,
+            "GrowthRate.current": 1.6990897695848413
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 24,
+            "GrowthRate.current": 1.6990897695848413,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 28,
+            "OD.current": 0.496,
+            "OD.target": 0.5,
+            "OD.record": [0.51358],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 24,
+            "GrowthRate.current": 1.6990897695848413
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 24,
+            "GrowthRate.current": 1.6990897695848413,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 29,
+            "OD.current": 0.48211,
+            "OD.target": 0.5,
+            "OD.record": [0.496],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 24,
+            "GrowthRate.current": 1.6990897695848413
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 24,
+            "GrowthRate.current": 1.6990897695848413,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 30,
+            "OD.current": 0.46609,
+            "OD.target": 0.5,
+            "OD.record": [0.48211],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 24,
+            "GrowthRate.current": 1.6990897695848413
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 24,
+            "GrowthRate.current": 1.6990897695848413,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 31,
+            "OD.current": 0.45278,
+            "OD.target": 0.5,
+            "OD.record": [0.46609],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 24,
+            "GrowthRate.current": 1.6990897695848413
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 24,
+            "GrowthRate.current": 1.6990897695848413,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 32,
+            "OD.current": 0.43904,
+            "OD.target": 0.5,
+            "OD.record": [0.45278],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 24,
+            "GrowthRate.current": 1.6990897695848413
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.6990897695848413,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 33,
+            "OD.current": 0.44828,
+            "OD.target": 0.5,
+            "OD.record": [0.43904],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.6990897695848413
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.6990897695848413,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 34,
+            "OD.current": 0.45915,
+            "OD.target": 0.5,
+            "OD.record": [0.44828],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.6990897695848413
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.6990897695848413,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 35,
+            "OD.current": 0.46734,
+            "OD.target": 0.5,
+            "OD.record": [0.45915],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.6990897695848413
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.6990897695848413,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 36,
+            "OD.current": 0.47633,
+            "OD.target": 0.5,
+            "OD.record": [0.46734],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.6990897695848413
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.6990897695848413,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 37,
+            "OD.current": 0.48477,
+            "OD.target": 0.5,
+            "OD.record": [0.47633],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.6990897695848413
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.6990897695848413,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 38,
+            "OD.current": 0.49347,
+            "OD.target": 0.5,
+            "OD.record": [0.48477],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.6990897695848413
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.6674978264053304,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 39,
+            "OD.current": 0.50577,
+            "OD.target": 0.5,
+            "OD.record": [0.49347],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.6674978264053304
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.6579827963159932,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 40,
+            "OD.current": 0.51346,
+            "OD.target": 0.5,
+            "OD.record": [0.50577],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.6579827963159932
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.6203539836559642,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 41,
+            "OD.current": 0.52331,
+            "OD.target": 0.5,
+            "OD.record": [0.51346],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.6203539836559642
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.5963419639089313,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 42,
+            "OD.current": 0.53372,
+            "OD.target": 0.5,
+            "OD.record": [0.52331],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.5963419639089313
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.5756168682571494,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 43,
+            "OD.current": 0.54467,
+            "OD.target": 0.5,
+            "OD.record": [0.53372],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.5756168682571494
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.5577622742740886,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 44,
+            "OD.current": 0.55656,
+            "OD.target": 0.5,
+            "OD.record": [0.54467],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.5577622742740886
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.5446587853540859,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 45,
+            "OD.current": 0.56826,
+            "OD.target": 0.5,
+            "OD.record": [0.55656],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.5446587853540859
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.5298380826384181,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 46,
+            "OD.current": 0.57852,
+            "OD.target": 0.5,
+            "OD.record": [0.56826],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 32,
+            "GrowthRate.current": 1.5298380826384181
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 46,
+            "GrowthRate.current": 1.5298380826384181,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 47,
+            "OD.current": 0.56048,
+            "OD.target": 0.5,
+            "OD.record": [0.57852],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 46,
+            "GrowthRate.current": 1.5298380826384181
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 47,
+            "GrowthRate.current": 1.5298380826384181,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 48,
+            "OD.current": 0.54431,
+            "OD.target": 0.5,
+            "OD.record": [0.56048],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 47,
+            "GrowthRate.current": 1.5298380826384181
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 47,
+            "GrowthRate.current": 1.5298380826384181,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 49,
+            "OD.current": 0.52633,
+            "OD.target": 0.5,
+            "OD.record": [0.54431],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 47,
+            "GrowthRate.current": 1.5298380826384181
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 47,
+            "GrowthRate.current": 1.5298380826384181,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 50,
+            "OD.current": 0.51193,
+            "OD.target": 0.5,
+            "OD.record": [0.52633],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 47,
+            "GrowthRate.current": 1.5298380826384181
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 47,
+            "GrowthRate.current": 1.5298380826384181,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 51,
+            "OD.current": 0.49485,
+            "OD.target": 0.5,
+            "OD.record": [0.51193],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 47,
+            "GrowthRate.current": 1.5298380826384181
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 47,
+            "GrowthRate.current": 1.5298380826384181,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 52,
+            "OD.current": 0.48017,
+            "OD.target": 0.5,
+            "OD.record": [0.49485],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 47,
+            "GrowthRate.current": 1.5298380826384181
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 47,
+            "GrowthRate.current": 1.5298380826384181,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 53,
+            "OD.current": 0.465,
+            "OD.target": 0.5,
+            "OD.record": [0.48017],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 47,
+            "GrowthRate.current": 1.5298380826384181
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 47,
+            "GrowthRate.current": 1.5298380826384181,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 54,
+            "OD.current": 0.4535,
+            "OD.target": 0.5,
+            "OD.record": [0.465],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 47,
+            "GrowthRate.current": 1.5298380826384181
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 47,
+            "GrowthRate.current": 1.5298380826384181,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 55,
+            "OD.current": 0.4399,
+            "OD.target": 0.5,
+            "OD.record": [0.4535],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 47,
+            "GrowthRate.current": 1.5298380826384181
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.5298380826384181,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 56,
+            "OD.current": 0.44537,
+            "OD.target": 0.5,
+            "OD.record": [0.4399],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.5298380826384181
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.5298380826384181,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 57,
+            "OD.current": 0.45447,
+            "OD.target": 0.5,
+            "OD.record": [0.44537],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.5298380826384181
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.5298380826384181,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 58,
+            "OD.current": 0.46389,
+            "OD.target": 0.5,
+            "OD.record": [0.45447],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.5298380826384181
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.5298380826384181,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 59,
+            "OD.current": 0.47201,
+            "OD.target": 0.5,
+            "OD.record": [0.46389],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.5298380826384181
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.5298380826384181,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 60,
+            "OD.current": 0.48361,
+            "OD.target": 0.5,
+            "OD.record": [0.47201],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.5298380826384181
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.5298380826384181,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 61,
+            "OD.current": 0.49242,
+            "OD.target": 0.5,
+            "OD.record": [0.48361],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.5298380826384181
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.5075058207955325,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 62,
+            "OD.current": 0.50232,
+            "OD.target": 0.5,
+            "OD.record": [0.49242],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.5075058207955325
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.4918465975642916,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 63,
+            "OD.current": 0.51114,
+            "OD.target": 0.5,
+            "OD.record": [0.50232],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.4918465975642916
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.4694727431169277,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 64,
+            "OD.current": 0.52103,
+            "OD.target": 0.5,
+            "OD.record": [0.51114],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.4694727431169277
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.453491395121193,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 65,
+            "OD.current": 0.53304,
+            "OD.target": 0.5,
+            "OD.record": [0.52103],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.453491395121193
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.449183365119454,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 66,
+            "OD.current": 0.54151,
+            "OD.target": 0.5,
+            "OD.record": [0.53304],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.449183365119454
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.4240193925742712,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 67,
+            "OD.current": 0.55349,
+            "OD.target": 0.5,
+            "OD.record": [0.54151],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.4240193925742712
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.4184648778863698,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 68,
+            "OD.current": 0.56394,
+            "OD.target": 0.5,
+            "OD.record": [0.55349],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.4184648778863698
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.403654167158399,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 69,
+            "OD.current": 0.57582,
+            "OD.target": 0.5,
+            "OD.record": [0.56394],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 55,
+            "GrowthRate.current": 1.403654167158399
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 69,
+            "GrowthRate.current": 1.403654167158399,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 70,
+            "OD.current": 0.5596,
+            "OD.target": 0.5,
+            "OD.record": [0.57582],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 69,
+            "GrowthRate.current": 1.403654167158399
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 69,
+            "GrowthRate.current": 1.403654167158399,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 71,
+            "OD.current": 0.54142,
+            "OD.target": 0.5,
+            "OD.record": [0.5596],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 69,
+            "GrowthRate.current": 1.403654167158399
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 69,
+            "GrowthRate.current": 1.403654167158399,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 72,
+            "OD.current": 0.52606,
+            "OD.target": 0.5,
+            "OD.record": [0.54142],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 69,
+            "GrowthRate.current": 1.403654167158399
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 69,
+            "GrowthRate.current": 1.403654167158399,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 73,
+            "OD.current": 0.50893,
+            "OD.target": 0.5,
+            "OD.record": [0.52606],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 69,
+            "GrowthRate.current": 1.403654167158399
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 69,
+            "GrowthRate.current": 1.403654167158399,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 74,
+            "OD.current": 0.49401,
+            "OD.target": 0.5,
+            "OD.record": [0.50893],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 69,
+            "GrowthRate.current": 1.403654167158399
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 69,
+            "GrowthRate.current": 1.403654167158399,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 75,
+            "OD.current": 0.47834,
+            "OD.target": 0.5,
+            "OD.record": [0.49401],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 69,
+            "GrowthRate.current": 1.403654167158399
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 69,
+            "GrowthRate.current": 1.403654167158399,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 76,
+            "OD.current": 0.4638,
+            "OD.target": 0.5,
+            "OD.record": [0.47834],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 69,
+            "GrowthRate.current": 1.403654167158399
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 69,
+            "GrowthRate.current": 1.403654167158399,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 77,
+            "OD.current": 0.45156,
+            "OD.target": 0.5,
+            "OD.record": [0.4638],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 69,
+            "GrowthRate.current": 1.403654167158399
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 69,
+            "GrowthRate.current": 1.403654167158399,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 78,
+            "OD.current": 0.43516,
+            "OD.target": 0.5,
+            "OD.record": [0.45156],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 69,
+            "GrowthRate.current": 1.403654167158399
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.403654167158399,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 79,
+            "OD.current": 0.44592,
+            "OD.target": 0.5,
+            "OD.record": [0.43516],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.403654167158399
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.403654167158399,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 80,
+            "OD.current": 0.4535,
+            "OD.target": 0.5,
+            "OD.record": [0.44592],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.403654167158399
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.403654167158399,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 81,
+            "OD.current": 0.46359,
+            "OD.target": 0.5,
+            "OD.record": [0.4535],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.403654167158399
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.403654167158399,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 82,
+            "OD.current": 0.4702,
+            "OD.target": 0.5,
+            "OD.record": [0.46359],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.403654167158399
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.403654167158399,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 83,
+            "OD.current": 0.48088,
+            "OD.target": 0.5,
+            "OD.record": [0.4702],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.403654167158399
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.403654167158399,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 84,
+            "OD.current": 0.48905,
+            "OD.target": 0.5,
+            "OD.record": [0.48088],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.403654167158399
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.3840123838172649,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 85,
+            "OD.current": 0.50111,
+            "OD.target": 0.5,
+            "OD.record": [0.48905],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.3840123838172649
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.387894477006335,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 86,
+            "OD.current": 0.51022,
+            "OD.target": 0.5,
+            "OD.record": [0.50111],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.387894477006335
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.3725488553255834,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 87,
+            "OD.current": 0.52117,
+            "OD.target": 0.5,
+            "OD.record": [0.51022],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.3725488553255834
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.3676242491481574,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 88,
+            "OD.current": 0.53103,
+            "OD.target": 0.5,
+            "OD.record": [0.52117],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.3676242491481574
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.3554697348064164,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 89,
+            "OD.current": 0.54163,
+            "OD.target": 0.5,
+            "OD.record": [0.53103],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.3554697348064164
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.3469900320929955,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 90,
+            "OD.current": 0.5491,
+            "OD.target": 0.5,
+            "OD.record": [0.54163],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.3469900320929955
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.3207329188524026,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 91,
+            "OD.current": 0.56106,
+            "OD.target": 0.5,
+            "OD.record": [0.5491],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.3207329188524026
+          },
+          "output": {
+            "OD.target": 5.0,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.3193381050815325,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 92,
+            "OD.current": 0.57198,
+            "OD.target": 0.5,
+            "OD.record": [0.56106],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 5.0,
+            "Zigzag.SwitchPoint": 78,
+            "GrowthRate.current": 1.3193381050815325
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 92,
+            "GrowthRate.current": 1.3193381050815325,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 93,
+            "OD.current": 0.55534,
+            "OD.target": 0.5,
+            "OD.record": [0.57198],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 92,
+            "GrowthRate.current": 1.3193381050815325
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 92,
+            "GrowthRate.current": 1.3193381050815325,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 94,
+            "OD.current": 0.5392,
+            "OD.target": 0.5,
+            "OD.record": [0.55534],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 92,
+            "GrowthRate.current": 1.3193381050815325
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 92,
+            "GrowthRate.current": 1.3193381050815325,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 95,
+            "OD.current": 0.52061,
+            "OD.target": 0.5,
+            "OD.record": [0.5392],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 92,
+            "GrowthRate.current": 1.3193381050815325
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 92,
+            "GrowthRate.current": 1.3193381050815325,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 96,
+            "OD.current": 0.50616,
+            "OD.target": 0.5,
+            "OD.record": [0.52061],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 92,
+            "GrowthRate.current": 1.3193381050815325
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 92,
+            "GrowthRate.current": 1.3193381050815325,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 97,
+            "OD.current": 0.49309,
+            "OD.target": 0.5,
+            "OD.record": [0.50616],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 92,
+            "GrowthRate.current": 1.3193381050815325
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 92,
+            "GrowthRate.current": 1.3193381050815325,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 98,
+            "OD.current": 0.47814,
+            "OD.target": 0.5,
+            "OD.record": [0.49309],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 92,
+            "GrowthRate.current": 1.3193381050815325
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 92,
+            "GrowthRate.current": 1.3193381050815325,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 99,
+            "OD.current": 0.46107,
+            "OD.target": 0.5,
+            "OD.record": [0.47814],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 92,
+            "GrowthRate.current": 1.3193381050815325
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 92,
+            "GrowthRate.current": 1.3193381050815325,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        },
+        {
+          "input": {
+            "Experiment.cycles": 100,
+            "OD.current": 0.44783,
+            "OD.target": 0.5,
+            "OD.record": [0.46107],
+            "Zigzag.Zig": 0.06,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 92,
+            "GrowthRate.current": 1.3193381050815325
+          },
+          "output": {
+            "OD.target": 0.41000000000000003,
+            "Zigzag.target": 0.41000000000000003,
+            "Zigzag.SwitchPoint": 92,
+            "GrowthRate.current": 1.3193381050815325,
+            "set_output_calls": [],
+            "terminal": [],
+            "exception": null
+          }
+        }
+      ]
+    }
+  ]
+}

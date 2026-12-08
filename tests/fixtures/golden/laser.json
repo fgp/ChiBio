@@ -1,0 +1,98 @@
+{
+  "schema": "chibio-legacy-golden/1",
+  "fixture": "laser",
+  "description": "Laser DAC writes.",
+  "legacy_source": {"file": "app.py", "last_commit": "fbf29be825e78442894e1294be506e2b1986ddac"},
+  "cases": [
+    {
+      "name": "laser_0.0_on1",
+      "description": "LASER650 via DAC 0x48: value*0.303*4095.9 truncated to 12 bits, written as a (reg=high byte, value=low byte) write8 pair.",
+      "setup": {"sysData.M0.LASER650": {"target": 0.0, "ON": 1}},
+      "call": "SetOutput('M0','LASER650')",
+      "returns": {"dac_word_last": 0},
+      "trace": [
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
+        {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},
+        {"op": "write8", "addr": 72, "reg": 0, "value": 0, "slot": "M0"},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null}
+      ],
+      "registers_after": {
+        "pca9685_0x60": {"0x00": 0, "0x04": 230, "0xFD": 0, "0xFE": 3},
+        "pca9685_0x61": {"0x00": 0, "0x04": 230, "0xFD": 0},
+        "dac_0x48_writes": [[0, 0], [0, 0]]
+      }
+    },
+    {
+      "name": "laser_0.1_on1",
+      "description": "LASER650 via DAC 0x48: value*0.303*4095.9 truncated to 12 bits, written as a (reg=high byte, value=low byte) write8 pair.",
+      "setup": {"sysData.M0.LASER650": {"target": 0.1, "ON": 1}},
+      "call": "SetOutput('M0','LASER650')",
+      "returns": {"dac_word_last": 124},
+      "trace": [
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
+        {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},
+        {"op": "write8", "addr": 72, "reg": 0, "value": 124, "slot": "M0"},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null}
+      ],
+      "registers_after": {
+        "pca9685_0x60": {"0x00": 0, "0x04": 230, "0xFD": 0, "0xFE": 3},
+        "pca9685_0x61": {"0x00": 0, "0x04": 230, "0xFD": 0},
+        "dac_0x48_writes": [[0, 0], [0, 124]]
+      }
+    },
+    {
+      "name": "laser_0.5_on1",
+      "description": "LASER650 via DAC 0x48: value*0.303*4095.9 truncated to 12 bits, written as a (reg=high byte, value=low byte) write8 pair.",
+      "setup": {"sysData.M0.LASER650": {"target": 0.5, "ON": 1}},
+      "call": "SetOutput('M0','LASER650')",
+      "returns": {"dac_word_last": 620},
+      "trace": [
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
+        {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},
+        {"op": "write8", "addr": 72, "reg": 2, "value": 108, "slot": "M0"},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null}
+      ],
+      "registers_after": {
+        "pca9685_0x60": {"0x00": 0, "0x04": 230, "0xFD": 0, "0xFE": 3},
+        "pca9685_0x61": {"0x00": 0, "0x04": 230, "0xFD": 0},
+        "dac_0x48_writes": [[0, 0], [2, 108]]
+      }
+    },
+    {
+      "name": "laser_1.0_on1",
+      "description": "LASER650 via DAC 0x48: value*0.303*4095.9 truncated to 12 bits, written as a (reg=high byte, value=low byte) write8 pair.",
+      "setup": {"sysData.M0.LASER650": {"target": 1.0, "ON": 1}},
+      "call": "SetOutput('M0','LASER650')",
+      "returns": {"dac_word_last": 1241},
+      "trace": [
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
+        {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},
+        {"op": "write8", "addr": 72, "reg": 4, "value": 217, "slot": "M0"},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null}
+      ],
+      "registers_after": {
+        "pca9685_0x60": {"0x00": 0, "0x04": 230, "0xFD": 0, "0xFE": 3},
+        "pca9685_0x61": {"0x00": 0, "0x04": 230, "0xFD": 0},
+        "dac_0x48_writes": [[0, 0], [4, 217]]
+      }
+    },
+    {
+      "name": "laser_0.5_on0",
+      "description": "LASER650 via DAC 0x48: value*0.303*4095.9 truncated to 12 bits, written as a (reg=high byte, value=low byte) write8 pair.",
+      "setup": {"sysData.M0.LASER650": {"target": 0.5, "ON": 0}},
+      "call": "SetOutput('M0','LASER650')",
+      "returns": {"dac_word_last": 0},
+      "trace": [
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
+        {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},
+        {"op": "write8", "addr": 72, "reg": 0, "value": 0, "slot": "M0"},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null}
+      ],
+      "registers_after": {
+        "pca9685_0x60": {"0x00": 0, "0x04": 230, "0xFD": 0, "0xFE": 3},
+        "pca9685_0x61": {"0x00": 0, "0x04": 230, "0xFD": 0},
+        "dac_0x48_writes": [[0, 0], [0, 0]]
+      }
+    }
+  ]
+}
