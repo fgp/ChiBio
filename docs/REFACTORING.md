@@ -1,14 +1,24 @@
 # Chi.Bio OS — Refactoring Plan
 
-**Status: DRAFT v0.10.** This plan is still being worked out. Section 10 lists
-the decisions that are still open, and nothing should be implemented until
-they are settled.
+**Status: DRAFT v0.12.** All decisions in §10 are settled. The next step is
+Phase 0 and the Phase 1 contracts (§9), which are a review gate before any
+parallel work.
 
 This plan builds on [ARCHITECTURE.md](ARCHITECTURE.md), which describes the
 current system and is cited below by its section numbers (e.g. "ARCH §6.1").
 The plan is meant to become detailed enough that each work package in §9 can be
 handed to a separate agent or developer. Each work package states what it
 depends on, what it delivers and when it is done.
+
+### Changes since v0.10 (v0.11–v0.12)
+* **All remaining decisions accepted as recommended** (§10): D1, D4, D5, D6,
+  D8, D11, D13 and D15.
+* **A user-confirmed time sets the system clock** (D14, §5.5). It replaces the
+  application-level offset.
+* **RPC uses `tarpc`** over Unix sockets with its JSON codec (D3, §5.1). Client
+  and server are generated from service traits, and there are per-call
+  deadlines. A hand-rolled JSON-over-Unix-socket RPC is the documented
+  fallback if tarpc doesn't build for armv7/musl.
 
 ### Changes since v0.8 (v0.9–v0.10)
 * **Persistent script values live in a `state` namespace** (`state.integral +=
@@ -304,7 +314,7 @@ re-applied on resume. The details are in §5.4.5 and §5.4.8:
 * **Python remains offline only.** The legacy harness (WP 0.2) records golden
   I2C traces and characterisation vectors as JSON fixtures. The Rust driver
   tests and the script harness replay them.
-* **The RPC stays language-neutral** (JSON, §5.1).
+* **RPC uses `tarpc`**, with service traits generating the clients and servers (§5.1).
 
 ### 3.7 Additions beyond the proposal
 1. **A supervisor**, which starts and restarts the HAL and the reactor
@@ -362,7 +372,7 @@ plugged in right now. Concretely:
 ```
  Browser (legacy UI via adapter)                     chibioctl (CLI, tests)
      │ HTTP                                              │
-     ▼                                                   │ RPC: JSON over Unix sockets
+     ▼                                                   │ RPC: tarpc over Unix sockets
  ┌──────── chibio-web (axum) ────────┐                   │
  │ stateless; legacy adapter+/api/v1 │                   │
  └───────────────┬───────────────────┘                   │
@@ -396,35 +406,52 @@ plugged in right now. Concretely:
 ## 5. Component designs
 
 ### 5.1 RPC (`crates/chibio-rpc`)
-**Framing**
-* Unix domain sockets.
-* Each frame is a 4-byte big-endian length followed by UTF-8 JSON.
+**Choice: [`tarpc`](https://crates.io/crates/tarpc) over Unix domain sockets**
+(D3, decided):
+* **Generated code.** Each service is a Rust trait annotated with
+  `#[tarpc::service]`. tarpc generates the typed client and the server
+  plumbing. Messages are ordinary serde types, so nothing is encoded or framed
+  by hand.
+* **Transport and codec.** tarpc's `serde_transport` over Unix sockets, with
+  the **JSON codec**, so captured traffic stays readable. bincode remains an
+  option if it is ever needed.
+* **Deadlines.** Every call carries a tarpc `context` deadline, with a default
+  per method that the caller can override. That is exactly the "every call has
+  a timeout" requirement.
+* **Runtime.** tarpc runs on tokio. Each process that serves or calls RPCs
+  runs a small tokio runtime for that. The HAL executors and the script
+  threads stay blocking threads, and RPC handlers hand work to them over
+  channels (or `spawn_blocking`) and await the result.
+* **`chibio-rpc` adds what tarpc doesn't provide:**
+  * a socket-path convention, and a helper to bind and serve;
+  * a client wrapper that **reconnects lazily** and maps transport failures to
+    `Unavailable` and expired deadlines to `Timeout`;
+  * **no automatic retries**, because operations are not idempotent in
+    general;
+  * mapping domain errors into the `Result` types of the service traits;
+  * blocking facades over the async clients, for callers that run on plain
+    threads (the reactor runtime and `chibioctl`).
+* **Pinning.** tarpc is pre-1.0 and has had breaking changes, so its version
+  is pinned in the workspace.
+* **Interoperability.** The services are callable only from Rust. Debugging
+  and scripting go through `chibioctl`.
 
-**Messages**
-* Each service defines a Rust request enum and a response enum, serialised
-  with serde:
-  * requests use `#[serde(tag = "method", content = "params")]`;
-  * responses look like `{"ok": …}` or
-    `{"err": {"kind": "ReactorFault", "message": …, "data": …}}`.
-* The envelope is `{"v": 1, "id": n, "timeout_ms": t, "req": {...}}`.
+**Fallback (if tarpc proves unsuitable).** If tarpc does **not build for
+`armv7-unknown-linux-musleabihf`**, or turns out to be unworkable on the
+device, implement a small hand-rolled RPC instead. WP 0.1 checks the build and
+WP 2.1 measures a call. The hand-rolled design is:
+* frames of a 4-byte big-endian length followed by UTF-8 JSON;
+* a request and a response enum per service, serialised with serde (requests
+  `#[serde(tag = "method", content = "params")]`);
+* the envelope `{"v": 1, "id": n, "timeout_ms": t, "req": {...}}`, with
+  responses `{"ok": …}` or `{"err": {"kind": …, "message": …}}`;
+* one thread per connection on the server side;
+* a client struct that implements the same trait, with lazy reconnect and
+  per-call timeouts.
 
-**Server**
-* One thread per connection. There are few clients.
-* It dispatches to a trait object.
+The service traits are the contract either way, so only `chibio-rpc` changes.
 
-**Client**
-* A struct that implements the same trait by sending requests.
-* Every call has a timeout and reconnects lazily.
-* It maps a lost connection to `Unavailable`.
-* It never retries automatically, because operations are not idempotent in
-  general.
-
-**Events**
-* There are none in v1. Clients poll.
-
-**Why not `tarpc`, gRPC or bincode?**
-JSON keeps the protocol language-neutral and debuggable (Python tests, `socat`).
-The message rate is tiny.
+**Events.** There are none in v1. Clients poll.
 
 **Socket directory**
 * Configurable.
@@ -1205,7 +1232,7 @@ checkpoint and the resume. Only **data output** treats timestamps as
 provisional until the clock is confirmed (decided, D2).
 
 **The trust state** is owned by the supervisor. It is one of `Synced`,
-`Unconfirmed` or `UserConfirmed { offset }`:
+`Unconfirmed` or `UserConfirmed`:
 * `Synced` is read from `timedatectl show -p NTPSynchronized`, or
   `/run/systemd/timesync/synchronized`. Both are read-only.
 * The clock is also `Unconfirmed` if the wall clock is earlier than the newest
@@ -1263,13 +1290,34 @@ the experiment folder.
   `Date.now()`, the user only has to confirm, and it calls
   `confirm_time(epoch_ms)`.
 
-**Applying the confirmed time.** It is stored as an application-level offset,
-`UserConfirmed { offset }`. All components read wall time through `Clock`.
-The system clock is **not** changed (D14).
-* **If NTP syncs before anyone confirms**, that confirms the time
-  automatically.
-* **If NTP syncs after a user confirmation**, the offset is dropped. The
-  discrepancy is logged as an event, and no data is re-written.
+**Applying the confirmed time: the supervisor sets the system clock** (D14,
+decided).
+* **How.** It calls `clock_settime(CLOCK_REALTIME)`. The service runs as root,
+  so it has `CAP_SYS_TIME`. It does **not** use `timedatectl set-time`, which
+  refuses while automatic time synchronisation is enabled.
+  `systemd-timesyncd` stays active and simply takes over once it gets a sync.
+* **Effects:**
+  * `CLOCK_MONOTONIC` is unaffected, so scheduling, `dt` and the elapsed
+    experiment time don't jump.
+  * Only wall timestamps (`t_wall`) and the clock-sanity check
+    (wall < `last_commit_wall`) see the change.
+  * The trust state becomes `UserConfirmed`.
+  * The gap correction is computed and logged as in the steps above, with a
+    `clock_confirmed {source: "user"}` record.
+* **Bonus.** timesyncd records the last known time on disk (in
+  `/var/lib/systemd/timesync/clock`) and restores at least that value at boot.
+  So a confirmed time also makes the next boot's starting clock less wrong.
+* **If NTP syncs before anyone confirms,** that confirms the time
+  automatically (`source: "ntp"`).
+* **If NTP syncs after a user confirmation,** timesyncd corrects the clock. The
+  supervisor sees the change, logs the discrepancy as an event, and re-writes
+  no data.
+* **All components** still read wall time through the `Clock` trait. That keeps
+  tests deterministic (`VirtualClock`), but it no longer applies an offset.
+* **Testing on the device.** Exercising this path on the real device changes
+  its system clock. Under the device rules that needs your explicit permission
+  each time. It is part of WP 6.1, and the logic is otherwise tested with
+  `VirtualClock`.
 
 ### 5.6 Web service (`crates/chibio-web`, axum)
 The UI will be redesigned in a separate project after this refactor. Here the
@@ -1314,12 +1362,12 @@ web service is **stateless** and has two parts:
 Cargo.toml                    # workspace
 crates/
   chibio-types/               # DeviceId, Slot, Output, Band, Resource, ReactorInfo, Spectrum, errors, config (serde)
-  chibio-rpc/                 # framing, server, client, service enums
+  chibio-rpc/                 # tarpc wiring: socket helpers, reconnecting clients, error mapping, blocking facades
   chibio-hal-api/             # Controller, Reactor, HalAdmin traits + RPC client impls
   chibio-hal-core/            # lease/TTL table, safety logic, executor framework (shared by real + sim)
   chibio-hal/                 # bin: drivers, bus, gpio, watchdog, fault model, --backend {real,sim}
   chibio-sim/                 # physics + SimController/SimReactor + fault injection
-  chibio-clock/               # Clock trait, SystemClock (+trusted offset), VirtualClock
+  chibio-clock/               # Clock trait, SystemClock (+set_system_time via clock_settime), VirtualClock
   chibio-control/             # bin chibio-reactor: variable store, raw adapters, Rhai script runtime,
                               #   experiment coordinator, persistence, recorder, ReactorControl API
   chibio-supervisor/          # bin: process mgmt, ControlService, clock trust
@@ -1394,7 +1442,7 @@ run in parallel, on separate agents in separate worktrees.
   * `deploy/deploy.sh`, which builds with `cargo zigbuild --release` and copies to `chibio:/root/chibio/bin/`;
   * `.gitignore` (`target/`, `bin/`, `experiments/`, `state/`, `__pycache__/`);
   * `docs/DEVELOPMENT.md`.
-* Done: a hello-world binary built for armv7 runs on the device from `/root/chibio/bin`; a cross-compiled `cargo test` binary also runs there.
+* Done: a hello-world binary built for armv7 runs on the device from `/root/chibio/bin`; a cross-compiled `cargo test` binary also runs there; a minimal tarpc client and server pair over a Unix socket builds for armv7/musl and runs on the device. If it doesn't, record that and switch D3 to the fallback.
 
 **WP 0.3 Rhai spike** *(parallel with 0.2)*
 * Dep: 0.1.
@@ -1451,8 +1499,15 @@ implementations.
 ### Phase 2 — Building blocks *(parallel after Phase 1)*
 **WP 2.1 RPC**
 * Dep: 1.x.
-* Out: `chibio-rpc`, plus RPC client implementations of all traits.
-* Done: the tests cover round-trips, timeouts, the server dying, reconnecting and concurrent clients; a Python interop smoke test passes; latency on the device is measured.
+* Out:
+  * `chibio-rpc`: the tarpc wiring (§5.1);
+  * tarpc service definitions for the HAL, `ReactorControl` and `ControlService`;
+  * blocking facades.
+* Done:
+  * the tests cover round-trips of every message type, deadlines, the server dying mid-call, reconnecting and concurrent clients;
+  * the cross-compiled armv7/musl build runs on the device, and the latency of a call there is measured and recorded.
+
+  If tarpc fails the build or is unworkable, implement the hand-rolled fallback from §5.1 instead, with the same acceptance criteria.
 
 **WP 2.2 HAL core and real drivers**
 * Dep: 1.x, 0.2.
@@ -1551,6 +1606,8 @@ implementations.
 * Actuation tests, after you confirm the physical setup.
 * A short real run with water or medium.
 * A pulled-cable test, if you agree.
+* The time-confirmation path, which sets the device's system clock. This needs
+  your explicit permission.
 
 **WP 6.2 Cutover** *(needs permission for each change)*
 * The units, disabling the legacy unit, and a tested rollback.
@@ -1568,30 +1625,30 @@ in parallel.
 
 ---
 
-## 10. Open decisions
+## 10. Decisions
 | # | Decision | Recommendation / status |
 |---|---|---|
-| D1 | Process topology: a supervisor binary, or systemd template units (`chibio-reactor@.service`)? | A supervisor binary, which means fewer units needing permission. It also owns clock trust. |
+| D1 | Process topology: a supervisor binary, or systemd template units (`chibio-reactor@.service`)? | **Decided:** a supervisor binary, which means fewer units needing permission. It also owns clock trust. |
 | D2 | Behaviour when the clock is unconfirmed after a restart | **Decided:** resume at once and assume a zero gap; scripts get `ev.dt_reliable`; timestamps in data output are provisional and corrected on confirmation (§5.5). |
-| D3 | IPC | JSON over Unix sockets (§5.1). |
-| D4 | On a normal stop, switch everything off? | Yes. The watchdog trips anyway when the HAL exits. |
-| D5 | Auto-resume after a reactor `Faulted` → Ready? | Yes, with a gap note in the events log. |
-| D6 | Static musl binary, or glibc 2.28? | musl static. |
+| D3 | IPC | **Decided:** `tarpc` over Unix sockets with the JSON codec (§5.1). **Fallback:** a hand-rolled JSON-over-Unix-socket RPC, if tarpc doesn't build for armv7/musl or is unworkable on the device. |
+| D4 | On a normal stop, switch everything off? | **Decided:** yes. The watchdog trips anyway when the HAL exits. |
+| D5 | Auto-resume after a reactor `Faulted` → Ready? | **Decided:** yes, with a gap note recorded as an event record. |
+| D6 | Static musl binary, or glibc 2.28? | **Decided:** musl static. |
 | D7 | Paths for data, state and sockets | **Decided for data and state:** `/root/chibio/experiments/` and `/root/chibio/state/current_experiment.json`, both gitignored (§5.4.8). Sockets: `/tmp/chibio` during development, `/run/chibio` in production (needs permission). |
-| D8 | Diverge from upstream `HarrisonSteel/ChiBio` | Accept. |
+| D8 | Diverge from upstream `HarrisonSteel/ChiBio` | **Decided:** accept. |
 | D9 | Hardware watchdog parameters | **Decided:** reuse the legacy timing (50 ms high, ~200 ms period, 2 s start-up wait) as config defaults. The trip time is still unknown, so the design assumes a HAL restart may trip it and fully reset the reactors. |
 | D10 | Legacy hotfixes | **Decided:** none. |
-| D11 | Port C1–C6 | Port them as Rhai scripts in `scripts/std/custom/`. |
+| D11 | Port C1–C6 | **Decided:** port them as Rhai scripts in `scripts/std/custom/`, fixing the legacy Python 3 bugs. |
 | D12 | Output format | **Decided:** JSON record packets (§5.4.11). CSV only as an export. No compatibility with legacy output. |
-| D13 | Language | **Rust for the system, Rhai for control loops** (tentative). Python only for offline tooling. |
-| D14 | Apply the confirmed time as an app-level offset, or set the system clock? | An app-level offset: no permission needed, and no conflict with timesyncd. |
-| D15 | Manual output commands while a script owns that resource | Reject with "controlled by X". |
+| D13 | Language | **Decided:** Rust for the system, Rhai for control loops. Python only for offline tooling. |
+| D14 | Apply the confirmed time as an app-level offset, or set the system clock? | **Decided:** set the system clock with `clock_settime` (§5.5). Testing it on the real device needs your permission each time. |
+| D15 | Manual output commands while a script owns that resource | **Decided:** reject with "controlled by X". |
 | D16 | Syntax for device access in scripts | **Decided:** direct access (`heater.duty = u`), through a variable resolver, shared namespace handles and indexer fallback (§5.4.3). Verified to work in helper functions too. |
 | D17 | The standard experiment as one `cycle.rhai`, or split into `measure.rhai` + `turbidostat.rhai` + … | **Decided:** one script in v1. Splitting it needs a "variable updated" event, so the turbidostat can react to new OD values, and that is a later event type. |
 | D18 | Script sources at experiment start | **Decided:** they are snapshotted into the experiment state, and later edits are ignored. |
+| D19 | Missed timer runs | **Decided:** run once. `ev.dt` gives the time since the last run and `ev.missed` the number of skipped runs. |
 | D20 | Exceptions to the one-checkpoint-per-minute limit | **Decided:** an immediate checkpoint on experiment start, stop and clean shutdown. |
 | D21 | Data flush interval and packet size | **Decided:** 60 s flush (the typical time scale of the experiments) and a 64 KB packet limit, as config defaults. WP 6.1 still measures the write volume (§5.4.11). |
-| D19 | Missed timer runs | **Decided:** run once. `ev.dt` gives the time since the last run and `ev.missed` the number of skipped runs. |
 
 ---
 
