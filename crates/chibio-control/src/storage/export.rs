@@ -1,0 +1,173 @@
+//! CSV export (docs/STATE.md §10; `ControlService::export_csv`).
+//!
+//! One file per device, `<experiment>/export/<label>.csv`, written atomically;
+//! rows are the `sample` records with clock corrections applied. The exporter
+//! only reads (the packets are read through [`RecordReader`], which is safe
+//! while the reactor writes), so the supervisor can run it.
+//!
+//! Decisions: if two devices end up with the same file label (equal readable
+//! names), the later ones get `-<device id>` appended; a device without any
+//! data produces a header-only file; requesting a device that is not part of
+//! the experiment is an error.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+
+use chibio_api::control::{ExportRequest, ExportResult};
+use chibio_api::data::{RecordBody, sanitise_experiment_name};
+use chibio_api::ids::DeviceId;
+use chibio_api::vars::Value;
+use chibio_clock::EpochMs;
+
+use super::corrections::ClockCorrections;
+use super::packets::RecordReader;
+use super::{ExperimentStore, Result, StorageError};
+
+/// The fixed leading columns.
+pub const FIXED_COLUMNS: [&str; 11] = [
+    "reactor", "device_id", "seq", "time_utc", "t_wall_ms", "t_exp_s", "t_exp_h", "segment", "tentative", "slot",
+    "source",
+];
+
+/// Exports the experiment named by `request` (`None` = current). Returns the
+/// absolute paths of the written files and the total number of rows.
+pub fn export_csv(store: &ExperimentStore, request: &ExportRequest) -> Result<ExportResult> {
+    let layout = store.layout();
+    let folder = match &request.experiment {
+        Some(f) => f.clone(),
+        None => store
+            .current_experiment()?
+            .ok_or_else(|| StorageError::Invalid("no current experiment".into()))?
+            .folder,
+    };
+    let exp = store.read_experiment(&folder)?;
+    let devices: Vec<DeviceId> = match &request.devices {
+        None => exp.devices.clone(),
+        Some(ds) => {
+            for d in ds {
+                if !exp.devices.contains(d) {
+                    return Err(StorageError::Invalid(format!("device {} is not part of {folder}", d.as_str())));
+                }
+            }
+            ds.clone()
+        }
+    };
+    let export_dir = layout.export_dir(&folder);
+    store.io().create_dir_all(&export_dir)?;
+    let mut files = Vec::new();
+    let mut total_rows = 0u64;
+    let mut used_labels = BTreeSet::new();
+    for device in devices {
+        let reactor_label = exp.reactor_names.get(&device).map(String::as_str).unwrap_or(device.as_str());
+        let mut label = match exp.reactor_names.get(&device) {
+            Some(n) => sanitise_experiment_name(n),
+            None => device.as_str().to_string(),
+        };
+        if !used_labels.insert(label.clone()) {
+            label = format!("{label}-{}", device.as_str());
+            used_labels.insert(label.clone());
+        }
+        let reader = RecordReader::new(layout.data_dir(&folder, &device), folder.clone(), device.clone());
+        let read = reader.read_all();
+        let (csv, rows) = render(reactor_label, &device, &read.records, request.include_unresolved);
+        let path = export_dir.join(format!("{label}.csv"));
+        store.io().write_atomic(&path, csv.as_bytes())?;
+        total_rows += rows;
+        files.push(absolute(path).to_string_lossy().into_owned());
+    }
+    Ok(ExportResult { files, rows: total_rows })
+}
+
+fn absolute(p: PathBuf) -> PathBuf {
+    std::path::absolute(&p).unwrap_or(p)
+}
+
+/// Renders the CSV text of one device and returns it with the row count.
+pub fn render(
+    reactor: &str,
+    device: &DeviceId,
+    records: &[chibio_api::data::Record],
+    include_unresolved: bool,
+) -> (String, u64) {
+    let corrections = ClockCorrections::from_records(records);
+    let mut rows = Vec::new();
+    let mut keys = BTreeSet::new();
+    for r in records {
+        let RecordBody::Sample { values } = &r.body else { continue };
+        let t = corrections.apply(r);
+        if t.state == super::corrections::TimeState::Unresolved && !include_unresolved {
+            continue;
+        }
+        keys.extend(values.keys().cloned());
+        rows.push((r, t, values));
+    }
+    let keys: Vec<String> = keys.into_iter().collect();
+    let mut out = String::new();
+    let header: Vec<&str> = FIXED_COLUMNS.iter().copied().chain(keys.iter().map(String::as_str)).collect();
+    push_row(&mut out, header.into_iter().map(str::to_string));
+    for (r, t, values) in &rows {
+        let mut cells: Vec<String> = vec![
+            reactor.to_string(),
+            device.as_str().to_string(),
+            r.seq.to_string(),
+            iso_utc(t.t_wall),
+            t.t_wall.0.to_string(),
+            t.t_exp.to_string(),
+            (t.t_exp / 3600.0).to_string(),
+            r.segment.to_string(),
+            if t.state.is_tentative() { "1" } else { "0" }.to_string(),
+            r.slot.map(|s| s.to_string()).unwrap_or_default(),
+            r.source.clone(),
+        ];
+        for k in &keys {
+            cells.push(match values.get(k) {
+                None => String::new(),
+                Some(Value::Bool(b)) => b.to_string(),
+                Some(Value::Int(i)) => i.to_string(),
+                Some(Value::Float(f)) => f.to_string(),
+                Some(Value::String(s)) => s.clone(),
+            });
+        }
+        push_row(&mut out, cells.into_iter());
+    }
+    let n = rows.len() as u64;
+    (out, n)
+}
+
+fn push_row(out: &mut String, cells: impl Iterator<Item = String>) {
+    for (i, c) in cells.enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        if c.contains([',', '"', '\n', '\r']) {
+            out.push('"');
+            out.push_str(&c.replace('"', "\"\""));
+            out.push('"');
+        } else {
+            out.push_str(&c);
+        }
+    }
+    out.push('\n');
+}
+
+/// `2026-12-08T15:30:00.123Z`.
+pub fn iso_utc(t: EpochMs) -> String {
+    let ms = t.0.rem_euclid(1000);
+    let secs = t.0.div_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let sod = secs.rem_euclid(86_400);
+    // Days since 1970-01-01 to civil date (H. Hinnant).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    let mut s = String::new();
+    let _ = write!(s, "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{ms:03}Z", sod / 3600, (sod % 3600) / 60, sod % 60);
+    s
+}

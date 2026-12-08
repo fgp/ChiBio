@@ -6,9 +6,18 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "chibio-hal"
 path = "src/main.rs"
+
+# On-device diagnostics for the real backend (WP 2.2): probe, outputs test,
+# stress and jam tests. Takes the hardware lock itself.
+[[bin]]
+name = "chibio-hal-diag"
+path = "src/bin/diag.rs"
 
 [dependencies]
 chibio-api = { workspace = true }
@@ -16,6 +25,14 @@ chibio-clock = { workspace = true }
 chibio-hal-core = { workspace = true }
 chibio-sim = { workspace = true }
 chibio-rpc = { workspace = true }
+libc = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+clap = { workspace = true }
+anyhow = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
 
 [lints]
 workspace = true
