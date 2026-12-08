@@ -1,6 +1,6 @@
 # Chi.Bio OS — Refactoring Plan
 
-**Status: DRAFT v0.12.** All decisions in §10 are settled. The next step is
+**Status: DRAFT v0.13.** All decisions in §10 are settled. The next step is
 Phase 0 and the Phase 1 contracts (§9), which are a review gate before any
 parallel work.
 
@@ -9,6 +9,16 @@ current system and is cited below by its section numbers (e.g. "ARCH §6.1").
 The plan is meant to become detailed enough that each work package in §9 can be
 handed to a separate agent or developer. Each work package states what it
 depends on, what it delivers and when it is done.
+
+### Changes since v0.12
+* **Hardware protection in the HAL** (§5.2.3a, D22):
+  * **A thermal interlock:** a 35 °C setpoint cap, a hard 36 °C heater
+    cut-off, and switch-off on stale or implausible temperature readings.
+  * **An actuator envelope** taken from the legacy software: value ranges, the
+    stirrer spin-up sequence, fixed PWM frequencies and the laser scaling.
+
+  Both are enforced below every script and process, because the hardware is
+  not fool-proof.
 
 ### Changes since v0.10 (v0.11–v0.12)
 * **All remaining decisions accepted as recommended** (§10): D1, D4, D5, D6,
@@ -562,6 +572,62 @@ force-release leases, all-off for a device, and reset a fault.
   * everything else goes off at lease expiry (≤ 30 s).
 
   In ARCH §6.5 these stayed on indefinitely.
+
+#### 5.2.3a Hardware protection (decided, D22)
+The hardware is **not fool-proof**. Overheating can burn out the heating
+element, and over-driving actuators can destroy them. So the HAL, below every
+script, reactor process and lease, enforces a protective envelope. The shared
+logic lives in `chibio-hal-core`, so the simulator enforces exactly the same
+rules.
+
+**Thermal interlock (per reactor):**
+* **Setpoint cap: 35 °C** (config `safety.max_setpoint_c`; raising it is a
+  deliberate config change, never done by scripts).
+  * The HAL has no notion of setpoints, so the cap is enforced by the variable
+    store. Any exported variable that declares `role: "temperature_setpoint"`,
+    such as `thermostat.target`, has its maximum clamped to the cap,
+    whatever the script declares.
+  * Writes above the cap are rejected, both from scripts and from the API or
+    UI.
+* **Hard cut-off: IR temperature > 36 °C** (config `safety.heater_cutoff_c`).
+  While `HEAT > 0`, the HAL safety thread has the reactor's executor read the
+  IR temperature every 2 s, independently of any script. It switches the
+  heater off and **locks** it in any of these cases:
+  * the IR temperature exceeds the cut-off;
+  * there has been no successful IR read for 6 s;
+  * a reading is implausible: outside 0–80 °C, or a jump of more than 5 °C
+    between consecutive reads.
+* **While the heater is locked,** `set_outputs(HEAT > 0)` fails with
+  `HeaterLocked {reason}`. The lock clears automatically:
+  * after an over-temperature trip, once the IR temperature is below the
+    cut-off minus 2 °C, with fresh readings;
+  * after a sensor fault, after 3 consecutive good reads.
+
+  Every trip is recorded as an event. **Three trips within 30 minutes latch the
+  lock** until it is reset explicitly through `HalAdmin`, which is a user
+  action.
+* **Heater duty cap:** config `safety.max_heater_duty`, default 1.0 as in the
+  legacy code. It can be lowered.
+* The heater TTL (§5.2.3) still applies on top of this.
+
+**Actuator envelope** (taken from the legacy software, which is the only range
+known to be safe for this hardware):
+
+| Output | Enforced by the HAL |
+|---|---|
+| All PWM outputs (LEDs, UV, stirrer, heater, pumps) | duty ∈ [0, 1]. Out-of-range values are rejected with `InvalidArgument`, not clamped silently. |
+| PWM frequencies | Fixed to the legacy values: reactor PCA9685 prescale `0x03` (≈1526 Hz), pump-board prescale `0x1e` (≈200 Hz). They are not configurable through any API. |
+| Stirrer | Starting it always uses the legacy spin-up: 1.0 for 1.5 s, then 0.5 for 0.75 s if the target > 0.4, then 0.7 for 0.75 s if the target > 0.8, then the target. The legacy default level is 0.5. Config `safety.max_stir` defaults to 1.0, the legacy maximum. |
+| Laser (DAC) | The legacy scaling `sf = 0.303` is applied inside the driver and cannot be bypassed. |
+| Pumps | Only `run_pump(duration)`, with duration ≤ 300 s; duty ∈ [-1, 1] as in the legacy code. |
+| UV | TTL required (§5.2.3); level ∈ [0, 1]. |
+
+* **Changing any envelope value** means changing HAL code or the safety config,
+  with a review. Scripts can never change them.
+* **Tests (WP 2.2):** every interlock condition and envelope rule is tested on
+  `FakeBus` and on the simulator: over-temperature, stale reads, implausible
+  readings, the lock and unlock rules, latching, the spin-up sequence, and
+  rejecting out-of-range values.
 
 #### 5.2.4 Fault model (replaces every `os._exit`)
 | Failure | Response | Scope |
@@ -1496,7 +1562,7 @@ implementations.
 **WP 1.2 Specifications.**
 * `docs/RPC.md`: framing, enums, error mapping, versioning.
 * `docs/STATE.md`: the checkpoint format v1, resume, the record and packet format, the packet write and recovery protocol, and the CSV export.
-* `docs/SAFETY.md`: lease and TTL values, the fault state machine, the
+* `docs/SAFETY.md`: the thermal interlock and the actuator envelope (§5.2.3a), lease and TTL values, the fault state machine, the
   watchdog policy (legacy timing), clock trust and provisional data.
 * `docs/SCRIPTING.md`: the script API for users:
   * the declarations (`export`, `own`, `option`, `on`);
@@ -1532,6 +1598,7 @@ implementations.
 * Done:
   * the driver traces match the golden fixtures, with documented intended differences allowed;
   * every row of §5.2.3 and §5.2.4 has a fault-injection test;
+  * every thermal-interlock condition and actuator-envelope rule in §5.2.3a has a test;
   * no `process::exit` outside `main`.
 
 **WP 2.3 Simulator and virtual clock**
@@ -1663,6 +1730,7 @@ in parallel.
 | D19 | Missed timer runs | **Decided:** run once. `ev.dt` gives the time since the last run and `ev.missed` the number of skipped runs. |
 | D20 | Exceptions to the one-checkpoint-per-minute limit | **Decided:** an immediate checkpoint on experiment start, stop and clean shutdown. |
 | D21 | Data flush interval and packet size | **Decided:** 60 s flush (the typical time scale of the experiments) and a 64 KB packet limit, as config defaults. WP 6.1 still measures the write volume (§5.4.11). |
+| D22 | Hardware protection | **Decided:** the HAL enforces a thermal interlock (35 °C setpoint cap, 36 °C IR cut-off, switch-off and lock on stale or implausible readings) and the legacy-derived actuator envelope (§5.2.3a). |
 
 ---
 
@@ -1678,6 +1746,7 @@ in parallel.
 | The turbidostat behaviour drifts | Characterisation vectors, and a side-by-side simulated comparison before cutover. |
 | Script bugs only show at run time (dynamic typing) | The store checks types and ranges on every `set`. `chibioctl script test` on the simulator before deploying. A script that fails repeatedly becomes `Failed` and its outputs go safe. |
 | A handler interrupted mid-`sleep` repeats work on resume | `state` changes are committed only when a handler completes. The standard scripts are written so that re-running a cycle from the top is harmless. |
+| Damaging the hardware: an overheated heating element, or over-driven actuators | A thermal interlock and an actuator envelope in the HAL, below all scripts (§5.2.3a). Strict heater and stirring rules for testing on the device (`CLAUDE.md`). |
 | eMMC wear from rewriting packets (~46 MB a day per reactor with 64 KB packets) | The flush interval and packet size can be configured. WP 6.1 measures it, and the defaults are revisited (D21). |
 | Rhai on armv7: size and speed | WP 0.3 measures this early. Control loops do very little compute per minute. |
 | Agents diverge from the contracts | Phase 1 is a review gate. Traits are compiled and shared. CI runs `cargo test`, `clippy` and the fixtures. |

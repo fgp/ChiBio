@@ -29,6 +29,25 @@ element.**
 - **If anything looks wrong,** switch the heater off at once, then tell the
   user.
 
+## ⚠️ ALL ACTUATORS: STAY WITHIN THE LEGACY RANGES ⚠️
+**The hardware is not fool-proof. Over-driving it can destroy it.** Only use
+values and sequences that the legacy software (`app.py` on `master`) uses. The
+HAL enforces these in code (REFACTORING.md §5.2.3a).
+- **Stirring:**
+  - In tests, use the legacy default level **0.5**. Never exceed the legacy
+    maximum of 1.0.
+  - Always start the stirrer with the legacy spin-up: 1.0 for 1.5 s, then the
+    target.
+  - Don't run high levels for long, and don't switch it on and off rapidly.
+- **PWM frequencies:** never change them from the legacy values. Reactor
+  PCA9685 prescale `0x03` (≈1526 Hz); pump board `0x1e` (≈200 Hz).
+- **Laser:** always apply the legacy DAC scaling `sf = 0.303`.
+- **All PWM duties:** always within [0, 1]. Pumps ∈ [-1, 1], and only for a
+  few seconds, because the tubing isn't connected.
+- **Anything not covered here:** if you're unsure whether a value or sequence
+  is safe, look at what the legacy code does. If it doesn't do it, ask the
+  user first.
+
 ## Branching
 - `rust` is the integration branch. Do each work package on its own branch
   created from `rust` (e.g. `rust/wp-2.1-rpc`), in its own worktree.
@@ -59,7 +78,8 @@ element.**
     processes driving the multiplexer corrupt each other's transfers.
   - **Start it again afterwards.**
 - **Actuation on M0:**
-  - stirring may be turned on;
+  - stirring may be turned on, within the legacy ranges above (level 0.5 in
+    tests, with the legacy spin-up);
   - the heater may be turned on, **strictly following the HEATER SAFETY rules
     above** (≤ 1 s until regulation is proven, target ≤ 35 °C, a hard cut-off
     in every heating test);
