@@ -98,8 +98,20 @@ HAL enforces these in code (REFACTORING.md §5.2.3a).
     The legacy software runs from it through the `chibio` systemd service,
     whose unit is `/etc/systemd/system/chibio.service`.
   - Old data lives in `/root/chibio.old*`. **Never modify or delete it.**
-- **Reactors:** only **one is connected, in slot M0** (device ID
-  `49163623021729157794`). More may be connected later.
+- **Reactors:** two are connected (verified 2026-12-08): **M0**, device ID
+  `49163623021729157794`, and **M2**, device ID `12296622731729157794`. More
+  may be connected later.
+- **⚠️ The hardware watchdog powers the reactors.** If nobody toggles P8_11
+  (`gpio45`), the watchdog circuit cuts power to all reactors, and the I2C
+  bus then jams: you get `ETIMEDOUT`/`EBUSY` and "timeout waiting for bus
+  ready" in dmesg. With the legacy service stopped, **any hardware test must
+  first toggle the watchdog** with the legacy timing (gpio45 high 50 ms, low
+  150 ms, continuously) and wait about 2–3 s before touching I2C. Keep
+  toggling for the whole test. When you stop toggling, the reactors lose
+  power. That is a safe state: the PWM chips reset with all outputs off.
+  - **GPIO:** `/sys/class/gpio/gpio45` is the watchdog, `gpio47` the
+    multiplexer RESET (keep it high), and `gpio27` the D-latch (high). All are
+    already exported as outputs.
 
 ### What you may do without asking
 - **Run test code on the device,** including running the new binaries by hand.
