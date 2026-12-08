@@ -11,7 +11,9 @@
 //! `measure` (WP 2.4); `script` (WP 3.1); `coordinator`, `persist`, `packets`,
 //! `export`, `api` (WP 3.2).
 //!
-//! Implemented so far: [`store`] and [`adapters`] (WP 2.4).
+//! Implemented so far: [`store`] and [`adapters`] (WP 2.4), [`runtime`]
+//! (WP 3.1).
 
 pub mod adapters;
+pub mod runtime;
 pub mod store;

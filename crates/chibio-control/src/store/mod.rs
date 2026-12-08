@@ -400,6 +400,17 @@ impl Store {
             .ok_or_else(|| Self::unknown(name))
     }
 
+    /// The value of `name` and when it was last written (`None`: never
+    /// written since it was declared, e.g. a sensor before its first sample).
+    pub fn get_entry(&self, name: &str) -> ControlResult<(Value, Option<EpochMs>)> {
+        let n = Self::parse(name)?;
+        self.read()
+            .vars
+            .get(&n)
+            .map(|s| (s.value.clone(), s.updated))
+            .ok_or_else(|| Self::unknown(name))
+    }
+
     /// `get` as `f64` (ints converted); `None` if missing or not numeric.
     pub fn get_f64(&self, name: &str) -> Option<f64> {
         self.get(name).ok().and_then(|v| v.as_f64())
