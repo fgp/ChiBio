@@ -242,7 +242,7 @@ Available in handlers and helpers (not at the top level, except `every`,
 | `measure_fp(led, bands, gain, level)` | map | same with an explicit LED level |
 | `read_temperatures()` | map | fresh read: `#{internal, external, ir}` (missing ones are `()`); also updates `temp.*` |
 | `record(map)` | () | add a sample record with keys `<script>.<key>`; values must be numbers, bools or strings |
-| `log(msg)`, `log_warn(msg)`, `log_error(msg)` | () | process log; warn/error also become `script_log` events and UI alerts |
+| `log(msg)`, `log_warn(msg)`, `log_error(msg)` | () | process log; warn/error also become `script_log` events and UI alerts. Pass a string: `log(x)` with a *number* is Rhai's logarithm |
 | `clamp(x, lo, hi)` | float | convenience |
 
 Measurements are atomic HAL operations; they never see another script's
@@ -282,8 +282,8 @@ lights. They take time (an OD reading ≈ 1 s); only this script waits.
 
 | Limit | Value |
 |---|---|
-| Operations between two runtime calls | 1 000 000 (then "Too many operations") |
-| Compute time between two runtime calls | 1 s (checked by the progress callback) |
+| Operations between two blocking runtime calls (`sleep`, `measure_*`, `read_temperatures`) | 1 000 000 (then "too many operations") |
+| Compute time between two blocking runtime calls | 1 s of real time (checked by the progress callback) |
 | Call depth | 32 |
 | String length | 64 KiB |
 | Array / map size | 10 000 elements |
@@ -441,3 +441,47 @@ fn regulate(od, ev) {
 The standard library's `cycle.rhai` (WP 3.3) also covers zigzag growth-rate
 estimation, fluorescence measurements and the custom programs, and is
 checked against the legacy characterisation vectors.
+
+---
+
+## 10. Implementation notes (WP 3.1)
+
+Decisions made while implementing the runtime (`chibio-control::runtime`);
+they refine the rules above.
+
+* **Rhai keywords.** `export` (a Rhai module keyword) and `default` (a word
+  Rhai reserves) are freed by the runtime's tokenizer, so `export(..)` and
+  `#{ default: .. }` work as documented. Other reserved words (`go`,
+  `match`, `case`, `new`, `var`, …) may be used as variable and map-key
+  names but **not as function / handler names** (Rhai rejects them there).
+* **Modules, `eval`, time.** `import` resolves nothing and `eval` is
+  disabled; Rhai's own `timestamp()` and its real-time `sleep` are not
+  available — use `now()`, `wall_now()` and `sleep(s)`.
+* **Budgets.** The operation count and the 1 s compute limit are reset only
+  by *blocking* runtime calls (`sleep`, `measure_*`, `read_temperatures`);
+  reading or writing variables, `log`, `record` do not reset them. Stops,
+  deadlines and budget overruns are termination errors: `try`/`catch` cannot
+  catch them.
+* **Deadlines.** A run that reaches its deadline fails the script, so
+  `sleep(p)` inside an `every(p)` handler is too long (the run must *finish*
+  within the period). A wedged native call is detected by a monitor thread.
+* **Constants** are visible directly in handlers and helpers, and as
+  `global::NAME`.
+* **`state` types.** A field declared with an int default accepts floats only
+  when they are integral (`state.n = 3.0` stores 3; `state.n = 2.5` is an
+  error — declare `state.x = 0.0` for a float). `()` is allowed inside arrays
+  and maps (JSON `null`) but not as a field value. Device-variable writes are
+  not transactional: a failed run's writes to device variables stay.
+* **`on(after(d), ..)` inside a handler** schedules the one-shot only if the
+  run completes (like `state`); a failed run's one-shots are discarded.
+* **Timers on restore.** Saved timers continue; an `every` handler without a
+  saved timer is due at once; a top-level `after` one-shot without a saved
+  timer already ran and is not rescheduled. A handler's run history (for
+  `ev.dt` / `ev.first`) is persisted only while it has a pending timer.
+* **Sensors.** Reading `temp.internal` / `temp.external` / `temp.ir` before
+  their first successful sample is a script error.
+* **`record(#{..})`** keys must be identifiers; values finite numbers, bools
+  or strings.
+* **`print` / `debug`** go to the process log (info level).
+* **Paused runs.** Failures of a run that overlaps a pause (device faulted /
+  absent) do not count towards `Failed`.

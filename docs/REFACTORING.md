@@ -1244,12 +1244,18 @@ the resume.
 | The same write when `on_var` returns a **shared** value | It works. The setter's ownership and range checks surface as script errors. |
 | A local `let temp = 5` while `temp` is a namespace | The local wins when the resolver checks `ctx.scope().contains(name)`, both at top level and inside functions |
 
-Still open for WP 0.3:
-* cross-compiling to armv7 and the binary size;
-* per-handler overhead on the device;
-* thread-per-script with `sync`;
-* aborting from the progress callback;
-* catching panics in native functions.
+Verified in WP 3.1 (2026-12-09, rhai 1.27 `sync` + `internals`; pinned by
+tests in `chibio-control/src/runtime/tests/regressions.rs`):
+
+| Fact | Result |
+|---|---|
+| `export(...)` / `#{ default: … }` as in docs/SCRIPTING.md | **Parse errors** in plain Rhai: `export` is a module keyword, `default` (and `go`, `match`, `new`, …) are reserved. Fixed with a token mapper (`Engine::on_parse_token`, needs the `internals` feature) that turns them into identifiers. Reserved words still cannot be **function** names. |
+| Rhai's core package `sleep(f64)` | It is a real `thread::sleep` and wins over a native `sleep(Dynamic)` (exact-type match first). The runtime registers `sleep(f64)` and `sleep(i64)`. |
+| `global::CONST` in a function called with `call_fn(eval_ast = false)` | "Variable not found" (global constants are collected only while top-level statements run). The runtime re-declares `const X = X;` before each handler call and also registers the constants as a global module, so they are visible directly in helpers too. |
+| Thread per script with `sync` | Works: one `Engine` + `AST` + `Scope` per script thread. |
+| Abort from the progress callback | Works: `ErrorTerminated`, not catchable by `try`/`catch`; checked per operation (stop flag) with our own per-stretch operation count. |
+| Panics in native functions | Caught with `catch_unwind` around `call_fn` (release profile `panic = "unwind"`); the run fails with a script error. |
+| Measured on the device (BeagleBone, armv7, release) | Load + validate 4 thermostat-sized scripts: **~19 ms**. One handler call (resolver reads, helper, `state` commit, device write): **~0.72 ms**. Full scheduled run on a `VirtualClock` (thread hand-offs, timers, monitor, clock driver): **~1.6 ms**. RSS of the test binary: 1.6 MB → **4.4 MB** with store, adapters and 4 running scripts (4.7 MB after 2000 runs). Test binary size 4.8 MB (static, includes the whole crate and tests). All 46 runtime tests pass on the device. |
 
 #### 5.4.11 Recording: JSON data packets
 Output data is written as a stream of **records** into **JSON packet files**,

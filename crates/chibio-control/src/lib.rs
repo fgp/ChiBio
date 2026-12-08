@@ -13,7 +13,9 @@
 //!
 //! Implemented so far: [`store`] and [`adapters`] (WP 2.4); [`storage`] (WP 3.2a:
 //! the on-disk layer of `persist` / `packets` / `export`).
+//! [`runtime`] (WP 3.1).
 
 pub mod adapters;
+pub mod runtime;
 pub mod store;
 pub mod storage;

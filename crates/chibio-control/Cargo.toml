@@ -26,6 +26,8 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 
 [dev-dependencies]
+chibio-hal-core = { workspace = true }
+chibio-sim = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]

@@ -1,0 +1,160 @@
+//! Runtime tests. Most run on a `VirtualClock` driven from the test thread
+//! (script threads and the monitor are participants), against the store
+//! and the adapters' `MockReactor`.
+
+mod basics;
+mod bench;
+mod e2e;
+mod failures;
+mod regressions;
+mod restore;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use chibio_api::control::{ScriptState, ScriptStatus};
+use chibio_api::safety::SafetyConfig;
+use chibio_api::vars::{Owner, Value};
+use chibio_clock::{Clock, EpochMs, VirtualClock};
+
+use super::*;
+use crate::adapters::testutil::MockReactor;
+use crate::adapters::vars::{DeviceFacts, declare_standard};
+use crate::adapters::{AdapterConfig, HealthRegistry, Liveness, RawAdapters};
+use crate::store::{Store, Writer};
+
+pub(super) struct H {
+    pub clock: Arc<VirtualClock>,
+    pub store: Arc<Store>,
+    pub reactor: Arc<MockReactor>,
+    pub health: Arc<HealthRegistry>,
+    pub rec: Arc<MemoryRecorder>,
+    pub host: ScriptHost,
+}
+
+pub(super) fn harness() -> H {
+    harness_with(Limits::default(), true)
+}
+
+pub(super) fn harness_with(limits: Limits, clock_confirmed: bool) -> H {
+    let clock = VirtualClock::new(EpochMs(1_800_000_000_000));
+    clock.set_quiesce_timeout(Duration::from_secs(20));
+    let c: Arc<dyn Clock> = clock.clone();
+    let safety = SafetyConfig::test();
+    let store = Store::new(c.clone(), &safety);
+    declare_standard(
+        &store,
+        &safety,
+        &DeviceFacts {
+            id: "dev1".into(),
+            slot: "M0".into(),
+            led_version: 1,
+            boot_epoch: 1,
+        },
+    )
+    .unwrap();
+    let reactor = MockReactor::new();
+    let health = HealthRegistry::new();
+    let ad = RawAdapters::new(
+        store.clone(),
+        reactor.clone(),
+        c.clone(),
+        health.clone(),
+        AdapterConfig::from_safety(&safety),
+    );
+    ad.read_temperatures().unwrap(); // first sample: temp.* readable
+    let rec = MemoryRecorder::new();
+    let hw = Hardware::new(reactor.clone(), store.clone(), c.clone(), ad.clone());
+    let env = RuntimeEnv::new(store.clone(), c, health.clone())
+        .with_hardware(hw)
+        .with_recorder(rec.clone())
+        .with_limits(limits)
+        .with_clock_confirmed(Arc::new(move || clock_confirmed));
+    H {
+        clock,
+        store,
+        reactor,
+        health,
+        rec,
+        host: ScriptHost::new(env),
+    }
+}
+
+impl H {
+    pub fn load(&self, scripts: &[(&str, &str)]) -> Result<Vec<ScriptInfo>, chibio_api::control::ControlError> {
+        let v: Vec<(String, String)> = scripts
+            .iter()
+            .map(|(n, s)| (n.to_string(), s.to_string()))
+            .collect();
+        self.host.load(&v)
+    }
+
+    /// Loads and starts at t_exp = 0, then lets the first runs settle.
+    pub fn run(&self, scripts: &[(&str, &str)]) {
+        self.load(scripts).unwrap();
+        self.host.start(StartOptions::default()).unwrap();
+        self.settle();
+    }
+
+    /// Lets every participant run until all are blocked (no time passes).
+    pub fn settle(&self) {
+        self.clock.advance(Duration::ZERO);
+    }
+
+    pub fn adv(&self, secs: f64) {
+        self.clock.advance(Duration::from_secs_f64(secs));
+    }
+
+    pub fn now(&self) -> f64 {
+        self.clock.now().since_origin().as_secs_f64()
+    }
+
+    pub fn get(&self, name: &str) -> Value {
+        self.store.get(name).unwrap()
+    }
+
+    pub fn f(&self, name: &str) -> f64 {
+        self.store.get_f64(name).unwrap()
+    }
+
+    pub fn set_api(&self, name: &str, v: impl Into<Value>) {
+        self.store.write(name, v.into(), Writer::Api).unwrap();
+    }
+
+    pub fn state(&self, script: &str) -> serde_json::Map<String, serde_json::Value> {
+        self.host.script_state(script).unwrap()
+    }
+
+    pub fn status(&self, script: &str) -> ScriptStatus {
+        self.host
+            .status()
+            .into_iter()
+            .find(|s| s.name == script)
+            .unwrap()
+    }
+
+    pub fn failed(&self, script: &str) -> bool {
+        matches!(self.status(script).state, ScriptState::Failed { .. })
+    }
+
+    pub fn errors(&self, script: &str) -> Vec<String> {
+        self.rec
+            .events(chibio_api::data::events::SCRIPT_ERROR)
+            .into_iter()
+            .filter(|(s, _)| s == script)
+            .map(|(_, d)| d["error"].as_str().unwrap_or("").to_string())
+            .collect()
+    }
+
+    pub fn healthy(&self, script: &str) -> bool {
+        self.health.is_healthy(&Owner::Script(script.into()))
+    }
+}
+
+impl Drop for H {
+    fn drop(&mut self) {
+        // Stop with time running so handlers in measurements can unwind.
+        self.clock.set_auto_advance(true);
+        self.host.stop();
+    }
+}

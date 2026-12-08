@@ -1,0 +1,174 @@
+//! End to end on virtual time: scripts → store → adapters → `HalCore<SimBackend>`
+//! (simulated reactor physics). Every thread (HAL core, adapters, scripts,
+//! monitor) is a `VirtualClock` participant.
+
+use super::*;
+use chibio_api::hal::{Controller, HalConfig};
+use chibio_api::ids::{Output, PumpId, Slot};
+use chibio_hal_core::{HalCore, HalCoreOptions};
+use chibio_sim::{SimBackend, SimBuilder};
+
+const THERMOSTAT: &str = r#"
+export("target", #{ unit: "°C", min: 0.0, max: 50.0, default: 33.0, writable: true,
+                    record: true, role: "temperature_setpoint" });
+own(["heater"]);
+on(every(30.0), "control");
+state.integral = 0.0;
+fn control(ev) {
+    let t = read_temperatures();
+    if t.ir == () { throw "IR thermometer did not answer"; }
+    let e = thermostat.target - t.ir;
+    let p = if e.abs() < 2.0 { 0.25 * e } else { 0.5 * e };
+    if e.abs() < 2.0 { state.integral = clamp(state.integral + 0.0005 * 30.0 * e, 0.0, 1.0); }
+    heater.duty = clamp(p + state.integral, 0.0, 1.0);
+}
+"#;
+
+const CYCLE: &str = r#"
+own(["stir", "pump1", "pump2"]);
+export("od", #{ default: 0.0, record: true });
+option("fail", #{ default: false });
+on(every(60.0), "cycle");
+state.cycles = 0;
+fn cycle(ev) {
+    if cycle.fail { throw "asked to fail"; }
+    stir.level = 0.0;
+    sleep(5.0);
+    cycle.od = measure_od(4);
+    record(#{ od: cycle.od });
+    pump1.rate = 0.05;
+    pump2.rate = 0.27;
+    stir.level = 0.5;
+    state.cycles += 1;
+}
+"#;
+
+struct Sim {
+    clock: Arc<VirtualClock>,
+    sim: SimBackend,
+    _hal: HalCore<SimBackend>,
+    store: Arc<Store>,
+    _adt: crate::adapters::AdapterThread,
+    rec: Arc<MemoryRecorder>,
+    host: ScriptHost,
+}
+
+fn sim() -> Sim {
+    let clock = VirtualClock::new(EpochMs(1_800_000_000_000));
+    let c: Arc<dyn Clock> = clock.clone();
+    let sim = SimBuilder::new(c.clone()).seed(7).first_n(1).build();
+    sim.set_temp(Slot::M0, 25.0);
+    clock.set_auto_advance(true);
+    let hal = HalCore::start(
+        Arc::new(sim.clone()),
+        c.clone(),
+        HalConfig::default(), // test safety profile by default
+        HalCoreOptions::default(),
+    )
+    .expect("HAL core");
+    let id = hal.devices().unwrap()[0].device_id.clone();
+    let reactor = hal.reactor(&id);
+    let info = reactor.info().unwrap();
+    let safety = hal.health().unwrap().safety;
+    assert!(safety.max_setpoint_c <= 35.0, "test profile required");
+    let store = Store::new(c.clone(), &safety);
+    declare_standard(
+        &store,
+        &safety,
+        &DeviceFacts {
+            id: id.to_string(),
+            slot: "M0".into(),
+            led_version: 1,
+            boot_epoch: info.boot_epoch as i64,
+        },
+    )
+    .unwrap();
+    let health = HealthRegistry::new();
+    let ad = RawAdapters::new(
+        store.clone(),
+        reactor.clone(),
+        c.clone(),
+        health.clone(),
+        AdapterConfig::from_safety(&safety),
+    );
+    let adt = ad.spawn();
+    let rec = MemoryRecorder::new();
+    let hw = Hardware::new(reactor, store.clone(), c.clone(), ad);
+    let host = ScriptHost::new(
+        RuntimeEnv::new(store.clone(), c, health)
+            .with_hardware(hw)
+            .with_recorder(rec.clone()),
+    );
+    clock.set_auto_advance(false);
+    Sim {
+        clock,
+        sim,
+        _hal: hal,
+        store,
+        _adt: adt,
+        rec,
+        host,
+    }
+}
+
+impl Sim {
+    fn run_for(&self, secs: f64) {
+        let t = self.clock.now() + Duration::from_secs_f64(secs);
+        let reached = self.clock.run_until(t);
+        assert_eq!(reached, t, "simulation stalled:\n{}", self.clock.describe());
+    }
+}
+
+#[test]
+fn standard_scripts_against_hal_core_and_simulator() {
+    let s = sim();
+    s.host
+        .load(&[
+            ("thermostat".into(), THERMOSTAT.into()),
+            ("cycle".into(), CYCLE.into()),
+        ])
+        .unwrap();
+    s.host.start(StartOptions::default()).unwrap();
+    s.run_for(20.0 * 60.0 + 30.0);
+
+    // The thermostat heats towards 33 °C (≤ 35 °C: test profile).
+    let snap = s.sim.snapshot(Slot::M0).unwrap();
+    assert!(snap.temp_c > 27.0 && snap.temp_c < 35.0, "{snap:?}");
+    assert!(s.store.get_f64("heater.duty").unwrap() >= 0.0);
+    // The cycle measured OD and drives pumps and the stirrer.
+    let st = s.host.script_state("cycle").unwrap();
+    assert!(st["cycles"].as_i64().unwrap() >= 19, "{st:?}");
+    let od = s.store.get_f64("cycle.od").unwrap();
+    assert!(od > 0.0, "od {od}");
+    assert!(s.rec.samples().len() >= 19);
+    assert!(s.sim.output_level(Slot::M0, Output::Stir).unwrap() > 0.0);
+    assert!(s.sim.op_count(Slot::M0, chibio_sim::OpKind::SetPump) > 0);
+
+    // The cycle fails; the thermostat carries on; pumps and stirrer go safe.
+    s.store
+        .write("cycle.fail", Value::Bool(true), Writer::Api)
+        .unwrap();
+    s.run_for(4.0 * 60.0);
+    assert!(matches!(
+        s.host.status()[1].state,
+        ScriptState::Failed { .. }
+    ));
+    assert_eq!(s.store.owner_of("pump1"), Some(Owner::None));
+    s.run_for(120.0);
+    assert_eq!(s.sim.output_level(Slot::M0, Output::Stir), Some(0.0));
+    assert_eq!(
+        s.sim.pump_drive(Slot::M0, PumpId::P1),
+        Some(chibio_api::backend::PumpDrive::Off)
+    );
+    assert!(!matches!(
+        s.host.status()[0].state,
+        ScriptState::Failed { .. }
+    ));
+    let runs = s.rec.runs("thermostat").len();
+    s.run_for(120.0);
+    assert_eq!(s.rec.runs("thermostat").len(), runs + 4);
+
+    s.clock.set_auto_advance(true);
+    s.host.stop();
+    assert_eq!(s.store.owner_of("heater"), Some(Owner::None));
+}
