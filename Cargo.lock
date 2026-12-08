@@ -312,6 +312,8 @@ dependencies = [
  "anyhow",
  "axum",
  "chibio-api",
+ "chibio-clock",
+ "chibio-control",
  "chibio-rpc",
  "clap",
  "futures",

@@ -8,7 +8,8 @@
  *
  *  - clock-unconfirmed banner with "Confirm time" (pre-filled with Date.now())
  *  - create-experiment dialog (name + time confirmation), end experiment
- *  - fault / script-error / paused banners
+ *  - fault / script-error / paused / waiting banners, recent reactor alerts
+ *  - "clock unconfirmed" on the first start: asks for the time, then starts again
  *  - error toasts, e.g. "stir is controlled by script:cycle"
  */
 (function () {
@@ -113,7 +114,7 @@
 
     // ---- actions ------------------------------------------------------------
 
-    function confirmTimeDialog() {
+    function confirmTimeDialog(afterConfirm) {
         var tf = timeField();
         var c = el('div', {}, [
             el('p', { text: 'The device clock has not been confirmed. Check that your computer shows the right time, then confirm. The device sets its clock to this time.' }),
@@ -198,7 +199,7 @@
             bannerBox.appendChild(el('div', { class: 'alert alert-warning' }, [
                 'Device clock not confirmed' + (c.clock.unconfirmed_since ? ' since ' + fmt(c.clock.unconfirmed_since) + ' (device time)' : '') +
                 '; data timestamps are provisional. ',
-                el('button', { class: 'btn btn-warning btn-sm', text: 'Confirm time', onclick: confirmTimeDialog })
+                el('button', { class: 'btn btn-warning btn-sm', text: 'Confirm time', onclick: function () { confirmTimeDialog(); } })
             ]));
         }
         (c.banners || []).forEach(function (b) {
@@ -227,6 +228,13 @@
         if (e && e.kind === 'no_experiment' && url.indexOf('/Experiment/1/') === 0) {
             // Starting needs an experiment: create one, then start again.
             newExperimentDialog(function () {
+                $.ajax({ type: 'POST', url: url }).fail(function (x) { toast(errorText(x), 'danger'); }).always(refresh);
+            });
+            return;
+        }
+        if (e && e.kind === 'clock_unconfirmed' && url.indexOf('/Experiment/1/') === 0) {
+            // The first start needs a trusted clock: ask for the time, then start again.
+            confirmTimeDialog(function () {
                 $.ajax({ type: 'POST', url: url }).fail(function (x) { toast(errorText(x), 'danger'); }).always(refresh);
             });
             return;

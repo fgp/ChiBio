@@ -31,6 +31,9 @@ tower = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# The std-vars test loads the real scripts through the real script host.
+chibio-control = { workspace = true }
+chibio-clock = { workspace = true }
 
 [lints]
 workspace = true
