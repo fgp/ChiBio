@@ -55,11 +55,13 @@ pub struct Fp {
     pub gain: String,
 }
 
+/// `(time ms, internal, external, ir)` of a manual temperature measurement.
+pub type Temps = (i64, Option<f64>, Option<f64>, Option<f64>);
+
 /// Last manual measurements, shown until a variable is newer.
 #[derive(Clone, Debug, Default)]
 pub struct Cache {
-    /// `(time ms, internal, external, ir)`.
-    pub temps: Option<(i64, Option<f64>, Option<f64>, Option<f64>)>,
+    pub temps: Option<Temps>,
     /// `(time ms, od, raw)`.
     pub od: Option<(i64, f64, f64)>,
     pub spectrum: Option<BTreeMap<String, f64>>,
@@ -838,14 +840,12 @@ pub fn build_sysdata(i: &Inputs) -> Json {
     d.insert("biofilm".into(), json!({}));
 
     // History arrays.
-    let mut time_rec: Vec<Json> = vec![];
-    if let Some(h) = i.hist {
-        time_rec = h.points.iter().map(|p| f(p.t_exp)).collect();
-        for (obj, key, var) in map::record_columns() {
-            let arr: Vec<Json> = h.points.iter().map(|p| f(p.values.get(&var).copied().unwrap_or(0.0))).collect();
-            if let Some(Json::Object(o)) = d.get_mut(&obj) {
-                o.insert(key.into(), Json::Array(arr));
-            }
+    let points: &[chibio_api::data::HistoryPoint] = i.hist.map(|h| h.points.as_slice()).unwrap_or(&[]);
+    let time_rec: Vec<Json> = points.iter().map(|p| f(p.t_exp)).collect();
+    for (obj, key, var) in map::record_columns() {
+        let arr: Vec<Json> = points.iter().map(|p| f(p.values.get(&var).copied().unwrap_or(0.0))).collect();
+        if let Some(Json::Object(o)) = d.get_mut(&obj) {
+            o.insert(key.into(), Json::Array(arr));
         }
     }
     d.insert("time".into(), json!({ "record": time_rec }));
