@@ -1,0 +1,637 @@
+//! Clients (docs/RPC.md §§3–6).
+//!
+//! Two layers:
+//! * **async clients** ([`AsyncHalClient`], [`AsyncReactorClient`],
+//!   [`AsyncSupervisorClient`]): one method per service method, owned
+//!   arguments, returning the domain `Result`. They connect lazily, reconnect
+//!   after a transport failure, apply per-method deadlines and never retry a
+//!   call. Cheap to clone; clones share the connection.
+//! * **blocking facades** ([`HalClient`], [`HalClientReactor`],
+//!   [`ReactorClient`], [`SupervisorClient`]) that implement the sync traits
+//!   of `chibio-api` and are used from plain threads. They run the async
+//!   client on an RPC runtime and wait for the result. Calling them from
+//!   inside a tokio runtime thread panics (it would block a worker).
+//!
+//! Error mapping ([`crate::error`]): deadline expiry is `Timeout`; connect
+//! failure, a broken or closed connection is `Unavailable`; a server that
+//! rejects a request is `Internal`; domain errors arrive unchanged.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::io;
+use std::marker::PhantomData;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use chibio_api::clock::EpochMs;
+use chibio_api::control::*;
+use chibio_api::hal::*;
+use chibio_api::ids::*;
+use chibio_api::time::TimeStatus;
+use chibio_api::vars::{VarName, VarSnapshot, Value};
+use futures::future::BoxFuture;
+use tarpc::client::RpcError;
+use tarpc::tokio_serde::formats::Json;
+use tokio::runtime::Handle;
+
+use crate::deadlines::*;
+use crate::error::RpcErrorKind;
+use crate::service::{HalServiceClient, ReactorServiceClient, SupervisorServiceClient};
+
+/// Extra time the outer safety timeout allows beyond the call's deadline
+/// (tarpc normally reports the expiry itself).
+const GRACE: Duration = Duration::from_millis(250);
+
+/// Connection and deadline settings of a client.
+#[derive(Clone, Debug)]
+pub struct ClientOptions {
+    /// Time allowed for connecting (also bounded by the call's deadline).
+    /// Default 1 s.
+    pub connect_timeout: Duration,
+    /// If set, replaces the default deadline of every method.
+    pub deadline: Option<Duration>,
+    /// Per-method deadlines (by trait method name, e.g. `"measure_spectrum"`),
+    /// taking precedence over [`ClientOptions::deadline`].
+    pub method_deadlines: HashMap<String, Duration>,
+}
+
+impl Default for ClientOptions {
+    fn default() -> Self {
+        ClientOptions { connect_timeout: Duration::from_secs(1), deadline: None, method_deadlines: HashMap::new() }
+    }
+}
+
+impl ClientOptions {
+    /// The deadline for `method`, whose group default is `default`.
+    pub fn deadline_for(&self, method: &str, default: Duration) -> Duration {
+        self.method_deadlines.get(method).copied().or(self.deadline).unwrap_or(default)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Connection handling
+// ---------------------------------------------------------------------------
+
+/// A tarpc client type that can connect to a Unix socket.
+pub(crate) trait Connect: Clone + Send + Sync + 'static {
+    /// Connects and spawns the dispatch task. The returned flag is set when
+    /// the dispatch task ends, i.e. the connection is dead.
+    fn connect(path: PathBuf) -> BoxFuture<'static, io::Result<(Self, Arc<AtomicBool>)>>;
+}
+
+macro_rules! impl_connect {
+    ($client:ty) => {
+        impl Connect for $client {
+            fn connect(path: PathBuf) -> BoxFuture<'static, io::Result<(Self, Arc<AtomicBool>)>> {
+                Box::pin(async move {
+                    let transport = tarpc::serde_transport::unix::connect(&path, Json::default).await?;
+                    let new = <$client>::new(tarpc::client::Config::default(), transport);
+                    let closed = Arc::new(AtomicBool::new(false));
+                    let flag = closed.clone();
+                    let dispatch = new.dispatch;
+                    tokio::spawn(async move {
+                        let _ = dispatch.await;
+                        flag.store(true, Ordering::SeqCst);
+                    });
+                    Ok((new.client, closed))
+                })
+            }
+        }
+    };
+}
+impl_connect!(HalServiceClient);
+impl_connect!(ReactorServiceClient);
+impl_connect!(SupervisorServiceClient);
+
+struct State<C> {
+    generation: u64,
+    conn: Option<(C, Arc<AtomicBool>)>,
+}
+
+/// A lazily connected, reconnecting channel to one server.
+pub(crate) struct Link<C, E> {
+    path: Arc<PathBuf>,
+    state: Arc<tokio::sync::Mutex<State<C>>>,
+    opts: Arc<ClientOptions>,
+    _error: PhantomData<fn() -> E>,
+}
+
+impl<C, E> Clone for Link<C, E> {
+    fn clone(&self) -> Self {
+        Link { path: self.path.clone(), state: self.state.clone(), opts: self.opts.clone(), _error: PhantomData }
+    }
+}
+
+impl<C: Connect, E: RpcErrorKind> Link<C, E> {
+    fn new(path: PathBuf) -> Self {
+        Link {
+            path: Arc::new(path),
+            state: Arc::new(tokio::sync::Mutex::new(State { generation: 0, conn: None })),
+            opts: Arc::new(ClientOptions::default()),
+            _error: PhantomData,
+        }
+    }
+
+    fn with_options(&self, opts: ClientOptions) -> Self {
+        Link { opts: Arc::new(opts), ..self.clone() }
+    }
+
+    /// The connection, (re)established if there is none or it is dead.
+    async fn client(&self, deadline: Instant) -> Result<(C, u64), E> {
+        let mut st = self.state.lock().await;
+        if let Some((c, closed)) = &st.conn {
+            if !closed.load(Ordering::SeqCst) {
+                return Ok((c.clone(), st.generation));
+            }
+            st.conn = None;
+        }
+        let budget = self.opts.connect_timeout.min(deadline.saturating_duration_since(Instant::now()));
+        let path = (*self.path).clone();
+        match tokio::time::timeout(budget, C::connect(path)).await {
+            Ok(Ok((c, closed))) => {
+                st.generation += 1;
+                st.conn = Some((c.clone(), closed));
+                Ok((c, st.generation))
+            }
+            Ok(Err(e)) => Err(E::unavailable(format!("cannot connect to {}: {e}", self.path.display()))),
+            Err(_) => Err(E::timeout(format!("connecting to {} timed out", self.path.display()))),
+        }
+    }
+
+    async fn drop_connection(&self, generation: u64) {
+        let mut st = self.state.lock().await;
+        if st.generation == generation {
+            st.conn = None;
+        }
+    }
+
+    /// One call, no retries. `f` performs the tarpc call with the given
+    /// context.
+    async fn call<T, F, Fut>(&self, method: &'static str, default: Duration, f: F) -> Result<T, E>
+    where
+        F: FnOnce(C, tarpc::context::Context) -> Fut,
+        Fut: Future<Output = Result<Result<T, E>, RpcError>>,
+    {
+        let total = self.opts.deadline_for(method, default);
+        let deadline = Instant::now() + total;
+        let (client, generation) = self.client(deadline).await?;
+        let mut ctx = tarpc::context::current();
+        ctx.deadline = deadline;
+        let outer = tokio::time::Instant::from_std(deadline + GRACE);
+        match tokio::time::timeout_at(outer, f(client, ctx)).await {
+            Ok(Ok(domain)) => domain,
+            Ok(Err(RpcError::DeadlineExceeded)) | Err(_) => {
+                Err(E::timeout(format!("{method}: deadline of {total:?} exceeded")))
+            }
+            // The server throttles a connection above its in-flight limit by
+            // rejecting the excess request without running it.
+            Ok(Err(RpcError::Server(e))) if e.kind == io::ErrorKind::WouldBlock => {
+                Err(E::unavailable(format!("{method}: server busy (too many requests in flight): {e}")))
+            }
+            Ok(Err(RpcError::Server(e))) => Err(E::internal(format!("{method}: server error: {e}"))),
+            Ok(Err(e)) => {
+                self.drop_connection(generation).await;
+                Err(E::unavailable(format!("{method}: {e}")))
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Async clients
+// ---------------------------------------------------------------------------
+
+macro_rules! async_client {
+    (
+        $(#[$meta:meta])*
+        $name:ident, $client:ty, $err:ty;
+        $( $method:ident ( $($arg:ident : $aty:ty),* ) -> $ret:ty = $deadline:expr; )*
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone)]
+        pub struct $name {
+            link: Link<$client, $err>,
+        }
+
+        impl $name {
+            /// A client for the server on `socket`. Connects on the first call.
+            pub fn new(socket: impl Into<PathBuf>) -> Self {
+                $name { link: Link::new(socket.into()) }
+            }
+
+            /// A client sharing this connection but with other options.
+            pub fn with_options(&self, options: ClientOptions) -> Self {
+                $name { link: self.link.with_options(options) }
+            }
+
+            /// A client sharing this connection whose every call has the
+            /// deadline `deadline` instead of the method defaults.
+            pub fn with_deadline(&self, deadline: Duration) -> Self {
+                let mut o = (*self.link.opts).clone();
+                o.deadline = Some(deadline);
+                self.with_options(o)
+            }
+
+            /// The socket path.
+            pub fn socket(&self) -> &Path {
+                &self.link.path
+            }
+
+            $(
+                pub async fn $method(&self $(, $arg: $aty)*) -> Result<$ret, $err> {
+                    self.link
+                        .call(stringify!($method), $deadline, move |c, ctx| async move { c.$method(ctx $(, $arg)*).await })
+                        .await
+                }
+            )*
+        }
+    };
+}
+
+async_client! {
+    /// Async client of the HAL (`hal.sock`); all `Controller`, `Reactor` and
+    /// `HalAdmin` operations, the device as first argument where needed.
+    AsyncHalClient, HalServiceClient, HalError;
+    devices() -> Vec<ReactorInfo> = FAST;
+    scan() -> ScanResult = SCAN;
+    health() -> HalHealth = FAST;
+    info(device: DeviceId) -> ReactorInfo = FAST;
+    acquire(device: DeviceId, holder: String, resources: Vec<Resource>, duration: Duration) -> LeaseGrant = ACTUATE;
+    renew(device: DeviceId, lease: LeaseId, duration: Duration) -> LeaseGrant = ACTUATE;
+    release(device: DeviceId, lease: LeaseId) -> () = ACTUATE;
+    set_outputs(device: DeviceId, lease: LeaseId, levels: Vec<OutputLevel>, ttl: Option<Duration>) -> () = ACTUATE;
+    run_pump(device: DeviceId, lease: LeaseId, pump: PumpId, direction: Direction, duration: Duration) -> () = ACTUATE;
+    stop_pumps(device: DeviceId, lease: LeaseId) -> () = ACTUATE;
+    read_temperatures(device: DeviceId) -> Temperatures = TEMPERATURES;
+    measure_spectrum(device: DeviceId, request: SpectrumRequest) -> Spectrum = SPECTRUM;
+    force_release(device: DeviceId, holder_prefix: Option<String>) -> u32 = ACTUATE;
+    all_off(device: DeviceId) -> () = ACTUATE;
+    all_off_everywhere() -> () = ACTUATE;
+    reset_fault(device: DeviceId) -> ReactorInfo = SCAN;
+    reset_heater_lock(device: DeviceId) -> () = LIFECYCLE;
+}
+
+async_client! {
+    /// Async client of a reactor process (`reactor-<id>.sock`).
+    AsyncReactorClient, ReactorServiceClient, ControlError;
+    ping() -> PingInfo = FAST;
+    status() -> ReactorStatus = FAST;
+    variables() -> VarSnapshot = FAST;
+    set_variable(name: VarName, value: Value) -> Value = FAST;
+    release_manual(resource: String) -> () = FAST;
+    script_state(script: String) -> serde_json::Map<String, serde_json::Value> = FAST;
+    configure(config: RunConfig) -> () = LIFECYCLE;
+    start() -> () = LIFECYCLE;
+    stop() -> () = STOP;
+    history(query: HistoryQuery) -> History = FAST;
+    records(query: RecordQuery) -> RecordPage = FAST;
+    measure(request: MeasureRequest) -> MeasureResult = MEASURE;
+    calibrate_od(request: CalibrateOd) -> OdCalibration = MEASURE;
+    join_experiment(experiment: ExperimentRef) -> () = STOP;
+    leave_experiment() -> () = STOP;
+}
+
+async_client! {
+    /// Async client of the supervisor (`control.sock`).
+    AsyncSupervisorClient, SupervisorServiceClient, ControlError;
+    list_reactors() -> Vec<ReactorEntry> = FAST;
+    rescan() -> ScanResult = SCAN;
+    health() -> SystemHealth = FAST;
+    restart_reactor(device: DeviceId) -> () = LIFECYCLE;
+    time_status() -> TimeStatus = FAST;
+    confirm_time(now: EpochMs) -> TimeStatus = LIFECYCLE;
+    set_reactor_name(device: DeviceId, name: Option<String>) -> () = LIFECYCLE;
+    create_experiment(request: CreateExperiment) -> ExperimentInfo = LIFECYCLE;
+    current_experiment() -> Option<ExperimentInfo> = FAST;
+    list_experiments() -> Vec<ExperimentInfo> = FAST;
+    end_experiment() -> ExperimentInfo = LONG;
+    export_csv(request: ExportRequest) -> ExportResult = LONG;
+    reset_fault(device: DeviceId) -> () = SCAN;
+    reset_heater_lock(device: DeviceId) -> () = LIFECYCLE;
+}
+
+// ---------------------------------------------------------------------------
+// Blocking facades
+// ---------------------------------------------------------------------------
+
+/// Runs `fut` on `rt` and waits for its result on the calling (plain) thread.
+fn block<T, E, Fut>(rt: &Handle, fut: Fut) -> Result<T, E>
+where
+    T: Send + 'static,
+    E: RpcErrorKind,
+    Fut: Future<Output = Result<T, E>> + Send + 'static,
+{
+    if Handle::try_current().is_ok() {
+        panic!("a blocking chibio-rpc client was called from inside a tokio runtime; use the async client");
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    rt.spawn(async move {
+        let _ = tx.send(fut.await);
+    });
+    rx.recv().unwrap_or_else(|_| Err(E::unavailable("the RPC runtime has shut down".to_string())))
+}
+
+macro_rules! facade_common {
+    ($name:ident, $async:ident) => {
+        impl $name {
+            /// A client for `socket` on the process-global RPC runtime.
+            pub fn new(socket: impl Into<PathBuf>) -> Self {
+                Self::with_runtime(socket, crate::runtime::global_handle())
+            }
+
+            /// A client for `socket` using the given RPC runtime.
+            pub fn with_runtime(socket: impl Into<PathBuf>, rt: Handle) -> Self {
+                $name { inner: $async::new(socket), rt }
+            }
+
+            /// A client sharing this connection with other options.
+            pub fn with_options(&self, options: ClientOptions) -> Self {
+                $name { inner: self.inner.with_options(options), rt: self.rt.clone() }
+            }
+
+            /// A client sharing this connection whose every call has the
+            /// deadline `deadline`.
+            pub fn with_deadline(&self, deadline: Duration) -> Self {
+                $name { inner: self.inner.with_deadline(deadline), rt: self.rt.clone() }
+            }
+
+            /// The socket path.
+            pub fn socket(&self) -> &Path {
+                self.inner.socket()
+            }
+        }
+    };
+}
+
+/// Blocking client of the HAL: implements [`Controller`] and [`HalAdmin`];
+/// [`HalClient::device`] (or `Controller::reactor`) gives a [`Reactor`] per
+/// device.
+#[derive(Clone)]
+pub struct HalClient {
+    inner: AsyncHalClient,
+    rt: Handle,
+}
+facade_common!(HalClient, AsyncHalClient);
+
+impl HalClient {
+    /// The [`Reactor`] handle of `id` (a concrete type, cheap to create).
+    pub fn device(&self, id: &DeviceId) -> HalClientReactor {
+        HalClientReactor { client: self.clone(), device: id.clone() }
+    }
+
+    /// The async client behind this facade.
+    pub fn as_async(&self) -> &AsyncHalClient {
+        &self.inner
+    }
+
+    fn run<T, Fut>(&self, f: impl FnOnce(AsyncHalClient) -> Fut) -> HalResult<T>
+    where
+        T: Send + 'static,
+        Fut: Future<Output = HalResult<T>> + Send + 'static,
+    {
+        block(&self.rt, f(self.inner.clone()))
+    }
+}
+
+impl Controller for HalClient {
+    fn devices(&self) -> HalResult<Vec<ReactorInfo>> {
+        self.run(|c| async move { c.devices().await })
+    }
+    fn reactor(&self, id: &DeviceId) -> Arc<dyn Reactor> {
+        Arc::new(self.device(id))
+    }
+    fn scan(&self) -> HalResult<ScanResult> {
+        self.run(|c| async move { c.scan().await })
+    }
+    fn health(&self) -> HalResult<HalHealth> {
+        self.run(|c| async move { c.health().await })
+    }
+}
+
+impl HalAdmin for HalClient {
+    fn force_release(&self, device: &DeviceId, holder_prefix: Option<&str>) -> HalResult<u32> {
+        let (device, prefix) = (device.clone(), holder_prefix.map(str::to_string));
+        self.run(|c| async move { c.force_release(device, prefix).await })
+    }
+    fn all_off(&self, device: &DeviceId) -> HalResult<()> {
+        let device = device.clone();
+        self.run(|c| async move { c.all_off(device).await })
+    }
+    fn all_off_everywhere(&self) -> HalResult<()> {
+        self.run(|c| async move { c.all_off_everywhere().await })
+    }
+    fn reset_fault(&self, device: &DeviceId) -> HalResult<ReactorInfo> {
+        let device = device.clone();
+        self.run(|c| async move { c.reset_fault(device).await })
+    }
+    fn reset_heater_lock(&self, device: &DeviceId) -> HalResult<()> {
+        let device = device.clone();
+        self.run(|c| async move { c.reset_heater_lock(device).await })
+    }
+}
+
+/// The [`Reactor`] of one device, over the HAL connection of a [`HalClient`].
+#[derive(Clone)]
+pub struct HalClientReactor {
+    client: HalClient,
+    device: DeviceId,
+}
+
+impl HalClientReactor {
+    /// The same handle with another deadline for every call.
+    pub fn with_deadline(&self, deadline: Duration) -> Self {
+        HalClientReactor { client: self.client.with_deadline(deadline), device: self.device.clone() }
+    }
+
+    fn run<T, Fut>(&self, f: impl FnOnce(AsyncHalClient, DeviceId) -> Fut) -> HalResult<T>
+    where
+        T: Send + 'static,
+        Fut: Future<Output = HalResult<T>> + Send + 'static,
+    {
+        block(&self.client.rt, f(self.client.inner.clone(), self.device.clone()))
+    }
+}
+
+impl Reactor for HalClientReactor {
+    fn device_id(&self) -> &DeviceId {
+        &self.device
+    }
+    fn info(&self) -> HalResult<ReactorInfo> {
+        self.run(|c, d| async move { c.info(d).await })
+    }
+    fn acquire(&self, holder: &str, resources: &[Resource], duration: Duration) -> HalResult<LeaseGrant> {
+        let (holder, resources) = (holder.to_string(), resources.to_vec());
+        self.run(|c, d| async move { c.acquire(d, holder, resources, duration).await })
+    }
+    fn renew(&self, lease: LeaseId, duration: Duration) -> HalResult<LeaseGrant> {
+        self.run(|c, d| async move { c.renew(d, lease, duration).await })
+    }
+    fn release(&self, lease: LeaseId) -> HalResult<()> {
+        self.run(|c, d| async move { c.release(d, lease).await })
+    }
+    fn set_outputs(&self, lease: LeaseId, levels: &[OutputLevel], ttl: Option<Duration>) -> HalResult<()> {
+        let levels = levels.to_vec();
+        self.run(|c, d| async move { c.set_outputs(d, lease, levels, ttl).await })
+    }
+    fn run_pump(&self, lease: LeaseId, pump: PumpId, direction: Direction, duration: Duration) -> HalResult<()> {
+        self.run(|c, d| async move { c.run_pump(d, lease, pump, direction, duration).await })
+    }
+    fn stop_pumps(&self, lease: LeaseId) -> HalResult<()> {
+        self.run(|c, d| async move { c.stop_pumps(d, lease).await })
+    }
+    fn read_temperatures(&self) -> HalResult<Temperatures> {
+        self.run(|c, d| async move { c.read_temperatures(d).await })
+    }
+    fn measure_spectrum(&self, req: &SpectrumRequest) -> HalResult<Spectrum> {
+        let req = req.clone();
+        self.run(|c, d| async move { c.measure_spectrum(d, req).await })
+    }
+}
+
+/// Blocking client of a reactor process: implements [`ReactorControl`].
+#[derive(Clone)]
+pub struct ReactorClient {
+    inner: AsyncReactorClient,
+    rt: Handle,
+}
+facade_common!(ReactorClient, AsyncReactorClient);
+
+impl ReactorClient {
+    /// The async client behind this facade.
+    pub fn as_async(&self) -> &AsyncReactorClient {
+        &self.inner
+    }
+
+    fn run<T, Fut>(&self, f: impl FnOnce(AsyncReactorClient) -> Fut) -> ControlResult<T>
+    where
+        T: Send + 'static,
+        Fut: Future<Output = ControlResult<T>> + Send + 'static,
+    {
+        block(&self.rt, f(self.inner.clone()))
+    }
+}
+
+impl ReactorControl for ReactorClient {
+    fn ping(&self) -> ControlResult<PingInfo> {
+        self.run(|c| async move { c.ping().await })
+    }
+    fn status(&self) -> ControlResult<ReactorStatus> {
+        self.run(|c| async move { c.status().await })
+    }
+    fn variables(&self) -> ControlResult<VarSnapshot> {
+        self.run(|c| async move { c.variables().await })
+    }
+    fn set_variable(&self, name: &VarName, value: Value) -> ControlResult<Value> {
+        let name = name.clone();
+        self.run(|c| async move { c.set_variable(name, value).await })
+    }
+    fn release_manual(&self, resource: &str) -> ControlResult<()> {
+        let resource = resource.to_string();
+        self.run(|c| async move { c.release_manual(resource).await })
+    }
+    fn script_state(&self, script: &str) -> ControlResult<serde_json::Map<String, serde_json::Value>> {
+        let script = script.to_string();
+        self.run(|c| async move { c.script_state(script).await })
+    }
+    fn configure(&self, config: RunConfig) -> ControlResult<()> {
+        self.run(|c| async move { c.configure(config).await })
+    }
+    fn start(&self) -> ControlResult<()> {
+        self.run(|c| async move { c.start().await })
+    }
+    fn stop(&self) -> ControlResult<()> {
+        self.run(|c| async move { c.stop().await })
+    }
+    fn history(&self, query: HistoryQuery) -> ControlResult<History> {
+        self.run(|c| async move { c.history(query).await })
+    }
+    fn records(&self, query: RecordQuery) -> ControlResult<RecordPage> {
+        self.run(|c| async move { c.records(query).await })
+    }
+    fn measure(&self, request: MeasureRequest) -> ControlResult<MeasureResult> {
+        self.run(|c| async move { c.measure(request).await })
+    }
+    fn calibrate_od(&self, request: CalibrateOd) -> ControlResult<OdCalibration> {
+        self.run(|c| async move { c.calibrate_od(request).await })
+    }
+    fn join_experiment(&self, experiment: ExperimentRef) -> ControlResult<()> {
+        self.run(|c| async move { c.join_experiment(experiment).await })
+    }
+    fn leave_experiment(&self) -> ControlResult<()> {
+        self.run(|c| async move { c.leave_experiment().await })
+    }
+}
+
+/// Blocking client of the supervisor: implements [`ControlService`].
+#[derive(Clone)]
+pub struct SupervisorClient {
+    inner: AsyncSupervisorClient,
+    rt: Handle,
+}
+facade_common!(SupervisorClient, AsyncSupervisorClient);
+
+impl SupervisorClient {
+    /// The async client behind this facade.
+    pub fn as_async(&self) -> &AsyncSupervisorClient {
+        &self.inner
+    }
+
+    fn run<T, Fut>(&self, f: impl FnOnce(AsyncSupervisorClient) -> Fut) -> ControlResult<T>
+    where
+        T: Send + 'static,
+        Fut: Future<Output = ControlResult<T>> + Send + 'static,
+    {
+        block(&self.rt, f(self.inner.clone()))
+    }
+}
+
+impl ControlService for SupervisorClient {
+    fn list_reactors(&self) -> ControlResult<Vec<ReactorEntry>> {
+        self.run(|c| async move { c.list_reactors().await })
+    }
+    fn rescan(&self) -> ControlResult<ScanResult> {
+        self.run(|c| async move { c.rescan().await })
+    }
+    fn health(&self) -> ControlResult<SystemHealth> {
+        self.run(|c| async move { c.health().await })
+    }
+    fn restart_reactor(&self, device: &DeviceId) -> ControlResult<()> {
+        let device = device.clone();
+        self.run(|c| async move { c.restart_reactor(device).await })
+    }
+    fn time_status(&self) -> ControlResult<TimeStatus> {
+        self.run(|c| async move { c.time_status().await })
+    }
+    fn confirm_time(&self, now: EpochMs) -> ControlResult<TimeStatus> {
+        self.run(|c| async move { c.confirm_time(now).await })
+    }
+    fn set_reactor_name(&self, device: &DeviceId, name: Option<String>) -> ControlResult<()> {
+        let device = device.clone();
+        self.run(|c| async move { c.set_reactor_name(device, name).await })
+    }
+    fn create_experiment(&self, request: CreateExperiment) -> ControlResult<ExperimentInfo> {
+        self.run(|c| async move { c.create_experiment(request).await })
+    }
+    fn current_experiment(&self) -> ControlResult<Option<ExperimentInfo>> {
+        self.run(|c| async move { c.current_experiment().await })
+    }
+    fn list_experiments(&self) -> ControlResult<Vec<ExperimentInfo>> {
+        self.run(|c| async move { c.list_experiments().await })
+    }
+    fn end_experiment(&self) -> ControlResult<ExperimentInfo> {
+        self.run(|c| async move { c.end_experiment().await })
+    }
+    fn export_csv(&self, request: ExportRequest) -> ControlResult<ExportResult> {
+        self.run(|c| async move { c.export_csv(request).await })
+    }
+    fn reset_fault(&self, device: &DeviceId) -> ControlResult<()> {
+        let device = device.clone();
+        self.run(|c| async move { c.reset_fault(device).await })
+    }
+    fn reset_heater_lock(&self, device: &DeviceId) -> ControlResult<()> {
+        let device = device.clone();
+        self.run(|c| async move { c.reset_heater_lock(device).await })
+    }
+}

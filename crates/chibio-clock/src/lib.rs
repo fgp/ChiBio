@@ -34,7 +34,9 @@
 
 use std::fmt;
 use std::ops::{Add, Sub};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -479,10 +481,10 @@ impl Clock for SystemClock {
 }
 
 // ---------------------------------------------------------------------------
-// VirtualClock (interface; implementation: WP 2.3)
+// VirtualClock
 // ---------------------------------------------------------------------------
 
-/// A deterministic simulated clock (WP 2.3 implements it; the interface is
+/// A deterministic simulated clock (WP 2.3; the interface is
 /// fixed here).
 ///
 /// # Time model
@@ -525,85 +527,453 @@ impl Clock for SystemClock {
 ///   receiver running before the sender starts waiting, the clock never sees
 ///   "everyone blocked" during the hand-off.
 pub struct VirtualClock {
-    _private: (),
+    inner: Arc<VcInner>,
+}
+
+struct VcInner {
+    state: Mutex<VcState>,
+    /// Notified whenever a waiter's outcome is set.
+    cv_wake: Condvar,
+    /// Notified whenever "running participants" or "holds" may have dropped
+    /// (for `advance`/`run_until` drivers).
+    cv_quiet: Condvar,
+}
+
+struct VcState {
+    now: MonoTime,
+    start_wall: EpochMs,
+    wall_shift_ms: i64,
+    auto: bool,
+    next_seq: u64,
+    holds: usize,
+    /// Participants by thread; `running` = those not blocked in a wait.
+    participants: HashMap<ThreadId, PInfo>,
+    running: usize,
+    waiters: Vec<Waiter>,
+    quiesce_timeout: Duration,
+}
+
+struct PInfo {
+    name: String,
+    /// Nested registrations on the same thread.
+    count: usize,
+    blocked: bool,
+}
+
+struct Waiter {
+    seq: u64,
+    deadline: Option<MonoTime>,
+    /// The participant thread this waiter belongs to, if any.
+    participant: Option<ThreadId>,
+    /// Name of the waiting thread (diagnostics).
+    who: String,
+    outcome: Arc<OnceLock<WaitOutcome>>,
 }
 
 impl fmt::Debug for VirtualClock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("VirtualClock").finish_non_exhaustive()
+        let st = self.inner.lock();
+        f.debug_struct("VirtualClock")
+            .field("now", &st.now)
+            .field("auto_advance", &st.auto)
+            .field("participants", &st.participants.len())
+            .field("running", &st.running)
+            .field("holds", &st.holds)
+            .field("waiters", &st.waiters.len())
+            .finish()
     }
 }
 
-const WP23: &str = "VirtualClock is implemented in WP 2.3";
+impl VcInner {
+    fn lock(&self) -> MutexGuard<'_, VcState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Called after any change that can make "all blocked" true.
+    fn after_change(&self, st: &mut VcState) {
+        st.auto_step();
+        self.cv_wake.notify_all();
+        self.cv_quiet.notify_all();
+    }
+
+    /// Waits (driver side) until no participant is running (and, if
+    /// `respect_holds`, no hold is alive). Panics with diagnostics after the
+    /// real-time quiesce timeout: a participant that never blocks is a bug in
+    /// the simulated system.
+    fn wait_quiet<'a>(&'a self, mut st: MutexGuard<'a, VcState>, respect_holds: bool) -> MutexGuard<'a, VcState> {
+        let started = Instant::now();
+        while st.running > 0 || (respect_holds && st.holds > 0) {
+            let timeout = st.quiesce_timeout;
+            let elapsed = started.elapsed();
+            if elapsed >= timeout {
+                let report = st.describe();
+                drop(st);
+                panic!(
+                    "VirtualClock: participants did not all block within {timeout:?} of real time \
+                     (a participant is busy-looping, blocked outside Clock::wait_until, or a Hold was leaked)\n{report}"
+                );
+            }
+            st = self.cv_quiet.wait_timeout(st, timeout - elapsed).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        st
+    }
+}
+
+impl VcState {
+    /// Index of the waiter with the earliest deadline (ties: lowest `seq`).
+    fn earliest(&self) -> Option<usize> {
+        self.waiters
+            .iter()
+            .enumerate()
+            .filter_map(|(i, w)| w.deadline.map(|d| (d, w.seq, i)))
+            .min()
+            .map(|(_, _, i)| i)
+    }
+
+    /// Completes waiter `idx` with `outcome`; marks its participant running.
+    fn complete(&mut self, idx: usize, outcome: WaitOutcome) {
+        let w = self.waiters.remove(idx);
+        let _ = w.outcome.set(outcome);
+        if let Some(tid) = w.participant {
+            if let Some(p) = self.participants.get_mut(&tid) {
+                if p.blocked {
+                    p.blocked = false;
+                    self.running += 1;
+                }
+            }
+        }
+    }
+
+    /// Conditions 1 and 2 of the auto-advance rule.
+    fn all_blocked(&self) -> bool {
+        !self.participants.is_empty() && self.running == 0
+    }
+
+    fn is_stalled(&self) -> bool {
+        self.all_blocked() && self.holds == 0 && self.waiters.iter().all(|w| w.deadline.is_none())
+    }
+
+    /// Auto-advance: while the conditions hold, jump to the earliest deadline
+    /// and wake that waiter. Stops once a participant has been woken.
+    fn auto_step(&mut self) {
+        while self.auto && self.all_blocked() && self.holds == 0 {
+            let Some(i) = self.earliest() else { return };
+            let d = self.waiters[i].deadline.unwrap_or(self.now);
+            if d > self.now {
+                self.now = d;
+            }
+            self.complete(i, WaitOutcome::DeadlineReached);
+        }
+    }
+
+    fn describe(&self) -> String {
+        let mut s = format!(
+            "virtual time {:.6} s, auto_advance={}, holds={}, {} participant(s), {} waiter(s)",
+            self.now.since_origin().as_secs_f64(),
+            self.auto,
+            self.holds,
+            self.participants.len(),
+            self.waiters.len()
+        );
+        let mut names: Vec<_> = self.participants.values().collect();
+        names.sort_by(|a, b| a.name.cmp(&b.name));
+        for p in names {
+            s.push_str(&format!("\n  participant {:?}: {}", p.name, if p.blocked { "blocked" } else { "RUNNING" }));
+        }
+        for w in &self.waiters {
+            let dl = match w.deadline {
+                Some(d) => format!("until {:.6} s", d.since_origin().as_secs_f64()),
+                None => "signal only".to_string(),
+            };
+            s.push_str(&format!(
+                "\n  waiter #{} ({}{}): {}",
+                w.seq,
+                w.who,
+                if w.participant.is_some() { ", participant" } else { "" },
+                dl
+            ));
+        }
+        s
+    }
+}
 
 impl VirtualClock {
     /// A new virtual clock at monotonic zero and wall time `start_wall`, with
     /// auto-advance off.
     pub fn new(start_wall: EpochMs) -> Arc<VirtualClock> {
-        let _ = start_wall;
-        todo!("{WP23}")
+        Arc::new(VirtualClock {
+            inner: Arc::new(VcInner {
+                state: Mutex::new(VcState {
+                    now: MonoTime::ZERO,
+                    start_wall,
+                    wall_shift_ms: 0,
+                    auto: false,
+                    next_seq: 0,
+                    holds: 0,
+                    participants: HashMap::new(),
+                    running: 0,
+                    waiters: Vec::new(),
+                    quiesce_timeout: Duration::from_secs(30),
+                }),
+                cv_wake: Condvar::new(),
+                cv_quiet: Condvar::new(),
+            }),
+        })
     }
 
     /// Advances time by `d`, waking every waiter whose deadline is reached,
     /// in deadline order. Returns when all woken participants are blocked
     /// again (so a test can assert on their effects deterministically), or
     /// immediately if there are no participants.
+    ///
+    /// Waiters are released one at a time (deadline, then arrival order) and
+    /// the clock waits for the system to settle before releasing the next, so
+    /// effects of earlier deadlines are visible to later ones. Must not be
+    /// called from a participant thread (it would wait for itself). Holds do
+    /// not delay an explicit advance. Panics with a diagnostic if the
+    /// participants do not settle within the real-time quiesce timeout
+    /// ([`set_quiesce_timeout`](VirtualClock::set_quiesce_timeout)).
     pub fn advance(&self, d: Duration) {
-        let _ = d;
-        todo!("{WP23}")
+        let target = self.now() + d;
+        self.advance_to(target);
     }
 
     /// Advances to `t` (no-op if `t` is not in the future). Same semantics as
     /// [`advance`](VirtualClock::advance).
     pub fn advance_to(&self, t: MonoTime) {
-        let _ = t;
-        todo!("{WP23}")
+        self.drive(t, false);
+    }
+
+    /// Core of `advance_to` / `run_until`: steps through the waiters with
+    /// deadline <= `t`, letting the system settle after each, then sets the
+    /// time to `t`. Returns `false` if it stopped because of a stall.
+    fn drive(&self, t: MonoTime, respect_holds: bool) -> bool {
+        self.assert_not_participant("advance/run_until");
+        let inner = &*self.inner;
+        let mut st = inner.lock();
+        loop {
+            st = inner.wait_quiet(st, respect_holds);
+            match st.earliest() {
+                Some(i) if st.waiters[i].deadline.is_some_and(|d| d <= t) => {
+                    let d = st.waiters[i].deadline.unwrap_or(st.now);
+                    if d > st.now {
+                        st.now = d;
+                    }
+                    st.complete(i, WaitOutcome::DeadlineReached);
+                    inner.cv_wake.notify_all();
+                }
+                _ => {
+                    if respect_holds && !st.participants.is_empty() && st.is_stalled() {
+                        return false;
+                    }
+                    if t > st.now {
+                        st.now = t;
+                    }
+                    inner.cv_wake.notify_all();
+                    return true;
+                }
+            }
+        }
+    }
+
+    fn assert_not_participant(&self, what: &str) {
+        let st = self.inner.lock();
+        assert!(
+            !st.participants.contains_key(&std::thread::current().id()),
+            "VirtualClock::{what} called from a registered participant thread (it would wait for itself)"
+        );
     }
 
     /// Turns auto-advance on or off (see the type docs).
     pub fn set_auto_advance(&self, on: bool) {
-        let _ = on;
-        todo!("{WP23}")
+        let mut st = self.inner.lock();
+        st.auto = on;
+        self.inner.after_change(&mut st);
     }
 
     /// Runs auto-advance until simulated time reaches `t` or the simulation
     /// stalls, then turns auto-advance off. Returns the reached time.
+    ///
+    /// The caller must not be a participant. Unlike free-running
+    /// auto-advance this never goes past `t`, and (unlike
+    /// [`advance_to`](VirtualClock::advance_to)) it respects holds and stops
+    /// early on a stall (every participant blocked, no deadline pending).
+    /// With no participants registered it is `advance_to`.
     pub fn run_until(&self, t: MonoTime) -> MonoTime {
-        let _ = t;
-        todo!("{WP23}")
+        self.set_auto_advance(false);
+        self.drive(t, true);
+        self.now()
     }
 
-    /// Whether auto-advance found every participant blocked with no deadline
-    /// pending (a deadlock in the simulated system).
+    /// Whether every participant is blocked with no deadline pending and no
+    /// hold alive (a deadlock in the simulated system).
     pub fn is_stalled(&self) -> bool {
-        todo!("{WP23}")
+        self.inner.lock().is_stalled()
+    }
+
+    /// A multi-line description of the clock's state: time, every participant
+    /// (blocked/RUNNING), holds and every waiter. For diagnosing stalls.
+    pub fn describe(&self) -> String {
+        self.inner.lock().describe()
+    }
+
+    /// Real-time limit after which `advance`/`run_until` give up waiting for
+    /// participants to block and panic with [`describe`](VirtualClock::describe)
+    /// output (default 30 s). This is the only use of real time in the clock.
+    pub fn set_quiesce_timeout(&self, d: Duration) {
+        self.inner.lock().quiesce_timeout = d;
+    }
+
+    /// Number of registered participants (threads).
+    pub fn participant_count(&self) -> usize {
+        self.inner.lock().participants.len()
     }
 }
 
 impl Clock for VirtualClock {
     fn now(&self) -> MonoTime {
-        todo!("{WP23}")
+        self.inner.lock().now
     }
+
     fn wall(&self) -> EpochMs {
-        todo!("{WP23}")
+        let st = self.inner.lock();
+        EpochMs(st.start_wall.0 + st.wall_shift_ms + (st.now.as_nanos() / 1_000_000) as i64)
     }
+
     fn wait_until(&self, deadline: Option<MonoTime>, signal: Option<&Signal>) -> WaitOutcome {
-        let _ = (deadline, signal);
-        todo!("{WP23}")
+        if deadline.is_none() && signal.is_none() {
+            debug_assert!(false, "wait_until without deadline and signal");
+            return WaitOutcome::DeadlineReached;
+        }
+        let inner = &*self.inner;
+        let tid = std::thread::current().id();
+        let outcome = Arc::new(OnceLock::new());
+        let mut st = inner.lock();
+        let seq = st.next_seq;
+        st.next_seq += 1;
+
+        // Register the waker first (lock order: clock -> signal) so that a
+        // raise between the check and the wait cannot be lost.
+        let mut waker_key = None;
+        if let Some(sig) = signal {
+            let weak = Arc::downgrade(&self.inner);
+            let waker: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                if let Some(inner) = weak.upgrade() {
+                    let mut st = inner.lock();
+                    if let Some(i) = st.waiters.iter().position(|w| w.seq == seq) {
+                        st.complete(i, WaitOutcome::Signalled);
+                        inner.after_change(&mut st);
+                    }
+                }
+            });
+            let (key, raised) = sig.add_waker(waker);
+            if raised {
+                sig.remove_waker(key);
+                return WaitOutcome::Signalled;
+            }
+            waker_key = Some(key);
+        }
+        if deadline.is_some_and(|d| d <= st.now) {
+            if let (Some(sig), Some(k)) = (signal, waker_key) {
+                sig.remove_waker(k);
+            }
+            return WaitOutcome::DeadlineReached;
+        }
+
+        let is_participant = st.participants.contains_key(&tid);
+        let who = std::thread::current().name().map(str::to_string).unwrap_or_else(|| format!("{tid:?}"));
+        st.waiters.push(Waiter {
+            seq,
+            deadline,
+            participant: is_participant.then_some(tid),
+            who,
+            outcome: outcome.clone(),
+        });
+        if is_participant {
+            if let Some(p) = st.participants.get_mut(&tid) {
+                p.blocked = true;
+            }
+            st.running -= 1;
+        }
+        inner.after_change(&mut st);
+
+        let result = loop {
+            if let Some(o) = outcome.get() {
+                break *o;
+            }
+            st = inner.cv_wake.wait(st).unwrap_or_else(|e| e.into_inner());
+        };
+        drop(st);
+        if let (Some(sig), Some(k)) = (signal, waker_key) {
+            sig.remove_waker(k);
+        }
+        result
     }
+
     fn set_system_time(&self, wall: EpochMs) -> Result<(), ClockError> {
-        let _ = wall;
-        todo!("{WP23}")
+        if wall < MIN_PLAUSIBLE_WALL || wall > MAX_PLAUSIBLE_WALL {
+            return Err(ClockError::Implausible(wall));
+        }
+        let mut st = self.inner.lock();
+        let base = st.start_wall.0 + (st.now.as_nanos() / 1_000_000) as i64;
+        st.wall_shift_ms = wall.0 - base;
+        Ok(())
     }
+
     fn is_virtual(&self) -> bool {
         true
     }
+
     fn participant(&self, name: &str) -> Participant {
-        let _ = name;
-        todo!("{WP23}")
+        let tid = std::thread::current().id();
+        let mut st = self.inner.lock();
+        match st.participants.get_mut(&tid) {
+            Some(p) => p.count += 1,
+            None => {
+                st.participants.insert(tid, PInfo { name: name.to_string(), count: 1, blocked: false });
+                st.running += 1;
+            }
+        }
+        drop(st);
+        Participant::from_guard(Box::new(ParticipantGuard { inner: self.inner.clone(), tid }))
     }
+
     fn hold(&self) -> Hold {
-        todo!("{WP23}")
+        self.inner.lock().holds += 1;
+        Hold::from_guard(Box::new(HoldGuard { inner: self.inner.clone() }))
+    }
+}
+
+struct ParticipantGuard {
+    inner: Arc<VcInner>,
+    tid: ThreadId,
+}
+
+impl Drop for ParticipantGuard {
+    fn drop(&mut self) {
+        let mut st = self.inner.lock();
+        let Some(p) = st.participants.get_mut(&self.tid) else { return };
+        p.count -= 1;
+        if p.count == 0 {
+            let was_blocked = p.blocked;
+            st.participants.remove(&self.tid);
+            if !was_blocked {
+                st.running -= 1;
+            }
+            self.inner.after_change(&mut st);
+        }
+    }
+}
+
+struct HoldGuard {
+    inner: Arc<VcInner>,
+}
+
+impl Drop for HoldGuard {
+    fn drop(&mut self) {
+        let mut st = self.inner.lock();
+        st.holds = st.holds.saturating_sub(1);
+        self.inner.after_change(&mut st);
     }
 }
 
@@ -653,5 +1023,365 @@ mod tests {
     #[test]
     fn set_system_time_rejects_implausible() {
         assert!(matches!(SystemClock.set_system_time(EpochMs(0)), Err(ClockError::Implausible(_))));
+    }
+
+    // ----- VirtualClock -----------------------------------------------------
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread::JoinHandle;
+
+    const START: EpochMs = EpochMs(1_800_000_000_000);
+
+    /// Spawns a participant thread and returns once it is registered, so that
+    /// the test's advance calls cannot overtake it.
+    fn spawn_p<T: Send + 'static>(
+        clock: &Arc<VirtualClock>,
+        name: &str,
+        f: impl FnOnce(Arc<VirtualClock>) -> T + Send + 'static,
+    ) -> JoinHandle<T> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let c = clock.clone();
+        let h = std::thread::Builder::new()
+            .name(name.to_string())
+            .spawn(move || {
+                let name = std::thread::current().name().unwrap_or("p").to_string();
+                let _p = c.participant(&name);
+                tx.send(()).unwrap();
+                f(c)
+            })
+            .unwrap();
+        rx.recv().unwrap();
+        h
+    }
+
+    fn secs(s: u64) -> Duration {
+        Duration::from_secs(s)
+    }
+
+    /// Spins (real time) until `n` waiters are pending on the clock.
+    fn wait_for_waiters(c: &VirtualClock, n: usize) {
+        while c.describe().matches("waiter #").count() < n {
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn virtual_time_starts_at_zero_and_wall_follows() {
+        let c = VirtualClock::new(START);
+        assert!(c.is_virtual());
+        assert_eq!(c.now(), MonoTime::ZERO);
+        assert_eq!(c.wall(), START);
+        c.advance(secs(90));
+        assert_eq!(c.now(), MonoTime::ZERO + secs(90));
+        assert_eq!(c.wall(), EpochMs(START.0 + 90_000));
+        c.set_system_time(EpochMs(START.0 + 1_000_000)).unwrap();
+        assert_eq!(c.wall(), EpochMs(START.0 + 1_000_000));
+        c.advance(secs(1));
+        assert_eq!(c.wall(), EpochMs(START.0 + 1_001_000));
+        assert_eq!(c.now(), MonoTime::ZERO + secs(91));
+        assert!(matches!(c.set_system_time(EpochMs(5)), Err(ClockError::Implausible(_))));
+        // No-op for the past.
+        c.advance_to(MonoTime::ZERO);
+        assert_eq!(c.now(), MonoTime::ZERO + secs(91));
+    }
+
+    #[test]
+    fn past_deadline_and_raised_signal_return_at_once() {
+        let c = VirtualClock::new(START);
+        assert_eq!(c.wait_until(Some(MonoTime::ZERO), None), WaitOutcome::DeadlineReached);
+        let s = Signal::new();
+        s.raise();
+        assert_eq!(c.wait_until(Some(MonoTime::ZERO), Some(&s)), WaitOutcome::Signalled);
+        assert_eq!(c.wait_until(None, Some(&s)), WaitOutcome::Signalled);
+    }
+
+    #[test]
+    fn manual_advance_wakes_in_deadline_order() {
+        let c = VirtualClock::new(START);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut hs = Vec::new();
+        // Started in scrambled order; two share a deadline (arrival order wins).
+        for (name, d) in [("c", 30), ("a", 10), ("b1", 20), ("b2", 20)] {
+            let log = log.clone();
+            hs.push(spawn_p(&c, name, move |c| {
+                c.sleep(secs(d));
+                log.lock().unwrap().push((name, c.now().since_origin().as_secs()));
+            }));
+            // Make arrival order deterministic: wait until the sleeper blocked.
+            wait_for_waiters(&c, hs.len());
+        }
+        c.advance(secs(100));
+        for h in hs {
+            h.join().unwrap();
+        }
+        assert_eq!(*log.lock().unwrap(), vec![("a", 10), ("b1", 20), ("b2", 20), ("c", 30)]);
+        assert_eq!(c.now(), MonoTime::ZERO + secs(100));
+    }
+
+    #[test]
+    fn advance_stops_at_target_and_settles() {
+        let c = VirtualClock::new(START);
+        let n = Arc::new(AtomicUsize::new(0));
+        let n2 = n.clone();
+        let h = spawn_p(&c, "ticker", move |c| {
+            for _ in 0..5 {
+                c.sleep(secs(10));
+                n2.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        c.advance(secs(25));
+        // advance returned only after the ticker settled: exactly 2 ticks.
+        assert_eq!(n.load(Ordering::SeqCst), 2);
+        assert_eq!(c.now(), MonoTime::ZERO + secs(25));
+        c.advance(secs(100));
+        assert_eq!(n.load(Ordering::SeqCst), 5);
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn auto_advance_single_thread_sleeps_instantly() {
+        let c = VirtualClock::new(START);
+        let _p = c.participant("main");
+        c.set_auto_advance(true);
+        let real = Instant::now();
+        for _ in 0..1000 {
+            c.sleep(secs(3600));
+        }
+        assert_eq!(c.now(), MonoTime::ZERO + secs(3_600_000));
+        assert!(real.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn auto_advance_is_deterministic_across_threads() {
+        fn run() -> Vec<(String, u64)> {
+            let c = VirtualClock::new(START);
+            let log = Arc::new(Mutex::new(Vec::new()));
+            c.set_auto_advance(true);
+            let mut hs = Vec::new();
+            for (name, period) in [("fast", 7u64), ("mid", 11), ("slow", 13)] {
+                let log = log.clone();
+                let hold = c.hold();
+                let c2 = c.clone();
+                hs.push(std::thread::spawn(move || {
+                    let _p = c2.participant(name);
+                    drop(hold);
+                    for _ in 0..20 {
+                        c2.sleep(secs(period));
+                        // Work between waits: the clock cannot advance until
+                        // the thread blocks again.
+                        log.lock().unwrap().push((name.to_string(), c2.now().since_origin().as_secs()));
+                    }
+                }));
+            }
+            for h in hs {
+                h.join().unwrap();
+            }
+            Arc::try_unwrap(log).unwrap().into_inner().unwrap()
+        }
+        let a = run();
+        assert_eq!(a.len(), 60);
+        for (name, t) in &a {
+            let p = match name.as_str() {
+                "fast" => 7,
+                "mid" => 11,
+                _ => 13,
+            };
+            assert_eq!(t % p, 0, "{name} woke at {t}");
+        }
+        // Work is serialised between advances, so time is monotone in the log.
+        assert!(a.windows(2).all(|w| w[0].1 <= w[1].1), "{a:?}");
+        assert_eq!(a, run());
+    }
+
+    #[test]
+    fn auto_advance_waits_for_all_participants() {
+        let c = VirtualClock::new(START);
+        c.set_auto_advance(true);
+        let go = Signal::new();
+        let go2 = go.clone();
+        // `busy` stays running (never blocks on the clock) until released.
+        let busy = spawn_p(&c, "busy", move |c| {
+            while !go2.is_raised() {
+                std::thread::yield_now();
+            }
+            c.now()
+        });
+        let sleeper = spawn_p(&c, "sleeper", |c| {
+            c.sleep(secs(60));
+            c.now()
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(c.now(), MonoTime::ZERO);
+        go.raise();
+        assert_eq!(busy.join().unwrap(), MonoTime::ZERO);
+        // `busy` deregistered on exit; the sleeper is now the only participant.
+        assert_eq!(sleeper.join().unwrap(), MonoTime::ZERO + secs(60));
+    }
+
+    #[test]
+    fn hold_prevents_auto_advance() {
+        let c = VirtualClock::new(START);
+        c.set_auto_advance(true);
+        let hold = c.hold();
+        let h = spawn_p(&c, "s", |c| {
+            c.sleep(secs(5));
+            c.now()
+        });
+        wait_for_waiters(&c, 1);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(c.now(), MonoTime::ZERO);
+        drop(hold);
+        assert_eq!(h.join().unwrap(), MonoTime::ZERO + secs(5));
+    }
+
+    #[test]
+    fn signal_wakes_participant_without_time_passing() {
+        let c = VirtualClock::new(START);
+        c.set_auto_advance(true);
+        let sig = Signal::new();
+        let reply = Signal::new();
+        let (sig2, reply2) = (sig.clone(), reply.clone());
+        let _me = c.participant("main");
+        let worker = spawn_p(&c, "worker", move |c| {
+            let mut handled = 0;
+            while handled < 3 {
+                // Long timeout: if the hand-off were racy, time would jump.
+                let o = c.wait_until(Some(c.now() + secs(1000)), Some(&sig2));
+                assert_eq!(o, WaitOutcome::Signalled);
+                sig2.clear();
+                handled += 1;
+                reply2.raise();
+            }
+            c.now()
+        });
+        for _ in 0..3 {
+            sig.raise();
+            assert_eq!(c.wait_until(Some(c.now() + secs(1000)), Some(&reply)), WaitOutcome::Signalled);
+            reply.clear();
+        }
+        assert_eq!(worker.join().unwrap(), MonoTime::ZERO);
+        assert_eq!(c.now(), MonoTime::ZERO);
+    }
+
+    #[test]
+    fn signal_only_wait_and_stall_detection() {
+        let c = VirtualClock::new(START);
+        c.set_auto_advance(true);
+        let sig = Signal::new();
+        let sig2 = sig.clone();
+        let h = spawn_p(&c, "stuck", move |c| c.wait_until(None, Some(&sig2)));
+        wait_for_waiters(&c, 1);
+        assert!(c.is_stalled());
+        let report = c.describe();
+        assert!(report.contains("stuck") && report.contains("signal only"), "{report}");
+        // run_until reports the stall by returning early.
+        let t = c.run_until(MonoTime::ZERO + secs(500));
+        assert_eq!(t, MonoTime::ZERO);
+        sig.raise();
+        assert_eq!(h.join().unwrap(), WaitOutcome::Signalled);
+        assert!(!c.is_stalled());
+    }
+
+    #[test]
+    fn run_until_never_overshoots() {
+        let c = VirtualClock::new(START);
+        let n = Arc::new(AtomicUsize::new(0));
+        let n2 = n.clone();
+        let h = spawn_p(&c, "ticker", move |c| {
+            loop {
+                c.sleep(secs(10));
+                if n2.fetch_add(1, Ordering::SeqCst) + 1 == 1000 {
+                    return;
+                }
+            }
+        });
+        let t = c.run_until(MonoTime::ZERO + secs(95));
+        assert_eq!(t, MonoTime::ZERO + secs(95));
+        assert_eq!(n.load(Ordering::SeqCst), 9);
+        c.run_until(MonoTime::ZERO + secs(100_000));
+        assert_eq!(n.load(Ordering::SeqCst), 1000);
+        h.join().unwrap();
+        // No participants left: run_until is a plain advance.
+        assert_eq!(c.run_until(MonoTime::ZERO + secs(200_000)), MonoTime::ZERO + secs(200_000));
+    }
+
+    #[test]
+    fn non_participant_waiter_is_woken_by_advance() {
+        let c = VirtualClock::new(START);
+        let c2 = c.clone();
+        let h = std::thread::spawn(move || {
+            c2.sleep(secs(5));
+            c2.now()
+        });
+        wait_for_waiters(&c, 1);
+        c.advance(secs(10));
+        // Non-participants are not waited for, so the observed time is racy.
+        assert!(h.join().unwrap() >= MonoTime::ZERO + secs(5));
+    }
+
+    #[test]
+    fn deregistering_the_last_runner_advances() {
+        let c = VirtualClock::new(START);
+        c.set_auto_advance(true);
+        // Main is a participant and running: nothing advances.
+        let me = c.participant("main");
+        let sleeper = spawn_p(&c, "sleeper", |c| {
+            c.sleep(secs(30));
+            c.now()
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(c.now(), MonoTime::ZERO);
+        drop(me);
+        assert_eq!(sleeper.join().unwrap(), MonoTime::ZERO + secs(30));
+    }
+
+    #[test]
+    fn participant_that_never_blocks_is_diagnosed() {
+        let c = VirtualClock::new(START);
+        c.set_quiesce_timeout(Duration::from_millis(200));
+        let stop = Signal::new();
+        let stop2 = stop.clone();
+        // Waits outside the clock (a real condvar) -> looks "running".
+        let h = spawn_p(&c, "badly-behaved", move |_c| {
+            let (m, cv) = (Mutex::new(false), Condvar::new());
+            let mut g = m.lock().unwrap();
+            while !stop2.is_raised() {
+                g = cv.wait_timeout(g, Duration::from_millis(10)).unwrap().0;
+            }
+        });
+        let c2 = c.clone();
+        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c2.advance(secs(1)))).unwrap_err();
+        let msg = err.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(msg.contains("badly-behaved") && msg.contains("RUNNING"), "{msg}");
+        stop.raise();
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn advance_from_participant_is_rejected() {
+        let c = VirtualClock::new(START);
+        let _p = c.participant("me");
+        let c2 = c.clone();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c2.advance(secs(1))));
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn signal_during_a_deadline_wait() {
+        let c = VirtualClock::new(START);
+        let sig = Signal::new();
+        let sig2 = sig.clone();
+        let h = spawn_p(&c, "w", move |c| {
+            let a = c.wait_until(Some(c.now() + secs(50)), Some(&sig2));
+            let b = c.wait_until(Some(c.now() + secs(50)), None);
+            (a, b, c.now())
+        });
+        c.advance(secs(10));
+        sig.raise();
+        c.advance(secs(100));
+        let (a, b, t) = h.join().unwrap();
+        assert_eq!(a, WaitOutcome::Signalled);
+        assert_eq!(b, WaitOutcome::DeadlineReached);
+        assert_eq!(t, MonoTime::ZERO + secs(60));
     }
 }

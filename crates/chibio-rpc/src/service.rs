@@ -1,0 +1,80 @@
+//! tarpc service definitions: the sync traits of `chibio-api`, 1:1, with owned
+//! arguments (docs/RPC.md).
+
+use std::time::Duration;
+
+use chibio_api::clock::EpochMs;
+use chibio_api::control::*;
+use chibio_api::hal::*;
+use chibio_api::ids::*;
+use chibio_api::time::TimeStatus;
+use chibio_api::vars::{VarName, VarSnapshot, Value};
+
+// ---------------------------------------------------------------------------
+// Service definitions
+// ---------------------------------------------------------------------------
+
+/// The HAL (`hal.sock`): `Controller` + `Reactor` (per device) + `HalAdmin`.
+#[tarpc::service]
+pub trait HalService {
+    // Controller
+    async fn devices() -> HalResult<Vec<ReactorInfo>>;
+    async fn scan() -> HalResult<ScanResult>;
+    async fn health() -> HalResult<HalHealth>;
+    // Reactor
+    async fn info(device: DeviceId) -> HalResult<ReactorInfo>;
+    async fn acquire(device: DeviceId, holder: String, resources: Vec<Resource>, duration: Duration) -> HalResult<LeaseGrant>;
+    async fn renew(device: DeviceId, lease: LeaseId, duration: Duration) -> HalResult<LeaseGrant>;
+    async fn release(device: DeviceId, lease: LeaseId) -> HalResult<()>;
+    async fn set_outputs(device: DeviceId, lease: LeaseId, levels: Vec<OutputLevel>, ttl: Option<Duration>) -> HalResult<()>;
+    async fn run_pump(device: DeviceId, lease: LeaseId, pump: PumpId, direction: Direction, duration: Duration) -> HalResult<()>;
+    async fn stop_pumps(device: DeviceId, lease: LeaseId) -> HalResult<()>;
+    async fn read_temperatures(device: DeviceId) -> HalResult<Temperatures>;
+    async fn measure_spectrum(device: DeviceId, request: SpectrumRequest) -> HalResult<Spectrum>;
+    // HalAdmin
+    async fn force_release(device: DeviceId, holder_prefix: Option<String>) -> HalResult<u32>;
+    async fn all_off(device: DeviceId) -> HalResult<()>;
+    async fn all_off_everywhere() -> HalResult<()>;
+    async fn reset_fault(device: DeviceId) -> HalResult<ReactorInfo>;
+    async fn reset_heater_lock(device: DeviceId) -> HalResult<()>;
+}
+
+/// One reactor process (`reactor-<id>.sock`): `ReactorControl`.
+#[tarpc::service]
+pub trait ReactorService {
+    async fn ping() -> ControlResult<PingInfo>;
+    async fn status() -> ControlResult<ReactorStatus>;
+    async fn variables() -> ControlResult<VarSnapshot>;
+    async fn set_variable(name: VarName, value: Value) -> ControlResult<Value>;
+    async fn release_manual(resource: String) -> ControlResult<()>;
+    async fn script_state(script: String) -> ControlResult<serde_json::Map<String, serde_json::Value>>;
+    async fn configure(config: RunConfig) -> ControlResult<()>;
+    async fn start() -> ControlResult<()>;
+    async fn stop() -> ControlResult<()>;
+    async fn history(query: HistoryQuery) -> ControlResult<History>;
+    async fn records(query: RecordQuery) -> ControlResult<RecordPage>;
+    async fn measure(request: MeasureRequest) -> ControlResult<MeasureResult>;
+    async fn calibrate_od(request: CalibrateOd) -> ControlResult<OdCalibration>;
+    async fn join_experiment(experiment: ExperimentRef) -> ControlResult<()>;
+    async fn leave_experiment() -> ControlResult<()>;
+}
+
+/// The supervisor (`control.sock`): `ControlService`.
+#[tarpc::service]
+pub trait SupervisorService {
+    async fn list_reactors() -> ControlResult<Vec<ReactorEntry>>;
+    async fn rescan() -> ControlResult<ScanResult>;
+    async fn health() -> ControlResult<SystemHealth>;
+    async fn restart_reactor(device: DeviceId) -> ControlResult<()>;
+    async fn time_status() -> ControlResult<TimeStatus>;
+    async fn confirm_time(now: EpochMs) -> ControlResult<TimeStatus>;
+    async fn set_reactor_name(device: DeviceId, name: Option<String>) -> ControlResult<()>;
+    async fn create_experiment(request: CreateExperiment) -> ControlResult<ExperimentInfo>;
+    async fn current_experiment() -> ControlResult<Option<ExperimentInfo>>;
+    async fn list_experiments() -> ControlResult<Vec<ExperimentInfo>>;
+    async fn end_experiment() -> ControlResult<ExperimentInfo>;
+    async fn export_csv(request: ExportRequest) -> ControlResult<ExportResult>;
+    async fn reset_fault(device: DeviceId) -> ControlResult<()>;
+    async fn reset_heater_lock(device: DeviceId) -> ControlResult<()>;
+}
+

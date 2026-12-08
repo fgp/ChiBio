@@ -11,4 +11,7 @@
 //! `measure` (WP 2.4); `script` (WP 3.1); `coordinator`, `persist`, `packets`,
 //! `export`, `api` (WP 3.2).
 //!
-//! Empty until then.
+//! Implemented so far: [`store`] and [`adapters`] (WP 2.4).
+
+pub mod adapters;
+pub mod store;
