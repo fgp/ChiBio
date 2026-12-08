@@ -171,6 +171,7 @@ fn main() -> Result<()> {
             if !(0.0..=2.0).contains(&secs) {
                 bail!("pump runs are limited to 2 s here");
             }
+            let pump = if pump.len() == 2 { format!("PUMP{}", &pump[1..]) } else { pump };
             let pump: Resource = pump.parse().map_err(|e| anyhow::anyhow!("{e}"))?;
             let Resource::Pump(pump) = pump else { bail!("{pump} is not a pump (P1..P4 / PUMP1..PUMP4)") };
             let direction = match direction.as_str() {
