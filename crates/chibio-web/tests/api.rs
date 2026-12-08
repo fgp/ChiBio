@@ -181,6 +181,19 @@ async fn names_history_records() {
     assert_eq!(r["records"].as_array().unwrap().len(), 2);
     assert_eq!(r["records"][0]["seq"], 3);
     assert_eq!(r["records"][0]["kind"], "sample");
+    // Without after_seq: the latest `limit` records, found by asking for last_seq first
+    // (never an old after_seq, which would make the reactor read the packet files).
+    s.a.st.lock().unwrap().record_queries.clear();
+    let (st, r) = s.get(&format!("/api/v1/reactors/{A}/records?limit=2")).await;
+    assert_eq!(st, StatusCode::OK);
+    let seqs: Vec<u64> = r["records"].as_array().unwrap().iter().map(|x| x["seq"].as_u64().unwrap()).collect();
+    assert_eq!(seqs, [4, 5]);
+    let qs = s.a.st.lock().unwrap().record_queries.clone();
+    assert_eq!(qs.len(), 2);
+    assert_eq!(qs[0].limit, 1); // the probe: served from the reactor's in-memory tail
+    assert_eq!(qs[1].after_seq, 3);
+    let (_, r) = s.get(&format!("/api/v1/reactors/{A}/records")).await; // default limit 200: everything there is
+    assert_eq!(r["records"].as_array().unwrap().len(), 5);
     // limit is clamped to 1..=1000
     s.get(&format!("/api/v1/reactors/{A}/records?limit=100000")).await;
     assert_eq!(s.a.st.lock().unwrap().last_records.clone().unwrap().limit, 1000);
@@ -298,6 +311,7 @@ async fn csv_export() {
 
     let (_, e) = s.post("/api/v1/experiments", Some(json!({"name": "csv"}))).await;
     let folder = e["folder"].as_str().unwrap().to_string();
+    let exp_path = e["path"].as_str().unwrap().to_string();
 
     let (st, r) = s.post("/api/v1/experiments/export", Some(json!({"devices": [A]}))).await;
     assert_eq!(st, StatusCode::OK);
@@ -325,6 +339,11 @@ async fn csv_export() {
     let (st, _) = s.get("/api/v1/experiments/current/export/passwd").await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, _) = s.get("/api/v1/experiments/current/export/missing.csv").await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    // Only files the supervisor names are served: a file that merely sits in the export folder is not.
+    let planted = std::path::Path::new(&exp_path).join("export").join("planted.csv");
+    std::fs::write(&planted, "x\n1\n").unwrap();
+    let (st, _) = s.get("/api/v1/experiments/current/export/planted.csv").await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     let (st, _) = s.get("/api/v1/experiments/nonexistent/export.csv?device=1").await;
     assert_eq!(st, StatusCode::NOT_FOUND);

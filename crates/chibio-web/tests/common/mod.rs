@@ -24,6 +24,8 @@ use chibio_rpc::sock;
 use serde_json::{Value as Json, json};
 use tower::ServiceExt;
 
+pub mod stdvars;
+
 pub fn dev(s: &str) -> DeviceId {
     DeviceId::new(s).unwrap()
 }
@@ -38,6 +40,13 @@ pub const B: &str = "12296622731729157794";
 // ---------------------------------------------------------------------------
 // Fake reactor
 // ---------------------------------------------------------------------------
+//
+// Its variables are the **real** ones: the standard variables of the reactor
+// process plus the declarations of the real `scripts/std/*.rhai`, loaded with
+// the real script host (see `stdvars`). Like the real process it declares the
+// script variables only when a run is first started (`start`), validates
+// `configure` with the real host, fixes the configuration after the first
+// start, and applies `initial_values` at that start.
 
 pub struct ReactorState_ {
     pub vars: Vec<VarEntry>,
@@ -49,9 +58,14 @@ pub struct ReactorState_ {
     pub log: Vec<String>,
     pub last_history: Option<HistoryQuery>,
     pub last_records: Option<RecordQuery>,
+    pub record_queries: Vec<RecordQuery>,
     pub configured: Option<RunConfig>,
     pub delay: Duration,
     pub history: Vec<HistoryPoint>,
+    /// The scripts of the run were loaded (first start done).
+    pub started_once: bool,
+    /// `start` fails with `ClockUnconfirmed` (first start, untrusted clock).
+    pub clock_unconfirmed: bool,
 }
 
 pub struct FakeReactor {
@@ -60,93 +74,88 @@ pub struct FakeReactor {
     pub st: Mutex<ReactorState_>,
 }
 
-fn meta(name: &str, kind: VarKind, ty: VarType, owner: Owner, writable: bool, default: Value) -> VarMeta {
-    VarMeta {
-        name: vn(name),
-        kind,
-        ty,
-        unit: None,
-        min: None,
-        max: None,
-        default,
-        writable,
-        record: true,
-        persist: true,
-        role: None,
-        owner,
-        description: None,
-    }
+fn entry_of(m: VarMeta) -> VarEntry {
+    let value = m.default.clone();
+    VarEntry { meta: m, value, updated: None }
 }
 
-fn entry(name: &str, kind: VarKind, owner: Owner, writable: bool, value: Value) -> VarEntry {
-    let ty = value.var_type();
-    VarEntry { meta: meta(name, kind, ty, owner, writable, value.clone()), value, updated: None }
+fn busy(name: &str, owner: &Owner) -> ControlError {
+    let ns = name.split('.').next().unwrap_or(name).to_string();
+    ControlError::ResourceBusy { resource: ns, owner: owner.to_string() }
 }
 
-fn fvars() -> Vec<VarEntry> {
+/// `set_variable` on a list of entries, with the real store's rules (read-only
+/// kinds, ownership, type, range); `manual` takes free raw resources.
+fn set_in(vars: &mut [VarEntry], name: &VarName, value: Value) -> ControlResult<Value> {
+    let e = vars
+        .iter_mut()
+        .find(|e| &e.meta.name == name)
+        .ok_or_else(|| ControlError::UnknownVariable { name: name.to_string() })?;
     use VarKind::*;
-    let script = |s: &str| Owner::Script(s.into());
-    let mut v = vec![
-        entry("heater.duty", Raw, script("thermostat"), false, Value::Float(0.0)),
-        entry("stir.level", Raw, script("cycle"), false, Value::Float(0.0)),
-        entry("pump1.rate", Raw, script("cycle"), false, Value::Float(0.0)),
-        entry("pump2.rate", Raw, script("cycle"), false, Value::Float(0.0)),
-        entry("pump3.rate", Raw, Owner::None, true, Value::Float(0.0)),
-        entry("pump4.rate", Raw, Owner::None, true, Value::Float(0.0)),
-        entry("uv.level", Raw, Owner::None, true, Value::Float(0.0)),
-        entry("laser.level", Raw, Owner::None, true, Value::Float(0.0)),
-        entry("led_v.level", Raw, Owner::None, true, Value::Float(0.0)),
-        entry("led_v.scale", RawConfig, Owner::None, true, Value::Float(0.4)),
-        entry("temp.internal", Sensor, Owner::Runtime, false, Value::Float(30.5)),
-        entry("temp.external", Sensor, Owner::Runtime, false, Value::Float(21.0)),
-        entry("temp.ir", Sensor, Owner::Runtime, false, Value::Float(36.25)),
-        entry("od.zero", Calibration, Owner::None, true, Value::Float(65000.0)),
-        entry("od.raw", Sensor, Owner::Runtime, false, Value::Float(42000.0)),
-        entry("od.cal_a", Calibration, Owner::None, true, Value::Float(0.226)),
-        entry("od.cal_b", Calibration, Owner::None, true, Value::Float(1.833)),
-        entry("device.slot", Info, Owner::Runtime, false, Value::String("M0".into())),
-        entry("thermostat.target", Exported, script("thermostat"), true, Value::Float(37.0)),
-        entry("thermostat.enabled", Exported, script("thermostat"), true, Value::Bool(true)),
-        entry("cycle.od", Exported, script("cycle"), false, Value::Float(0.512)),
-        entry("cycle.od_target", Exported, script("cycle"), true, Value::Float(0.5)),
-        entry("cycle.mode", Option, script("cycle"), true, Value::String("turbidostat".into())),
-        entry("cycle.volume_ml", Option, script("cycle"), true, Value::Float(20.0)),
-        entry("cycle.zigzag", Option, script("cycle"), true, Value::Bool(false)),
-    ];
-    for l in 'a'..='i' {
-        v.push(entry(&format!("led_{l}.level"), Raw, Owner::None, true, Value::Float(0.0)));
+    match e.meta.kind {
+        Sensor | Info => return Err(ControlError::ReadOnly { name: name.to_string(), reason: "sensor".into() }),
+        Raw | RawConfig => {
+            if let Owner::Script(_) = &e.meta.owner {
+                return Err(busy(name.as_str(), &e.meta.owner));
+            }
+        }
+        Exported if !e.meta.writable => {
+            return Err(ControlError::ReadOnly { name: name.to_string(), reason: "export".into() });
+        }
+        _ => {}
     }
-    v
+    let stored = match (e.meta.ty, &value) {
+        (VarType::Float, Value::Int(i)) => Value::Float(*i as f64),
+        (t, v) if v.var_type() == t => value.clone(),
+        (t, v) => {
+            return Err(ControlError::TypeMismatch { name: name.to_string(), expected: t, got: v.var_type() });
+        }
+    };
+    if let Some(x) = stored.as_f64() {
+        let (min, max) = (e.meta.min, e.meta.max);
+        if min.is_some_and(|m| x < m) || max.is_some_and(|m| x > m) {
+            return Err(ControlError::OutOfRange { name: name.to_string(), value: x, min, max });
+        }
+    }
+    if matches!(e.meta.kind, Raw | RawConfig) {
+        e.meta.owner = Owner::Manual;
+    }
+    e.value = stored.clone();
+    e.updated = Some(EpochMs(1_796_743_900_000));
+    Ok(stored)
+}
+
+fn script_statuses(config: &RunConfig, decls: &std::collections::BTreeMap<String, stdvars::Decl>) -> Vec<ScriptStatus> {
+    config
+        .scripts
+        .iter()
+        .map(|s| {
+            let d = &decls[&s.name];
+            let names = |opt: bool| {
+                d.vars
+                    .iter()
+                    .filter(|m| (m.kind == VarKind::Option) == opt)
+                    .map(|m| m.name.clone())
+                    .collect::<Vec<_>>()
+            };
+            ScriptStatus {
+                name: s.name.clone(),
+                state: ScriptState::Idle,
+                sha256: "00".into(),
+                owns: d.owns.clone(),
+                exports: names(false),
+                options: names(true),
+                timers: vec![],
+                last_run: None,
+                consecutive_failures: 0,
+                last_error: None,
+            }
+        })
+        .collect()
 }
 
 impl FakeReactor {
     pub fn new(id: &str, slot: Slot) -> Arc<Self> {
-        let scripts = vec![
-            ScriptStatus {
-                name: "thermostat".into(),
-                state: ScriptState::Idle,
-                sha256: "ab".into(),
-                owns: vec!["heater".into()],
-                exports: vec![vn("thermostat.target")],
-                options: vec![],
-                timers: vec![],
-                last_run: None,
-                consecutive_failures: 0,
-                last_error: None,
-            },
-            ScriptStatus {
-                name: "cycle".into(),
-                state: ScriptState::Idle,
-                sha256: "cd".into(),
-                owns: vec!["stir".into(), "pump1".into(), "pump2".into()],
-                exports: vec![vn("cycle.od")],
-                options: vec![vn("cycle.mode")],
-                timers: vec![],
-                last_run: None,
-                consecutive_failures: 0,
-                last_error: None,
-            },
-        ];
         let history = (0..3)
             .map(|i| HistoryPoint {
                 t_exp: 60.0 * i as f64,
@@ -155,32 +164,84 @@ impl FakeReactor {
                 segment: 0,
                 values: BTreeMap::from([
                     ("cycle.od".to_string(), 0.1 * (i + 1) as f64),
-                    ("temp.ir".to_string(), 36.0 + i as f64 * 0.1),
+                    ("cycle.temp_ir".to_string(), 36.0 + i as f64 * 0.1),
                 ]),
             })
             .collect();
-        Arc::new(FakeReactor {
+        let r = Arc::new(FakeReactor {
             id: dev(id),
             slot,
             st: Mutex::new(ReactorState_ {
-                vars: fvars(),
+                vars: vec![],
                 run_state: RunState::Idle { error: None },
                 experiment: None,
                 alerts: vec![],
-                scripts,
+                scripts: vec![],
                 heater_lock: None,
                 log: vec![],
                 last_history: None,
                 last_records: None,
+                record_queries: vec![],
                 configured: None,
                 delay: Duration::ZERO,
                 history,
+                started_once: false,
+                clock_unconfirmed: false,
             }),
-        })
+        });
+        // Most tests start from a reactor whose standard scripts are loaded
+        // (as after a start); `unload` gives the state before the first start.
+        r.load(&stdvars::config_of(&["thermostat", "cycle"])).expect("standard scripts load");
+        // Realistic sensor / calibration values.
+        for (n, v) in [
+            ("temp.internal", 30.5),
+            ("temp.external", 21.0),
+            ("temp.ir", 36.25),
+            ("od.zero", 65000.0),
+            ("od.raw", 42000.0),
+        ] {
+            r.force(n, Value::Float(v));
+        }
+        r.force("cycle.od", Value::Float(0.512));
+        r
+    }
+
+    /// Declares the variables of the scripts of `config` (the first start).
+    pub fn load(&self, config: &RunConfig) -> ControlResult<()> {
+        let metas = stdvars::metas(config)?;
+        let decls = stdvars::validate(config)?;
+        let mut st = self.st.lock().unwrap();
+        st.vars = metas.into_iter().map(entry_of).collect();
+        st.scripts = script_statuses(config, &decls);
+        Ok(())
+    }
+
+    /// The state before the first start of a run: only the standard variables
+    /// exist, the scripts are not loaded, the configuration can still change.
+    pub fn unload(&self) {
+        let mut st = self.st.lock().unwrap();
+        st.vars = stdvars::standard().into_iter().map(entry_of).collect();
+        st.scripts.clear();
+        st.started_once = false;
+        st.configured = None;
+        drop(st);
+        for (n, v) in [("temp.internal", 30.5), ("temp.external", 21.0), ("temp.ir", 36.25), ("od.raw", 42000.0)] {
+            self.force(n, Value::Float(v));
+        }
+    }
+
+    /// Sets a value without any check or timestamp.
+    pub fn force(&self, name: &str, v: Value) {
+        let mut st = self.st.lock().unwrap();
+        st.vars.iter_mut().find(|e| e.meta.name.as_str() == name).unwrap_or_else(|| panic!("no {name}")).value = v;
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.st.lock().unwrap().vars.iter().any(|e| e.meta.name.as_str() == name)
     }
 
     pub fn value(&self, name: &str) -> Value {
-        self.st.lock().unwrap().vars.iter().find(|e| e.meta.name.as_str() == name).unwrap().value.clone()
+        self.st.lock().unwrap().vars.iter().find(|e| e.meta.name.as_str() == name).unwrap_or_else(|| panic!("no {name}")).value.clone()
     }
 
     pub fn owner(&self, name: &str) -> Owner {
@@ -189,6 +250,10 @@ impl FakeReactor {
 
     pub fn log(&self) -> Vec<String> {
         self.st.lock().unwrap().log.clone()
+    }
+
+    pub fn configured(&self) -> Option<RunConfig> {
+        self.st.lock().unwrap().configured.clone()
     }
 
     pub fn set_value(&self, name: &str, v: Value, updated: i64) {
@@ -223,11 +288,6 @@ impl FakeReactor {
     }
 }
 
-fn busy(name: &str, owner: &Owner) -> ControlError {
-    let ns = name.split('.').next().unwrap_or(name).to_string();
-    ControlError::ResourceBusy { resource: ns, owner: owner.to_string() }
-}
-
 impl ReactorControl for FakeReactor {
     fn ping(&self) -> ControlResult<PingInfo> {
         Ok(PingInfo { device_id: Some(self.id.clone()), pid: 1, version: "0.1.0".into(), uptime_s: 1.0 })
@@ -244,52 +304,7 @@ impl ReactorControl for FakeReactor {
     fn set_variable(&self, name: &VarName, value: Value) -> ControlResult<Value> {
         let mut st = self.st.lock().unwrap();
         st.log.push(format!("set {name} {value:?}"));
-        let e = st
-            .vars
-            .iter_mut()
-            .find(|e| &e.meta.name == name)
-            .ok_or_else(|| ControlError::UnknownVariable { name: name.to_string() })?;
-        use VarKind::*;
-        match e.meta.kind {
-            Sensor | Info => {
-                return Err(ControlError::ReadOnly { name: name.to_string(), reason: "sensor".into() });
-            }
-            Raw | RawConfig => {
-                if let Owner::Script(_) = &e.meta.owner {
-                    return Err(busy(name.as_str(), &e.meta.owner));
-                }
-            }
-            Exported if !e.meta.writable => {
-                return Err(ControlError::ReadOnly { name: name.to_string(), reason: "export".into() });
-            }
-            _ => {}
-        }
-        let stored = match (e.meta.ty, &value) {
-            (VarType::Float, Value::Int(i)) => Value::Float(*i as f64),
-            (t, v) if v.var_type() == t => value.clone(),
-            (t, v) => {
-                return Err(ControlError::TypeMismatch { name: name.to_string(), expected: t, got: v.var_type() });
-            }
-        };
-        // Like the safety cap of the test profile.
-        if name.as_str() == "thermostat.target" {
-            if let Some(x) = stored.as_f64() {
-                if x > 35.0 {
-                    return Err(ControlError::OutOfRange {
-                        name: name.to_string(),
-                        value: x,
-                        min: Some(0.0),
-                        max: Some(35.0),
-                    });
-                }
-            }
-        }
-        if matches!(e.meta.kind, Raw | RawConfig) {
-            e.meta.owner = Owner::Manual;
-        }
-        e.value = stored.clone();
-        e.updated = Some(EpochMs(1_796_743_900_000));
-        Ok(stored)
+        set_in(&mut st.vars, name, value)
     }
     fn release_manual(&self, resource: &str) -> ControlResult<()> {
         self.st.lock().unwrap().log.push(format!("release {resource}"));
@@ -303,14 +318,49 @@ impl ReactorControl for FakeReactor {
         }
     }
     fn configure(&self, config: RunConfig) -> ControlResult<()> {
-        self.st.lock().unwrap().configured = Some(config);
+        {
+            let st = self.st.lock().unwrap();
+            if matches!(st.run_state, RunState::Running | RunState::Paused { .. }) {
+                return Err(ControlError::InvalidState { message: "cannot configure while the run is active".into() });
+            }
+            if st.started_once {
+                return Err(ControlError::InvalidState {
+                    message: "the scripts are fixed after the first start in this experiment".into(),
+                });
+            }
+        }
+        stdvars::validate(&config)?; // the real script host
+        let mut st = self.st.lock().unwrap();
+        st.log.push(format!("configure {}", config.scripts.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join("+")));
+        st.configured = Some(config);
         Ok(())
     }
     fn start(&self) -> ControlResult<()> {
-        let mut st = self.st.lock().unwrap();
-        if st.experiment.is_none() {
-            return Err(ControlError::NoExperiment);
+        let first = {
+            let st = self.st.lock().unwrap();
+            if st.experiment.is_none() {
+                return Err(ControlError::NoExperiment);
+            }
+            if matches!(st.run_state, RunState::Running | RunState::Paused { .. }) {
+                return Ok(());
+            }
+            if !st.started_once && st.clock_unconfirmed {
+                return Err(ControlError::ClockUnconfirmed);
+            }
+            !st.started_once
+        };
+        if first {
+            let config = self.st.lock().unwrap().configured.clone().unwrap_or_else(RunConfig::standard);
+            let mut loaded = config.clone();
+            loaded.initial_values.clear();
+            self.load(&loaded)?;
+            let mut st = self.st.lock().unwrap();
+            for (k, v) in &config.initial_values {
+                set_in(&mut st.vars, k, v.clone())?; // validated at the start, like the real one
+            }
+            st.started_once = true;
         }
+        let mut st = self.st.lock().unwrap();
         st.run_state = RunState::Running;
         st.log.push("start".into());
         Ok(())
@@ -335,6 +385,7 @@ impl ReactorControl for FakeReactor {
     fn records(&self, query: RecordQuery) -> ControlResult<RecordPage> {
         let mut st = self.st.lock().unwrap();
         st.last_records = Some(query.clone());
+        st.record_queries.push(query.clone());
         let rec = |seq: u64| Record {
             seq,
             body: RecordBody::Sample { values: BTreeMap::from([("cycle.od".to_string(), Value::Float(0.5))]) },
@@ -345,7 +396,7 @@ impl ReactorControl for FakeReactor {
             t_tentative: false,
             segment: 0,
         };
-        let records: Vec<Record> = (query.after_seq + 1..=5).take(query.limit as usize).map(rec).collect();
+        let records: Vec<Record> = (query.after_seq.saturating_add(1)..=5).take(query.limit as usize).map(rec).collect();
         Ok(RecordPage { records, last_seq: 5 })
     }
     fn measure(&self, request: MeasureRequest) -> ControlResult<MeasureResult> {
@@ -388,6 +439,8 @@ impl ReactorControl for FakeReactor {
         let mut st = self.st.lock().unwrap();
         st.experiment = None;
         st.run_state = RunState::Idle { error: None };
+        // The next experiment configures and loads its scripts afresh.
+        st.started_once = false;
         Ok(())
     }
 }

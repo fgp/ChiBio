@@ -17,7 +17,7 @@
 //! | `POST /reactors/{id}/start`, `/stop` | `start`, `stop` |
 //! | `PUT  /reactors/{id}/name` `{"name": s or null}` | supervisor `set_reactor_name` |
 //! | `GET  /reactors/{id}/history?since_t_exp=&names=a,b` | `history` |
-//! | `GET  /reactors/{id}/records?after_seq=&limit=` | `records` |
+//! | `GET  /reactors/{id}/records?after_seq=&limit=` | `records` (without `after_seq`: the latest `limit`) |
 //! | `POST /reactors/{id}/measure` (`MeasureRequest`) | `measure` |
 //! | `POST /reactors/{id}/calibrate_od` (`CalibrateOd`) | `calibrate_od` |
 //! | `POST /reactors/{id}/restart`, `/reset_fault`, `/reset_heater_lock` | supervisor |
@@ -27,7 +27,7 @@
 //! | `POST /experiments/current/end` | `end_experiment` |
 //! | `POST /experiments/export` (`ExportRequest`) | `export_csv` |
 //! | `GET  /experiments/{folder}/export.csv?device=&include_unresolved=` | `export_csv`, then streams the file |
-//! | `GET  /experiments/{folder}/export/{file}` | streams an exported file |
+//! | `GET  /experiments/{folder}/export/{file}?include_unresolved=` | `export_csv`, then streams that file (only paths the supervisor names) |
 //!
 //! `{folder}` may be `current`. Errors: see [`crate::error`].
 
@@ -238,13 +238,27 @@ async fn export_csv_download(
     }
 }
 
-async fn export_file(State(s): S, Path((folder, file)): Path<(String, String)>) -> ApiResult<Response> {
-    // Only plain file names: no path traversal.
+/// Serves one file of an export. The file is (re)exported by the supervisor
+/// and only a path it names is served: the web service never builds export
+/// paths or reads the experiment folders itself.
+async fn export_file(
+    State(s): S,
+    Path((folder, file)): Path<(String, String)>,
+    Query(q): Query<ExportQuery>,
+) -> ApiResult<Response> {
+    // Only plain file names.
     if file.is_empty() || file.contains(['/', '\\']) || file.starts_with('.') || !file.ends_with(".csv") {
         return Err(ApiError::bad_request("bad file name"));
     }
     let info = experiment_info(&s, &folder).await?;
-    send_file(&std::path::Path::new(&info.path).join("export").join(&file)).await
+    let req = ExportRequest { experiment: Some(info.file.folder.clone()), devices: None, include_unresolved: q.include_unresolved };
+    let res = s.backend.sup().await.export_csv(req).await?;
+    let path = res
+        .files
+        .iter()
+        .find(|f| std::path::Path::new(f.as_str()).file_name().is_some_and(|n| n.to_string_lossy() == file))
+        .ok_or_else(|| ApiError::not_found(format!("export file {file}")))?;
+    send_file(std::path::Path::new(path)).await
 }
 
 // --- reactors -------------------------------------------------------------
@@ -333,15 +347,32 @@ async fn history(State(s): S, Path(id): Path<String>, Query(q): Query<HistoryPar
 
 #[derive(Deserialize)]
 struct RecordParams {
-    #[serde(default)]
-    after_seq: u64,
+    /// Records with `seq >` this. Absent: the most recent `limit` records.
+    after_seq: Option<u64>,
     limit: Option<u32>,
 }
 
+/// An `after_seq` that no record can have: asks the reactor for `last_seq`
+/// only (served from its in-memory tail; `u64::MAX - 1` because the reactor
+/// computes `after_seq + 1`).
+const PROBE_SEQ: u64 = u64::MAX - 1;
+
+/// Pages through the data stream. Without `after_seq` it returns the latest
+/// `limit` records: the reactor keeps the last 1000 in memory, so this never
+/// touches the packet files. An explicit `after_seq` older than that tail makes
+/// the reactor read the packets from disk (up to the whole experiment): use
+/// `/history` for charts, and page forward from `last_seq` for new records.
 async fn records(State(s): S, Path(id): Path<String>, Query(q): Query<RecordParams>) -> ApiResult<Json<RecordPage>> {
     let r = s.backend.reactor(&device_id(&id)?).await?;
     let limit = q.limit.unwrap_or(200).clamp(1, 1000);
-    Ok(Json(r.records(RecordQuery { after_seq: q.after_seq, limit }).await?))
+    let after_seq = match q.after_seq {
+        Some(a) => a,
+        None => {
+            let probe = r.records(RecordQuery { after_seq: PROBE_SEQ, limit: 1 }).await?;
+            probe.last_seq.saturating_sub(u64::from(limit))
+        }
+    };
+    Ok(Json(r.records(RecordQuery { after_seq, limit }).await?))
 }
 
 async fn measure(State(s): S, Path(id): Path<String>, Json(m): Json<MeasureRequest>) -> ApiResult<Json<MeasureResult>> {
