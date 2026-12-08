@@ -25,6 +25,13 @@
 //! queues) are held only for short, non-blocking sections; lock order is
 //! state → executor queue.
 //!
+//! On a `VirtualClock`, [`HalCore::start`] waits `boot_wait` and runs the
+//! initial scan on the clock, so time must be able to move meanwhile (turn
+//! auto-advance on for the start, as `tests/sim_virtual.rs` does). Callers
+//! need not be participants: a HAL call from a non-participant thread
+//! completes at frozen time (no core operation waits on the clock unless the
+//! backend itself does).
+//!
 //! # Start-up order (§5.2.6)
 //! Validate the config → open the slots → start the watchdog → wait
 //! `watchdog.boot_wait` (only if the watchdog is enabled) → start executors,
