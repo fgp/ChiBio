@@ -1,0 +1,18 @@
+[package]
+name = "chibio-web"
+description = "Stateless web service: /api/v1 and the best-effort legacy UI adapter (WP 5.1)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "chibio-web"
+path = "src/main.rs"
+
+[dependencies]
+chibio-api = { workspace = true }
+chibio-rpc = { workspace = true }
+
+[lints]
+workspace = true

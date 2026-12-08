@@ -1,0 +1,443 @@
+# Chi.Bio OS — Scripting guide (WP 1.2)
+
+Control loops on Chi.Bio OS are **Rhai scripts** attached to a reactor. This
+document is the user-facing API; WP 3.1 implements it and WP 3.3 writes the
+standard library against it. Plan: REFACTORING.md §5.4.1–§5.4.6, §5.4.10.
+Rhai itself is documented at <https://rhai.rs/book/>; the engine is pinned to
+rhai 1.27 with the `sync` feature.
+
+---
+
+## 1. Scripts at a glance
+
+* A script is one `.rhai` file. Its **name** is the file stem, e.g.
+  `thermostat` for `thermostat.rhai`: `[a-z][a-z0-9_]{0,31}`, not a reserved
+  namespace (§4.1).
+* A reactor run attaches several scripts (the standard run:
+  `std/thermostat.rhai` + `std/cycle.rhai`). Library scripts live in
+  `scripts/` (`scripts/std/…`, `scripts/std/custom/…`). At a reactor's first
+  start in an experiment, the attached sources are **snapshotted** into the
+  experiment; later edits to the library have no effect until the next
+  experiment.
+* A script has two parts:
+  * the **top level** — declarations only, run when the script is loaded
+    (and again on every restart);
+  * **functions** — handlers that run on events, and helpers.
+* Each script runs on its own thread. Handlers of one script never run
+  concurrently; different scripts run in parallel.
+
+```rhai
+// thermostat.rhai (excerpt)
+export("target", #{ unit: "°C", min: 0.0, max: 50.0, default: 37.0,
+                    writable: true, record: true, role: "temperature_setpoint" });
+own(["heater"]);
+on(every(30.0), "control");
+
+state.integral = 0.0;          // persistent field, declared by its default
+const GAIN_P = 0.25;
+
+fn control(ev) {
+    let e = thermostat.target - temp.ir;   // device variables are read directly
+    heater.duty = clamp(GAIN_P * e + state.integral, 0.0, 1.0);
+}
+```
+
+---
+
+## 2. The top level (declarations)
+
+Allowed at the top level, and nowhere else (except `on(after(..))`, §3.3):
+
+| Statement | Meaning |
+|---|---|
+| `export(name, meta)` | declare an exported variable `<script>.<name>` |
+| `option(name, meta)` | declare a user option `<script>.<name>` |
+| `own([ns, ...])` | own raw resource namespaces (§4.3); may be called several times |
+| `on(event, "handler")` | register a handler for an event (§3) |
+| `const NAME = value;` | constants (visible in functions as `global::NAME`, or directly in top-level code) |
+| `state.field = default;` | declare a persistent field with its default (§6) |
+| `fn name(...) { ... }` | function definitions |
+
+Rules (violations are load errors, shown in the UI and as `ControlError::Script`):
+* **No `let` at the top level.** Values there would silently not persist. Use
+  `state.x = …` or `const`.
+* **No hardware or measurement calls at the top level.** `sleep`,
+  `measure_*`, `read_temperatures`, `record` and writes to device variables
+  are not available while loading.
+* Reading device variables at the top level is allowed but discouraged (they
+  may not have values yet).
+* Every handler named in `on(..)` must exist and take exactly one parameter
+  (`ev`).
+* Declared names must be identifiers (`[a-z][a-z0-9_]{0,31}`) and unique
+  within the script.
+
+### 2.1 `export(name, meta)` and `option(name, meta)`
+
+`meta` is a map. Keys:
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `default` | float / int / bool / string | **required** | also fixes the variable's type |
+| `unit` | string | `""` | display only |
+| `min`, `max` | number | none | numeric types only; inclusive |
+| `writable` | bool | export: `false`; option: always `true` | writable through the API / UI |
+| `record` | bool | `false` | included in sample records (data, CSV, UI history) |
+| `persist` | bool | `true` | saved in checkpoints, restored on resume |
+| `role` | string | none | `"temperature_setpoint"`: min/max are clamped to the HAL's safety cap (0–35 °C in the test profile, 0–50 °C in production); writes above the cap are rejected everywhere |
+| `description` | string | none | shown in the UI |
+
+* **Exports** are outputs of the script (e.g. `cycle.od`) or user-settable
+  targets (e.g. `thermostat.target` with `writable: true`). The script may
+  write its exports; the API may write them only if `writable`.
+* **Options** are user parameters (e.g. `cycle.mode`). The API can always
+  write them; **the script cannot** (writing one is an error).
+* Initial values: the default, or the run's `initial_values`, or on resume
+  the persisted value.
+
+---
+
+## 3. Events
+
+### 3.1 Declaring handlers
+```rhai
+on(every(60.0), "cycle");      // repeating, period in seconds (≥ 1.0)
+on(after(10.0), "warm_up");    // one-shot, delay in seconds (≥ 0) from the run start
+```
+v1 has time events only. Later event types (variable changes, thresholds,
+experiment start/stop) will use the same `on(<event>, "<handler>")` form.
+
+### 3.2 Timing rules
+* Time is **experiment time** `t_exp` (seconds; docs/STATE.md §4).
+* `every(p)`: the first run is **due immediately** when the run starts
+  (legacy: the cycle and the thermostat start at once); afterwards due at
+  `t0 + k·p`. 
+* **Missed runs run once** (D19). If a handler is due while the script is
+  busy (another handler, `sleep`), or the process was down, it runs once when
+  possible; `ev.missed` says how many due times were skipped; the next due
+  time stays on the `t0 + k·p` grid (the next grid point after now).
+* Due events of one script are run in due-time order (ties: declaration
+  order).
+* Timers persist across restarts (in experiment time), so after a resume
+  `ev.dt` includes the downtime when the clock is trusted (§5.5).
+
+### 3.3 `after` inside handlers
+`on(after(d), "handler")` may also be called **inside a handler** to
+schedule a one-shot `d` seconds from now, e.g. to chain steps without
+blocking. Pending one-shots persist like timers. `on(every(..))` is
+top-level only.
+
+### 3.4 The event argument `ev`
+| Field | Type | Meaning |
+|---|---|---|
+| `ev.handler` | string | the handler's name |
+| `ev.now` | float | experiment time at the start of this run (s) |
+| `ev.scheduled` | float | the due time this run was scheduled for (s) |
+| `ev.dt` | float | seconds since this handler's previous run started (0.0 on its first run); includes downtime |
+| `ev.missed` | int | due times skipped since the previous run |
+| `ev.first` | bool | first run of this handler in this experiment (not after a resume) |
+| `ev.dt_reliable` | bool | `false` only on the first run after a resume made while the clock was unconfirmed: `dt` then assumes the downtime was 0 |
+
+Use `ev.dt` and `ev.missed` to handle gaps, e.g. skip a growth-rate update
+when `ev.dt > 3.0 * period` or `!ev.dt_reliable`.
+
+---
+
+## 4. Device variables
+
+A reactor is a store of typed variables `<namespace>.<name>`. Scripts read
+and write them **directly** — no `get`/`set`, no strings:
+
+```rhai
+let e = thermostat.target - temp.ir;   // read
+heater.duty = 0.3;                      // write (must own "heater")
+cycle.od = od;                          // write own export
+```
+This works in handlers **and** in helper functions. A local variable with
+the same name as a namespace (e.g. `let temp = 5;`) shadows the namespace
+inside its scope.
+
+### 4.1 Namespaces
+
+| Namespace | Kind | Owner |
+|---|---|---|
+| `heater`, `stir`, `uv`, `laser`, `led_a` … `led_i`, `led_v`, `pump1` … `pump4` | raw actuator resources | the owning script, `manual`, or nobody |
+| `temp` | sensors (read-only) | runtime |
+| `od` | OD calibration | API / calibration action |
+| `device` | device info (read-only) | runtime |
+| `<script>` | that script's exports and options | the script |
+| `state` | the running script's own persistent fields (§6) | the script |
+
+Reserved (not usable as script names): all of the above plus `ev`,
+`manual`, `runtime`, `hal`, `global`, `experiment`
+(`chibio_api::RESERVED_NAMESPACES`).
+
+### 4.2 Raw variables
+
+| Variable | Type | Range / default | Behaviour (adapters, WP 2.4) |
+|---|---|---|---|
+| `heater.duty` | float | [0, 1], 0 | applied with a HAL TTL (`min(max_heat_ttl, 30 s)`), renewed every TTL/3 while the owner is healthy; HAL thermal interlock applies |
+| `stir.level` | float | [0, 1], 0 | the HAL spins up (1.0 → 0.5 → 0.7 → level) when starting from 0; use **0.5** (legacy default) |
+| `uv.level` | float | [0, 1], 0 | applied with a TTL (30 s), renewed while healthy |
+| `laser.level` | float | [0, 1], 0 | the 650 nm laser outside measurements (unusual) |
+| `led_a.level` … `led_i.level` | float | [0, 1], 0 | direct |
+| `led_v.level` | float | [0, 1], 0 | virtual white: LEDB gets `min(1, led_b.level + led_v.level × led_v.scale)`, LEDI gets `min(1, led_i.level + led_v.level)` (legacy). Owning `led_v` requires owning `led_b` and `led_i` |
+| `led_v.scale` | float | [0, 1], 0.4 | legacy `ScaleFactor` |
+| `pump1.rate` … `pump4.rate` | float | [−1, 1], 0 | slow PWM: every `period` seconds the pump runs `|rate| × period` seconds (forward if > 0, reverse if < 0). Writing a new rate restarts the period at once (legacy). `±1` = continuous |
+| `pump1.period` … `pump4.period` | float | [10, 300] s, 63 | legacy: cycle time 60 s × 1.05 |
+
+All raw variables of owned resources persist (`persist: true`) and are
+re-applied on resume and after a HAL `boot_epoch` change. They are
+`record: true` for `heater.duty`, `stir.level` and `pump*.rate`.
+
+### 4.3 Ownership
+* `own(["heater", "pump1"])` takes the named resource namespaces for the
+  whole run. Owning a namespace means owning all its variables.
+* Ownership is exclusive across scripts. Conflicts are rejected when the run
+  starts (`ControlError::Script`). The `manual` owner yields resources to
+  scripts at start.
+* Writing a raw variable you do not own is an error: *"'heater.duty' is not
+  owned by this script (owner: manual)"*.
+* The runtime holds a HAL lease per script for its resources and keeps the
+  hardware at the desired values only while the script is healthy (§7). When
+  a script fails, its resources go to their safe values (0).
+
+### 4.4 Sensors, calibration, info
+
+| Variable | Type | Notes |
+|---|---|---|
+| `temp.internal`, `temp.external`, `temp.ir` | float, °C, read-only | refreshed every 10 s and by `read_temperatures()`; reading one before its first successful sample is an error (scripts start only after the first sample); a failed read keeps the last value |
+| `temp.age` | float, s, read-only | age of the newest IR value |
+| `od.zero` | float, default 65000 | legacy `OD0`: raw laser reading of a blank; set by calibration |
+| `od.cal_a`, `od.cal_b` | float, 0.226 / 1.833 | legacy `LASERa` / `LASERb` |
+| `od.raw` | float, read-only | the last raw laser reading of `measure_od` |
+| `device.id` | string | the device ID |
+| `device.slot` | string | `"M0"` … (changes if the reactor is moved) |
+| `device.led_version` | int | 1 or 2 |
+| `device.boot_epoch` | int | HAL re-initialisation counter |
+
+### 4.5 Writes are checked
+Every write checks ownership, type and range against the metadata, and
+fails with an ordinary script error: *"'heater.duty' = 3 out of range [0,
+1]"*, *"unknown variable 'temp.irr'"*, *"'cycle.mode' is an option and
+read-only for the script"*. Ints are accepted for floats (`heater.duty = 1`);
+non-finite floats are rejected.
+
+---
+
+## 5. Native functions
+
+Available in handlers and helpers (not at the top level, except `every`,
+`after`, `on`, `export`, `option`, `own`, `log`).
+
+| Function | Returns | Notes |
+|---|---|---|
+| `sleep(s)` | () | blocks this script only, `0 ≤ s ≤ 3600`; interrupted by stop (the handler then ends with a termination error) |
+| `now()` | float | current experiment time (s) |
+| `wall_now()` | int | wall clock, epoch ms (tentative while the clock is unconfirmed) |
+| `clock_confirmed()` | bool | whether wall time is trusted |
+| `measure_od(n)` | float | `n` (1–16) laser OD readings, averaged, 0.25 s apart (legacy: n = 4). Each: laser 0.5, band `CLEAR`, gain 1, 255 steps, `exclusive_optics`; `r = log10(od.zero / raw)`, `od = od.cal_b·r + od.cal_a·r²` (`raw ≤ 0.001` → 0). Sets `od.raw` |
+| `measure_spectrum(bands, gain, steps)` | map | e.g. `measure_spectrum(["nm510", "CLEAR"], 10, 255)` → `#{nm510: 1234, CLEAR: 5678}`; no illumination |
+| `measure_spectrum(bands, gain, steps, illumination)` | map | `illumination` = `#{LEDD: 0.1}` (LEDA…LEDI, LASER650); always `exclusive_optics` |
+| `measure_fp(led, bands, gain)` | map | legacy `MeasureFP`: `led` like `"LEDD"` at 0.1, `bands` = `[base, emit1, emit2]` (1–3), 255 steps; returns `#{base: b, emit: [e1/b, e2/b]}` (ratios; raw counts if `b == 0`) |
+| `measure_fp(led, bands, gain, level)` | map | same with an explicit LED level |
+| `read_temperatures()` | map | fresh read: `#{internal, external, ir}` (missing ones are `()`); also updates `temp.*` |
+| `record(map)` | () | add a sample record with keys `<script>.<key>`; values must be numbers, bools or strings |
+| `log(msg)`, `log_warn(msg)`, `log_error(msg)` | () | process log; warn/error also become `script_log` events and UI alerts |
+| `clamp(x, lo, hi)` | float | convenience |
+
+Measurements are atomic HAL operations; they never see another script's
+lights. They take time (an OD reading ≈ 1 s); only this script waits.
+
+---
+
+## 6. The `state` namespace (persistent values)
+
+* `state` is the running script's **private** map of persistent fields. It
+  works everywhere — handlers and helpers.
+* **Declaration:** assigning `state.x = <default>` at the top level declares
+  `x`. After loading, only declared fields exist: writing or reading an
+  undeclared field is an error (*"state.integal is not declared (declared:
+  integral, last_target)"*).
+* **Types:** each field keeps the type of its default; ints and floats
+  convert into each other; assigning another type is an error. Allowed:
+  numbers, bools, strings, and arrays/maps of those (contents not
+  type-checked, only size-limited). Function pointers, timestamps and other
+  objects are rejected.
+* **Mutation works in place:** `state.count += 1`, `state.list.push(x)`,
+  `state.m.x = 3`.
+* **Transactions:** changes go to a working copy; when a handler run
+  **completes**, it becomes the committed state (and is checkpointed, at most
+  once per minute). If the run fails or is stopped, the working copy is
+  discarded. A crash mid-handler loses that run's changes; the handler runs
+  again from the top at its next event.
+* **Restore:** on restart the top level runs (declaring fields with their
+  defaults), then the saved values overwrite them. Saved fields that are no
+  longer declared are dropped (`state_field_dropped` event); newly declared
+  fields keep their defaults.
+* The committed state is visible (read-only) through the API for debugging.
+
+---
+
+## 7. Limits, deadlines and failures
+
+| Limit | Value |
+|---|---|
+| Operations between two runtime calls | 1 000 000 (then "Too many operations") |
+| Compute time between two runtime calls | 1 s (checked by the progress callback) |
+| Call depth | 32 |
+| String length | 64 KiB |
+| Array / map size | 10 000 elements |
+| Serialised `state` | 256 KiB |
+| Handler run duration (including `sleep` and measurements) | `every`: its period; `after`: 600 s |
+| Consecutive failures before `Failed` | 3 |
+
+* A **handler error** (any Rhai error, a failed check, a HAL error from a
+  measurement, a deadline) ends that run, discards its `state` changes, and
+  writes a `script_error` event. The script keeps running.
+* After **3 consecutive failed runs**, or a run exceeding its deadline, the
+  script becomes **`Failed`**: its threads stop, its ownership is released
+  (outputs go safe), a `script_failed` event is written, and the UI shows the
+  error. Other scripts are unaffected — the thermostat keeps going when the
+  cycle fails. A failed script stays failed across restarts until the run is
+  stopped and started again.
+* **Stopping** a run sets a stop flag: `sleep` returns at once and every
+  runtime call fails with a termination error, so handlers unwind quickly.
+* Panics in native functions are caught and become script errors.
+* Scripts cannot access files, the network or the clock other than through
+  the functions above.
+
+---
+
+## 8. Lifecycle as seen from a script
+
+1. **Start** (first in the experiment): load (top level), apply
+   `initial_values`, take ownership, run every `every` handler immediately
+   with `ev.first = true`.
+2. **Stop / start again** within the experiment: the same snapshots,
+   committed `state` and timers continue; `ev.dt` covers the stopped time.
+3. **Resume** after a restart: load, restore `state` and variables, re-apply
+   outputs, then due handlers run once (`ev.missed`, `ev.dt`,
+   `ev.dt_reliable`).
+4. **Device faulted/absent or HAL down:** handlers are not run (the run is
+   `Paused`), `state` is kept; on recovery, due handlers run once.
+
+---
+
+## 9. Worked examples
+
+### 9.1 Thermostat (port of legacy `Thermostat()`)
+```rhai
+// thermostat.rhai — PI + MPC heater control, every 30 s.
+export("target", #{ unit: "°C", min: 0.0, max: 50.0, default: 37.0,
+                    writable: true, record: true, role: "temperature_setpoint",
+                    description: "Culture temperature setpoint" });
+export("enabled", #{ default: true, writable: true, record: true });
+own(["heater"]);
+on(every(30.0), "control");
+
+state.integral = 0.0;
+state.last_target = -1.0;
+
+const MPC_GAIN = 2.5;
+
+fn control(ev) {
+    if !thermostat.enabled {
+        heater.duty = 0.0;
+        return;
+    }
+    let t = read_temperatures();
+    if t.ir == () { throw "IR thermometer did not answer"; }
+    let current = t.ir;
+    let target = thermostat.target;
+
+    // MPC term: incoming media cooler than the culture needs more heat.
+    // (Legacy multiplied by OD.ON; here pump1.rate is 0 when the turbidostat is off.)
+    let mpc = 0.0;
+    if temp.external > 0.0 {
+        mpc = MPC_GAIN * (current - temp.external) * pump1.rate;
+    }
+
+    // PI term (legacy constants; dt = the nominal 30 s period).
+    let e = target - current;
+    let i = state.integral;
+    let p = 0.0;
+    if e.abs() < 2.0 {
+        i += 0.0005 * 30.0 * e;
+        p = 0.25 * e;
+    } else {
+        p = 0.5 * e;
+    }
+    if (target - state.last_target).abs() > 2.0 { i = 0.0; }   // big setpoint jump resets
+    i = clamp(i, 0.0, 1.0);
+    state.integral = i;
+    state.last_target = target;
+
+    heater.duty = clamp(p + i + mpc, 0.0, 1.0);
+}
+```
+
+### 9.2 Measurement / turbidostat cycle (simplified)
+```rhai
+// cycle.rhai — every 60 s: settle, measure OD, regulate pumps (legacy runExperiment + RegulateOD).
+own(["stir", "pump1", "pump2"]);
+option("mode", #{ default: "turbidostat", description: "turbidostat | chemostat | off" });
+option("chemostat_rate", #{ min: 0.0, max: 1.0, default: 0.1 });
+option("stir_level", #{ min: 0.0, max: 1.0, default: 0.5 });
+option("volume_ml", #{ unit: "ml", min: 1.0, max: 50.0, default: 20.0 });
+export("od_target", #{ min: 0.0, max: 10.0, default: 0.5, writable: true, record: true });
+export("od", #{ default: 0.0, record: true });
+on(every(60.0), "cycle");
+
+state.cycles = 0;
+state.integral = 0.0;
+state.integral2 = 0.0;
+state.last_od = -1.0;
+state.pump1_history = [];          // last 10 pump1 rates (pastpumping check)
+
+fn cycle(ev) {
+    stir.level = 0.0;
+    sleep(5.0);                                    // let the liquid settle
+    let od = measure_od(4);
+    cycle.od = od;
+
+    let p1 = regulate(od, ev);
+    pump1.rate = p1;
+    pump2.rate = if state.cycles % 5 == 1 { 0.25 } else { p1 * 4.0 + 0.07 };
+    if state.cycles > 15 && p1 == 0.0 && state.pump1_history.all(|x| x == 0.0) {
+        pump1.rate = 0.0;
+        pump2.rate = 0.0;                          // nothing added recently
+    }
+    state.pump1_history.push(p1);
+    if state.pump1_history.len() > 10 { state.pump1_history.remove(0); }
+
+    sleep(pump2.period * pump2.rate.abs() + 0.5);  // no stirring while pumping out
+    stir.level = cycle.stir_level;
+    state.last_od = od;
+    state.cycles += 1;
+}
+
+fn regulate(od, ev) {
+    if cycle.mode == "off" { return 0.0; }
+    if cycle.mode == "chemostat" { return cycle.chemostat_rate; }
+    if state.cycles < 3 || state.last_od < 0.0 || !ev.dt_reliable || ev.dt <= 0.0 { return 0.0; }
+
+    let target = if cycle.od_target <= 0.0 { 0.000001 } else { cycle.od_target };
+    let percent_per_min = 4.0 * 60.0 / cycle.volume_ml;
+    let minutes = ev.dt / 60.0;
+    let growth = if od > 0.0 { (target / od).ln() / minutes } else { 0.0 };
+    let p1 = -growth / percent_per_min;
+
+    let err = od - target;
+    let d = od - state.last_od;
+    if err < 0.01 { state.integral = 0.0; }
+    else if d.abs() < 0.05 && err > 0.025 { state.integral += 0.1 * err; }
+    if err.abs() > 0.1 && d.abs() < 0.05 { state.integral2 = 0.0; }
+    else if d.abs() < 0.1 { state.integral2 += 0.01 * err; p1 *= 0.7; }
+    p1 += state.integral + state.integral2;
+    if d > 0.04 { p1 = 0.0; }
+    clamp(p1, 0.0, 0.02)
+}
+```
+The standard library's `cycle.rhai` (WP 3.3) also covers zigzag growth-rate
+estimation, fluorescence measurements and the custom programs, and is
+checked against the legacy characterisation vectors.

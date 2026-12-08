@@ -1,0 +1,16 @@
+# Cargo configuration for Chi.Bio OS (docs/DEVELOPMENT.md).
+#
+# The device is a BeagleBone Black (armv7, Debian 10). We ship fully static
+# musl binaries (D6), cross-built with cargo-zigbuild (zig as the linker).
+# Use deploy/build.sh, which also sets ZIG_LIB_DIR to a writable copy of the
+# snap's zig lib directory.
+
+[alias]
+# cargo xbuild  -> release binaries for the device (needs ZIG_LIB_DIR, see deploy/build.sh)
+xbuild = "zigbuild --release --target armv7-unknown-linux-musleabihf"
+# cargo xtest   -> build (not run) the test binaries for the device
+xtest = "zigbuild --tests --target armv7-unknown-linux-musleabihf"
+
+[target.armv7-unknown-linux-musleabihf]
+# musl targets link statically by default; be explicit.
+rustflags = ["-C", "target-feature=+crt-static"]

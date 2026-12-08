@@ -1,0 +1,21 @@
+[package]
+name = "chibio-hal"
+description = "The HAL process: Linux I2C/GPIO backend, drivers, watchdog; --backend real|sim (WP 2.2, 4.1)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "chibio-hal"
+path = "src/main.rs"
+
+[dependencies]
+chibio-api = { workspace = true }
+chibio-clock = { workspace = true }
+chibio-hal-core = { workspace = true }
+chibio-sim = { workspace = true }
+chibio-rpc = { workspace = true }
+
+[lints]
+workspace = true

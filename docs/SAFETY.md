@@ -1,0 +1,339 @@
+# Chi.Bio OS — Safety specification (WP 1.2)
+
+What the HAL enforces to protect the hardware and the cultures, and how it
+handles faults. Implemented once in `chibio-hal-core` (shared by the real HAL
+and the simulator); the types are in `chibio_api::{hal, safety, backend}`.
+Plan references: REFACTORING.md §5.2.3, §5.2.3a, §5.2.4–§5.2.6, §5.5.
+
+**The rule of thumb:** every number here comes from the legacy software
+(`app.py` on `master`) or from the plan. Anything not covered: do what the
+legacy code does, or ask the user.
+
+---
+
+## 1. Safety profiles
+
+`SafetyConfig` (the `[safety]` table of `hal.toml`) has two profiles. **The
+default everywhere is `test`.** Only the production configuration installed
+at cutover (WP 6.2) selects `production`.
+
+| Field | `production` | `test` | Hard limit (validate) |
+|---|---|---|---|
+| `min_setpoint_c` | 0 | 0 | ≥ 0 |
+| `max_setpoint_c` (cap) | 50 | **35** | ≤ 50; test ≤ 35 |
+| `heater_cutoff_c` | 52 | **36** | > cap, ≤ cap + 2, ≤ 52; test ≤ 36 |
+| `cutoff_clear_margin_c` | 2 | 2 | > 0 |
+| `interlock_read_interval` | 2 s | 2 s | ≤ 2 s |
+| `ir_stale_after` | 6 s | 6 s | > interval, ≤ 6 s |
+| `plausible_min_c` / `plausible_max_c` | 0 / 80 | 0 / 80 | within [0, 80], max > cut-off |
+| `max_jump_c` | 5 | 5 | (0, 5] |
+| `sensor_fault_clear_reads` | 3 | 3 | ≥ 1 |
+| `latch_trips` / `latch_window` | 3 / 30 min | 3 / 30 min | ≥ 1 |
+| `max_heater_duty` | 1.0 | 1.0 | (0, 1] |
+| `max_stir` | 1.0 | 1.0 | (0, 1] |
+| `max_pump_run` | 300 s | 300 s | ≤ 300 s |
+| `max_heat_ttl` | 120 s | **30 s** | ≤ 120 s; test ≤ 30 s |
+| `max_uv_ttl` | 120 s | 120 s | ≤ 120 s |
+| `default_lease` / `min_lease` / `max_lease` | 30 / 1 / 120 s | same | ≤ 120 s |
+
+* A config file may set only some fields; the others come from the chosen
+  profile. A configuration can only tighten the hard limits;
+  deserialisation validates and **the HAL refuses to start** with an invalid
+  configuration.
+* The HAL logs the active profile at start-up and reports the full config in
+  `HalHealth::safety`. **Heating tests must check
+  `health().safety.profile == Test` and refuse to run otherwise** (CLAUDE.md).
+* Exercising setpoints above 35 °C on real hardware needs the user present
+  and their explicit go-ahead.
+
+---
+
+## 2. Leases and TTLs (§5.2.3)
+
+| Rule | Value |
+|---|---|
+| Lease duration | `[min_lease, max_lease]` = 1–120 s; recommended 30 s; clients renew at duration / 3 |
+| Lease scope | a set of `Resource`s (13 outputs + PUMP1–4) for one holder |
+| Conflict | `acquire` fails with `LeaseConflict {resource, holder}` if any resource is held by another live lease; nothing is granted |
+| Expiry / release / force-release | the lease's resources go to their safe value **immediately**: outputs → 0 (stirrer spin-up cancelled), running pumps stopped |
+| HAL restart | all leases are gone; old ids fail with `LeaseExpired` (ids start from a random value per HAL process) |
+| Device Faulted | its leases are dropped (→ `LeaseExpired` later) |
+| Device Absent | operations fail `Absent`, including `renew`; leases then expire normally |
+| `HEAT > 0` | TTL **mandatory**, ≤ `max_heat_ttl` (120 s; test 30 s) |
+| `UV > 0` | TTL **mandatory**, ≤ `max_uv_ttl` (120 s) |
+| LEDs, `LASER650`, `STIR` | TTL optional, uncapped |
+| TTL expiry | that output → 0; the lease stays |
+| Re-setting an output | replaces its TTL; level 0 clears it |
+| Pumps | only `run_pump(pump, dir, duration ≤ 300 s)`; the HAL stops the pump when the duration ends; `duration = 0` stops it; `stop_pumps` stops all pumps of the lease |
+
+**Worst case when a client dies:** the heater is on for at most its TTL
+(≤ 120 s, test ≤ 30 s); pumps run for at most their remaining duration
+(≤ 300 s); everything else goes off at lease expiry (≤ 120 s, typically 30 s).
+
+The safety thread ticks every `safety_tick` (250 ms). TTL, lease and pump
+deadlines are therefore enforced with ≤ 250 ms + one executor operation of
+latency. Safe-off operations are queued **at the front** of the slot's
+executor queue.
+
+---
+
+## 3. Thermal interlock (§5.2.3a)
+
+Per reactor, in the HAL, independent of any script or lease.
+
+### 3.1 Setpoint cap (variable store)
+The HAL has no setpoints. The variable store of the reactor process clamps
+the declared `min`/`max` of every variable with
+`role = "temperature_setpoint"` into `[min_setpoint_c, max_setpoint_c]`
+(read from `HalHealth::safety` at start-up and whenever the HAL reconnects)
+and rejects writes outside it, from scripts and from the API alike
+(`OutOfRange`). If the HAL's safety config cannot be read, the store uses the
+**test** profile values.
+
+### 3.2 Monitoring
+While a reactor's `HEAT` level is > 0 (including during its TTL):
+* the safety thread queues an IR read on the reactor's executor whenever the
+  last IR read attempt is ≥ `interlock_read_interval` (2 s) old. Reads made
+  for `read_temperatures` count too.
+* Every IR read attempt is classified:
+
+| Result | Classification |
+|---|---|
+| backend error | failed read |
+| raw value > 100 °C (`legacy::IR_GLITCH_ABOVE_C`) | glitch → failed read (the legacy filter; *not* an implausibility trip) |
+| value < `plausible_min_c` (0) or > `plausible_max_c` (80) | **implausible** |
+| \|value − previous good value\| > `max_jump_c` (5), previous good value < 30 s old | **implausible** |
+| otherwise | good read |
+
+### 3.3 Trips
+The HAL switches `HEAT` to 0 at once (front of the queue) and **locks** the
+heater when, while `HEAT > 0`:
+1. a good read is > `heater_cutoff_c` → `OverTemperature {ir_c, cutoff_c}`;
+2. there has been no good read for `ir_stale_after` (6 s) → `StaleReading`;
+   the 6 s count from the later of "heater switched on" and "last good read";
+3. a read is implausible → `Implausible {value_c, previous_c, detail}`.
+
+A trip is recorded in the HAL log and reported in `ReactorInfo::heater_lock`;
+reactor processes see it there and write a `heater_locked` event record.
+
+### 3.4 While locked
+* `set_outputs` with `HEAT > 0` fails with `HeaterLocked {reason, latched}`
+  and applies nothing of that call. `HEAT = 0` always succeeds.
+* The HAL keeps reading the IR temperature every 2 s while locked (to
+  evaluate the clearing condition), for at most 10 min after the trip, and
+  afterwards only on `read_temperatures`.
+
+### 3.5 Clearing
+* `OverTemperature`: clears once a good read is < `heater_cutoff_c −
+  cutoff_clear_margin_c` (34 °C in test, 50 °C in production), read after the
+  trip.
+* `StaleReading`, `Implausible`: clears after `sensor_fault_clear_reads` (3)
+  consecutive good reads.
+* **Latching:** the `latch_trips`-th (3rd) trip within `latch_window`
+  (30 min) sets `latched = true`. A latched lock clears only through
+  `HalAdmin::reset_heater_lock` (a user action via `ControlService`), which
+  itself requires the clearing condition to hold at that moment.
+* A HAL restart forgets locks (the HAL is restarted rarely and deliberately;
+  the TTL still applies).
+
+### 3.6 Duty cap
+`set_outputs(HEAT, x)` with `x > max_heater_duty` fails with
+`InvalidArgument` (not clamped).
+
+---
+
+## 4. Actuator envelope (§5.2.3a)
+
+Values from the legacy software. Out-of-range values are **rejected** with
+`InvalidArgument`, never clamped. Non-finite values (NaN, ±∞) are always
+rejected.
+
+| Output | Rule | Legacy source |
+|---|---|---|
+| All PWM outputs (LEDA–I, UV, STIR, HEAT) | level ∈ [0, 1]; register `OFF = int(level × 4095.99)`, `ON = 0`; read-back verified | `setPWM` |
+| PWM frequencies | reactor PCA9685 (`0x60`) prescale **`0x03`** (≈ 1526 Hz); pump board (`0x61`) prescale **`0x1e`** (≈ 200 Hz). Constants in the driver, not configurable | `initialise` |
+| PCA9685 set-up | MODE1 `0x10` (sleep, all-call off) → `0x04 = 0xe6` (SUBADR3 off `0x74`) → prescale → MODE1 `0x00` (wake) | `setPWM` start-up |
+| `HEAT` | ≤ `max_heater_duty`; TTL mandatory; interlock (§3) | |
+| `UV` | level ∈ [0, 1]; TTL mandatory | |
+| `STIR` | ≤ `max_stir` (1.0); spin-up below; tests use **0.5** | `SetOutput('Stir')` |
+| `LASER650` | DAC (`0x48`) code = `int(level × 0.303 × 4095.9)`; `sf = 0.303` cannot be bypassed | `SetOutput('LASER650')` |
+| Pumps | H-bridge full on/off only: forward = In1 1 / In2 0, reverse = In1 0 / In2 1, off = 0 / 0; run ≤ 300 s per call; rate ∈ [−1, 1] is a slow-PWM concept above the HAL | `PumpModulation` |
+| Illumination in measurements | LEDs and laser only, level ∈ [0, 1] | `GetTransmission` |
+
+**Stirrer spin-up** (`safety::stir_spinup`): when `STIR` goes from 0 (or
+from "unknown" after an initialisation) to `t > 0`: 1.0 for 1.5 s; then 0.5
+for 0.75 s if `t > 0.4`; then 0.7 for 0.75 s if `t > 0.8`; then `t`.
+* `set_outputs` returns after the first step; the safety thread applies the
+  later steps (non-blocking for the executor).
+* A new `STIR` level during spin-up replaces the final target; 0 stops at
+  once; a lease expiry or TTL cancels the sequence (→ 0).
+* Changing the level of a running stirrer is applied directly (no spin-up).
+  This deliberately differs from the legacy code, which re-ran the spin-up on
+  every change.
+* The legacy LEDV mixing (LEDB/LEDI, `ScaleFactor` 0.4, saturation at 1.0) is
+  done above the HAL (docs/SCRIPTING.md).
+
+**Changing any envelope value** means changing HAL code or the safety config,
+with a review. Scripts and APIs can never change them.
+
+---
+
+## 5. Atomic measurements
+
+`measure_spectrum` (and the LED-version detection inside `init`) run as one
+executor operation:
+1. remember the current level of every output to be changed;
+2. apply the illumination; with `exclusive_optics`, set every other optical
+   output (LEDs, UV, laser) to 0 — including outputs held by other leases;
+3. take the shots (≤ 6 bands each, in request order);
+4. restore every changed output to its remembered level — **also on
+   failure** — unless a lease expiry/TTL changed the "desired" level
+   meanwhile (then the new desired level is applied);
+5. a TTL that expires during the measurement is honoured at step 4.
+
+Temperatures and spectra need no lease. Per shot, the backend retries once
+with a chip power-cycle (legacy `GetLight`); after that the call fails with
+`Bus`. **No fake "unity" values** (legacy behaviour dropped).
+
+---
+
+## 6. Faults (§5.2.4)
+
+### 6.1 Error classes (backend → core)
+
+| `BackendError` | Meaning | Core reaction |
+|---|---|---|
+| `NoDevice` | NACK at the addressed chip | from `probe`: slot empty. Otherwise: failure |
+| `Bus`, `Timeout` | transfer on this slot failed after the backend's retries (3 retries, 10/20/40 ms back-off; PWM read-back mismatch) | failure (counter +1) |
+| `BusJam` | selecting this slot held SDA/SCL low; the backend deselected, reset the mux (P8_15) and verified the bus with no channel selected | **this slot** → `Faulted (bus jam)` at once, quarantined |
+| `Mux` | the bus is unusable regardless of slot (mux won't switch/verify, or still jammed with no channel selected after a reset) | bus health → `Degraded`; after `bus_fault_after` (10 s) → `BusFault` |
+| `InvalidArgument`, `Unsupported` | core bug | `HalError::Internal`, no failure count |
+
+### 6.2 Reactor state machine
+
+```
+            scan: probe ok, ID ok, unique, init ok (boot_epoch+1)
+  (unknown) ───────────────────────────────────────────────► Ready
+                                                             │  ▲
+   5 consecutive failures; internal thermometer gone;       │  │ scan or reset_fault: probe ok,
+   init failed; BusJam; duplicate ID                         ▼  │ ID ok, unique, init ok (boot_epoch+1)
+                                                           Faulted
+   scan: probe says empty (Ready or Faulted) ───────────────► Absent ──(scan finds it)──► Ready
+```
+
+* **Entering `Faulted`:** one best-effort `all_off` (skipped for `BusJam`,
+  which must not select the slot), drop all leases, reject every later
+  operation except `info` with `HalError::Faulted {reason}`.
+* **Failure counter:** consecutive failed operations of this device
+  (`Bus`/`Timeout`/`NoDevice` outside a probe); any successful operation
+  resets it; threshold `fault_after_failures` = 5. A failed read of the
+  internal thermometer while the IR thermometer still answers →
+  `InternalThermometer` fault at once.
+* **Bus jam** (REFACTORING.md §5.2.4): detected by the backend right after a
+  channel select (a transfer times out on that slot although the bus was
+  healthy before the select). The backend resets the multiplexer (P8_15),
+  confirms the bus works with no channel selected, and returns `BusJam`; if
+  the bus still does not work it returns `Mux` instead (→ global).
+* **Bus jam quarantine:** no traffic to the slot except re-probes after 30 s,
+  then 1 min, then every 5 min (`SlotContent::Jammed {retry_in_s}`). A
+  re-probe is one select plus one thermometer read, followed at once by a
+  multiplexer reset if it fails. A successful re-probe re-runs the scan steps
+  for that slot. Other slots continue unaffected.
+* **Leaving `Faulted`:** only through a scan (periodic or requested) or
+  `HalAdmin::reset_fault`, which probe, read the ID and re-initialise
+  (`boot_epoch` + 1). The process never exits because of a reactor fault.
+* **Absent:** a clean "empty" probe of the device's slot. Moving a device:
+  the next scan finds its ID in a new slot → re-route, re-init, `boot_epoch`
+  + 1; leases survive if not expired.
+* **Duplicate ID** in two or more slots: all those slots are
+  `SlotContent::Duplicate` and the device is `Faulted (DuplicateId)` until a
+  scan sees the ID in one slot only.
+* **Unidentified slot** (probe ok, ID unreadable): reported in `scan`/`health`,
+  never routed, not usable in experiments.
+
+### 6.3 Scan algorithm
+1. For every slot (in parallel on the executors; quarantined slots skipped
+   unless their re-probe is due): `probe`; if present, `read_device_id`.
+2. Build the new `ID → slot` table; mark duplicates.
+3. For each ID: if new, moved, or previously not Ready → `init` (on its
+   executor) → Ready, `boot_epoch` + 1. If Ready in the same slot → nothing.
+4. IDs no longer found → `Absent` (leases are kept until they expire).
+5. Concurrent `scan` calls are coalesced.
+
+### 6.4 Power loss and re-initialisation (§5.2.5)
+A reactor's chips are initialised whenever it goes not-Ready → Ready, shows
+up in a different slot, or `renew` detects a power loss (`power_lost()`:
+PCA9685 MODE1/prescale at power-on defaults). Every initialisation leaves all
+outputs off and bumps `boot_epoch`; clients see the new value in
+`LeaseGrant::boot_epoch` / `ReactorInfo` and re-apply their desired outputs.
+The HAL's own TTL/lease bookkeeping is reset for that device's outputs (they
+are 0 now); leases survive.
+
+### 6.5 Global bus fault
+`BusFault` when the bus is unusable for more than `bus_fault_after` (10 s), or
+an executor is stuck (busy > `executor_stuck_after` = 5 s). Then the
+watchdog stops toggling (powers down every reactor), the core keeps calling
+`recover_bus` at most once per second, and resumes toggling once the bus is
+healthy and no executor is stuck. A per-reactor `Faulted` **never** affects
+the watchdog.
+
+---
+
+## 7. Watchdog (§5.2.6, D9)
+
+* **Timing (legacy, config `[watchdog]`):** P8_11 (gpio45) high 50 ms, low
+  150 ms (period ≈ 200 ms), on a dedicated thread.
+* **The reactors are powered only while the pin toggles** (verified on the
+  device): without toggling every reactor loses power and the I2C bus jams
+  (`ETIMEDOUT`/`EBUSY`). Therefore:
+  * at HAL start the watchdog thread starts toggling **first**, and the core
+    waits `boot_wait` (2 s, legacy) before the first scan;
+  * any bus access presupposes a toggling watchdog — tests on the device run
+    with the HAL (or an equivalent toggler) active and hold the hardware lock;
+  * stopping the watchdog (HAL exit, `BusFault`) switches every reactor off,
+    and the next initialisation bumps `boot_epoch`.
+* **Gating:** it toggles only while the HAL is healthy: every executor idle or
+  progressing within 5 s, and no sustained `BusFault`. `HalHealth::healthy`
+  is exactly this gate.
+* On a clean HAL shutdown (SIGTERM, D4): `all_off_everywhere`, then stop
+  toggling, then exit.
+* The sim backend ignores the pin (`set_watchdog_pin` records calls only).
+
+---
+
+## 8. Above the HAL
+
+These are enforced by the reactor process (WP 2.4, 3.1) and complement the
+HAL rules:
+* **Liveness:** the runtime renews leases and TTLs (heater TTL, pump runs)
+  only while the owning script is healthy (§5.4.6). A script that is unhealthy
+  or fails 3 times in a row becomes `Failed`, its ownership is released, and
+  the HAL safes its outputs. The `manual` owner is always "healthy".
+* **Recommended client timing:** lease 30 s renewed every 10 s; heater TTL =
+  `min(max_heat_ttl, 30 s)` renewed every TTL / 3; pump slow PWM per
+  docs/SCRIPTING.md.
+* **Setpoint cap:** §3.1.
+
+---
+
+## 9. Clock trust and provisional data (§5.5)
+
+Operations never wait for the clock. While the supervisor's trust state is
+`Unconfirmed`, resumed runs assume a zero gap, scripts get
+`ev.dt_reliable = false` on the first run after the resume, and records are
+written with `t_tentative = true`. On confirmation (NTP or user), a
+`clock_confirmed {gap_s}` record is appended; timestamps are never
+rewritten. Details: docs/STATE.md §6.
+
+---
+
+## 10. Tests required (WP 2.2 Done criteria)
+
+Every row of §2, §3, §4 and §6 has a test on `FakeBus` and on the simulator:
+lease conflict/expiry/release safing, each TTL, pump stop timers,
+over-temperature, stale reads, implausible values and jumps, the IR glitch
+filter, lock/unlock rules, latching and admin reset, the spin-up sequence and
+its cancellation, out-of-range/NaN rejection, illumination restore on
+success and failure, failure counting → Faulted, bus-jam quarantine and
+back-off, duplicate and unidentified IDs, slot moves, power-loss
+re-initialisation, watchdog gating.

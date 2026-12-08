@@ -1,14 +1,43 @@
 # Chi.Bio OS — Refactoring Plan
 
-**Status: DRAFT v0.14.** All decisions in §10 are settled. The next step is
-Phase 0 and the Phase 1 contracts (§9), which are a review gate before any
-parallel work.
+**Status: DRAFT v0.15.** All decisions in §10 are settled. WP 0.1 and the
+Phase 1 contracts (WP 1.1, 1.2) are drafted on branch `rust-wp-1-contracts`
+and await review, which gates the parallel work of Phase 2.
 
 This plan builds on [ARCHITECTURE.md](ARCHITECTURE.md), which describes the
 current system and is cited below by its section numbers (e.g. "ARCH §6.1").
 The plan is meant to become detailed enough that each work package in §9 can be
 handed to a separate agent or developer. Each work package states what it
 depends on, what it delivers and when it is done.
+
+### Changes since v0.14
+* **WP 0.1 and Phase 1 contracts drafted** (`rust-wp-1-contracts`). The
+  compiled contracts are in `crates/chibio-api` and `crates/chibio-clock`;
+  the specifications in docs/RPC.md, docs/STATE.md, docs/SAFETY.md,
+  docs/SCRIPTING.md and docs/DEVELOPMENT.md. Deviations from this plan:
+  * **Crate layout** (§5.7): `chibio-types` and `chibio-hal-api` are merged
+    into one `chibio-api` crate, which also holds the service traits and DTOs.
+  * **One backend abstraction** (§5.2.8): `chibio-hal-core` is generic over
+    `chibio_api::backend::{Backend, SlotBackend}`, a small set of raw
+    per-slot operations. The real HAL and the simulator implement only that;
+    leases, TTLs, interlock, envelope, spin-up, illumination restore, faults,
+    routing and watchdog gating exist once.
+  * **The HAL does the stirrer spin-up** (non-blocking, on its own timer), not
+    the `stir.level` adapter (§5.4.2). Changing a running stirrer's level no
+    longer re-runs the spin-up.
+  * **Raw variable names** are two-level, `<namespace>.<name>`: `led_a.level`
+    … `led_i.level`, `led_v.level`/`led_v.scale`, `pumpN.rate`/`pumpN.period`,
+    `od.zero`/`od.cal_a`/`od.cal_b` (§5.4.2; docs/SCRIPTING.md §4).
+  * **`option(...)`** is defined: a user parameter, always writable through
+    the API, read-only for the script.
+  * **The test safety profile also caps the heater TTL at 30 s**, and is the
+    default of `SafetyConfig`.
+  * **No fake spectrometer values:** a failed shot (after one retry with a
+    chip reset) is an error, not the legacy "unity" reading.
+  * **Branches** are named `rust-wp-<n>-<topic>`.
+  * **The adapter trait** of WP 1.1 is left to WP 2.4: adapters are internal
+    to `chibio-control`; their behaviour is specified in docs/SCRIPTING.md
+    §4.2.
 
 ### Changes since v0.13
 * **Planned testing of reactor crashes** (e.g. from moisture) and the
@@ -487,7 +516,7 @@ The service traits are the contract either way, so only `chibio-rpc` changes.
 
 ### 5.2 HAL (`crates/chibio-hal`, binary `chibio-hal`)
 
-#### 5.2.1 Trait sketch (the final form is decided in WP 1.1)
+#### 5.2.1 Trait sketch (superseded by `chibio_api::hal` and `chibio_api::backend`, WP 1.1)
 ```rust
 pub enum Output   { Led(Led), Uv, Laser650, Stir, Heat }          // physical only; Led = A..I
 pub enum Resource { Output(Output), Pump(PumpId) }               // PumpId = 1..=4
@@ -806,10 +835,10 @@ desired values. After a `boot_epoch` change it re-applies them all.
 | Variables | Adapter behaviour |
 |---|---|
 | `heater.duty` ∈ [0,1] | `set_outputs(HEAT)` with a TTL, renewed while the owner is healthy |
-| `stir.level` ∈ [0,1] | the spin-up ramp (1.0 → 0.5 → 0.7 → target) when it goes from 0 to > 0 |
+| `stir.level` ∈ [0,1] | direct; the HAL applies the spin-up ramp (1.0 → 0.5 → 0.7 → target) when it goes from 0 to > 0 (docs/SAFETY.md §4) |
 | `pump{1..4}.rate` ∈ [-1,1] | slow PWM: once per `pump.period` (default 63 s), `run_pump(dir, |rate|·period)` |
-| `led.{A..I}.level`, `uv.level` | direct; UV has a TTL |
-| `led.V.level` (virtual white) | mixes into LEDB and LEDI (legacy `ScaleFactor`). Owning `led.V` requires owning `led.B` and `led.I`. |
+| `led_{a..i}.level`, `uv.level` | direct; UV has a TTL |
+| `led_v.level` (virtual white) | mixes into LEDB and LEDI (legacy `ScaleFactor`, `led_v.scale`). Owning `led_v` requires owning `led_b` and `led_i`. |
 | `temp.{internal,external,ir}` (read-only) | a sampler refreshes them every 10 s, and on demand |
 | `od.zero`, `od.calib.{a,b}` | calibration constants for each device (persisted). Written by the CalibrateOD action. |
 
@@ -1457,10 +1486,10 @@ web service is **stateless** and has two parts:
 ```
 Cargo.toml                    # workspace
 crates/
-  chibio-types/               # DeviceId, Slot, Output, Band, Resource, ReactorInfo, Spectrum, errors, config (serde)
-  chibio-rpc/                 # tarpc wiring: socket helpers, reconnecting clients, error mapping, blocking facades
-  chibio-hal-api/             # Controller, Reactor, HalAdmin traits + RPC client impls
-  chibio-hal-core/            # lease/TTL table, safety logic, executor framework (shared by real + sim)
+  chibio-api/                 # (merges chibio-types + chibio-hal-api) all shared types, HAL traits,
+                              #   Backend/SlotBackend, SafetyConfig, ReactorControl/ControlService, file formats
+  chibio-rpc/                 # tarpc services, socket helpers, reconnecting clients, error mapping, blocking facades
+  chibio-hal-core/            # generic over Backend: routing, executors, leases/TTL, interlock, envelope, faults
   chibio-hal/                 # bin: drivers, bus, gpio, watchdog, fault model, --backend {real,sim}
   chibio-sim/                 # physics + SimController/SimReactor + fault injection
   chibio-clock/               # Clock trait, SystemClock (+set_system_time via clock_settime), VirtualClock
@@ -1589,9 +1618,11 @@ the HAL (WP 2.2).
 * Done: the fixtures are deterministic, documented, and regenerated by one command.
 
 ### Phase 1 — Contracts *(serial; lead + user review; the gate for Phase 2)*
-**WP 1.1 Types and traits.** `chibio-types`, `chibio-hal-api`, `chibio-clock`,
-the variable-store types (variable metadata, ownership, snapshots), the
-adapter trait, and the `ReactorControl` and `ControlService` traits. These have rustdoc covering
+**WP 1.1 Types and traits.** `chibio-api` (merging `chibio-types` and
+`chibio-hal-api`), `chibio-clock`, the backend abstraction of
+`chibio-hal-core`, the variable-store types (variable metadata, ownership,
+snapshots), and the `ReactorControl` and `ControlService` traits. (The adapter
+trait is internal to WP 2.4.) These have rustdoc covering
 units, ranges, timeouts, errors and thread-safety, and contain no
 implementations.
 **Done:** you have reviewed and approved them.

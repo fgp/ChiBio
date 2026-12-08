@@ -1,0 +1,585 @@
+//! Service-level contracts above the HAL: [`ReactorControl`] (one per reactor
+//! process) and [`ControlService`] (the supervisor), with their DTOs and
+//! [`ControlError`] (REFACTORING.md §4, §5.3, §5.4.7, §5.4.9, §5.5).
+//!
+//! # Common rules
+//! * **Blocking, sync.** Same as the HAL traits: in-process calls block until
+//!   done; over RPC every call has a deadline (docs/RPC.md).
+//! * **Never waits on a script.** No `ReactorControl` method waits for a
+//!   script thread (§5.4.9); `stop` waits only for threads to observe the
+//!   stop flag, which interrupts `sleep` at once and a HAL call at its end.
+//! * **Thread-safety.** `Send + Sync`; any number of concurrent callers.
+
+use std::collections::BTreeMap;
+
+use chibio_clock::EpochMs;
+use serde::{Deserialize, Serialize};
+
+use crate::data::{ExperimentFile, HistoryPoint, Record};
+use crate::hal::{HalError, HalHealth, LedVersion, ReactorState, ScanResult, Spectrum, SpectrumRequest, Temperatures};
+use crate::ids::{Band, DeviceId, Output, Slot};
+use crate::safety::HeaterLock;
+use crate::time::TimeStatus;
+use crate::vars::{VarName, VarSnapshot, Value, VarType};
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+/// Errors of [`ReactorControl`] and [`ControlService`]. Serialised as
+/// `{"kind": "...", ...}`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, thiserror::Error)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ControlError {
+    /// No such device / experiment / script / file.
+    #[error("not found: {what}")]
+    NotFound { what: String },
+    #[error("invalid argument: {message}")]
+    InvalidArgument { message: String },
+    #[error("unknown variable {name:?}")]
+    UnknownVariable { name: String },
+    /// Not writable through the API (sensor, info, exported without
+    /// `writable`, …).
+    #[error("{name} is read-only: {reason}")]
+    ReadOnly { name: String, reason: String },
+    /// A manual write to a resource a script owns (D15). The UI shows
+    /// "controlled by `<owner>`".
+    #[error("{resource} is controlled by {owner}")]
+    ResourceBusy { resource: String, owner: String },
+    /// Outside the variable's range (for setpoints: after clamping to the
+    /// safety cap).
+    #[error("{name} = {value} out of range [{min:?}, {max:?}]")]
+    OutOfRange { name: String, value: f64, min: Option<f64>, max: Option<f64> },
+    #[error("{name}: expected {expected:?}, got {got:?}")]
+    TypeMismatch { name: String, expected: VarType, got: VarType },
+    /// The operation is not allowed in the current lifecycle state.
+    #[error("invalid state: {message}")]
+    InvalidState { message: String },
+    /// The operation needs a current experiment.
+    #[error("no current experiment")]
+    NoExperiment,
+    /// `create_experiment` while one is current.
+    #[error("experiment {folder} is still current")]
+    ExperimentActive { folder: String },
+    /// `create_experiment` without `confirm_time` while the clock is
+    /// unconfirmed.
+    #[error("the clock is unconfirmed; confirm the time first")]
+    ClockUnconfirmed,
+    /// A script failed to load or validate (syntax, top-level rules,
+    /// ownership conflicts, …).
+    #[error("script {script}: {message}")]
+    Script { script: String, message: String },
+    /// A HAL error, passed through.
+    #[error("HAL: {error}")]
+    Hal { error: HalError },
+    /// The callee (or the transport) is not reachable.
+    #[error("unavailable: {message}")]
+    Unavailable { message: String },
+    #[error("timeout: {message}")]
+    Timeout { message: String },
+    /// File-system error.
+    #[error("I/O: {message}")]
+    Io { message: String },
+    #[error("internal error: {message}")]
+    Internal { message: String },
+}
+
+impl From<HalError> for ControlError {
+    fn from(error: HalError) -> Self {
+        ControlError::Hal { error }
+    }
+}
+
+/// Result alias for service operations.
+pub type ControlResult<T> = Result<T, ControlError>;
+
+// ---------------------------------------------------------------------------
+// Reactor process DTOs
+// ---------------------------------------------------------------------------
+
+/// Lifecycle of a reactor process (§5.4.7).
+///
+/// ```text
+/// WaitingForReactor ─(device Ready)─► Idle ─start─► Running ─stop─► Stopping ─► Idle
+///                                                    │   ▲
+///                       device Faulted/Absent/HAL ───┘   └── device Ready again
+///                       unavailable → Paused ──────────────── (resumes, D5)
+/// ```
+/// A process starts in `WaitingForReactor`; if the persisted lifecycle was
+/// `Running`, it resumes into `Running` as soon as the device is Ready
+/// (never waiting for the clock, D2).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RunState {
+    /// The device is not Ready yet (or the HAL is unreachable) and the run was
+    /// not active.
+    WaitingForReactor { resume_pending: bool },
+    /// No run active. Manual control only. `error` explains a refused resume
+    /// (e.g. no valid checkpoint).
+    Idle { error: Option<String> },
+    Running,
+    /// Scripts are being stopped.
+    Stopping,
+    /// The run is active but the device is Faulted/Absent or the HAL is
+    /// unreachable: scripts are paused with their state kept; resumes by
+    /// itself when the device is Ready (in any slot).
+    Paused { reason: String },
+}
+
+/// One handler run.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HandlerRun {
+    pub handler: String,
+    pub started: EpochMs,
+    pub duration_s: f64,
+    pub ok: bool,
+}
+
+/// A script error with location.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScriptErrorInfo {
+    pub message: String,
+    pub handler: Option<String>,
+    /// 1-based source position, if known.
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+    pub at: EpochMs,
+}
+
+/// Script health (§5.4.6).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ScriptState {
+    /// Loaded but the run is not active.
+    Loaded,
+    /// Waiting for its next event.
+    Idle,
+    /// Running a handler (possibly inside `sleep` or a measurement).
+    InHandler { handler: String, since: EpochMs },
+    /// Disabled after repeated failures or a deadline miss; its resources were
+    /// released.
+    Failed { error: String },
+}
+
+/// One timer of a script.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TimerStatus {
+    pub handler: String,
+    /// `Some` for `every`, `None` for a pending `after`.
+    pub period_s: Option<f64>,
+    /// Experiment time when next due.
+    pub next_due_exp_s: f64,
+}
+
+/// Status of one attached script.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScriptStatus {
+    pub name: String,
+    pub state: ScriptState,
+    /// SHA-256 of the snapshot.
+    pub sha256: String,
+    /// Raw resource namespaces it owns (`own([...])`).
+    pub owns: Vec<String>,
+    pub exports: Vec<VarName>,
+    pub options: Vec<VarName>,
+    pub timers: Vec<TimerStatus>,
+    pub last_run: Option<HandlerRun>,
+    pub consecutive_failures: u32,
+    pub last_error: Option<ScriptErrorInfo>,
+}
+
+/// Where a script's source comes from when configuring a run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ScriptSource {
+    /// A file under the script library (`scripts/`), e.g. `std/thermostat.rhai`.
+    Library { path: String },
+    /// Source text given directly (e.g. by `chibioctl`).
+    Inline { code: String },
+}
+
+/// One script to attach.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptSpec {
+    /// Script name = namespace of its exports; `[a-z][a-z0-9_]*`, not a
+    /// reserved namespace.
+    pub name: String,
+    pub source: ScriptSource,
+}
+
+/// The scripts of a reactor run. Fixed at the first start in an experiment
+/// (snapshotted, D18); changing it afterwards fails with `InvalidState`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunConfig {
+    pub scripts: Vec<ScriptSpec>,
+    /// Initial values for exported/option variables, applied at the first
+    /// start (validated like `set_variable`).
+    #[serde(default)]
+    pub initial_values: BTreeMap<VarName, Value>,
+}
+
+impl RunConfig {
+    /// The standard run (§5.4.7): `std/thermostat.rhai` + `std/cycle.rhai`.
+    pub fn standard() -> Self {
+        let lib = |name: &str| ScriptSpec {
+            name: name.to_string(),
+            source: ScriptSource::Library { path: format!("std/{name}.rhai") },
+        };
+        RunConfig { scripts: vec![lib("thermostat"), lib("cycle")], initial_values: BTreeMap::new() }
+    }
+}
+
+/// The experiment a reactor process takes part in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExperimentRef {
+    /// Folder name under `experiments/`.
+    pub folder: String,
+    /// Absolute path of the experiment folder.
+    pub path: String,
+    /// The experiment's name as typed.
+    pub name: String,
+}
+
+/// Last written checkpoint.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CheckpointInfo {
+    pub seq: u64,
+    pub at: EpochMs,
+}
+
+/// Result of [`ReactorControl::status`]: cheap, served from memory.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReactorStatus {
+    pub device_id: DeviceId,
+    /// Readable name from the current experiment, if set.
+    pub name: Option<String>,
+    pub slot: Option<Slot>,
+    /// Last known HAL state; `None` if the HAL was never reached.
+    pub hal_state: Option<ReactorState>,
+    pub led_version: Option<LedVersion>,
+    pub boot_epoch: u64,
+    pub heater_lock: Option<HeaterLock>,
+    pub run_state: RunState,
+    pub experiment: Option<ExperimentRef>,
+    /// Whether this device has joined the current experiment.
+    pub joined: bool,
+    pub run_config: Option<RunConfig>,
+    pub scripts: Vec<ScriptStatus>,
+    /// Current experiment time and segment, while a run exists.
+    pub t_exp: Option<f64>,
+    pub segment: Option<u32>,
+    pub t_tentative: bool,
+    pub last_checkpoint: Option<CheckpointInfo>,
+    pub last_flushed_seq: u64,
+    /// Recent problems for the UI banner (newest last, ≤ 20).
+    pub alerts: Vec<String>,
+}
+
+/// History selection.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HistoryQuery {
+    /// Only points with `t_exp >` this.
+    pub since_t_exp: Option<f64>,
+    /// Only these variables (default: all recorded numeric ones).
+    pub names: Option<Vec<String>>,
+}
+
+/// UI history (≤ 200 points, downsampled like the legacy code). Tentative
+/// points already have known clock corrections applied.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct History {
+    pub points: Vec<HistoryPoint>,
+}
+
+/// Raw record selection (paging through the data stream).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecordQuery {
+    /// Return records with `seq > after_seq`.
+    pub after_seq: u64,
+    /// At most this many (1–1000).
+    pub limit: u32,
+}
+
+/// A page of records, including not-yet-flushed ones.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecordPage {
+    pub records: Vec<Record>,
+    /// Highest `seq` that exists right now.
+    pub last_seq: u64,
+}
+
+/// A manual measurement (runs on the API thread, directly against the HAL;
+/// always allowed, §5.4.9).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MeasureRequest {
+    Temperatures,
+    Spectrum { request: SpectrumRequest },
+    /// `measure_od(n)` (docs/SCRIPTING.md).
+    Od { n: u32 },
+    /// `measure_fp(led, bands, gain)`: base band first, then up to two
+    /// emission bands.
+    Fp { led: Output, bands: Vec<Band>, gain: u8 },
+}
+
+/// Result of a manual measurement.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MeasureResult {
+    Temperatures { temperatures: Temperatures },
+    Spectrum { spectrum: Spectrum },
+    Od { od: f64, raw: f64 },
+    /// `base` counts and the emission ratios `emit / base` (legacy
+    /// `MeasureFP`).
+    Fp { base: f64, emit: Vec<f64> },
+}
+
+/// OD calibration (legacy `CalibrateOD`, laser): sets `od.zero` so that the
+/// raw reading `raw` maps to `actual_od`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CalibrateOd {
+    /// The true OD of the current culture/blank (≥ 0).
+    pub actual_od: f64,
+    /// The raw laser reading to calibrate against; `None` = measure now.
+    pub raw: Option<f64>,
+}
+
+/// Result of [`ReactorControl::calibrate_od`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OdCalibration {
+    pub raw: f64,
+    pub od_zero: f64,
+}
+
+/// Liveness information.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PingInfo {
+    pub device_id: Option<DeviceId>,
+    pub pid: u32,
+    pub version: String,
+    pub uptime_s: f64,
+}
+
+// ---------------------------------------------------------------------------
+// ReactorControl
+// ---------------------------------------------------------------------------
+
+/// The API of one reactor process (`chibio-reactor --device <id>`), used by
+/// the web service, `chibioctl` and the supervisor (§5.4.9).
+pub trait ReactorControl: Send + Sync {
+    /// Liveness (used by the supervisor's periodic ping).
+    fn ping(&self) -> ControlResult<PingInfo>;
+
+    /// Status snapshot (lifecycle, scripts, HAL state). Served from memory.
+    fn status(&self) -> ControlResult<ReactorStatus>;
+
+    /// All variables with metadata, owners and values (one consistent
+    /// snapshot).
+    fn variables(&self) -> ControlResult<VarSnapshot>;
+
+    /// Writes a variable through the API; returns the stored (coerced) value.
+    ///
+    /// * Exported variables: only if `writable`. Options: always.
+    ///   Calibration: always.
+    /// * Raw variables (`heater.duty`, …): manual control. If no script owns
+    ///   the resource, the `manual` owner takes it (and keeps it applied); if a
+    ///   script owns it → `ResourceBusy`.
+    /// * Validates type and range (`TypeMismatch`, `OutOfRange`; setpoints are
+    ///   capped by the safety config). Sensors / info → `ReadOnly`.
+    ///
+    /// Returns as soon as the store is updated; scripts see the value at their
+    /// next read; hardware is applied asynchronously by the adapters.
+    fn set_variable(&self, name: &VarName, value: Value) -> ControlResult<Value>;
+
+    /// Gives a raw resource namespace (e.g. `"heater"`) back from `manual`:
+    /// its outputs go to their safe value. No-op if `manual` does not own it.
+    fn release_manual(&self, resource: &str) -> ControlResult<()>;
+
+    /// Committed `state` map of a script (read-only, for debugging).
+    fn script_state(&self, script: &str) -> ControlResult<serde_json::Map<String, serde_json::Value>>;
+
+    /// Sets the scripts of the run. Allowed while not `Running`, and only
+    /// until the first start in the current experiment (afterwards the
+    /// snapshot is fixed → `InvalidState`). Validates by loading the scripts
+    /// (`Script` errors). Default if never called: [`RunConfig::standard`].
+    fn configure(&self, config: RunConfig) -> ControlResult<()>;
+
+    /// Starts the run (requires a current experiment → `NoExperiment`; device
+    /// Ready → `InvalidState`). Steps (§5.4.7): snapshot scripts on the first
+    /// start, validate and check ownership conflicts, take ownership (manual
+    /// yields), write checkpoint and `start` record, run `first` events.
+    /// Returns when running.
+    fn start(&self) -> ControlResult<()>;
+
+    /// Stops the run: stop flag, threads exit, ownership released (outputs go
+    /// safe), checkpoint and `stop` record written, data flushed. Returns when
+    /// `Idle`. Idempotent.
+    fn stop(&self) -> ControlResult<()>;
+
+    /// Downsampled history for the UI.
+    fn history(&self, query: HistoryQuery) -> ControlResult<History>;
+
+    /// Records from the data stream (flushed and buffered).
+    fn records(&self, query: RecordQuery) -> ControlResult<RecordPage>;
+
+    /// A manual measurement (atomic HAL operation, `exclusive_optics` for OD
+    /// and FP). Its result is also recorded as a `manual` sample if a run is
+    /// active.
+    fn measure(&self, request: MeasureRequest) -> ControlResult<MeasureResult>;
+
+    /// OD calibration; writes `od.zero` (persisted) and an `od_calibrated`
+    /// event.
+    fn calibrate_od(&self, request: CalibrateOd) -> ControlResult<OdCalibration>;
+
+    /// Supervisor → reactor: `experiment` is now current. The process loads
+    /// or creates its folder state lazily (on start/resume). Called at
+    /// supervisor start-up (for resume) and on `create_experiment`.
+    fn join_experiment(&self, experiment: ExperimentRef) -> ControlResult<()>;
+
+    /// Supervisor → reactor: the current experiment ends. Stops the run if
+    /// active, writes the final checkpoint, flushes data, and forgets the
+    /// experiment. Returns when done (deadline 60 s).
+    fn leave_experiment(&self) -> ControlResult<()>;
+}
+
+// ---------------------------------------------------------------------------
+// Supervisor DTOs
+// ---------------------------------------------------------------------------
+
+/// State of a child process.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ProcessState {
+    Starting,
+    Running { pid: u32 },
+    /// Waiting to be respawned (with back-off).
+    Restarting { attempt: u32, next_in_s: f64, last_exit: String },
+    Stopped,
+}
+
+/// One reactor as listed by the supervisor.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReactorEntry {
+    pub device_id: DeviceId,
+    pub slot: Option<Slot>,
+    /// Readable name in the current experiment.
+    pub name: Option<String>,
+    pub hal_state: ReactorState,
+    pub process: ProcessState,
+    /// Unix socket of its `ReactorControl` (docs/RPC.md).
+    pub socket: String,
+    /// Last known lifecycle (from the last ping/status), if any.
+    pub run_state: Option<RunState>,
+}
+
+/// Overall system health.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SystemHealth {
+    pub hal_process: ProcessState,
+    /// `None` if the HAL is unreachable.
+    pub hal: Option<HalHealth>,
+    pub reactors: Vec<ReactorEntry>,
+    pub time: TimeStatus,
+    pub experiment: Option<ExperimentInfo>,
+    pub supervisor_uptime_s: f64,
+    pub version: String,
+}
+
+/// An experiment as reported by the supervisor.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExperimentInfo {
+    /// Contents of `experiment.json`.
+    #[serde(flatten)]
+    pub file: ExperimentFile,
+    /// Absolute folder path.
+    pub path: String,
+    /// Whether this is the current experiment.
+    pub current: bool,
+}
+
+/// Arguments of [`ControlService::create_experiment`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CreateExperiment {
+    /// 1–200 characters, as typed.
+    pub name: String,
+    /// The user-confirmed time (browser `Date.now()`); required while the
+    /// clock is `Unconfirmed`, otherwise optional (if given, it confirms the
+    /// time like `confirm_time`).
+    pub confirm_time: Option<EpochMs>,
+}
+
+/// Arguments of [`ControlService::export_csv`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExportRequest {
+    /// Experiment folder; `None` = current.
+    pub experiment: Option<String>,
+    /// Devices to export; `None` = all.
+    pub devices: Option<Vec<DeviceId>>,
+    /// Include rows of unresolved tentative segments (flagged in a column).
+    #[serde(default)]
+    pub include_unresolved: bool,
+}
+
+/// Result of [`ControlService::export_csv`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExportResult {
+    /// Absolute paths of the written CSV files (one per device).
+    pub files: Vec<String>,
+    pub rows: u64,
+}
+
+// ---------------------------------------------------------------------------
+// ControlService
+// ---------------------------------------------------------------------------
+
+/// The supervisor's API (§5.3), used by the web service and `chibioctl`.
+pub trait ControlService: Send + Sync {
+    /// Known reactors with process state and socket paths.
+    fn list_reactors(&self) -> ControlResult<Vec<ReactorEntry>>;
+
+    /// HAL scan now; spawns processes for new devices. Deadline 35 s.
+    fn rescan(&self) -> ControlResult<ScanResult>;
+
+    fn health(&self) -> ControlResult<SystemHealth>;
+
+    /// Kills and respawns the device's reactor process (after force-releasing
+    /// its leases).
+    fn restart_reactor(&self, device: &DeviceId) -> ControlResult<()>;
+
+    fn time_status(&self) -> ControlResult<TimeStatus>;
+
+    /// Sets the system clock to `now` (D14) and marks the clock
+    /// `UserConfirmed`; reactor processes compute and record the gap
+    /// correction. Rejects implausible times (`InvalidArgument`).
+    fn confirm_time(&self, now: EpochMs) -> ControlResult<TimeStatus>;
+
+    /// Sets (or with `None` clears) a reactor's readable name in the current
+    /// experiment (`NoExperiment` otherwise). 1–40 printable characters.
+    fn set_reactor_name(&self, device: &DeviceId, name: Option<String>) -> ControlResult<()>;
+
+    /// Creates the experiment folder and `experiment.json`, writes
+    /// `state/current_experiment.json` and tells every reactor process
+    /// (`join_experiment`). Fails with `ExperimentActive` if one is current,
+    /// `ClockUnconfirmed` if the time is unconfirmed and not given.
+    fn create_experiment(&self, request: CreateExperiment) -> ControlResult<ExperimentInfo>;
+
+    fn current_experiment(&self) -> ControlResult<Option<ExperimentInfo>>;
+
+    /// All experiments under `experiments/`, newest first.
+    fn list_experiments(&self) -> ControlResult<Vec<ExperimentInfo>>;
+
+    /// Ends the current experiment: `leave_experiment` on every reactor
+    /// (stop, final checkpoint, flush), mark `ended`, remove
+    /// `current_experiment.json`. Deadline 120 s.
+    fn end_experiment(&self) -> ControlResult<ExperimentInfo>;
+
+    /// Writes CSV exports into `<experiment>/export/` and returns the paths
+    /// (the web service streams the file; nothing large crosses the RPC).
+    fn export_csv(&self, request: ExportRequest) -> ControlResult<ExportResult>;
+
+    /// Passes through `HalAdmin::reset_fault`.
+    fn reset_fault(&self, device: &DeviceId) -> ControlResult<()>;
+
+    /// Passes through `HalAdmin::reset_heater_lock` (a user action).
+    fn reset_heater_lock(&self, device: &DeviceId) -> ControlResult<()>;
+}
