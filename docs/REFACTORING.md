@@ -1,6 +1,6 @@
 # Chi.Bio OS — Refactoring Plan
 
-**Status: DRAFT v0.13.** All decisions in §10 are settled. The next step is
+**Status: DRAFT v0.14.** All decisions in §10 are settled. The next step is
 Phase 0 and the Phase 1 contracts (§9), which are a review gate before any
 parallel work.
 
@@ -9,6 +9,13 @@ current system and is cited below by its section numbers (e.g. "ARCH §6.1").
 The plan is meant to become detailed enough that each work package in §9 can be
 handed to a separate agent or developer. Each work package states what it
 depends on, what it delivers and when it is done.
+
+### Changes since v0.13
+* **Fault model: a reactor that jams the bus** (§5.2.4). An unpowered reactor
+  or a faulty cable can hold the I2C lines low. The HAL detects this after a
+  channel select, resets the multiplexer, and quarantines that slot with
+  backoff, so the other reactors keep working. Observed on the device: with
+  the watchdog not toggled, all reactors are unpowered and the bus jams.
 
 ### Changes since v0.12
 * **Hardware protection in the HAL** (§5.2.3a, D22):
@@ -654,6 +661,8 @@ known to be safe for this hardware):
 | Retries exhausted, or a PWM read-back mismatch after retries | The operation fails with `Bus`. The reactor's failure counter increments. | operation |
 | N consecutive failed operations on a reactor (default 5), or the internal thermometer stops responding | The reactor becomes `Faulted`. The HAL makes one best-effort all-off attempt and drops its leases. Every later operation fails with `Faulted`, until a scan finds it healthy again, which re-initialises the chips and bumps `boot_epoch`. | **one reactor** |
 | The multiplexer won't switch or verify | Retry; then reset the multiplexer through P8_15. Bus health degrades. | bus |
+| **One reactor jams the bus.** For example, a reactor that has lost power, or a faulty or half-plugged cable, holds SDA or SCL low as soon as its channel is selected. Every later transfer times out (`ETIMEDOUT`, then `EBUSY`; "timeout waiting for bus ready"). | Detect it right after a channel select: a transfer that times out while that slot is selected, when the bus was healthy before the select. Then: (1) reset the multiplexer through P8_15, which deselects all channels and frees the upstream bus; (2) confirm the bus works by selecting nothing or another known-good slot; (3) **quarantine** that slot: mark it `Faulted (bus jam)` and never select it again until a rescan with backoff (30 s, then 1 min, then 5 min…) probes it successfully. A probe is a single select plus one thermometer read, followed immediately by a multiplexer reset if it fails. The other reactors keep running. | **one reactor** |
+| The bus jams when no slot is selected, or keeps jamming after the multiplexer reset and quarantine. Examples: every reactor is unpowered because the watchdog tripped, or the bus fault is upstream of the multiplexer. | Treat it as a `BusFault` (next row). It is legitimately global. Once power or the bus comes back, recovery runs through `boot_epoch` re-initialisation (§5.2.5). | global |
 | The bus is unrecoverable for longer than T (10 s), or an executor is stuck (§5.2.6) | `BusFault`. Stop kicking the watchdog, which powers down every reactor. Keep trying to recover, and kick again once healthy. | **global (deliberate)** |
 | A request for an absent or faulted device | Return an error. The process never exits. | call |
 | The same `device_id` in two slots, or an unreadable ID | `Faulted (duplicate id)` or `Unidentified` (§3.8). | those slots |
