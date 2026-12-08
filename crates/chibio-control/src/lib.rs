@@ -16,6 +16,7 @@
 //! [`runtime`] (WP 3.1).
 
 pub mod adapters;
+pub mod coordinator;
 pub mod runtime;
 pub mod store;
 pub mod storage;

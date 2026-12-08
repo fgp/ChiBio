@@ -26,7 +26,7 @@ in `chibio-api` (`Controller`, `Reactor`, `HalAdmin`, `ReactorControl`,
 | Caller | Callee |
 |---|---|
 | web, chibioctl | supervisor (`ControlService`), reactors (`ReactorControl`) |
-| reactor process | HAL (`Reactor` for its own device only; `Controller::health` for the safety config) |
+| reactor process | HAL (`Reactor` for its own device only; `Controller::health` for the safety config); supervisor (`time_status`, polled every 2 s for the clock trust state, §5.5; falls back to `/run/systemd/timesync/synchronized` when the supervisor is unreachable) |
 | supervisor | HAL (`Controller`, `HalAdmin`), reactors (`ping`, `status`, `join_experiment`, `leave_experiment`) |
 | chibioctl | HAL (everything, for diagnostics) |
 

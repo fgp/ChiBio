@@ -346,3 +346,45 @@ Decisions where the text above left room:
 * CSV: if two devices of an experiment sanitise to the same file label, the
   later ones get `-<device id>` appended; a device without data gets a
   header-only file; requesting a device outside the experiment is an error.
+
+## 12. Notes from the coordinator (WP 3.2b, `chibio-control::coordinator`)
+
+Decisions where the text above left room (module docs of `coordinator` have
+the details):
+
+* **First start needs a trusted clock** (`ClockUnconfirmed` otherwise). The
+  zero-gap rule cannot express "t_wall wrong but t_exp right" for a run that
+  has no earlier commit, and a user is present (as for `create_experiment`).
+  Later starts and resumes never wait for the clock.
+* **Order of the first start:** load and validate the scripts, open the
+  stream, write the `start` record, start the scripts (initial values are
+  validated here), *then* write `reactor.json` + `scripts/`, then flush and
+  checkpoint. A start that fails leaves nothing behind (no snapshot, the
+  buffered records are discarded), so the configuration can still be fixed.
+* **Real gap only if** the clock is trusted, the checkpoint's segment was not
+  tentative and `wall ≥ last_commit_wall`. Otherwise zero gap, tentative
+  segment anchored at the checkpoint's `last_commit_wall`; while tentative,
+  `t_wall = last_commit_wall + (mono − mono_at_resume)` (so `gap_s` corrects
+  `t_wall` and `t_exp` alike). A previous tentative segment becomes
+  `clock_unresolved` when the next tentative one opens.
+* **Stop → start within one process** opens a new segment without a gap
+  (monotonic time continues); if the segment was tentative, the new one shares
+  its anchor, and the confirmation writes one `clock_confirmed` per segment
+  (same `gap_s`).
+* **Pause (device Faulted/Absent, HAL down) does not open a segment**; time is
+  continuous in the process. `device_unavailable` / `device_ready` mark it.
+* **No checkpoint, but `reactor.json` and records** (crash before the first
+  checkpoint): the last record is the time base; the run does not resume
+  (the lifecycle is unknown) but can be started.
+* **Samples** are written after every *successful* handler run (a failed run
+  has rolled back its `state`); manual measurements during an active run add
+  a `manual` sample (`manual.od`, `manual.od_raw`, `manual.fp_*`,
+  `manual.<band>`, `temp.*`).
+* **Clean shutdown** writes `stop {reason: "shutdown"}` but keeps
+  `lifecycle: running`, and stores the desired outputs and `manual`
+  ownership from *before* the scripts stopped, so the resume re-applies them.
+* **Idle runs** (joined, not started in this process): calibration and raw
+  configuration values (`od.*`, `pump*.period`, …) are restored at join and
+  written into the next checkpoint; everything else is carried over from the
+  loaded checkpoint.
+* The readable name is re-read from `experiment.json` every 30 s.

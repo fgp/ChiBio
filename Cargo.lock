@@ -223,11 +223,13 @@ dependencies = [
 name = "chibio-control"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "chibio-api",
  "chibio-clock",
  "chibio-hal-core",
  "chibio-rpc",
  "chibio-sim",
+ "clap",
  "hex",
  "rhai",
  "serde",
@@ -235,7 +237,9 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror",
+ "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
