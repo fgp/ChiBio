@@ -1713,7 +1713,17 @@ implementations.
 * Read-only HIL tests on M0.
 * Actuation tests, after you confirm the physical setup.
 * A short real run with water or medium.
-* A pulled-cable test, if you agree.
+* **Supervised unplug tests (after all other work packages are done, with the
+  user present).** The agent tells the user which reactor to unplug, and when:
+  its power, its cable, or both. It then verifies:
+  * the single-reactor bus-jam detection, multiplexer reset and slot
+    quarantine (§5.2.4);
+  * that the other reactor(s) keep running undisturbed;
+  * that the run resumes once the reactor is plugged back in.
+
+  This is the only way to exercise single-reactor power loss on real
+  hardware, so until then those paths are tested on `FakeBus` and the
+  simulator.
 * The time-confirmation and clock-trust paths, which set the device's system
   clock. This is allowed; restore the NTP-synchronised clock afterwards.
 
