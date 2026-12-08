@@ -113,9 +113,11 @@ through a reactor process or the supervisor unchanged.
 `ReactorClient` (`ReactorControl`) and `SupervisorClient` (`ControlService`).
 They hold a handle to the process's RPC runtime (`RpcRuntime`, or the lazily
 created `runtime::global_handle()`), spawn the async call on it and wait on
-the calling thread, so they can be used from plain threads. Calling them from
-inside a tokio runtime thread panics (it would block a worker); async code
-uses `AsyncHalClient`, `AsyncReactorClient`, `AsyncSupervisorClient` — the
+the calling thread, so they can be used from plain threads. They are also
+safe inside a tokio runtime context (e.g. an RPC handler on the blocking
+pool calling another service): there the call runs on a separate helper
+runtime, and on a multi-thread runtime the wait uses `block_in_place`, so it
+never waits for the thread it blocks (WP 4.2). Async code still uses `AsyncHalClient`, `AsyncReactorClient`, `AsyncSupervisorClient` — the
 same reconnecting, deadline-aware clients with one `async fn` per service
 method — instead of the raw generated `*ServiceClient`s.
 

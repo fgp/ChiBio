@@ -9,8 +9,10 @@
 //! * **blocking facades** ([`HalClient`], [`HalClientReactor`],
 //!   [`ReactorClient`], [`SupervisorClient`]) that implement the sync traits
 //!   of `chibio-api` and are used from plain threads. They run the async
-//!   client on an RPC runtime and wait for the result. Calling them from
-//!   inside a tokio runtime thread panics (it would block a worker).
+//!   client on an RPC runtime and wait for the result. They are safe to call
+//!   from any thread, including RPC handlers on tokio's blocking pool: inside
+//!   a tokio context the call runs on a separate helper runtime (see
+//!   `block`). Async code should still use the async clients.
 //!
 //! Error mapping ([`crate::error`]): deadline expiry is `Timeout`; connect
 //! failure, a broken or closed connection is `Unavailable`; a server that
@@ -317,21 +319,44 @@ async_client! {
 // Blocking facades
 // ---------------------------------------------------------------------------
 
-/// Runs `fut` on `rt` and waits for its result on the calling (plain) thread.
+/// Runs `fut` and waits for its result on the calling thread.
+///
+/// * From a plain thread (the normal case): `fut` runs on the facade's
+///   runtime `rt`.
+/// * From a thread inside a tokio runtime context (an async task, a
+///   `spawn_blocking` thread such as an RPC handler, a `block_on`): `fut` runs
+///   on the separate helper runtime ([`crate::runtime::facade_helper_handle`]),
+///   never on the caller's runtime, so blocking the caller cannot starve the
+///   call. On a multi-thread runtime the wait goes through
+///   `tokio::task::block_in_place`, which moves a worker's other tasks to
+///   another thread (a no-op on `spawn_blocking` threads). On a
+///   current-thread runtime the wait blocks that runtime for the length of
+///   the call: its other tasks stall, but nothing deadlocks. Async code should
+///   still prefer the async clients.
 fn block<T, E, Fut>(rt: &Handle, fut: Fut) -> Result<T, E>
 where
     T: Send + 'static,
     E: RpcErrorKind,
     Fut: Future<Output = Result<T, E>> + Send + 'static,
 {
-    if Handle::try_current().is_ok() {
-        panic!("a blocking chibio-rpc client was called from inside a tokio runtime; use the async client");
-    }
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    rt.spawn(async move {
+    let task = async move {
         let _ = tx.send(fut.await);
-    });
-    rx.recv().unwrap_or_else(|_| Err(E::unavailable("the RPC runtime has shut down".to_string())))
+    };
+    let wait = move || rx.recv().unwrap_or_else(|_| Err(E::unavailable("the RPC runtime has shut down".to_string())));
+    match Handle::try_current() {
+        Err(_) => {
+            rt.spawn(task);
+            wait()
+        }
+        Ok(current) => {
+            crate::runtime::facade_helper_handle().spawn(task);
+            match current.runtime_flavor() {
+                tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(wait),
+                _ => wait(),
+            }
+        }
+    }
 }
 
 macro_rules! facade_common {

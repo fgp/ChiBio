@@ -45,3 +45,22 @@ pub fn global_handle() -> Handle {
         .handle()
         .clone()
 }
+
+static HELPER: OnceLock<Runtime> = OnceLock::new();
+
+/// The helper runtime (1 worker, created lazily) on which the blocking
+/// facades run a call made from inside a tokio runtime context, so that the
+/// call never depends on the runtime whose thread it blocks.
+pub fn facade_helper_handle() -> Handle {
+    HELPER
+        .get_or_init(|| {
+            Builder::new_multi_thread()
+                .worker_threads(1)
+                .thread_name("chibio-rpc-helper")
+                .enable_all()
+                .build()
+                .expect("cannot start the RPC helper runtime")
+        })
+        .handle()
+        .clone()
+}
