@@ -33,7 +33,7 @@ esac
 
 out="target/$CHIBIO_TARGET/release"
 files=()
-for b in chibio-hal chibio-reactor chibio-supervisor chibio-web chibioctl; do
+for b in chibio-hal chibio-hal-client chibio-hal-diag chibio-reactor chibio-supervisor chibio-web chibioctl; do
     [ -f "$out/$b" ] && files+=("$out/$b")
 done
 [ ${#files[@]} -gt 0 ] || { echo "no binaries in $out; build first" >&2; exit 1; }
