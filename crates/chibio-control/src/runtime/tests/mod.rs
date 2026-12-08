@@ -3,6 +3,7 @@
 //! and the adapters' `MockReactor`.
 
 mod basics;
+mod bench;
 mod e2e;
 mod failures;
 mod regressions;

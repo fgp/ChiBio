@@ -1,0 +1,80 @@
+//! Overhead measurements (WP 0.3 leftovers; results in REFACTORING.md
+//! §5.4.10). Ignored by default; run with
+//! `cargo test -p chibio-control --release --lib bench -- --ignored --nocapture`
+//! (or on the device through `deploy/device-test.sh`).
+
+use std::time::Instant;
+
+use super::*;
+
+/// A thermostat-sized handler: device reads, a helper, state, a write.
+fn script(i: usize) -> String {
+    format!(
+        r#"
+export("target", #{{ default: 30.0, min: 0.0, max: 50.0, writable: true }});
+own(["{res}"]);
+on(every(1.0), "control");
+state.integral = 0.0;
+state.hist = [];
+const GAIN = 0.25;
+fn pi(e) {{
+    if e.abs() < 2.0 {{ state.integral = clamp(state.integral + 0.0005 * e, 0.0, 1.0); }}
+    GAIN * e + state.integral
+}}
+fn control(ev) {{
+    let e = s{i}.target - temp.ir;
+    {res}.level = clamp(pi(e) * 0.01, 0.0, 1.0);
+    state.hist.push(e);
+    if state.hist.len() > 10 {{ state.hist.remove(0); }}
+}}
+"#,
+        res = ["led_a", "led_c", "led_d", "led_e"][i]
+    )
+}
+
+fn rss_kb() -> Option<u64> {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()?
+        .lines()
+        .find(|l| l.starts_with("VmRSS:"))?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+#[test]
+#[ignore]
+fn bench_handler_overhead_and_rss() {
+    let rss0 = rss_kb();
+    let h = harness();
+    let srcs: Vec<(String, String)> = (0..4).map(|i| (format!("s{i}"), script(i))).collect();
+    let t = Instant::now();
+    h.host.load(&srcs).unwrap();
+    let load = t.elapsed();
+    h.host.start(StartOptions::default()).unwrap();
+    h.settle();
+    let rss1 = rss_kb();
+    let n = 500u32;
+    let t = Instant::now();
+    h.adv(f64::from(n) - 0.5);
+    let el = t.elapsed();
+    let runs: usize = (0..4).map(|i| h.rec.runs(&format!("s{i}")).len()).sum();
+    assert_eq!(runs, 4 * n as usize);
+    for i in 0..4 {
+        assert!(h.errors(&format!("s{i}")).is_empty());
+    }
+    let rss2 = rss_kb();
+    println!(
+        "BENCH: load 4 scripts (validate + compile) {:.1} ms; {} handler runs in {:.1} ms \
+         → {:.0} µs per run (incl. thread hand-off, timers, state commit); \
+         RSS before {:?} kB, with 4 scripts loaded/started {:?} kB, after runs {:?} kB",
+        load.as_secs_f64() * 1e3,
+        runs,
+        el.as_secs_f64() * 1e3,
+        el.as_secs_f64() * 1e6 / runs as f64,
+        rss0,
+        rss1,
+        rss2
+    );
+}
