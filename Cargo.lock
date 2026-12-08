@@ -158,7 +158,9 @@ version = "0.1.0"
 dependencies = [
  "chibio-api",
  "chibio-clock",
+ "chibio-hal-core",
  "chibio-rpc",
+ "chibio-sim",
  "hex",
  "rhai",
  "serde",
