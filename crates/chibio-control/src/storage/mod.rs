@@ -41,6 +41,8 @@ pub mod export;
 pub mod io;
 pub mod layout;
 pub mod packets;
+#[cfg(test)]
+mod tests;
 
 use std::path::PathBuf;
 use std::time::Duration;
