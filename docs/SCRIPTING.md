@@ -485,3 +485,45 @@ they refine the rules above.
 * **`print` / `debug`** go to the process log (info level).
 * **Paused runs.** Failures of a run that overlaps a pause (device faulted /
   absent) do not count towards `Failed`.
+
+---
+
+## 11. Standard library (WP 3.3)
+
+Library scripts live in `scripts/std/`; each file's header documents its
+variables, ownership, behaviour and deviations from legacy. The standard run
+attaches `thermostat`, `cycle` and (optionally) `light`. Tests:
+`crates/chibio-control/src/runtime/tests/std_scripts.rs` (replay of
+`tests/fixtures/vectors/*.json`, 48 h simulation).
+
+Algorithm math lives in **pure functions** (map in, map out) inside the
+scripts (`thermostat_step`, `regulate_od`, `zigzag_step`, `c1_step` …); the
+tests call them through the runtime's engine.
+
+| Script | Owns | Variables (E = export, O = option) |
+|---|---|---|
+| `thermostat` | `heater` | E `target` (writable, `temperature_setpoint`, default 37 → capped), E `enabled`, E `duty`. Every 30 s; reads `temp.external`, `pump1.rate` |
+| `cycle` | `stir`, `pump1`, `pump2` | O `mode` (`turbidostat`/`chemostat`/`off`), E `od_target` (writable), O `chemostat_p1`, O `zigzag`, `zigzag_width`, O `volume_ml`, O `stir_on`, `stir_level`, O `pump1_direction`, `pump2_direction`, O `fp1_*`, `fp2_*`, `fp3_*` (`enabled`, `led`, `base_band`, `emit1_band`, `emit2_band` (`"OFF"` = unused), `gain`), E `od`, `growth_rate`, `fpN_base`/`fpN_emit1`/`fpN_emit2`, E `cycles`, `light_until`. Every 60 s; one `record()` row per cycle |
+| `light` | `led_a`…`led_g`, `laser` | O `enabled`, `led` (`"LEDA"`…`"LEDG"`, `"LASER650"`), `level`; E `active`. Needs `cycle` (reads `cycle.light_until`) |
+| `custom/c1` | `led_d`, `led_f` | optogenetic control of `cycle.fp1_emit1`: O `setpoint`, `balance`, `ki`, `kp`, `green_level`, `red_level`. Excludes `light` |
+| `custom/c2`, `c3` | `uv` | UV integral control of `cycle.growth_rate`: O `setpoint`, `kp`, `ki` (c3: `ki2`) |
+| `custom/c4` | `uv` | exponential UV: O `rategain`, `start` |
+| `custom/c5`, `c6` | `uv` | UV dosing every 300 cycles: O `dose0`, `start`, `max_dose_s` (c6: at most 3 doublings) |
+
+Coordination between scripts uses exported variables only:
+* `cycle.light_until` (experiment time): `light` keeps its LED on while
+  `now() < cycle.light_until` (polled every 2 s).
+* `cycle.cycles` (number of the cycle whose measurement just finished):
+  the custom programs poll it every 5 s and run once per new value. The
+  custom programs replace the legacy `InputParameters_M?.csv` by options
+  (`kp`, `ki`, …) that can be changed through the API at any time.
+
+Notes for script authors learnt while writing the library:
+* Rhai's default expression-depth limit is 32 (16 inside functions) in debug
+  builds: keep handlers shallow (helper functions instead of nested loops).
+* Map keys `switch`, `if` … cannot be used unquoted (`#{ switch: 1 }` is a
+  syntax error); `default` and `export` work (§10).
+* Handlers must finish within their period: the cycle does not sleep out the
+  rest of the 60 s as the legacy thread did, and the light's off-time and the
+  custom programs' LED / UV on-times use `on(after(..))` one-shots instead of
+  sleeping.

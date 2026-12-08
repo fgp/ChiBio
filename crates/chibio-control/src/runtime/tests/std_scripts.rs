@@ -1,0 +1,710 @@
+//! Tests of the standard script library `scripts/std/` (WP 3.3):
+//!
+//! 1. **Characterisation**: the pure functions of the scripts
+//!    (`thermostat_step`, `regulate_od`, `zigzag_step`) are called through
+//!    the runtime's engine and compared with the legacy vectors in
+//!    `tests/fixtures/vectors/*.json`.
+//! 2. **Unit checks** of the custom programs' pure functions and loading of
+//!    every script (also in the standard combinations).
+//! 3. **Simulation**: scripts → store → adapters → `HalCore<SimBackend>` on a
+//!    `VirtualClock` (thermostat targets stay <= 35 °C: test profile).
+
+use std::collections::HashSet;
+
+use chibio_api::hal::{Controller, HalConfig};
+use chibio_api::ids::{Led, Output, Slot};
+use chibio_hal_core::{HalCore, HalCoreOptions};
+use chibio_sim::{PhysicsParams, ReactorConfig, SimBackend, SimBuilder};
+use rhai::{CallFnOptions, Dynamic};
+use serde_json::{Value as J, json};
+
+use super::*;
+use crate::runtime::convert::{dynamic_to_json, json_to_dynamic};
+use crate::runtime::engine::{Compiled, load};
+use crate::runtime::Env;
+
+const THERMOSTAT: &str = include_str!("../../../../../scripts/std/thermostat.rhai");
+const CYCLE: &str = include_str!("../../../../../scripts/std/cycle.rhai");
+const LIGHT: &str = include_str!("../../../../../scripts/std/light.rhai");
+const C1: &str = include_str!("../../../../../scripts/std/custom/c1.rhai");
+const C2: &str = include_str!("../../../../../scripts/std/custom/c2.rhai");
+const C3: &str = include_str!("../../../../../scripts/std/custom/c3.rhai");
+const C4: &str = include_str!("../../../../../scripts/std/custom/c4.rhai");
+const C5: &str = include_str!("../../../../../scripts/std/custom/c5.rhai");
+const C6: &str = include_str!("../../../../../scripts/std/custom/c6.rhai");
+
+const ALL: &[(&str, &str)] = &[
+    ("thermostat", THERMOSTAT),
+    ("cycle", CYCLE),
+    ("light", LIGHT),
+    ("c1", C1),
+    ("c2", C2),
+    ("c3", C3),
+    ("c4", C4),
+    ("c5", C5),
+    ("c6", C6),
+];
+
+fn src(name: &str) -> &'static str {
+    ALL.iter().find(|(n, _)| *n == name).unwrap().1
+}
+
+// ---------------------------------------------------------------------------
+// Calling pure functions through the runtime's engine
+// ---------------------------------------------------------------------------
+
+struct Pure {
+    c: Compiled,
+}
+
+impl Pure {
+    fn new(name: &str) -> Pure {
+        let clock = VirtualClock::new(EpochMs(1_800_000_000_000));
+        let cd: Arc<dyn Clock> = clock.clone();
+        let store = Store::new(cd.clone(), &SafetyConfig::test());
+        let env = Env::new(RuntimeEnv::new(store, cd, HealthRegistry::new()));
+        let mut ns: HashSet<String> = chibio_api::RAW_RESOURCES
+            .iter()
+            .map(|(n, _)| n.to_string())
+            .collect();
+        for n in ["temp", "od", "device", "cycle", "thermostat", "light"] {
+            ns.insert(n.into());
+        }
+        let c = load(name, src(name), &env, &Arc::new(ns))
+            .unwrap_or_else(|e| panic!("loading {name}: {e}"));
+        Pure { c }
+    }
+
+    fn try_call(&mut self, f: &str, arg: &J) -> Result<J, String> {
+        self.c.ctx.begin_run("test", None); // fresh compute budget
+        let opts = CallFnOptions::new().eval_ast(true).rewind_scope(true);
+        let r = self.c.engine.call_fn_with_options::<Dynamic>(
+            opts,
+            &mut self.c.scope,
+            &self.c.run_ast,
+            f,
+            (json_to_dynamic(arg),),
+        );
+        match r {
+            Ok(d) => Ok(dynamic_to_json(&d, "result").unwrap()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn call(&mut self, f: &str, arg: &J) -> J {
+        self.try_call(f, arg)
+            .unwrap_or_else(|e| panic!("{f}({arg}): {e}"))
+    }
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-12 + 1e-12 * b.abs()
+}
+
+fn vectors(name: &str) -> J {
+    let p = format!(
+        "{}/../../tests/fixtures/vectors/{name}.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    serde_json::from_str(&std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{p}: {e}")))
+        .unwrap()
+}
+
+/// Compares `got[gk]` with `want[wk]` (numbers within tolerance).
+fn cmp(errs: &mut Vec<String>, ctx: &str, what: &str, got: &J, want: &J) {
+    match (got.as_f64(), want.as_f64()) {
+        (Some(g), Some(w)) if close(g, w) => {}
+        _ => errs.push(format!("{ctx}: {what}: got {got}, legacy {want}")),
+    }
+}
+
+fn last(v: &J) -> J {
+    v.as_array().and_then(|a| a.last().cloned()).unwrap_or(J::Null)
+}
+
+// ---- mapping of the legacy inputs to the ported functions ----
+
+fn regulate_input(inp: &J) -> J {
+    let g = |k: &str| inp[k].clone();
+    let time = inp["time.record"].as_array().unwrap();
+    let dt = if time.len() >= 2 {
+        json!(time[time.len() - 1].as_f64().unwrap() - time[time.len() - 2].as_f64().unwrap())
+    } else {
+        J::Null
+    };
+    json!({
+        "cycles": g("Experiment.cycles"), "od": g("OD.current"), "od_target": g("OD.target"),
+        "volume": g("Volume.target"), "dt": dt, "od_prev": last(&inp["OD.record"]),
+        "integral": g("OD.Integral"), "integral2": g("OD.Integral2"),
+        "p1_hist": g("Pump1.record"),
+        "chemostat": inp["Chemostat.ON"] == json!(1), "chemostat_p1": g("Chemostat.p1"),
+        "zigzag": inp["Zigzag.ON"] == json!(1), "zig": g("Zigzag.Zig"),
+        "zz_target": g("Zigzag.target"), "zz_switch": g("Zigzag.SwitchPoint"),
+        "growth": g("GrowthRate.current"),
+        "rate_dt": 60.0, // legacy: a fixed 60 per hour
+        "dir1": g("Pump1.direction"), "dir2": g("Pump2.direction"),
+    })
+}
+
+/// Replays one `regulate_od*.json` file; returns the number of compared steps.
+fn replay_regulate(file: &str) -> usize {
+    let v = vectors(file);
+    let mut s = Pure::new("cycle");
+    let mut errs = Vec::new();
+    let mut steps = 0;
+    for case in v["cases"].as_array().unwrap() {
+        let cname = case["name"].as_str().unwrap();
+        for (k, st) in case["steps"].as_array().unwrap().iter().enumerate() {
+            let ctx = format!("{file}/{cname}[{k}]");
+            let inp = &st["input"];
+            let want = &st["output"];
+            let r = s.call("regulate_od", &regulate_input(inp));
+            steps += 1;
+            if !want["exception"].is_null() {
+                // Legacy crashed: the port must not, and must be safe.
+                match cname {
+                    "volume_zero" => {
+                        // ZeroDivisionError in legacy; port: pump1 stays 0, warns.
+                        assert!(!r["warning"].is_null(), "{ctx}");
+                        assert_eq!(r["p1"].as_f64(), Some(0.0), "{ctx}");
+                    }
+                    "pastpumping_short_record" => {
+                        // IndexError in legacy (cycles > 15, record of 5);
+                        // port: sums the available entries. All zero here,
+                        // so both pumps stop.
+                        assert_eq!(r["p1"].as_f64(), Some(0.0), "{ctx}: {r}");
+                        assert_eq!(r["p2"].as_f64(), Some(0.0), "{ctx}: {r}");
+                    }
+                    other => panic!("{ctx}: unexpected legacy exception in case {other}"),
+                }
+                continue;
+            }
+            cmp(&mut errs, &ctx, "Pump1.target", &r["p1"], &want["Pump1.target"]);
+            if want["Pump2.target"].as_f64().is_some_and(|p| p.abs() > 1.0) {
+                // Intended deviation: pump2 is clamped to [-1, 1] (legacy
+                // 4 * 0.5 + 0.07 = 2.07 for a chemostat rate of 0.5).
+                let w = want["Pump2.target"].as_f64().unwrap();
+                cmp(&mut errs, &ctx, "Pump2.target (clamped)", &r["p2"], &json!(w.clamp(-1.0, 1.0)));
+            } else {
+                cmp(&mut errs, &ctx, "Pump2.target", &r["p2"], &want["Pump2.target"]);
+            }
+            cmp(&mut errs, &ctx, "OD.Integral", &r["integral"], &want["OD.Integral"]);
+            cmp(&mut errs, &ctx, "OD.Integral2", &r["integral2"], &want["OD.Integral2"]);
+            cmp(&mut errs, &ctx, "OD.target", &r["od_target"], &want["OD.target"]);
+            cmp(&mut errs, &ctx, "Zigzag.target", &r["zz_target"], &want["Zigzag.target"]);
+            cmp(&mut errs, &ctx, "Zigzag.SwitchPoint", &r["zz_switch"], &want["Zigzag.SwitchPoint"]);
+            cmp(&mut errs, &ctx, "GrowthRate.current", &r["growth"], &want["GrowthRate.current"]);
+            // The legacy terminal warning ("fewer than two timepoints") is
+            // the port's `warning`.
+            let legacy_warn = !want["terminal"].as_array().unwrap().is_empty();
+            if legacy_warn != !r["warning"].is_null() {
+                errs.push(format!("{ctx}: warning: got {}, legacy terminal {}", r["warning"], want["terminal"]));
+            }
+        }
+    }
+    assert!(errs.is_empty(), "{} mismatches:\n{}", errs.len(), errs.join("\n"));
+    steps
+}
+
+#[test]
+fn regulate_od_matches_legacy_vectors() {
+    assert_eq!(replay_regulate("regulate_od"), 94);
+}
+
+#[test]
+fn regulate_od_matches_legacy_random_closed_loop_vectors() {
+    assert_eq!(replay_regulate("regulate_od_random"), 300);
+}
+
+#[test]
+fn zigzag_matches_legacy_vectors() {
+    let v = vectors("zigzag");
+    let mut s = Pure::new("cycle");
+    let mut errs = Vec::new();
+    let mut steps = 0;
+    for case in v["cases"].as_array().unwrap() {
+        let cname = case["name"].as_str().unwrap();
+        for (k, st) in case["steps"].as_array().unwrap().iter().enumerate() {
+            let ctx = format!("zigzag/{cname}[{k}]");
+            let (inp, want) = (&st["input"], &st["output"]);
+            assert!(want["exception"].is_null(), "{ctx}");
+            let r = s.call(
+                "zigzag_step",
+                &json!({
+                    "cycles": inp["Experiment.cycles"], "od": inp["OD.current"],
+                    "centre": inp["OD.target"], "last": last(&inp["OD.record"]),
+                    "zig": inp["Zigzag.Zig"], "target": inp["Zigzag.target"],
+                    "sw": inp["Zigzag.SwitchPoint"], "growth": inp["GrowthRate.current"],
+                    "rate_dt": 60.0,
+                }),
+            );
+            steps += 1;
+            cmp(&mut errs, &ctx, "OD.target", &r["od_target"], &want["OD.target"]);
+            cmp(&mut errs, &ctx, "Zigzag.target", &r["target"], &want["Zigzag.target"]);
+            cmp(&mut errs, &ctx, "Zigzag.SwitchPoint", &r["sw"], &want["Zigzag.SwitchPoint"]);
+            cmp(&mut errs, &ctx, "GrowthRate.current", &r["growth"], &want["GrowthRate.current"]);
+        }
+    }
+    assert!(errs.is_empty(), "{} mismatches:\n{}", errs.len(), errs.join("\n"));
+    assert_eq!(steps, 219);
+}
+
+#[test]
+fn zigzag_growth_estimate_scales_with_dt_and_skips_when_unknown() {
+    let mut s = Pure::new("cycle");
+    let base = json!({"cycles": 10, "od": 0.5, "centre": 0.5, "last": 0.45, "zig": 0.04,
+                      "target": 5.0, "sw": 1, "growth": 1.0, "rate_dt": 60.0});
+    let a = s.call("zigzag_step", &base)["growth"].as_f64().unwrap();
+    let mut b = base.clone();
+    b["rate_dt"] = json!(120.0);
+    let b = s.call("zigzag_step", &b)["growth"].as_f64().unwrap();
+    let mut c = base.clone();
+    c["rate_dt"] = J::Null;
+    let c = s.call("zigzag_step", &c)["growth"].as_f64().unwrap();
+    let d = (0.5f64.ln() - 0.45f64.ln()) * 60.0;
+    assert!(close(a, 0.95 + 0.05 * d));
+    assert!(close(b, 0.95 + 0.05 * d / 2.0));
+    assert_eq!(c, 1.0); // skipped: dt unknown / a large gap
+}
+
+#[test]
+fn thermostat_matches_legacy_vectors() {
+    let v = vectors("thermostat");
+    let mut s = Pure::new("thermostat");
+    let mut errs = Vec::new();
+    let mut steps = 0;
+    // These cases test the legacy thread supersede / stop logic, which the
+    // runtime replaces (docs: thermostat.rhai header).
+    let skip = ["thermostat_off_at_entry", "switched_off_during_sleep", "superseded_during_sleep"];
+    for case in v["cases"].as_array().unwrap() {
+        let cname = case["name"].as_str().unwrap();
+        if skip.contains(&cname) {
+            continue;
+        }
+        for (k, st) in case["steps"].as_array().unwrap().iter().enumerate() {
+            let ctx = format!("thermostat/{cname}[{k}]");
+            let (i, want) = (&st["input"], &st["output"]);
+            assert!(want["exception"].is_null(), "{ctx}");
+            let f = |k: &str| i[k].as_f64().unwrap();
+            let r = s.call(
+                "thermostat_step",
+                &json!({
+                    "target": i["Thermostat.target"], "last": i["Thermostat.last"],
+                    "integral": i["Thermostat.Integral"], "dt": i["Thermostat.cycleTime"],
+                    "ir": i["ir_measurement"], "external": i["ThermometerExternal.current"],
+                    "pumping": f("Pump1.target") * f("Pump1.ON") * f("OD.ON"),
+                }),
+            );
+            steps += 1;
+            cmp(&mut errs, &ctx, "Heat.target", &r["duty"], &want["Heat.target"]);
+            cmp(&mut errs, &ctx, "Heat.ON", &json!(i64::from(r["on"].as_bool().unwrap())), &want["Heat.ON"]);
+            cmp(&mut errs, &ctx, "Thermostat.Integral", &r["integral"], &want["Thermostat.Integral"]);
+            cmp(&mut errs, &ctx, "Thermostat.last", &r["last"], &want["Thermostat.last"]);
+        }
+    }
+    assert!(errs.is_empty(), "{} mismatches:\n{}", errs.len(), errs.join("\n"));
+    assert_eq!(steps, 307 - 3);
+}
+
+#[test]
+fn regulate_od_short_pump_history_sums_what_exists() {
+    // Legacy IndexError case, with a non-zero entry: the port keeps pumping.
+    let mut s = Pure::new("cycle");
+    let r = s.call(
+        "regulate_od",
+        &json!({"cycles": 17, "od": 0.4, "od_target": 0.5, "volume": 20.0, "dt": 60.0,
+                "od_prev": 0.4, "integral": 0.0, "integral2": 0.0,
+                "p1_hist": [0.0, 0.01, 0.0, 0.0], "chemostat": false, "chemostat_p1": 0.0,
+                "zigzag": false, "zig": 0.04, "zz_target": 0.0, "zz_switch": 0,
+                "growth": 0.0, "rate_dt": 60.0, "dir1": 1.0, "dir2": 1.0}),
+    );
+    assert!(close(r["p2"].as_f64().unwrap(), 0.07));
+}
+
+// ---------------------------------------------------------------------------
+// Custom programs (pure functions; hand-computed from the legacy formulas)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn c1_optogenetic_controller() {
+    let mut s = Pure::new("c1");
+    let p = |gfp: f64, integral: f64| {
+        json!({"gfp": gfp, "setpoint": 0.5, "balance": 0.4, "ki": 2.0, "kp": 3.0, "integral": integral})
+    };
+    // error > 0.0075: green full, red off, integral reset
+    let r = s.call("c1_step", &p(0.3, 0.7));
+    assert_eq!((r["green"].as_f64(), r["red"].as_f64(), r["integral"].as_f64()), (Some(1.0), Some(0.0), Some(0.0)));
+    // error < -0.0075: red full, green off
+    let r = s.call("c1_step", &p(0.7, 0.7));
+    assert_eq!((r["green"].as_f64(), r["red"].as_f64(), r["integral"].as_f64()), (Some(0.0), Some(1.0), Some(0.0)));
+    // dead band: red 1, integral += error * KI, green = balance + KP*error + integral
+    let r = s.call("c1_step", &p(0.495, 0.1));
+    let e = 0.005;
+    assert!(close(r["integral"].as_f64().unwrap(), 0.1 + e * 2.0));
+    assert!(close(r["green"].as_f64().unwrap(), 0.4 + 3.0 * e + 0.1 + e * 2.0));
+    assert_eq!(r["red"].as_f64(), Some(1.0));
+}
+
+#[test]
+fn c2_c3_c4_uv_programs() {
+    let mut c2 = Pure::new("c2");
+    let r = c2.call("c2_step", &json!({"growth": 1.5, "setpoint": 1.0, "kp": 0.005, "ki": 2e-5, "integral": -0.001}));
+    // error = -0.5: integral = -0.001 - 1e-5; UV = -(0.005 * -0.5 + integral)
+    assert!(close(r["integral"].as_f64().unwrap(), -0.00101));
+    assert!(close(r["uv"].as_f64().unwrap(), 0.0025 + 0.00101));
+    // positive integral is clamped to 0
+    let r = c2.call("c2_step", &json!({"growth": 0.5, "setpoint": 1.0, "kp": 0.005, "ki": 2e-5, "integral": 0.0}));
+    assert_eq!(r["integral"].as_f64(), Some(0.0));
+    assert!(close(r["uv"].as_f64().unwrap(), -0.0025));
+
+    let mut c3 = Pure::new("c3");
+    let p = |growth: f64| json!({"growth": growth, "setpoint": 1.0, "kp": 0.1, "ki": 0.01, "ki2": 0.02,
+                                  "integral": -0.01, "integral2": -0.02});
+    // |error| = 0.2 < 0.3: both integrators move
+    let r = c3.call("c3_step", &p(1.2));
+    let (i1, i2) = (-0.01 + (-0.2) * 0.01, -0.02 + (-0.2) * 0.02);
+    assert!(close(r["integral"].as_f64().unwrap(), i1));
+    assert!(close(r["integral2"].as_f64().unwrap(), i2));
+    let u = -(0.1 * -0.2 + i1 + i2);
+    assert!(close(r["uv"].as_f64().unwrap(), ((50.0 * u).exp() - 1.0) / 50.0));
+    // |error| = 1.0 >= 0.3: integral2 unchanged
+    let r = c3.call("c3_step", &p(2.0));
+    assert!(close(r["integral2"].as_f64().unwrap(), -0.02));
+    // huge UV: no overflow
+    let r = c3.call("c3_step", &json!({"growth": -1000.0, "setpoint": 1.0, "kp": 10.0, "ki": 0.0,
+                                      "ki2": 0.0, "integral": 0.0, "integral2": 0.0}));
+    assert!(r["uv"].as_f64().unwrap().is_finite());
+
+    let mut c4 = Pure::new("c4");
+    let r = c4.call("c4_step", &json!({"timept": 10.0, "rategain": 0.2}));
+    assert!(close(r["uv"].as_f64().unwrap(), 0.001 * 2.0f64.exp()));
+}
+
+#[test]
+fn c5_c6_dosing_schedule() {
+    for (name, cap) in [("c5", None), ("c6", Some(3))] {
+        let mut s = Pure::new(name);
+        let step = |s: &mut Pure, t: i64, dose0: f64| {
+            let cap = cap.unwrap_or(1_000_000);
+            s.call("dose_step", &json!({"timept": t, "dose0": dose0, "max_iters": cap}))
+        };
+        assert!(step(&mut s, 0, 30.0).is_null());
+        assert!(step(&mut s, 1, 30.0).is_null());
+        assert!(step(&mut s, 3, 30.0).is_null());
+        // t % 300 == 2: dose0 * 2^iters seconds
+        let r = step(&mut s, 2, 40.0);
+        assert!(close(r["dose"].as_f64().unwrap(), 40.0) && r["level"].as_f64() == Some(1.0), "{r}");
+        let r = step(&mut s, 302, 40.0);
+        assert!(close(r["dose"].as_f64().unwrap(), 80.0), "{r}");
+        // below 30 s: 30 s at power dose / 30
+        let r = step(&mut s, 2, 10.0);
+        assert!(close(r["level"].as_f64().unwrap(), 1.0 / 3.0) && close(r["duration"].as_f64().unwrap(), 30.0), "{r}");
+        // C6 stops doubling after 3 iterations
+        let r = step(&mut s, 300 * 5 + 2, 40.0);
+        let want = if cap.is_some() { 40.0 * 8.0 } else { 40.0 * 32.0 };
+        assert!(close(r["dose"].as_f64().unwrap(), want), "{name}: {r}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Loading
+// ---------------------------------------------------------------------------
+
+#[test]
+fn every_script_loads_and_the_standard_combinations_have_no_conflicts() {
+    let h = harness();
+    for (n, s) in ALL {
+        let mut set: Vec<(&str, &str)> = vec![("cycle", CYCLE)];
+        if *n != "cycle" {
+            set.push((n, s));
+        }
+        h.load(&set).unwrap_or_else(|e| panic!("{n}: {e}"));
+    }
+    // standard run
+    h.load(&[("thermostat", THERMOSTAT), ("cycle", CYCLE), ("light", LIGHT)]).unwrap();
+    // a custom program next to the light, except c1 (shares led_d / led_f)
+    h.load(&[("cycle", CYCLE), ("light", LIGHT), ("c2", C2)]).unwrap();
+    assert!(h.load(&[("cycle", CYCLE), ("light", LIGHT), ("c1", C1)]).is_err());
+    // the whole UV family conflicts with itself (all own `uv`)
+    assert!(h.load(&[("cycle", CYCLE), ("c2", C2), ("c3", C3)]).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// Simulation: scripts → store → adapters → HalCore<SimBackend> on virtual time
+// ---------------------------------------------------------------------------
+
+struct Sim {
+    clock: Arc<VirtualClock>,
+    sim: SimBackend,
+    _hal: HalCore<SimBackend>,
+    store: Arc<Store>,
+    _adt: crate::adapters::AdapterThread,
+    rec: Arc<MemoryRecorder>,
+    host: ScriptHost,
+}
+
+fn sim(physics: PhysicsParams, initial_od: f64, seed: u64) -> Sim {
+    let clock = VirtualClock::new(EpochMs(1_800_000_000_000));
+    let c: Arc<dyn Clock> = clock.clone();
+    let cfg = ReactorConfig {
+        initial_od,
+        initial_temp_c: Some(25.0),
+        physics,
+        ..ReactorConfig::default()
+    };
+    let sim = SimBuilder::new(c.clone()).seed(seed).reactor(Slot::M0, cfg).build();
+    clock.set_auto_advance(true);
+    let hal = HalCore::start(
+        Arc::new(sim.clone()),
+        c.clone(),
+        HalConfig::default(), // test safety profile
+        HalCoreOptions::default(),
+    )
+    .expect("HAL core");
+    let id = hal.devices().unwrap()[0].device_id.clone();
+    let reactor = hal.reactor(&id);
+    let info = reactor.info().unwrap();
+    let safety = hal.health().unwrap().safety;
+    assert!(safety.max_setpoint_c <= 35.0, "the test safety profile is required");
+    let store = Store::new(c.clone(), &safety);
+    declare_standard(
+        &store,
+        &safety,
+        &DeviceFacts {
+            id: id.to_string(),
+            slot: "M0".into(),
+            led_version: 1,
+            boot_epoch: info.boot_epoch as i64,
+        },
+    )
+    .unwrap();
+    let health = HealthRegistry::new();
+    let ad = RawAdapters::new(
+        store.clone(),
+        reactor.clone(),
+        c.clone(),
+        health.clone(),
+        AdapterConfig::from_safety(&safety),
+    );
+    let adt = ad.spawn();
+    let rec = MemoryRecorder::new();
+    let hw = Hardware::new(reactor, store.clone(), c.clone(), ad);
+    let host = ScriptHost::new(
+        RuntimeEnv::new(store.clone(), c, health)
+            .with_hardware(hw)
+            .with_recorder(rec.clone()),
+    );
+    clock.set_auto_advance(false);
+    Sim { clock, sim, _hal: hal, store, _adt: adt, rec, host }
+}
+
+impl Sim {
+    fn start(&self, scripts: &[&str], initial: &[(&str, Value)]) {
+        let v: Vec<(String, String)> =
+            scripts.iter().map(|n| (n.to_string(), src(n).to_string())).collect();
+        self.host.load(&v).unwrap();
+        // The OD calibration of the simulated blank (`od0_counts` x laser 0.5), as a user
+        // would calibrate a real device (legacy OD0 = 65000 is for real optics).
+        self.store
+            .write("od.zero", Value::Float(20_000.0), Writer::Api)
+            .unwrap();
+        let mut iv = std::collections::BTreeMap::new();
+        for (k, x) in initial {
+            iv.insert(chibio_api::vars::VarName::new(*k).unwrap(), x.clone());
+        }
+        self.host
+            .start(StartOptions { initial_values: iv, ..StartOptions::default() })
+            .unwrap();
+    }
+
+    fn run_for(&self, secs: f64) {
+        let t = self.clock.now() + Duration::from_secs_f64(secs);
+        let reached = self.clock.run_until(t);
+        assert_eq!(reached, t, "simulation stalled:\n{}", self.clock.describe());
+    }
+
+    fn f(&self, name: &str) -> f64 {
+        self.store.get_f64(name).unwrap()
+    }
+
+    fn assert_healthy(&self) {
+        for s in self.host.status() {
+            assert!(
+                !matches!(s.state, ScriptState::Failed { .. }),
+                "script {} failed: {:?}",
+                s.name,
+                s.state
+            );
+        }
+        let errs = self.rec.events(chibio_api::data::events::SCRIPT_ERROR);
+        assert!(errs.is_empty(), "script errors: {errs:?}");
+    }
+
+    fn finish(self) {
+        self.clock.set_auto_advance(true);
+        self.host.stop();
+        assert_eq!(self.store.owner_of("heater"), Some(Owner::None));
+    }
+}
+
+#[test]
+fn standard_experiment_48h_holds_od_and_temperature() {
+    let s = sim(PhysicsParams::default(), 0.05, 11);
+    // Test profile: the set-point is also capped at 35 °C by the store.
+    s.start(
+        &["thermostat", "cycle", "light"],
+        &[("thermostat.target", Value::Float(34.0)), ("cycle.od_target", Value::Float(0.5))],
+    );
+    let mut max_temp: f64 = 0.0;
+    let mut ods = Vec::new();
+    let mut temps_late = Vec::new();
+    let chunk = 600.0;
+    let total = 48.0 * 3600.0;
+    let mut t = 0.0;
+    while t < total {
+        s.run_for(chunk);
+        t += chunk;
+        let snap = s.sim.snapshot(Slot::M0).unwrap();
+        max_temp = max_temp.max(snap.temp_c);
+        if t > 6.0 * 3600.0 {
+            temps_late.push(snap.temp_c);
+        }
+        if t > 12.0 * 3600.0 {
+            ods.push(snap.od);
+        }
+        // Heating must never run away: stop the test early if it does.
+        assert!(snap.temp_c < 36.0, "temperature {} at t = {t}", snap.temp_c);
+    }
+    s.assert_healthy();
+    assert!(max_temp <= 35.5, "max temperature {max_temp}");
+    let (tmin, tmax) = temps_late.iter().fold((f64::MAX, f64::MIN), |a, x| (a.0.min(*x), a.1.max(*x)));
+    assert!(tmin > 33.0 && tmax < 35.2, "regulated temperature range [{tmin}, {tmax}]");
+    let mean = ods.iter().sum::<f64>() / ods.len() as f64;
+    let (omin, omax) = ods.iter().fold((f64::MAX, f64::MIN), |a, x| (a.0.min(*x), a.1.max(*x)));
+    eprintln!("OD mean {mean:.3} range [{omin:.3}, {omax:.3}]; temp [{tmin:.2}, {tmax:.2}]");
+    assert!((mean - 0.5).abs() < 0.1, "mean OD {mean}");
+    assert!(omin > 0.25 && omax < 0.8, "OD range [{omin}, {omax}]");
+    let st = s.host.script_state("cycle").unwrap();
+    assert!(st["cycles"].as_i64().unwrap() >= 2870, "{st:?}");
+    assert!(s.rec.samples().len() >= 2870);
+    s.finish();
+}
+
+#[test]
+fn light_follows_the_cycle() {
+    let s = sim(PhysicsParams::default(), 0.1, 3);
+    s.start(&["cycle", "light"], &[("light.led", Value::String("LEDD".into())), ("light.level", Value::Float(0.2))]);
+    let led = Output::Led(Led::D);
+    s.run_for(5.0);
+    assert_eq!(s.sim.output_level(Slot::M0, led), Some(0.0), "off during settling");
+    s.run_for(40.0); // t = 45: measurement done, light window open
+    assert!((s.sim.output_level(Slot::M0, led).unwrap() - 0.2).abs() < 0.01);
+    s.run_for(20.0); // t = 65: next cycle started, window closed
+    assert_eq!(s.sim.output_level(Slot::M0, led), Some(0.0));
+    s.assert_healthy();
+    s.finish();
+}
+
+#[test]
+fn chemostat_mode_pumps_at_the_set_rate() {
+    let s = sim(PhysicsParams::default(), 0.3, 5);
+    s.start(
+        &["thermostat", "cycle"],
+        &[
+            ("thermostat.target", Value::Float(33.0)),
+            ("cycle.mode", Value::String("chemostat".into())),
+            ("cycle.chemostat_p1", Value::Float(0.01)),
+        ],
+    );
+    s.run_for(30.0); // first cycle (cycle 1: flush with 0.25) done
+    assert!((s.f("pump1.rate") - 0.01).abs() < 1e-12);
+    assert!((s.f("pump2.rate") - 0.25).abs() < 1e-12, "cycle 1 flushes");
+    s.run_for(60.0); // cycle 2: 4 * 0.01 + 0.07
+    assert!((s.f("pump2.rate") - 0.11).abs() < 1e-12, "{}", s.f("pump2.rate"));
+    // The chemostat pumps in every cycle, also after cycle 15.
+    s.run_for(20.0 * 60.0);
+    assert!((s.f("pump1.rate") - 0.01).abs() < 1e-12);
+    assert!(s.sim.op_count(Slot::M0, chibio_sim::OpKind::SetPump) > 0);
+    s.assert_healthy();
+    s.finish();
+}
+
+#[test]
+fn zigzag_dithers_od_and_estimates_the_growth_rate() {
+    let s = sim(PhysicsParams::default(), 0.4, 9);
+    s.start(
+        &["thermostat", "cycle"],
+        &[
+            ("thermostat.target", Value::Float(34.0)),
+            ("cycle.zigzag", Value::Bool(true)),
+            ("cycle.od_target", Value::Float(0.5)),
+        ],
+    );
+    let mut ods = Vec::new();
+    for _ in 0..(6 * 6) {
+        s.run_for(600.0);
+        ods.push(s.sim.snapshot(Slot::M0).unwrap().od);
+    }
+    s.assert_healthy();
+    let g = s.f("cycle.growth_rate");
+    eprintln!("zigzag growth estimate {g:.3}/h; od {ods:?}");
+    // The estimator is a slow filter from 0 towards the true growth rate
+    // (1.2/h at 37 °C, a bit less at 34 °C): positive and plausible.
+    assert!(g > 0.05 && g < 2.0, "growth estimate {g}");
+    let st = s.host.script_state("cycle").unwrap();
+    assert!(st["zz_switch"].as_i64().unwrap() > 0, "{st:?}");
+    // OD dithers around the centre rather than running away.
+    assert!(ods.iter().all(|o| *o > 0.2 && *o < 0.9), "{ods:?}");
+    s.finish();
+}
+
+#[test]
+fn custom_uv_program_and_dosing_run_on_top_of_the_cycle() {
+    // C2: UV follows the growth-rate error (zigzag supplies the estimate).
+    let s = sim(PhysicsParams::default(), 0.4, 13);
+    s.start(
+        &["thermostat", "cycle", "c2"],
+        &[
+            ("thermostat.target", Value::Float(34.0)),
+            ("cycle.zigzag", Value::Bool(true)),
+            ("c2.setpoint", Value::Float(0.0)),
+            ("c2.kp", Value::Float(0.05)),
+        ],
+    );
+    s.run_for(4.0 * 3600.0);
+    s.assert_healthy();
+    let g = s.f("cycle.growth_rate");
+    let uv = s.f("c2.uv_level");
+    eprintln!("C2: growth {g:.3}, uv {uv:.4}");
+    assert!((0.0..=1.0).contains(&uv));
+    assert!(uv > 0.0, "growth above the 0 set-point must switch UV on");
+    assert_eq!(s.sim.output_level(Slot::M0, Output::Uv).map(|x| x > 0.0), Some(true));
+    s.finish();
+
+    // C5: the first cycle is time point 2 (start = 2): a 10 s dose is given
+    // as 30 s at power 1/3 once pump2 is done.
+    let s = sim(PhysicsParams::default(), 0.4, 14);
+    s.start(
+        &["cycle", "c5"],
+        &[("c5.start", Value::Float(2.0)), ("c5.dose0", Value::Float(10.0))],
+    );
+    s.run_for(40.0); // cycle 1 done at ~12 s, pump2 wait ~16 s, poll lag <= 5 s
+    let uv = s.sim.output_level(Slot::M0, Output::Uv).unwrap();
+    assert!((uv - 1.0 / 3.0).abs() < 0.01, "UV level {uv}");
+    s.run_for(60.0);
+    assert_eq!(s.sim.output_level(Slot::M0, Output::Uv), Some(0.0));
+    s.assert_healthy();
+    s.finish();
+
+    // C1: red LED on with FP1 enabled (set-point 0 < signal: red), no errors.
+    let s = sim(PhysicsParams::default(), 0.4, 15);
+    s.start(
+        &["cycle", "c1"],
+        &[("cycle.fp1_enabled", Value::Bool(true)), ("cycle.fp1_led", Value::String("LEDB".into()))],
+    );
+    s.run_for(45.0);
+    s.assert_healthy();
+    let red = s.f("c1.red");
+    assert!(red == 0.0 || red == 1.0, "red {red}");
+    s.finish();
+}
