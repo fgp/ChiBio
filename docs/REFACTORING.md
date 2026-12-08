@@ -1433,6 +1433,20 @@ The legacy code is **not** hotfixed in the meantime (D10, decided).
 criteria. Work packages in the same phase with no dependency between them can
 run in parallel, on separate agents in separate worktrees.
 
+**Branching and integration**
+* **`rust` is the integration branch** for this refactor. It starts from
+  `master` plus this plan. `master` keeps the legacy code that runs on the
+  device until cutover (§8).
+* **Each work package is done on its own feature branch**, created from the
+  current `rust`, e.g. `rust/wp-2.1-rpc`, and in its own worktree.
+* **A work package is merged back into `rust`** only when its "Done" criteria
+  are met, its tests pass, and the work has been reviewed. Contract changes
+  (Phase 1 types and traits) need your sign-off before the merge, because
+  the other work packages build on them.
+* **Parallel work packages rebase onto `rust`** after an upstream merge
+  touches something they depend on.
+* **`rust` is merged into `master` at cutover** (WP 6.2).
+
 ### Phase 0 — Foundations
 **WP 0.1 Workspace and toolchain** *(lead)*
 * Dep: the toolchain installed on the dev machine.
