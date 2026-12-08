@@ -66,6 +66,30 @@ HAL enforces these in code (REFACTORING.md §5.2.3a).
 - `master` holds the legacy Python code that runs on the device. Don't change
   it.
 
+## Working as one of several parallel agents
+- **Your branch.** Work only on your own feature branch (`rust/wp-<n>-<topic>`)
+  in your own worktree. Commit there. **Don't merge into `rust` and don't
+  push**; the coordinating session does that.
+- **Your crates.** Only touch the crates and files your work package owns. If
+  you need a change to a shared contract (`chibio-api`, docs/RPC.md,
+  docs/STATE.md, docs/SAFETY.md, docs/SCRIPTING.md), don't make it silently.
+  Describe it in your final report.
+- **The device is shared.** Several agents may use it at the same time.
+  - **Hardware lock.** Any code that touches the I2C bus or GPIO on the device
+    must hold the lock:
+    `flock /tmp/chibio-hw.lock <command>`, or `flock -w 600 …` to wait. Never
+    access the hardware without it.
+  - **Your own directory.** Put your files in
+    `/root/chibio/dev/<your-branch>/`, which is inside the permitted
+    `/root/chibio` and is not tracked by git. Use `/tmp` for throwaway files.
+  - Don't change the tracked files of the `/root/chibio` checkout unless your
+    work package says so.
+  - Unit tests that don't touch hardware (e.g. cross-compiled `cargo test`
+    binaries using `FakeBus`) may run without the lock.
+- **The final report** to the coordinator lists: the branch, the commits, what
+  is done, which tests ran and where (host or device), any deviations from
+  the plan or contracts, and what is left open.
+
 ## The device (real lab hardware — read carefully)
 - **Access:** `ssh chibio` logs in as root on the BeagleBone Black (Debian 10,
   armv7, 1 core, 483 MB RAM, no swap).
@@ -146,7 +170,9 @@ HAL enforces these in code (REFACTORING.md §5.2.3a).
   Use `PATH=$HOME/.cargo/bin:$PATH`.
 - **zig is installed as a snap, and its library directory is read-only.**
   cargo-zigbuild fails with "Read-only file system" unless `ZIG_LIB_DIR`
-  points to a writable copy of `/snap/zig/<rev>/lib` (~185 MB).
+  points to a writable copy of `/snap/zig/<rev>/lib` (~185 MB). Use the shared
+  copy at `~/.cache/chibio/zig-lib`, and create it with
+  `cp -r /snap/zig/current/lib ~/.cache/chibio/zig-lib` if it's missing.
 - **Verified 2026-12-08:** a static armv7 binary with tarpc, tokio and Rhai
   runs on the device. A tarpc call over a Unix socket takes about 0.5 ms
   there.
