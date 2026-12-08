@@ -299,10 +299,19 @@ dependencies = [
 name = "chibio-supervisor"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "chibio-api",
  "chibio-clock",
  "chibio-control",
  "chibio-rpc",
+ "clap",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -331,9 +340,17 @@ dependencies = [
 name = "chibioctl"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "chibio-api",
+ "chibio-clock",
+ "chibio-control",
+ "chibio-hal-core",
  "chibio-rpc",
+ "chibio-sim",
+ "clap",
+ "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

@@ -380,6 +380,13 @@ impl RawAdapters {
 
     // ---- boot_epoch --------------------------------------------------------
 
+    /// Makes the next `step` re-apply every desired output, e.g. after the
+    /// HAL process restarted (its `boot_epoch` starts at 1 again).
+    pub fn force_reapply(&self) {
+        self.reapply.store(true, Ordering::SeqCst);
+        self.wake.raise();
+    }
+
     /// Reports a `boot_epoch` seen anywhere (lease grant, `info`, spectrum). A
     /// change from the last seen value makes the next `step` re-apply every
     /// desired output.

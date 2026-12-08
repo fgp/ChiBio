@@ -233,6 +233,10 @@ struct StatusCell {
     run_state: RunState,
     info: Option<ReactorInfo>,
     hal_ok: bool,
+    /// `HalHealth::started_at` of the HAL process last talked to: a different
+    /// value after an outage means the HAL restarted (its `boot_epoch` starts
+    /// at 1 again, so the epoch comparison alone can miss it).
+    hal_started: Option<EpochMs>,
     experiment: Option<ExperimentRef>,
     joined: bool,
     run_config: Option<RunConfig>,
@@ -282,10 +286,9 @@ impl Coordinator {
     ) -> ControlResult<Arc<Coordinator>> {
         let device = cfg.device_id.clone();
         let reactor = hal.reactor(&device);
-        let safety = hal
-            .health()
-            .map(|h| h.safety)
-            .unwrap_or_else(|_| SafetyConfig::test());
+        let health0 = hal.health().ok();
+        let hal_started = health0.as_ref().map(|h| h.started_at);
+        let safety = health0.map(|h| h.safety).unwrap_or_else(SafetyConfig::test);
         let info = reactor.info().ok();
         let store = Store::new(clock.clone(), &safety);
         declare_standard(
@@ -354,6 +357,7 @@ impl Coordinator {
                 },
                 info,
                 hal_ok,
+                hal_started,
                 experiment: None,
                 joined: false,
                 run_config: None,
@@ -577,9 +581,13 @@ impl Inner {
         };
         match res {
             Ok(info) => {
+                let mut hal_restarted = false;
                 if !prev_ok {
                     if let Ok(h) = self.hal.health() {
                         self.store.set_safety(&h.safety);
+                        let mut st = self.status.write().unwrap_or_else(|e| e.into_inner());
+                        hal_restarted = st.hal_started.is_some_and(|t| t != h.started_at);
+                        st.hal_started = Some(h.started_at);
                     }
                 }
                 if info.slot.is_some() {
@@ -594,13 +602,19 @@ impl Inner {
                             json!({"from": p.slot.map(|s| s.to_string()), "to": info.slot.map(|s| s.to_string())}),
                         );
                     }
-                    if p.boot_epoch != info.boot_epoch && info.state == ReactorState::Ready {
+                    if (p.boot_epoch != info.boot_epoch || hal_restarted)
+                        && info.state == ReactorState::Ready
+                    {
                         self.adapters.observe_boot_epoch(info.boot_epoch);
+                        if hal_restarted {
+                            tracing::warn!("the HAL restarted: re-applying all desired outputs");
+                            self.adapters.force_reapply();
+                        }
                         if lock_try(&self.life).is_none_or(|l| l.active) {
                             self.sink.event(
                                 "runtime",
                                 events::OUTPUTS_REAPPLIED,
-                                json!({"boot_epoch": info.boot_epoch}),
+                                json!({"boot_epoch": info.boot_epoch, "hal_restarted": hal_restarted}),
                             );
                         }
                     }

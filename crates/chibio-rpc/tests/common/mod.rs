@@ -596,17 +596,27 @@ impl HalAdmin for FakeHal {
 pub struct FakeReactorControl {
     pub beh: Arc<Beh<ControlError>>,
     pub status_counter: Arc<AtomicUsize>,
+    /// Extra work done inside `ping` (e.g. a nested blocking RPC).
+    #[allow(clippy::type_complexity)]
+    pub on_ping: Arc<Mutex<Option<Box<dyn Fn() -> ControlResult<()> + Send + Sync>>>>,
 }
 
 impl FakeReactorControl {
     pub fn new() -> Self {
-        FakeReactorControl { beh: Arc::new(Beh::new()), status_counter: Arc::new(AtomicUsize::new(0)) }
+        FakeReactorControl {
+            beh: Arc::new(Beh::new()),
+            status_counter: Arc::new(AtomicUsize::new(0)),
+            on_ping: Arc::new(Mutex::new(None)),
+        }
     }
 }
 
 impl ReactorControl for FakeReactorControl {
     fn ping(&self) -> ControlResult<PingInfo> {
         self.beh.enter("ping".into())?;
+        if let Some(f) = self.on_ping.lock().unwrap().as_ref() {
+            f()?;
+        }
         Ok(ping_info())
     }
     fn status(&self) -> ControlResult<ReactorStatus> {

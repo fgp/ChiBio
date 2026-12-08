@@ -13,7 +13,16 @@ path = "src/main.rs"
 [dependencies]
 chibio-api = { workspace = true }
 chibio-rpc = { workspace = true }
+chibio-clock = { workspace = true }
+chibio-control = { workspace = true }
+chibio-hal-core = { workspace = true }
+chibio-sim = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
+# `script test` keeps its experiment in a temporary directory.
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

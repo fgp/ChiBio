@@ -341,13 +341,57 @@ fn requests_beyond_the_in_flight_limit_are_rejected_as_busy() {
     assert!(client.health().is_ok());
 }
 
+/// The blocking facades work from any thread: inside a current-thread
+/// `block_on`, on a worker of the very runtime the facade uses (which a
+/// naive implementation would deadlock if all workers did it), and on that
+/// runtime's blocking pool (where RPC handlers run).
 #[test]
-#[should_panic(expected = "inside a tokio runtime")]
-fn blocking_facade_inside_a_runtime_panics() {
+fn blocking_facade_works_inside_tokio_contexts() {
     let h = Harness::new();
+    let hal = FakeHal::new();
+    let _srv = h.start_hal(&hal);
     let client = HalClient::with_runtime(h.hal_path(), h.rt.handle());
-    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
-    rt.block_on(async { let _ = client.health(); });
+
+    let ct = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let c = client.clone();
+    assert!(ct.block_on(async move { c.health() }).is_ok());
+
+    // On the facade's own runtime: occupy every worker with blocking calls.
+    let mut tasks = Vec::new();
+    for _ in 0..4 {
+        let c = client.clone();
+        tasks.push(h.rt.handle().spawn(async move { c.health().map(|_| ()) }));
+    }
+    for t in tasks {
+        assert!(h.rt.handle().block_on(t).unwrap().is_ok());
+    }
+
+    let c = client.clone();
+    let r = h.rt.handle().block_on(async move { tokio::task::spawn_blocking(move || c.health()).await.unwrap() });
+    assert!(r.is_ok());
+
+    // And still from a plain thread afterwards (same connection).
+    assert!(client.health().is_ok());
+}
+
+/// A server handler (on the blocking pool) that calls another server through
+/// a blocking facade sharing the same runtime: the reactor process pattern
+/// (ReactorControl handler → HalClient).
+#[test]
+fn blocking_facade_inside_a_handler() {
+    let h = Harness::new();
+    let hal = FakeHal::new();
+    let _hal_srv = h.start_hal(&hal);
+    let rc = FakeReactorControl::new();
+    let hal_client = HalClient::with_runtime(h.hal_path(), h.rt.handle());
+    *rc.on_ping.lock().unwrap() = Some(Box::new(move || {
+        hal_client.health().map(|_| ()).map_err(ControlError::from)
+    }));
+    let _rc_srv = h.start_reactor(&rc);
+    let client = ReactorClient::with_runtime(h.reactor_path(), h.rt.handle());
+    for _ in 0..5 {
+        client.ping().unwrap();
+    }
 }
 
 #[test]
