@@ -388,3 +388,30 @@ the details):
   written into the next checkpoint; everything else is carried over from the
   loaded checkpoint.
 * The readable name is re-read from `experiment.json` every 30 s.
+
+## 13. Notes from the supervisor (WP 4.2, `chibio-supervisor`)
+
+* **`state/time_confirmation.json`** (supervisor-owned, new):
+  `{"boot_id": "<kernel boot ID>", "confirmed_at": <epoch ms>}`, written
+  atomically by `confirm_time`. A supervisor restarted within the same boot
+  starts `UserConfirmed` again (the system clock it set is still valid); a
+  different boot ID is ignored.
+* **Start-up order:** leftover `*.tmp` in `state/` and experiment folders are
+  deleted, the current experiment is resolved (a missing or corrupt pointer
+  is rebuilt by the scan of §3.1) **before** any reactor process starts, so
+  the reactors' own `join_current` reads a valid pointer.
+* **`devices` in `experiment.json`** is completed from two sources: a
+  reactor's `status().joined` (polled every `ping_interval`) and, at start-up,
+  `end_experiment` and `export_csv`, every device folder of the current
+  experiment that contains a `reactor.json`.
+* **`end_experiment`** fails (the experiment stays current) if a reachable
+  reactor's `leave_experiment` fails; an unreachable one (process down) is
+  skipped. Then: complete `devices`, mark `ended`, delete the pointer.
+* **Clock trust** (§5.5 of REFACTORING.md): the "wall clock earlier than the
+  newest `last_commit_wall`" check reads the newest checkpoint's `run.json`
+  of every device folder (all experiments at start-up, the current one every
+  60 s) and only blocks the transition *to* `Synced`; once trusted, the state
+  stays trusted for the life of the process. `confirm_time` while trusted
+  changes nothing (it returns the status). The `clock_discrepancy` after a
+  user confirmation is logged by the supervisor; no `clock_discrepancy`
+  record is written into the reactors' data streams (no RPC carries it).

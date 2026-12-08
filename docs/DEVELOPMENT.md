@@ -143,6 +143,103 @@ directly, under the lock, with its own watchdog).
 Tests: `cargo test -p chibio-hal --test server_sim` starts the binary and the
 in-process server on the simulator.
 
+## Running the full stack (`chibio-supervisor`, `chibioctl`)
+
+The supervisor is the main process (REFACTORING.md §5.3): it spawns
+`chibio-hal` and one `chibio-reactor --device <id>` per present device, from
+`--bin-dir` (default: its own directory), and serves `ControlService` on
+`<socket-dir>/control.sock`.
+
+```sh
+# Anywhere (simulator; no hardware, no lock). Sockets must be short paths.
+cargo build --bins
+target/debug/chibio-supervisor --backend sim --sim-reactors M0,M2 \
+    --socket-dir /tmp/chibio --data-dir /tmp/chibio-data --script-dir scripts
+# On the device (legacy service stopped; the HAL it spawns takes the lock):
+D=/root/chibio/dev/<branch>
+$D/bin/chibio-supervisor --backend real --socket-dir /tmp/chibio \
+    --data-dir $D/data --script-dir $D/scripts
+```
+Options: `--backend real|sim`, `--hal-config <hal.toml>` (without it: the
+test safety profile), `--socket-dir`, `--data-dir` (env `CHIBIO_DATA_DIR`),
+`--bin-dir`, `--script-dir` (passed to the reactors; default
+`<data-dir>/scripts`), `--ntp-flag` (default
+`/run/systemd/timesync/synchronized`), `--no-timedatectl`,
+`--no-set-system-clock` (tests without `CAP_SYS_TIME`), `--rescan-interval`
+(60 s), `--ping-interval` (5 s), `--max-poll-failures` (6),
+`--hal-ready-timeout` (120 s), `--max-backoff` (60 s), and the sim options of
+`chibio-hal` (`--sim-reactors`, `--sim-seed`, `--sim-initial-temp`,
+`--sim-nominal-latency`, `--sim-watchdog-powers-reactors`).
+
+* **Children** run in their own process group (Ctrl-C reaches only the
+  supervisor, which stops them in order) with inherited stdout/stderr.
+  Exited children are respawned with back-off (1, 2, 4 … 60 s; reset after
+  60 s of uptime); a reactor's leases are force-released first. A child that
+  fails `max-poll-failures` polls in a row is killed and respawned. A HAL
+  restart leaves the reactor processes running (they pause and re-apply their
+  outputs).
+* **Adoption:** if the supervisor dies, its children keep running. A new
+  supervisor finds them by their sockets (`SO_PEERCRED` for the HAL, `ping`
+  for reactors) and adopts them instead of spawning new ones; it watches
+  adopted processes through `/proc/<pid>/stat`. For the systemd unit
+  (WP 6.2) this means `KillMode=process` (the supervisor stops its children
+  itself on SIGTERM).
+* **SIGTERM/SIGINT:** reactors get SIGTERM (final checkpoint, runs resume
+  later; 45 s, then SIGKILL), then the HAL (all-off, watchdog stop; 30 s),
+  then the control socket is removed; exit 0.
+* **Experiments:** `create_experiment` needs a trusted clock (or
+  `confirm_time` in the request) and tells every reactor (`join_experiment`);
+  `end_experiment` calls `leave_experiment` on every reactor, completes
+  `experiment.json → devices` (from the reactors' `joined` status and the
+  device folders with a `reactor.json`), marks it ended and removes the
+  pointer. A reactor process whose experiment differs from the current one is
+  told to join/leave by the supervisor's poll (reconciliation).
+* **Clock trust** (`time_status`, polled by the reactors every 2 s):
+  `Synced` from the NTP flag file or `timedatectl show -p NTPSynchronized`,
+  unless the wall clock is before the newest checkpoint; `confirm_time` sets
+  the system clock (`clock_settime`) only while `Unconfirmed` and is kept in
+  `state/time_confirmation.json` for the rest of the boot (kernel boot ID).
+  Once trusted, the state stays trusted; wall-clock steps are logged, and an
+  NTP correction after a user confirmation is logged as `clock_discrepancy`.
+
+`chibioctl` (any machine with access to the socket directory; `--socket-dir`,
+`--json`):
+
+```
+chibioctl status | reactors | health | rescan
+chibioctl time status | time confirm <epoch-ms|YYYY-MM-DDTHH:MM:SSZ>
+chibioctl experiment create <name> [--confirm-time T] | current | list | end
+chibioctl experiment name <dev> <name> | name <dev> --clear
+chibioctl reactor <dev> status | vars [--all] [--prefix P] | set <var> <value> | release <res>
+chibioctl reactor <dev> start [--std] [--script NAME=lib:std/x.rhai|NAME=file.rhai]... [--config run.json] [--init VAR=VALUE]...
+chibioctl reactor <dev> stop | records [--after N] [--limit N] [--tail] [--follow] | history
+chibioctl reactor <dev> script-state <script> | measure temps|od [N] | restart
+chibioctl export [--experiment F] [--device D]... [--include-unresolved]
+chibioctl hal devices | health | scan | info <dev> | temps <dev> | reprobe <slot> | all-off <dev>
+chibioctl hal reset-fault <dev> | reset-heater-lock <dev>
+chibioctl script test <file.rhai> --sim 30m [--with-std] [--lib std/light.rhai] [--init VAR=VALUE] [--temp 25]
+```
+`<dev>` is a slot (`M0`), a device ID or a readable name. `chibioctl`
+enforces the CLAUDE.md test limits itself: no direct heater, pump or UV
+writes; stirrer/LED/laser ≤ 0.5; temperature set-points ≤ 35 °C and only
+with the HAL's test profile; a run with a thermostat needs an explicit
+`--init thermostat.target=<≤ 35>`. `--no-test-limits` is refused unless the
+HAL runs the production profile. `script test` runs the whole reactor
+runtime on an in-process simulator and virtual clock (hours in seconds) and
+exits 1 if a script failed or logged errors.
+
+Example (standard run without pumping, thermostat at 30 °C):
+```sh
+chibioctl experiment create "trial 1"
+chibioctl reactor M0 start --std --init thermostat.target=30 --init cycle.mode=off
+chibioctl reactor M0 records --tail --limit 20
+chibioctl experiment end && chibioctl export
+```
+
+Tests: `cargo test -p chibio-supervisor --test full_stack` runs the real
+binaries on the simulator (kill -9 of a reactor, the HAL and the supervisor;
+clean restart; end and CSV export; clock trust and pointer repair).
+
 ## Device directories
 
 | Path | Use |
