@@ -35,6 +35,7 @@ at cutover (WP 6.2) selects `production`.
 | `max_heat_ttl` | 120 s | **30 s** | ≤ 120 s; test ≤ 30 s |
 | `max_uv_ttl` | 120 s | 120 s | ≤ 120 s |
 | `default_lease` / `min_lease` / `max_lease` | 30 / 1 / 120 s | same | ≤ 120 s |
+| `powercycle_off_s` | 3 s | 3 s | (0, 30 s] |
 
 * A config file may set only some fields; the others come from the chosen
   profile. A configuration can only tighten the hard limits;
@@ -222,8 +223,9 @@ with a chip power-cycle (legacy `GetLight`); after that the call fails with
 ```
 
 * **Entering `Faulted`:** one best-effort `all_off` (skipped for `BusJam`,
-  which must not select the slot), drop all leases, reject every later
-  operation except `info` with `HalError::Faulted {reason}`.
+  which must not select the slot — except the emergency off of §6.5), drop
+  all leases, reject every later operation except `info` with
+  `HalError::Faulted {reason}`.
 * **Failure counter:** consecutive failed operations of this device
   (`Bus`/`Timeout`/`NoDevice` outside a probe); any successful operation
   resets it; threshold `fault_after_failures` = 5. A failed read of the
@@ -235,10 +237,12 @@ with a chip power-cycle (legacy `GetLight`); after that the call fails with
   confirms the bus works with no channel selected, and returns `BusJam`; if
   the bus still does not work it returns `Mux` instead (→ global).
 * **Bus jam quarantine:** no traffic to the slot except re-probes after 30 s,
-  then 1 min, then every 5 min (`SlotContent::Jammed {retry_in_s}`). A
-  re-probe is one select plus one thermometer read, followed at once by a
-  multiplexer reset if it fails. A successful re-probe re-runs the scan steps
-  for that slot. Other slots continue unaffected.
+  then 1 min, then every 5 min (`SlotContent::Jammed {retry_in_s}`), and the
+  single emergency-off burst of §6.5. A re-probe is one select plus one
+  thermometer read, followed at once by a multiplexer reset if it fails. A
+  successful re-probe re-runs the scan steps for that slot. Other slots
+  continue unaffected. `HalAdmin::reprobe_slot` ("re-probe now") and
+  `reset_fault` probe at once, ignoring the back-off.
 * **Leaving `Faulted`:** only through a scan (periodic or requested) or
   `HalAdmin::reset_fault`, which probe, read the ID and re-initialise
   (`boot_epoch` + 1). The process never exits because of a reactor fault.
@@ -269,13 +273,58 @@ outputs off and bumps `boot_epoch`; clients see the new value in
 The HAL's own TTL/lease bookkeeping is reset for that device's outputs (they
 are 0 now); leases survive.
 
-### 6.5 Global bus fault
+### 6.5 Jammed reactor with the heater or UV on
+The typical reactor failure (moisture on the top level ring) jams the bus.
+The jammed reactor's PCA9685 keeps driving whatever it was driving: **a
+heater left on there runs uncontrolled** (no IR reads, no TTL, no
+interlock) and can burn out the element. Therefore, when a slot reports
+`BusJam` while its HEAT or UV may be on (desired level > 0, or a write of it
+pending/failed):
+
+1. **Emergency off, once, at once.** The slot's executor calls
+   `SlotBackend::emergency_off()` — one select–write–deselect burst (reactor
+   PCA9685 HEAT, UV and ALL_LED to 0, no read-back, no retries) — and then
+   `Backend::recover_bus()` (mux reset) whatever the outcome. This is the
+   **one sanctioned exception** to "a quarantined slot is selected only by
+   the back-off re-probe". If it succeeds the slot is quarantined as usual.
+2. **Controlled power cycle** if the emergency off fails (or the backend
+   cannot do it): once the hot output's remaining TTL has run out (≤
+   `max_heat_ttl`; immediately if the TTL already expired or the state is
+   unknown) — or never, if the slot recovered meanwhile — the HAL stops
+   toggling the watchdog for `powercycle_off_s` (3 s; measured on the device:
+   the reactors drop out ≈ 1.5–1.9 s after the last toggle), then resumes,
+   waits `watchdog.boot_wait` and rescans with forced re-initialisation of
+   every reactor (`boot_epoch` + 1 everywhere; reactor processes re-apply
+   their outputs). `HalHealth::healthy` is false and
+   `watchdog.stopped_reason` says "controlled power cycle" meanwhile.
+3. **Rate limit.** After a power cycle the jammed slot is not re-probed for
+   10 min. After the 2nd power cycle for the same device within 30 min the
+   slot is re-admitted **only manually** (`reprobe_slot` / `reset_fault`;
+   `retry_in_s = u64::MAX`). This is safe: after a power cycle its heater is
+   off, and the slot is never selected again except by a probe whose success
+   re-initialises it with all outputs off.
+
+**Trade-off (decided):** a brief global pause (≈ 3 s off + 2 s boot wait +
+re-init; every experiment continues after re-applying its outputs) is
+preferred to an uncontrolled heater. Without a working watchdog (`enabled =
+false`) no power cycle is possible: the HAL logs an error and makes the slot
+manual-re-admission only.
+
+### 6.6 Global bus fault
 `BusFault` when the bus is unusable for more than `bus_fault_after` (10 s), or
 an executor is stuck (busy > `executor_stuck_after` = 5 s). Then the
 watchdog stops toggling (powers down every reactor), the core keeps calling
 `recover_bus` at most once per second, and resumes toggling once the bus is
 healthy and no executor is stuck. A per-reactor `Faulted` **never** affects
 the watchdog.
+
+**Pause.** Whenever the watchdog stops toggling (bus fault, stuck executor,
+controlled power cycle), the core pauses all bus traffic: device operations
+fail with `Unavailable`, safety passes and re-probes are skipped, and the
+output bookkeeping is reset (the reactors lose power, so everything is off).
+The pause ends after the re-initialisation scan that follows the watchdog's
+resumption (`boot_wait` later). Without the pause, every healthy slot would
+report a jam while the reactors are unpowered.
 
 ---
 
@@ -297,7 +346,9 @@ the watchdog.
   is exactly this gate.
 * On a clean HAL shutdown (SIGTERM, D4): `all_off_everywhere`, then stop
   toggling, then exit.
-* The sim backend ignores the pin (`set_watchdog_pin` records calls only).
+* The sim backend ignores the pin by default (`set_watchdog_pin` records
+  calls only); `SimBuilder::watchdog_powers_reactors(trip)` models the
+  power dependency for tests.
 
 ---
 
