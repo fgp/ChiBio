@@ -164,7 +164,7 @@ fn jam_with_heater_on_and_failed_emergency_off_power_cycles_all_reactors() {
     rx1.read_temperatures().unwrap();
     // The jammed slot is not re-probed for powercycle_min_interval (1 s).
     assert!(
-        matches!(content(&r, Slot::M0), SlotContent::Jammed { retry_in_s, .. } if retry_in_s >= 1 && retry_in_s < 100)
+        matches!(content(&r, Slot::M0), SlotContent::Jammed { retry_in_s, .. } if (1..100).contains(&retry_in_s))
     );
     let probes0 = r
         .w()
@@ -224,7 +224,7 @@ fn jam_with_heater_on_and_failed_emergency_off_power_cycles_all_reactors() {
         SlotContent::Device { device_id: id(ID0) }
     );
     assert_eq!(state(&r, ID0), ReactorState::Ready);
-    assert!(matches!(r.hal.reprobe_slot(Slot::M0), Ok(_)));
+    assert!(r.hal.reprobe_slot(Slot::M0).is_ok());
 }
 
 #[test]

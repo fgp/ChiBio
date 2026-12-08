@@ -192,6 +192,7 @@ version = "0.1.0"
 dependencies = [
  "chibio-api",
  "chibio-clock",
+ "chibio-sim",
  "tracing",
 ]
 
