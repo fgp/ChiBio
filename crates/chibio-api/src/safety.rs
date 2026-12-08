@@ -208,6 +208,14 @@ pub struct SafetyConfig {
     /// Longest lease accepted. 120 s.
     #[serde(with = "secs")]
     pub max_lease: Duration,
+
+    // ---- bus-jam escalation (docs/SAFETY.md §6.5) ----
+    /// How long the watchdog stops toggling for a **controlled power cycle**
+    /// of all reactors (when a jammed reactor may still be heating and the
+    /// emergency off failed). The reactors' trip time is not known exactly
+    /// (legacy assumed < 1 s). Default 3 s; allowed (0, 30 s].
+    #[serde(with = "secs")]
+    pub powercycle_off_s: Duration,
 }
 
 impl SafetyConfig {
@@ -247,6 +255,7 @@ impl SafetyConfig {
             default_lease: Duration::from_secs(30),
             min_lease: Duration::from_secs(1),
             max_lease: Duration::from_secs(120),
+            powercycle_off_s: Duration::from_secs(3),
         }
     }
 
@@ -348,6 +357,10 @@ impl SafetyConfig {
                 && self.max_lease <= h::MAX_LEASE,
             "need 0 < min_lease <= default_lease <= max_lease <= 120 s".into(),
         );
+        check(
+            self.powercycle_off_s > Duration::ZERO && self.powercycle_off_s <= Duration::from_secs(30),
+            "powercycle_off_s must be in (0, 30 s]".into(),
+        );
         if e.is_empty() { Ok(()) } else { Err(e) }
     }
 }
@@ -395,6 +408,8 @@ struct SafetyConfigFile {
     min_lease: Option<Duration>,
     #[serde(default, with = "opt_secs")]
     max_lease: Option<Duration>,
+    #[serde(default, with = "opt_secs")]
+    powercycle_off_s: Option<Duration>,
 }
 
 impl TryFrom<SafetyConfigFile> for SafetyConfig {
@@ -424,7 +439,8 @@ impl TryFrom<SafetyConfigFile> for SafetyConfig {
             max_uv_ttl,
             default_lease,
             min_lease,
-            max_lease
+            max_lease,
+            powercycle_off_s
         );
         c.validate().map_err(|e| format!("invalid safety config: {}", e.join("; ")))?;
         Ok(c)

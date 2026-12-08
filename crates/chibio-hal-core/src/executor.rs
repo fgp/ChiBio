@@ -104,7 +104,6 @@ impl<S: SlotBackend> Exec<S> {
 
     /// The executor thread's main loop.
     pub(crate) fn run(self: Arc<Self>, mut backend: S, clock: Arc<dyn Clock>) {
-        let _p = clock.participant(&format!("hal-exec-{}", self.slot));
         loop {
             self.signal.take();
             loop {

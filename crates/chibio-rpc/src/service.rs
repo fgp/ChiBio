@@ -37,6 +37,7 @@ pub trait HalService {
     async fn all_off_everywhere() -> HalResult<()>;
     async fn reset_fault(device: DeviceId) -> HalResult<ReactorInfo>;
     async fn reset_heater_lock(device: DeviceId) -> HalResult<()>;
+    async fn reprobe_slot(slot: Slot) -> HalResult<SlotStatus>;
 }
 
 /// One reactor process (`reactor-<id>.sock`): `ReactorControl`.

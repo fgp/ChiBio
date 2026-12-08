@@ -271,6 +271,7 @@ async_client! {
     all_off_everywhere() -> () = ACTUATE;
     reset_fault(device: DeviceId) -> ReactorInfo = SCAN;
     reset_heater_lock(device: DeviceId) -> () = LIFECYCLE;
+    reprobe_slot(slot: Slot) -> SlotStatus = SCAN;
 }
 
 async_client! {
@@ -429,6 +430,9 @@ impl HalAdmin for HalClient {
     fn reset_heater_lock(&self, device: &DeviceId) -> HalResult<()> {
         let device = device.clone();
         self.run(|c| async move { c.reset_heater_lock(device).await })
+    }
+    fn reprobe_slot(&self, slot: Slot) -> HalResult<SlotStatus> {
+        self.run(|c| async move { c.reprobe_slot(slot).await })
     }
 }
 

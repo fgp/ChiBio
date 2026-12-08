@@ -259,6 +259,25 @@ pub trait SlotBackend: Send + 'static {
     /// (legacy `GetLight`), then returns the error. ≤ ≈ 1 s per attempt.
     fn read_spectrum(&mut self, shot: &SpectrumShot) -> Result<ShotResult, BackendError>;
 
+    /// **Emergency off for a jammed slot** (docs/SAFETY.md §6.5): ONE
+    /// select–write–deselect burst, **no retries, no mux reset** (the core
+    /// calls [`Backend::recover_bus`] right afterwards, whatever the
+    /// outcome): select this slot and write the reactor PCA9685 (`0x60`)
+    /// `ALL_LED_OFF_H` full-off bit (register `0xFD` = `0x10`), which switches
+    /// every PWM output (HEAT, UV, LEDs, STIR) off. `Ok` only if the write was
+    /// acknowledged.
+    ///
+    /// The core calls this only right after the slot reported
+    /// [`BackendError::BusJam`] while HEAT or UV may be on. It is the one
+    /// sanctioned exception to "a quarantined slot is selected only by the
+    /// back-off re-probe". If it fails (or is unsupported), the core escalates
+    /// to a controlled power cycle of all reactors. ≈ 5 ms.
+    ///
+    /// The default returns `Unsupported` (→ escalation), which is safe.
+    fn emergency_off(&mut self) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported { detail: "emergency_off not implemented by this backend".into() })
+    }
+
     /// Best-effort: every output and pump off (DAC 0, all-call 0 on both
     /// PCA9685s; legacy `turnEverythingOff`). Must try every chip even if one
     /// fails, and report the first error. ≈ 20 ms.

@@ -25,6 +25,7 @@ pub enum Call {
     ReadTemp(TempSensor),
     Spectrum(Vec<Band>, BTreeMap<Output, f64>),
     AllOff,
+    EmergencyOff,
 }
 
 #[derive(Clone, Debug)]
@@ -49,6 +50,8 @@ pub struct MockReactor {
     pub power_lost: bool,
     pub inits: u32,
     pub init_fail: Option<BackendError>,
+    /// `emergency_off` gets through even while jammed.
+    pub emergency_ok: bool,
     pub outputs: BTreeMap<Output, f64>,
     pub pumps: BTreeMap<PumpId, PumpDrive>,
 }
@@ -72,6 +75,7 @@ impl MockReactor {
             power_lost: false,
             inits: 0,
             init_fail: None,
+            emergency_ok: false,
             outputs: BTreeMap::new(),
             pumps: BTreeMap::new(),
         }
@@ -94,6 +98,11 @@ pub struct World {
     pub pin_log: Vec<(Instant, bool)>,
     pub log: Vec<(Instant, Slot, Call)>,
     pub bus: BusHealth,
+    /// Watchdog power model: a pin gap longer than this cuts every reactor's
+    /// power (outputs off, `power_lost`), like the real watchdog circuit.
+    pub wd_trip: Option<Duration>,
+    /// Power losses caused by the watchdog model.
+    pub wd_power_losses: u32,
 }
 
 impl World {
@@ -129,6 +138,8 @@ impl MockBackend {
                 pin_log: Vec::new(),
                 log: Vec::new(),
                 bus: BusHealth::ok(),
+                wd_trip: None,
+                wd_power_losses: 0,
             })),
             clock,
             slots,
@@ -157,7 +168,19 @@ impl Backend for MockBackend {
         })
     }
     fn set_watchdog_pin(&self, high: bool) -> Result<(), BackendError> {
-        self.w().pin_log.push((Instant::now(), high));
+        let mut w = self.w();
+        if let (Some(trip), Some((last, _))) = (w.wd_trip, w.pin_log.last()) {
+            if last.elapsed() > trip {
+                w.wd_power_losses += 1;
+                for r in w.reactors.values_mut() {
+                    r.outputs.clear();
+                    r.pumps.clear();
+                    r.power_lost = true;
+                }
+            }
+        }
+        w.pin_log.push((Instant::now(), high));
+        drop(w);
         Ok(())
     }
     fn bus_health(&self) -> BusHealth {
@@ -312,6 +335,31 @@ impl SlotBackend for MockSlot {
             saturated: false,
         })
     }
+    fn emergency_off(&mut self) -> Result<(), BackendError> {
+        let mut w = self.world.lock().unwrap();
+        w.log.push((Instant::now(), self.slot, Call::EmergencyOff));
+        if w.mux_broken {
+            return Err(BackendError::Mux {
+                detail: "mux".into(),
+            });
+        }
+        let Some(r) = w.reactors.get_mut(&self.slot) else {
+            return Err(BackendError::NoDevice {
+                detail: "empty".into(),
+            });
+        };
+        if r.jam && !r.emergency_ok {
+            return Err(BackendError::BusJam {
+                detail: "SDA held low".into(),
+            });
+        }
+        for o in [Output::Heat, Output::Uv, Output::Stir] {
+            r.outputs.insert(o, 0.0);
+        }
+        r.outputs.retain(|_, v| *v > 0.0);
+        Ok(())
+    }
+
     fn all_off(&mut self) -> Result<(), BackendError> {
         self.enter(Call::AllOff, Kind::Normal)?;
         self.with(|r| {
@@ -342,6 +390,7 @@ pub fn fast_config() -> HalConfig {
     let mut safety = SafetyConfig::test();
     safety.interlock_read_interval = ms(100);
     safety.ir_stale_after = ms(400);
+    safety.powercycle_off_s = ms(300);
     safety.min_lease = ms(50);
     safety.latch_window = Duration::from_secs(60);
     HalConfig {
@@ -364,6 +413,8 @@ pub fn fast_options() -> HalCoreOptions {
         jam_backoff: vec![ms(300), ms(600), ms(1200)],
         locked_read_window: Duration::from_secs(5),
         bus_recover_interval: ms(100),
+        powercycle_min_interval: ms(1000),
+        powercycle_window: Duration::from_secs(10),
         ..HalCoreOptions::default()
     }
 }
