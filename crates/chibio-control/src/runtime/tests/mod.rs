@@ -8,6 +8,7 @@ mod e2e;
 mod failures;
 mod regressions;
 mod restore;
+mod std_scripts;
 
 use std::sync::Arc;
 use std::time::Duration;

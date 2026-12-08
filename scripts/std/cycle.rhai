@@ -1,0 +1,383 @@
+// std/cycle.rhai -- the experiment cycle (legacy `runExperiment` + `RegulateOD`
+// + `Zigzag` + `MeasureOD` / `MeasureFP`) as ONE script (D17).
+//
+// Every 60 s (`PERIOD`):
+//   1. stir off, wait 5 s for the liquid to settle
+//   2. OD = mean of 4 laser readings (`measure_od(4)`), temperatures
+//   3. FP1..FP3 measurements for the enabled ones
+//   4. regulation (mode turbidostat / chemostat): pump1 / pump2 rates
+//   5. light window opens (`cycle.light_until`), custom programs are
+//      triggered (`cycle.cycles`)
+//   6. wait for pump2 to finish its on-time (no stirring while pumping out)
+//   7. stir back on
+// The handler must finish within its period (runtime deadline): unlike the
+// legacy thread it does not sleep out the rest of the cycle; the next run is
+// due on the 60 s grid.
+//
+// Owns: stir, pump1, pump2.
+//
+// Options (user parameters; the legacy UI controls):
+//   mode             "turbidostat" | "chemostat" | "off"  (legacy OD.ON /
+//                    Chemostat.ON); "off": no regulation, pumps 0.
+//   od_target        OD set-point (export, writable; legacy OD.target)
+//   chemostat_p1     pump1 rate in chemostat mode (legacy Chemostat.p1)
+//   zigzag           bool, legacy Zigzag.ON;  zigzag_width = Zigzag.Zig (0.04)
+//   volume_ml        culture volume (legacy Volume.target; min 1: legacy 0
+//                    crashed with ZeroDivisionError)
+//   stir_on, stir_level   stirring on/off and level (legacy Stir)
+//   pump1_direction, pump2_direction   +1 forward (default) / -1 reverse
+//   fp1_enabled, fp1_led, fp1_base_band, fp1_emit1_band, fp1_emit2_band
+//   ("OFF" = unused), fp1_gain (AS7341 gain index 0..10, legacy "x10" = 10);
+//   same for fp2_* (LEDD, nm583, nm620) and fp3_* (LEDE, nm620, nm670).
+// Exports (written by the script):
+//   od, growth_rate (1/h, zigzag estimator), fpN_base / fpN_emit1 / fpN_emit2,
+//   cycles (number of the current cycle, set after the measurement; custom
+//   programs poll it), light_until (experiment time up to which `light` keeps
+//   its LED on), od_target (the set-point; writable).
+// Records (record()): od, od_target, growth_rate, temp_*, pump1 / pump2
+//   rates, fp values.
+// State: cycles, integral, integral2, last_od, have_last, p1_hist, zz_target,
+//   zz_switch.
+//
+// Legacy quirks kept (see tests/fixtures/README.md):
+//   * pump1 is 0 in the first 3 cycles;  pump2 = 4 * pump1 + 0.07;
+//     cycles % 5 == 1 flushes with pump2 = 0.25;
+//   * the `pastpumping` check after cycle 15 sums |pump1| of the current
+//     cycle and of the 9 records before the most recent one (the most recent
+//     record is excluded) and stops both pumps when it is exactly 0;
+//   * zigzag swaps the OD target for the duration of the regulation step and
+//     restores it afterwards.
+//
+// Intended deviations from legacy:
+//   * Time between measurements is `ev.dt` (start to start), like legacy's
+//     time.record difference. When it is unknown (first cycle, clock not
+//     reliable after a resume) or a large gap (> 3 periods, e.g. downtime),
+//     pump1 is 0 for that cycle and the zigzag growth-rate estimator skips
+//     its update. Integrators are untouched.
+//   * The zigzag growth estimate scales with the real `ev.dt` (3600 / dt)
+//     instead of a fixed 60 per hour.
+//   * Legacy crashes are fixed: volume <= 0 gives pump1 = 0 (and the option
+//     has min 1); `pastpumping` with fewer than 10 history entries sums what
+//     exists (legacy IndexError); dt == 0 gives growth 0 (legacy caught the
+//     ZeroDivisionError the same way).
+//   * pump2 is clamped to [-1, 1] (chemostat_p1 near 1 would give > 1).
+//   * A failed measurement restores the stirrer, stops the pumps and rethrows.
+//   * Pump3/4, the `biofilm` spectra and the terminal text are not ported;
+//     `record()` replaces the legacy record lists / CSV.
+//
+// `regulate_od`, `zigzag_step` are pure functions (map in, map out): the
+// characterisation tests replay tests/fixtures/vectors against them.
+
+own(["stir", "pump1", "pump2"]);
+
+const PERIOD = 60.0;
+const SETTLE_S = 5.0;
+on(every(PERIOD), "cycle");
+
+option("mode", #{ default: "turbidostat", description: "turbidostat | chemostat | off" });
+export("od_target", #{ unit: "OD", min: 0.0, max: 10.0, default: 0.5, writable: true,
+                       description: "OD set-point" });
+option("chemostat_p1", #{ min: 0.0, max: 1.0, default: 0.0,
+                          description: "chemostat: pump1 rate" });
+option("zigzag", #{ default: false, description: "zigzag OD dithering and growth-rate estimation" });
+option("zigzag_width", #{ min: 0.0, max: 1.0, default: 0.04, description: "zigzag band half width" });
+option("volume_ml", #{ unit: "ml", min: 1.0, max: 50.0, default: 20.0 });
+option("stir_on", #{ default: true });
+option("stir_level", #{ min: 0.0, max: 1.0, default: 0.5 });
+option("pump1_direction", #{ min: -1.0, max: 1.0, default: 1.0 });
+option("pump2_direction", #{ min: -1.0, max: 1.0, default: 1.0 });
+
+option("fp1_enabled", #{ default: false });
+option("fp1_led", #{ default: "LEDB" });
+option("fp1_base_band", #{ default: "CLEAR" });
+option("fp1_emit1_band", #{ default: "nm510" });
+option("fp1_emit2_band", #{ default: "nm550" });
+option("fp1_gain", #{ min: 0, max: 10, default: 10 });
+option("fp2_enabled", #{ default: false });
+option("fp2_led", #{ default: "LEDD" });
+option("fp2_base_band", #{ default: "CLEAR" });
+option("fp2_emit1_band", #{ default: "nm583" });
+option("fp2_emit2_band", #{ default: "nm620" });
+option("fp2_gain", #{ min: 0, max: 10, default: 10 });
+option("fp3_enabled", #{ default: false });
+option("fp3_led", #{ default: "LEDE" });
+option("fp3_base_band", #{ default: "CLEAR" });
+option("fp3_emit1_band", #{ default: "nm620" });
+option("fp3_emit2_band", #{ default: "nm670" });
+option("fp3_gain", #{ min: 0, max: 10, default: 10 });
+
+export("od", #{ default: 0.0, unit: "OD", description: "last OD (mean of 4 readings)" });
+export("growth_rate", #{ default: 0.0, unit: "1/h", description: "zigzag growth-rate estimate" });
+export("fp1_base", #{ default: 0.0 });
+export("fp1_emit1", #{ default: 0.0 });
+export("fp1_emit2", #{ default: 0.0 });
+export("fp2_base", #{ default: 0.0 });
+export("fp2_emit1", #{ default: 0.0 });
+export("fp2_emit2", #{ default: 0.0 });
+export("fp3_base", #{ default: 0.0 });
+export("fp3_emit1", #{ default: 0.0 });
+export("fp3_emit2", #{ default: 0.0 });
+export("cycles", #{ default: 0, description: "number of the current cycle (set after the measurement)" });
+export("light_until", #{ default: 0.0, unit: "s",
+                         description: "experiment time up to which the light actuation LED is on" });
+
+state.cycles = 0;
+state.integral = 0.0;
+state.integral2 = 0.0;
+state.last_od = 0.0;
+state.have_last = false;
+state.p1_hist = [];            // signed pump1 rates of the last 10 cycles, oldest first
+state.zz_target = 0.0;
+state.zz_switch = 0;
+
+// ---------------------------------------------------------------------------
+// Pure algorithm functions (legacy Zigzag / RegulateOD)
+// ---------------------------------------------------------------------------
+
+// i: #{ cycles, od, centre, last (float or ()), zig, target, sw, growth,
+//       rate_dt (seconds between the two OD readings, or () to skip the estimate) }
+// -> #{ od_target, target, sw, growth }
+fn zigzag_step(i) {
+    let centre = i.centre;
+    let current = i.od;
+    let zig = i.zig;
+    let last = if i.last == () { current } else { i.last };
+    let target = i.target;
+    let sw = i.sw;
+    if current < centre - zig && last < centre {
+        if target != 5.0 { sw = i.cycles; }
+        target = 5.0;                         // an excessively high OD value
+    } else if current > centre + zig && last > centre + zig {
+        target = centre - zig * 1.5;
+        sw = i.cycles;
+    }
+    let growth = i.growth;
+    let since = i.cycles - sw;
+    if i.cycles > 6 && since > 5 && current > 0.0 && last > 0.0 && target == 5.0
+       && i.rate_dt != () && i.rate_dt > 0.0 {
+        let d = (current.ln() - last.ln()) * 3600.0 / i.rate_dt;   // 1/h
+        growth = growth * 0.95 + d * 0.05;   // online estimator, learning rate 0.05
+    }
+    #{ od_target: target, target: target, sw: sw, growth: growth }
+}
+
+// i: #{ cycles, od, od_target, volume, dt (s since previous cycle, or ()),
+//       od_prev (float or ()), integral, integral2, p1_hist, chemostat,
+//       chemostat_p1, zigzag, zig, zz_target, zz_switch, growth, rate_dt,
+//       dir1, dir2 }
+// -> #{ p1, p2 (signed, direction applied), integral, integral2, zz_target,
+//       zz_switch, growth, od_target (unchanged: the zigzag swap is undone),
+//       warning (string or ()) }
+fn regulate_od(i) {
+    let o = #{ p1: 0.0, p2: 0.0, integral: i.integral, integral2: i.integral2,
+               zz_target: i.zz_target, zz_switch: i.zz_switch, growth: i.growth,
+               od_target: i.od_target, warning: () };
+    let target = i.od_target;
+    if i.zigzag {
+        let z = zigzag_step(#{ cycles: i.cycles, od: i.od, centre: i.od_target,
+                               last: i.od_prev, zig: i.zig, target: i.zz_target,
+                               sw: i.zz_switch, growth: i.growth,
+                               rate_dt: i.rate_dt });
+        target = z.od_target;
+        o.zz_target = z.target;
+        o.zz_switch = z.sw;
+        o.growth = z.growth;
+    }
+    if target <= 0.0 { target = 0.000001; }
+    let od = i.od;
+    let p1 = 0.0;
+    if i.volume <= 0.0 {
+        o.warning = "volume must be > 0: pump1 left at 0";
+    } else if i.cycles < 3 {
+        p1 = 0.0;                              // in the first few cycles: no pumping
+    } else if i.dt == () || i.od_prev == () {
+        p1 = 0.0;
+        o.warning = "time since the previous measurement unknown: pump1 left at 0";
+    } else {
+        let percent_per_min = 4.0 * 60.0 / i.volume;   // pump rate -> rate of OD reduction
+        let minutes = i.dt / 60.0;
+        let growth = 0.0;
+        if od > 0.0 && minutes != 0.0 {
+            growth = (target / od).ln() / minutes;
+        }
+        p1 = -1.0 * growth / percent_per_min;
+        let err = od - target;
+        let d = od - i.od_prev;
+        // Integrator 1: short-term, overcomes a poorly sealed input pump.
+        let int1 = i.integral;
+        if err < 0.01 {
+            int1 = 0.0;
+        } else if d.abs() < 0.05 && err > 0.025 {
+            int1 += 0.1 * err;
+        }
+        o.integral = int1;
+        // Integrator 2.
+        let int2 = i.integral2;
+        if err.abs() > 0.1 && d.abs() < 0.05 {
+            int2 = 0.0;
+        } else if d.abs() < 0.1 {
+            int2 += 0.01 * err;
+            p1 *= 0.7;                       // smaller proportional gain near the set-point
+        }
+        o.integral2 = int2;
+        p1 += int1 + int2;
+        if d > 0.04 { p1 = 0.0; }            // noisy jump in OD
+    }
+    if p1 > 0.02 {
+        p1 = 0.02;
+    } else if p1 < 0.0 {
+        p1 = 0.0;
+    }
+    if i.chemostat { p1 = i.chemostat_p1; }
+
+    let p1s = p1 * i.dir1;
+    let p2s = (p1 * 4.0 + 0.07) * i.dir2;
+    if i.cycles % 5 == 1 { p2s = 0.25 * i.dir2; }      // big output pump to keep the tubes clear
+    if i.cycles > 15 {
+        // Nothing added recently: no need for pump2. (Legacy: record[-10..-2].)
+        let h = i.p1_hist;
+        let pp = p1s.abs();
+        let from = if h.len() > 10 { h.len() - 10 } else { 0 };
+        let to = h.len() - 1;                  // the most recent record is excluded
+        let k = from;
+        while k < to {
+            pp += h[k].abs();
+            k += 1;
+        }
+        if pp == 0.0 {
+            p1s = 0.0;
+            p2s = 0.0;
+        }
+    }
+    o.p1 = p1s;
+    o.p2 = clamp(p2s, -1.0, 1.0);
+    o
+}
+
+// ---------------------------------------------------------------------------
+// The cycle
+// ---------------------------------------------------------------------------
+
+// One FP measurement (legacy MeasureFP for FP<k>); a helper to keep nesting shallow.
+fn measure_fp_k(k) {
+    let p = "fp" + k + "_";
+    let e2 = cycle[p + "emit2_band"];
+    let bands = [cycle[p + "base_band"], cycle[p + "emit1_band"]];
+    if e2 != "OFF" { bands.push(e2); }
+    let r = measure_fp(cycle[p + "led"], bands, cycle[p + "gain"]);
+    cycle[p + "base"] = r.base;
+    cycle[p + "emit1"] = r.emit[0];
+    cycle[p + "emit2"] = if e2 != "OFF" { r.emit[1] } else { 0.0 };
+}
+
+fn measure_fps() {
+    for k in 1..4 {
+        if cycle["fp" + k + "_enabled"] { measure_fp_k(k); }
+    }
+}
+
+fn restore_stir() {
+    if cycle.stir_on { stir.level = cycle.stir_level; } else { stir.level = 0.0; }
+}
+
+// Regulation step of one cycle (legacy RegulateOD): applies the script's
+// state and returns the new pump rates #{ p1, p2 }.
+fn regulate_step(ev, n, od) {
+    // Time since the previous cycle: unknown on the first run, after an
+    // unconfirmed-clock resume, or after a long gap -> no regulation step.
+    let dt = ev.dt;
+    if !state.have_last || !ev.dt_reliable || ev.dt <= 0.0 || ev.dt > 3.0 * PERIOD { dt = (); }
+    let od_prev = ();
+    if state.have_last { od_prev = state.last_od; }
+    let mode = cycle.mode;
+    let i = #{ cycles: n, od: od, od_target: cycle.od_target, volume: cycle.volume_ml,
+               dt: dt, od_prev: od_prev, rate_dt: dt };
+    i.integral = state.integral;
+    i.integral2 = state.integral2;
+    i.p1_hist = state.p1_hist;
+    i.chemostat = mode == "chemostat";
+    i.chemostat_p1 = cycle.chemostat_p1;
+    i.zigzag = cycle.zigzag;
+    i.zig = cycle.zigzag_width;
+    i.zz_target = state.zz_target;
+    i.zz_switch = state.zz_switch;
+    i.growth = cycle.growth_rate;
+    i.dir1 = cycle.pump1_direction;
+    i.dir2 = cycle.pump2_direction;
+    let r = regulate_od(i);
+    if r.warning != () { log_warn(r.warning); }
+    state.integral = r.integral;
+    state.integral2 = r.integral2;
+    state.zz_target = r.zz_target;
+    state.zz_switch = r.zz_switch;
+    cycle.growth_rate = r.growth;
+    #{ p1: r.p1, p2: r.p2 }
+}
+
+// The FP<k> fields of the sample record (zeros while FP<k> is disabled).
+fn add_fp_fields(row, k) {
+    let p = "fp" + k + "_";
+    let on = cycle[p + "enabled"];
+    for s in ["base", "emit1", "emit2"] {
+        row[p + s] = 0.0;
+        if on { row[p + s] = cycle[p + s]; }
+    }
+}
+
+// The cycle's sample record (legacy record lists / CSV row).
+fn record_cycle(od, t, p1, p2) {
+    let row = #{ od: od, od_target: cycle.od_target, pump1: p1, pump2: p2 };
+    row.growth_rate = 0.0;
+    if cycle.zigzag && cycle.mode != "off" { row.growth_rate = cycle.growth_rate; }
+    for k in ["internal", "external", "ir"] {
+        if t[k] != () { row["temp_" + k] = t[k]; }
+    }
+    for k in 1..4 { add_fp_fields(row, k); }
+    record(row);
+}
+
+fn cycle(ev) {
+    let n = state.cycles + 1;                // this cycle's number (legacy: incremented first)
+    let t = #{};
+    let od = 0.0;
+    stir.level = 0.0;
+    try {
+        sleep(SETTLE_S);                     // let the liquid settle
+        od = measure_od(4);
+        t = read_temperatures();
+        measure_fps();
+    } catch (e) {
+        pump1.rate = 0.0;
+        pump2.rate = 0.0;
+        restore_stir();
+        throw e;
+    }
+    cycle.od = od;
+
+    let p1 = 0.0;
+    let p2 = 0.0;
+    let mode = cycle.mode;
+    if mode == "turbidostat" || mode == "chemostat" {
+        let r = regulate_step(ev, n, od);
+        p1 = r.p1;
+        p2 = r.p2;
+    } else if mode != "off" {
+        log_warn("cycle.mode must be turbidostat, chemostat or off; treated as off");
+    }
+    pump1.rate = p1;
+    pump2.rate = p2;
+    state.p1_hist.push(p1);
+    if state.p1_hist.len() > 10 { state.p1_hist.remove(0); }
+
+    // Light window and custom programs.
+    cycle.light_until = ev.scheduled + PERIOD;
+    cycle.cycles = n;
+    record_cycle(od, t, p1, p2);
+
+    // No stirring while pump2 pumps out.
+    sleep(pump2.period * p2.abs() + 0.5);
+    restore_stir();
+    state.last_od = od;
+    state.have_last = true;
+    state.cycles = n;
+}
