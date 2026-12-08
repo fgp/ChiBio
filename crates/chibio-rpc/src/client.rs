@@ -185,6 +185,11 @@ impl<C: Connect, E: RpcErrorKind> Link<C, E> {
             Ok(Err(RpcError::DeadlineExceeded)) | Err(_) => {
                 Err(E::timeout(format!("{method}: deadline of {total:?} exceeded")))
             }
+            // The server throttles a connection above its in-flight limit by
+            // rejecting the excess request without running it.
+            Ok(Err(RpcError::Server(e))) if e.kind == io::ErrorKind::WouldBlock => {
+                Err(E::unavailable(format!("{method}: server busy (too many requests in flight): {e}")))
+            }
             Ok(Err(RpcError::Server(e))) => Err(E::internal(format!("{method}: server error: {e}"))),
             Ok(Err(e)) => {
                 self.drop_connection(generation).await;
