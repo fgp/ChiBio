@@ -75,9 +75,12 @@ enum Cmd {
     },
     /// CSV export (one file per device under `<experiment>/export/`).
     Export {
-        /// Experiment folder (default: the current one).
+        /// Experiment folder (default: the current one, else the newest).
         #[arg(long)]
         experiment: Option<String>,
+        /// Export offline from this data root (no supervisor; devices by ID).
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
         /// Only these devices (repeatable; slot, ID or name).
         #[arg(long)]
         device: Vec<String>,
@@ -395,9 +398,17 @@ fn run(cli: Cli) -> Result<bool> {
             experiment,
             device,
             include_unresolved,
+            data_dir,
         } => {
             let devices = if device.is_empty() {
                 None
+            } else if data_dir.is_some() {
+                Some(
+                    device
+                        .iter()
+                        .map(|d| DeviceId::new(d.as_str()).map_err(|e| anyhow!("{d:?}: {e}")))
+                        .collect::<Result<Vec<_>>>()?,
+                )
             } else {
                 Some(
                     device
@@ -406,11 +417,49 @@ fn run(cli: Cli) -> Result<bool> {
                         .collect::<Result<Vec<_>>>()?,
                 )
             };
-            let r = ctx.sup().export_csv(ExportRequest {
-                experiment,
-                devices,
-                include_unresolved,
-            })?;
+            let r = match data_dir {
+                // Offline: read the data root directly (no supervisor needed).
+                Some(root) => {
+                    let store = chibio_control::storage::ExperimentStore::new(
+                        chibio_control::storage::Layout::new(&root),
+                        chibio_control::storage::Io::new(),
+                        chibio_clock::SystemClock::shared(),
+                    );
+                    let experiment = match experiment {
+                        Some(e) => e,
+                        None => store
+                            .list_experiments()
+                            .pop()
+                            .map(|e| e.folder)
+                            .ok_or_else(|| anyhow!("no experiment under {}", root.display()))?,
+                    };
+                    chibio_control::storage::export_csv(
+                        &store,
+                        &ExportRequest {
+                            experiment: Some(experiment),
+                            devices,
+                            include_unresolved,
+                        },
+                    )?
+                }
+                None => {
+                    // Default: the current experiment, else the newest one.
+                    let sup = ctx.sup();
+                    let experiment = match experiment {
+                        Some(e) => Some(e),
+                        None if sup.current_experiment()?.is_none() => sup
+                            .list_experiments()?
+                            .first()
+                            .map(|e| e.file.folder.clone()),
+                        None => None,
+                    };
+                    sup.export_csv(ExportRequest {
+                        experiment,
+                        devices,
+                        include_unresolved,
+                    })?
+                }
+            };
             ctx.print(&r, || {
                 for f in &r.files {
                     println!("{f}");

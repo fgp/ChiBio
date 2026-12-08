@@ -214,7 +214,7 @@ chibioctl reactor <dev> status | vars [--all] [--prefix P] | set <var> <value> |
 chibioctl reactor <dev> start [--std] [--script NAME=lib:std/x.rhai|NAME=file.rhai]... [--config run.json] [--init VAR=VALUE]...
 chibioctl reactor <dev> stop | records [--after N] [--limit N] [--tail] [--follow] | history
 chibioctl reactor <dev> script-state <script> | measure temps|od [N] | restart
-chibioctl export [--experiment F] [--device D]... [--include-unresolved]
+chibioctl export [--experiment F] [--device D]... [--include-unresolved] [--data-dir ROOT (offline)]
 chibioctl hal devices | health | scan | info <dev> | temps <dev> | reprobe <slot> | all-off <dev>
 chibioctl hal reset-fault <dev> | reset-heater-lock <dev>
 chibioctl script test <file.rhai> --sim 30m [--with-std] [--lib std/light.rhai] [--init VAR=VALUE] [--temp 25]
