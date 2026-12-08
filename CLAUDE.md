@@ -70,21 +70,33 @@ HAL enforces these in code (REFACTORING.md §5.2.3a).
 - **Access:** `ssh chibio` logs in as root on the BeagleBone Black (Debian 10,
   armv7, 1 core, 483 MB RAM, no swap).
 - **What's there:**
-  - `/root/chibio` is a git checkout of `master` (fgp/ChiBio). It runs the
-    legacy software through the `chibio` systemd service.
+  - `/root/chibio` is a git checkout of fgp/ChiBio, initially on `master`.
+    The legacy software runs from it through the `chibio` systemd service,
+    whose unit is `/etc/systemd/system/chibio.service`.
   - Old data lives in `/root/chibio.old*`. **Never modify or delete it.**
 - **Reactors:** only **one is connected, in slot M0** (device ID
   `49163623021729157794`). More may be connected later.
 
 ### What you may do without asking
-- **Run test code on the device.** Put files under `/root/chibio`, e.g.
-  binaries in `/root/chibio/bin/`, and use `/tmp` for scratch.
-- **Control the `chibio` service.** Read its unit file, and run
-  `systemctl stop|start|restart|status chibio`. Leave all other services
-  alone.
-  - **Stop `chibio` before any new code touches the I2C bus,** because two
-    processes driving the multiplexer corrupt each other's transfers.
-  - **Start it again afterwards.**
+- **Run test code on the device,** including running the new binaries by hand.
+  Put files under `/root/chibio`, e.g. binaries in `/root/chibio/bin/`, and
+  use `/tmp` for scratch.
+- **Use git in `/root/chibio`:** fetch, pull, switch branches and so on.
+  Agent forwarding (`ssh -A chibio`) gives access to GitHub. Remember that
+  `/root/chibio.old*` are not repositories, and must not be touched.
+- **The legacy `chibio` service:** you may stop it at the start of your work
+  and leave it stopped. It's the old code and doesn't need to run.
+  - **It must not run while new code uses the I2C bus,** because two processes
+    driving the multiplexer corrupt each other's transfers.
+  - It is still *enabled*, so it starts again after a reboot. After a reboot,
+    stop it again. Don't disable it without asking.
+- **New chibio-related systemd services:**
+  - you may create unit files for them, named `chibio-*.service`, in
+    `/etc/systemd/system/` (where `chibio.service` lives);
+  - you may run `systemctl daemon-reload` and start, stop and restart them;
+  - make sure only one stack (legacy or new) drives the hardware at a time.
+
+  Leave every other service alone.
 - **Actuation on M0:**
   - stirring may be turned on, within the legacy ranges above (level 0.5 in
     tests, with the legacy spin-up);
@@ -97,9 +109,11 @@ HAL enforces these in code (REFACTORING.md §5.2.3a).
   `rustup target add`, dependencies).
 
 ### What needs the user's explicit permission, every time
-- Any change outside `/root/chibio` and `/tmp` on the device. That includes
-  packages, systemd units, `/etc`, users, network settings, system-wide pip,
-  and **setting the system clock**. Ask, and don't invent workarounds to avoid
+- Any change outside `/root/chibio`, `/tmp` and the `chibio-*` unit files in
+  `/etc/systemd/system/` on the device. That includes packages, other systemd
+  units, the rest of `/etc`, users, network settings, system-wide pip,
+  disabling or enabling the legacy `chibio.service`, and **setting the system
+  clock**. Ask, and don't invent workarounds to avoid
   asking. Each approval covers only that one change.
 - **Rebooting the device.** Only do it if it's unavoidable, because it may not
   come back. It takes about 1 minute until ssh works again.
