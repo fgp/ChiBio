@@ -398,7 +398,10 @@ storage modules were removed in S2, §13):
   exactly its content, checkpoint consistent with its commit, ≤ 2
   checkpoints, joined ⇔ run config); at the end a supervisor `open`.
   Host run with 1000 kills (2026-12-09): 258 750 records, all invariants
-  held after every kill, 270 s.
+  held after every kill, 270 s. **On the device** (2026-12-09, armv7 debug
+  build, `deploy`-style test binary in the branch's dev folder, no
+  hardware): all 13 `storage::db` tests pass in 8.6 s (crash test with 20
+  kills), the crash test alone with the default 50 kills in 11.8 s.
 * **Found while testing: long read transactions grow the WAL.** A
   checkpoint cannot reset the WAL while a reader still uses an older
   snapshot; with a slow reader (a multi-second `integrity_check` on a large
