@@ -418,7 +418,7 @@ Notes:
 
 | # | Question | Proposal | Status |
 |---|---|---|---|
-| E-1 | Actuations from a handler: issued at run end (atomic with the run) or at once | at run end | **open** |
+| E-1 | Actuations from a handler: issued at run end (atomic with the run) or at once | at run end | **decided: at run end** |
 | E-2 | Scope of events | per reactor for v1; cross-reactor later via the supervisor | **decided: per reactor** |
 | E-3 | Variable-change events | later (§7), not needed for the loop | **decided: later** |
 | E-4 | Completion records always written | yes | **decided: yes** |
