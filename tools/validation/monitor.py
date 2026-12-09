@@ -7,7 +7,8 @@ ABORT -- `systemctl stop chibio-control` (the supervisor stops the reactors,
 then the HAL: all-off, watchdog stop), also SIGTERM to a hand-started
 supervisor, and if a chibio-hal process is still alive after 150 s, SIGKILL it
 (the watchdog lapses: the reactors lose power) -- when
-  * an IR temperature exceeds LIMIT (33 C; thermostat target 30 C),
+  * an IR temperature exceeds LIMIT (env CHIBIO_MONITOR_LIMIT, default 33 C
+    for a 30 C target; at most 36 C, the HAL test profile's own cut-off),
   * an IR temperature is implausible (< 5 or > 80 C),
   * a slot's IR reading is missing 3 times in a row while a chibio-hal process
     exists (a dead HAL means no watchdog, i.e. no power: that is safe).
@@ -18,7 +19,7 @@ usage: monitor.py <chibioctl> <socket-dir> <hours> <slot>...
 import json, os, subprocess, sys, time
 
 CTL, SOCK, HOURS, SLOTS = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4:]
-LIMIT = 33.0
+LIMIT = min(float(os.environ.get("CHIBIO_MONITOR_LIMIT", "33")), 36.0)
 STOPFILE = "/tmp/chibio-monitor.stop"
 BASE = [CTL, "--socket-dir", SOCK, "--json"]
 

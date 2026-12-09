@@ -4,7 +4,7 @@
 Every <interval> s, one JSON line on stdout: per chibio process RSS (kB), CPU
 ticks, threads and fds; MemAvailable; load; eMMC sectors written
 (/sys/block/mmcblk1/stat field 7); HAL bus/watchdog counters; the current
-experiment's packet/checkpoint counts and bytes; and the sizes of the given
+experiment's database file sizes; and the sizes of the given
 log files (to subtract them from the flash write volume).
 Stops after <hours> or when /tmp/chibio-monitor.stop exists.
 
@@ -56,32 +56,19 @@ def meminfo():
 
 
 def experiment():
+    """Sizes of the current experiment's database files. (No query: the
+    device's Python has SQLite 3.27, too old for the STRICT tables.)"""
     try:
         folder = json.load(open(os.path.join(DATA, "state/current_experiment.json")))["folder"]
     except Exception:
         return None
-    root = os.path.join(DATA, "experiments", folder)
+    db = os.path.join(DATA, "experiments", folder, "experiment.sqlite")
     res = dict(folder=folder)
-    try:
-        for dev in os.listdir(root):
-            d = os.path.join(root, dev)
-            if not os.path.isdir(os.path.join(d, "data")):
-                continue
-            pk = os.listdir(os.path.join(d, "data"))
-            sd = os.path.join(d, "state")
-            ck = [c for c in (os.listdir(sd) if os.path.isdir(sd) else []) if c.startswith("ckpt-")]
-            size = 0
-            for base, _, files in os.walk(d):
-                for fn in files:
-                    try:
-                        size += os.path.getsize(os.path.join(base, fn))
-                    except OSError:
-                        pass
-            res[dev] = dict(packets_final=len([p for p in pk if p.count(".") == 1]), packet_files=len(pk),
-                            ckpt_dirs=len(ck), ckpt_latest=max([c for c in ck if "." not in c] or [""]),
-                            bytes=size)
-    except Exception as e:
-        res["error"] = str(e)
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            res["bytes" + suffix.replace("-", "_")] = os.path.getsize(db + suffix)
+        except OSError:
+            pass
     return res
 
 

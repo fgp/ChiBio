@@ -245,7 +245,9 @@ clean restart; end and CSV export; clock trust and pointer repair).
 
 Each experiment is one SQLite database,
 `<data-dir>/experiments/<folder>/experiment.sqlite` (STATE.md §3.2). It can
-be read while the experiment runs, with any SQLite tool. Two rules:
+be read while the experiment runs, with any SQLite tool of **version 3.37
+or newer** (the tables are `STRICT`; older versions refuse the schema as
+malformed; Debian 10's Python has 3.27). Two rules:
 * **Open it read-only** (`sqlite3 -readonly`, `?mode=ro` in a URI, or
   `sqlite3.connect("file:…?mode=ro", uri=True)` in Python). Only the
   supervisor and the reactor processes write; a manual write can break the
