@@ -87,6 +87,19 @@ enum Cmd {
         #[arg(long)]
         include_unresolved: bool,
     },
+    /// Print a device's stored controller checkpoint as JSON (the database
+    /// holds it compressed, so it is not readable with sqlite3). Reads the
+    /// database directly (read-only); no supervisor needed.
+    Checkpoint {
+        /// Device ID (or slot, readable name when the supervisor is up).
+        device: String,
+        /// Experiment folder (default: the current one, else the newest).
+        #[arg(long)]
+        experiment: Option<String>,
+        /// Data root (default: $CHIBIO_DATA_DIR or /root/chibio).
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
     /// HAL-level diagnostics (direct to the HAL).
     Hal {
         #[command(subcommand)]
@@ -499,6 +512,11 @@ fn run(cli: Cli) -> Result<bool> {
                 println!("{} rows", r.rows);
             })?;
         }
+        Cmd::Checkpoint {
+            device,
+            experiment,
+            data_dir,
+        } => checkpoint(&ctx, &device, experiment, data_dir)?,
         Cmd::Hal { cmd } => hal(&ctx, cmd)?,
         Cmd::Script {
             cmd:
@@ -597,6 +615,54 @@ fn status(ctx: &Ctx) -> Result<()> {
         }
         reactor_table(&h.reactors);
     })
+}
+
+/// `chibioctl checkpoint`: the decoded checkpoint of one device, as JSON.
+fn checkpoint(
+    ctx: &Ctx,
+    device: &str,
+    experiment: Option<String>,
+    data_dir: Option<PathBuf>,
+) -> Result<()> {
+    use chibio_control::storage::db::DbReader;
+    let root = data_dir
+        .or_else(|| std::env::var_os("CHIBIO_DATA_DIR").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(chibio_control::storage::DEFAULT_DATA_DIR));
+    let store = chibio_control::storage::ExperimentStore::new(
+        chibio_control::storage::Layout::new(&root),
+        chibio_control::storage::Io::new(),
+        chibio_clock::SystemClock::shared(),
+    );
+    let folder = match experiment {
+        Some(e) => e,
+        None => match store.peek_current_experiment() {
+            Ok(Some(c)) => c.folder,
+            _ => store
+                .list_experiments()
+                .pop()
+                .map(|e| e.folder)
+                .ok_or_else(|| anyhow!("no experiment under {}", root.display()))?,
+        },
+    };
+    // An ID needs no supervisor; a slot or name does.
+    let id = match DeviceId::new(device) {
+        Ok(id) if device.parse::<Slot>().is_err() => id,
+        _ => ctx.device(device)?,
+    };
+    let reader = DbReader::open(&store.db_path(&folder))?;
+    let ck = reader
+        .checkpoint(&id)?
+        .ok_or_else(|| anyhow!("{id} has no checkpoint in {folder}"))?;
+    let out = serde_json::json!({
+        "experiment": folder,
+        "device_id": id.as_str(),
+        "schema_version": reader.version(),
+        "written_at": ck.written_at.0,
+        "last_record_seq": ck.last_record_seq,
+        "data": ck.data,
+    });
+    println!("{}", serde_json::to_string_pretty(&out)?);
+    Ok(())
 }
 
 fn experiment(ctx: &Ctx, cmd: ExpCmd) -> Result<()> {

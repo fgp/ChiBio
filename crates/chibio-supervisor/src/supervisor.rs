@@ -112,6 +112,8 @@ pub struct Config {
     /// without `CAP_SYS_TIME`.
     pub set_system_clock: bool,
     pub rescan_interval: Duration,
+    /// Interval of the durability tick (`wal_checkpoint(PASSIVE)`).
+    pub wal_checkpoint_interval: Duration,
     pub ping_interval: Duration,
     /// Consecutive failed polls after which a running child is killed.
     pub max_poll_failures: u32,
@@ -893,30 +895,38 @@ impl Supervisor {
 
     fn time_loop(self: Arc<Self>) {
         let mut last_commit_scan = Instant::now();
+        let mut last_tick = Instant::now();
         let mut wal_watch = WalWatch::new(WAL_ALERT_BYTES);
         while !self.stopping() {
             if last_commit_scan.elapsed() >= Duration::from_secs(60) {
                 last_commit_scan = Instant::now();
-                // The durability tick: every process's commits become durable.
+                let tick_due = last_tick.elapsed() >= self.cfg.wal_checkpoint_interval;
+                if tick_due {
+                    last_tick = Instant::now();
+                }
                 if let Some(c) = lock(&self.current).clone() {
-                    match self.store.tick(&c.folder) {
-                        Ok(r) if r.busy => tracing::debug!("durability tick: busy ({} WAL frames)", r.wal_frames),
-                        Ok(r) => {
-                            // A reader that never ends its transaction keeps the WAL from
-                            // being reset: it grows until the disk is full.
-                            match wal_watch.observe(r.wal_live_bytes()) {
-                                WalAlert::Raised(b) => tracing::error!(
-                                    "the WAL of {} is {} MB (limit {} MB) after the checkpoint: a reader holds \
-                                     it up (a hung history query or an external tool?)",
-                                    c.folder,
-                                    b >> 20,
-                                    wal_watch.limit >> 20
-                                ),
-                                WalAlert::Cleared => tracing::info!("the WAL of {} is back to normal", c.folder),
-                                WalAlert::None => {}
+                    // The durability tick (every `wal_checkpoint_interval`,
+                    // 15 min): every process's commits become durable.
+                    if tick_due {
+                        match self.store.tick(&c.folder) {
+                            Ok(r) if r.busy => tracing::debug!("durability tick: busy ({} WAL frames)", r.wal_frames),
+                            Ok(r) => {
+                                // A reader that never ends its transaction keeps the WAL from
+                                // being reset: it grows until the disk is full.
+                                match wal_watch.observe(r.wal_live_bytes()) {
+                                    WalAlert::Raised(b) => tracing::error!(
+                                        "the WAL of {} is {} MB (limit {} MB) after the checkpoint: a reader holds \
+                                         it up (a hung history query or an external tool?)",
+                                        c.folder,
+                                        b >> 20,
+                                        wal_watch.limit >> 20
+                                    ),
+                                    WalAlert::Cleared => tracing::info!("the WAL of {} is back to normal", c.folder),
+                                    WalAlert::None => {}
+                                }
                             }
+                            Err(e) => tracing::error!("durability tick: {e}"),
                         }
-                        Err(e) => tracing::error!("durability tick: {e}"),
                     }
                     let n = self.store.newest_commit_wall(&c.folder);
                     lock(&self.trust).note_commit_wall(n);
@@ -1469,6 +1479,7 @@ mod tests {
             timedatectl: false,
             set_system_clock: false,
             rescan_interval: Duration::from_secs(3600),
+            wal_checkpoint_interval: Duration::from_secs(900),
             ping_interval: Duration::from_secs(3600),
             max_poll_failures: 3,
             hal_ready_timeout: Duration::from_secs(5),

@@ -46,7 +46,7 @@ fn resume_after_crash_with_trusted_clock() {
     let gap = d["gap_s"].as_f64().unwrap();
     // The crash lost at most a minute of controller state.
     assert!((3600.0..3600.0 + 61.0).contains(&gap), "gap {gap}");
-    assert!(d["checkpoint_seq"].as_u64().unwrap() >= 1);
+    assert!(d["checkpoint_seq"].as_u64().unwrap() >= 1); // its last_record_seq
     assert_eq!(d["fallback"], false);
     // The first run after the resume sees the downtime.
     let s = samples(&recs, "probe");
@@ -273,44 +273,23 @@ fn resume_after_the_device_moved_slots() {
 }
 
 #[test]
-fn checkpoint_fallback_is_recorded() {
-    let rig = Rig::new();
-    run_then_crash(&rig, 10.0 * 60.0 + 30.0);
-    // Damage the newest checkpoint.
-    let ck = db_checkpoints(&rig);
-    assert_eq!(ck.len(), 2);
-    db_rw(&rig)
-        .execute("UPDATE checkpoints SET run = '{ broken' WHERE seq = ?1", [ck[1].0 as i64])
-        .unwrap();
-
-    let c = rig.coordinator();
-    assert!(running(&c), "{:?}", c.status().unwrap().run_state);
-    let recs = all_records(&c);
-    assert_contiguous(&recs);
-    let cf = events(&recs, "checkpoint_fallback");
-    assert_eq!(cf.len(), 1);
-    assert_eq!(event_data(cf[0])["bad_seq"], ck[1].0);
-    assert_eq!(event_data(cf[0])["used_seq"], ck[0].0);
-    assert_eq!(event_data(events(&recs, "resume")[0])["fallback"], true);
-    assert!(!c.status().unwrap().alerts.is_empty());
-}
-
-#[test]
-fn no_valid_checkpoint_refuses_to_resume() {
+fn an_undecodable_checkpoint_refuses_to_resume() {
     let rig = Rig::new();
     run_then_crash(&rig, 200.0);
+    assert_eq!(db_checkpoints(&rig).len(), 1);
+    // Garbage in the blob: there is no older checkpoint to fall back to.
     db_rw(&rig)
-        .execute("UPDATE checkpoints SET vars = 'x'", [])
+        .execute("UPDATE checkpoints SET data = x'00010203'", [])
         .unwrap();
     let c = rig.coordinator();
     let st = c.status().unwrap();
     assert!(
-        matches!(&st.run_state, RunState::Idle { error: Some(e) } if e.contains("no valid checkpoint")),
+        matches!(&st.run_state, RunState::Idle { error: Some(e) } if e.contains("cannot be decoded")),
         "{st:?}"
     );
     assert!(matches!(c.start(), Err(ControlError::InvalidState { .. })));
     // Left untouched for inspection.
-    assert_eq!(db_checkpoints_raw_count(&rig), 2);
+    assert_eq!(db_checkpoints_raw_count(&rig), 1);
 }
 
 fn db_checkpoints_raw_count(rig: &Rig) -> i64 {

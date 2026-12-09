@@ -13,9 +13,6 @@
 //! | [`corrections`] | `ClockCorrections`: applying `clock_confirmed` / `clock_unresolved` |
 //! | [`export`] | CSV export |
 //!
-//! Events produced by recovery (`checkpoint_fallback`) are *returned* as
-//! structs; the coordinator turns them into records, since it owns `seq`,
-//! time and segment.
 
 pub mod db;
 pub mod experiment;
@@ -42,22 +39,25 @@ pub use layout::Layout;
 /// Default data root in production (D7).
 pub const DEFAULT_DATA_DIR: &str = "/root/chibio";
 
-/// Intervals (D20, D21). The defaults are the decided values (checkpoint
-/// interval 15 min: user, 2026-12-09, to cut flash writes; a crash of the
-/// whole controller is rare, and the records are committed every minute
-/// regardless).
+/// Intervals (D20, D21). The defaults are the decided values (user,
+/// 2026-12-09, to cut flash writes: the controller checkpoint rides in the
+/// records' commit every minute, the WAL is checkpointed into the database
+/// file every 15 minutes; SQLITE-STORAGE-PLAN.md §16).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StorageConfig {
-    /// Data flush interval in seconds (default 60).
+    /// Data flush interval in seconds (default 60): the reactor's commit of
+    /// the pending records, with the controller checkpoint when it is dirty.
     pub flush_interval_s: u64,
-    /// Minimum time between (non-forced) checkpoints in seconds (default 900).
-    pub checkpoint_interval_s: u64,
+    /// Interval of `wal_checkpoint(PASSIVE)` in seconds (default 900): the
+    /// supervisor's durability tick, and the reactor's fallback when the
+    /// supervisor's tick is missing.
+    pub wal_checkpoint_interval_s: u64,
 }
 
 impl Default for StorageConfig {
     fn default() -> Self {
-        StorageConfig { flush_interval_s: 60, checkpoint_interval_s: 900 }
+        StorageConfig { flush_interval_s: 60, wal_checkpoint_interval_s: 900 }
     }
 }
 
@@ -65,8 +65,8 @@ impl StorageConfig {
     pub fn flush_interval(&self) -> Duration {
         Duration::from_secs(self.flush_interval_s)
     }
-    pub fn checkpoint_interval(&self) -> Duration {
-        Duration::from_secs(self.checkpoint_interval_s)
+    pub fn wal_checkpoint_interval(&self) -> Duration {
+        Duration::from_secs(self.wal_checkpoint_interval_s)
     }
 }
 

@@ -142,10 +142,6 @@ pub(super) struct Rig {
     pub exp: ExperimentRef,
     pub exps: ExperimentStore,
     pub poll: Duration,
-    /// Checkpoint interval of the coordinators: 60 s in the tests (resume
-    /// tests count on fresh checkpoints); the production default (15 min)
-    /// in `standard_experiment_48h`.
-    pub checkpoint_interval_s: u64,
 }
 
 impl Rig {
@@ -205,14 +201,12 @@ impl Rig {
             exp,
             exps,
             poll,
-            checkpoint_interval_s: 60,
         }
     }
 
     pub fn config(&self) -> CoordinatorConfig {
         let mut cfg = CoordinatorConfig::new(self.id.clone(), self.dir.path());
         cfg.poll_interval = self.poll;
-        cfg.storage.checkpoint_interval_s = self.checkpoint_interval_s;
         cfg
     }
 
@@ -301,26 +295,16 @@ pub(super) fn db_records(rig: &Rig) -> Vec<Record> {
         .unwrap()
 }
 
-/// The stored checkpoints of the rig's device, oldest first:
-/// `(seq, last_record_seq, run)`.
+/// The stored checkpoint of the rig's device (one row, overwritten at every
+/// commit): `[(last_record_seq, last_record_seq, run)]`, empty if there is
+/// none.
 pub(super) fn db_checkpoints(rig: &Rig) -> Vec<(u64, u64, chibio_api::data::RunCheckpoint)> {
     let r = crate::storage::db::DbReader::open(&rig.exps.db_path(&rig.exp.folder)).unwrap();
-    let mut st = r
-        .connection()
-        .prepare(
-            "SELECT c.seq, c.last_record_seq, c.run FROM checkpoints c JOIN devices d USING (dev)
-             WHERE d.device_id = ?1 ORDER BY c.seq",
-        )
-        .unwrap();
-    st.query_map([rig.id.as_str()], |row| {
-        Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64, row.get::<_, String>(2)?))
-    })
-    .unwrap()
-    .map(|x| {
-        let (s, l, run) = x.unwrap();
-        (s, l, serde_json::from_str(&run).unwrap())
-    })
-    .collect()
+    r.checkpoint(&rig.id)
+        .unwrap()
+        .into_iter()
+        .map(|c| (c.last_record_seq, c.last_record_seq, c.data.run))
+        .collect()
 }
 
 /// A read-write connection to the experiment database (tests that damage it).

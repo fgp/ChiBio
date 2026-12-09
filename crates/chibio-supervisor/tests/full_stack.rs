@@ -573,7 +573,8 @@ fn kill_tests() {
                 |row| row.get(0),
             )
             .unwrap();
-        assert!((1..=2).contains(&ckpts), "{ckpts} checkpoints");
+        assert_eq!(ckpts, 1, "one checkpoint row per device");
+        assert!(r.checkpoint(d).unwrap().is_some(), "the checkpoint decodes");
         assert!(r.last_seq(d).unwrap() >= 1);
     }
     drop(r);

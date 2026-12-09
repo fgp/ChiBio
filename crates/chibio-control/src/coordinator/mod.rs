@@ -85,10 +85,10 @@
 //! with the pending records in one transaction (its `last_flushed_seq` is the
 //! last record of that commit); the first start's commit also carries the run
 //! configuration (scripts, initial values). At most one checkpoint per
-//! `checkpoint_interval` (15 min) while dirty; forced at start, stop, leave and
-//! shutdown. Commits are not fsynced: the supervisor's per-minute tick
+//! the periodic commit (`flush_interval`, 60 s) while dirty; forced at start, stop, leave and
+//! shutdown. Commits are not fsynced: the supervisor's tick (15 min)
 //! (`wal_checkpoint`) makes them durable. After a forced commit, and every
-//! [`SELF_TICK`] in case the supervisor's tick is missing, the reactor
+//! `wal_checkpoint_interval` (15 min, the supervisor's tick interval) in case the supervisor's tick is missing, the reactor
 //! checkpoints the WAL itself. On clean shutdown the lifecycle stays
 //! `running` (the run resumes after the restart) and the desired outputs are
 //! taken *before* the scripts stop, so they are re-applied at the resume.
@@ -161,12 +161,6 @@ const SHUTDOWN_LIFE_WAIT: Duration = Duration::from_secs(10);
 /// How often the readable name is re-read from the experiment database.
 const NAME_REFRESH: Duration = Duration::from_secs(30);
 
-/// How often the reactor makes its own commits durable
-/// (`wal_checkpoint(PASSIVE)`), in case the supervisor's per-minute tick is
-/// missing (supervisor down). Bounds the loss window on a power cut without
-/// a supervisor; costs one fsync per interval.
-const SELF_TICK: Duration = Duration::from_secs(300);
-
 /// Records read per query when a run is reopened (history and tail rebuild).
 const REPLAY_PAGE: usize = 5000;
 
@@ -236,7 +230,6 @@ struct Run {
     data_seq: u64,
     /// Events to write as soon as the stream is live (fallbacks).
     pending: Vec<(String, serde_json::Value)>,
-    fallback: bool,
     unresolved: Vec<u32>,
     last_ckpt_mono: Option<MonoTime>,
     /// Last time this process made its commits durable itself.
@@ -896,15 +889,14 @@ impl Inner {
             }
         }
 
-        // Rate-limited checkpoint (it commits the pending records too).
+        // The periodic commit (every `flush_interval`) carries the controller
+        // checkpoint when it is dirty (the checkpoint rides in the commit the
+        // records need anyway, so it adds no commit of its own). The first
+        // checkpoint after a start or resume is not delayed.
         let now = self.clock.now();
         let mut next = None;
         if self.sink.is_dirty() && life.run.is_some() {
-            let due_at = life
-                .run
-                .as_ref()
-                .and_then(|r| r.last_ckpt_mono)
-                .map(|t| t + self.cfg.storage.checkpoint_interval());
+            let due_at = life.run.as_ref().and_then(|r| r.last_ckpt_mono).map(|_| self.sink.flush_due_at());
             match due_at {
                 Some(t) if t > now => next = Some(t),
                 _ => {
@@ -918,7 +910,7 @@ impl Inner {
 
         // Durability without the supervisor's tick.
         if let Some(run) = life.run.as_mut()
-            && now.saturating_duration_since(run.last_self_tick) >= SELF_TICK
+            && now.saturating_duration_since(run.last_self_tick) >= self.cfg.storage.wal_checkpoint_interval()
         {
             run.last_self_tick = now;
             if let Some(Err(e)) = self.sink.checkpoint_wal() {
@@ -1016,14 +1008,9 @@ impl Inner {
         let db = ReactorDb::open(&self.exps.db_path(folder), &self.device)
             .map_err(|e| format!("opening the experiment database: {e}"))?;
         let loaded = db.load().map_err(|e| match e {
-            DbError::NoValidCheckpoint { errors } => format!(
-                "no valid checkpoint ({}); not resuming, the database is left for inspection",
-                errors
-                    .iter()
-                    .map(|(s, e)| format!("{s}: {e}"))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            ),
+            DbError::BadCheckpoint(e) => {
+                format!("the checkpoint cannot be decoded ({e}); not resuming, the database is left for inspection")
+            }
             e => format!("loading the run: {e}"),
         })?;
         Ok((db, loaded))
@@ -1092,19 +1079,7 @@ impl Inner {
         }
         let last_rec = tail.back().cloned();
 
-        let mut pending = Vec::new();
-        for f in &loaded.fallbacks {
-            let msg = format!(
-                "checkpoint {} was invalid ({}); resumed from {}",
-                f.bad_seq, f.error, f.used_seq
-            );
-            tracing::warn!("{msg}");
-            self.sink.alert(msg);
-            pending.push((
-                events::CHECKPOINT_FALLBACK.to_string(),
-                json!({"bad_seq": f.bad_seq, "used_seq": f.used_seq, "error": f.error}),
-            ));
-        }
+        let pending = Vec::new();
 
         let cp = loaded.checkpoint;
         let (base, unresolved) = match &cp {
@@ -1146,7 +1121,6 @@ impl Inner {
         Ok(Run {
             config: Some(rc),
             config_pending: false,
-            fallback: !loaded.fallbacks.is_empty(),
             loaded: cp,
             base,
             max_segment,
@@ -1177,7 +1151,6 @@ impl Inner {
             max_segment,
             data_seq: loaded.last_seq,
             pending: Vec::new(),
-            fallback: false,
             unresolved: Vec::new(),
             last_ckpt_mono: None,
             last_self_tick: self.clock.now(),
@@ -1360,12 +1333,11 @@ impl Inner {
         };
         let (gap, unconfirmed) = self.go_live(run);
         let data_seq = run.data_seq;
-        let fallback = run.fallback;
-        tracing::info!(gap_s = ?gap, unconfirmed, checkpoint = cp.seq, "resuming the run");
+        tracing::info!(gap_s = ?gap, unconfirmed, checkpoint_last_seq = cp.last_record_seq, "resuming the run");
         self.sink.event(
             "runtime",
             events::RESUME,
-            json!({"checkpoint_seq": cp.seq, "data_seq": data_seq, "gap_s": gap, "fallback": fallback}),
+            json!({"checkpoint_seq": cp.last_record_seq, "data_seq": data_seq, "gap_s": gap, "fallback": false}),
         );
         self.reclaim_manual(&cp);
         self.sink.set_samples(true);
