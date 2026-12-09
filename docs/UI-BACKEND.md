@@ -148,15 +148,22 @@ Workflow: UI-REDESIGN.md §3.7a. Backend parts:
 
 * **`scripts/std/od_calibration.rhai`** (new). Owns `stir`. Options:
   `true_od` (default 0), the settling parameters (EW factor, relative
-  tolerance, `n_min`, interval, temperature tolerance and hold time),
-  `stir_level`. The temperature is taken with `read_temperatures()`, not
-  from the sampled `temp.ir`. If the thermostat is not active, the
-  temperature wait may not finish; the user cancels the calibration
-  (decided, user 2026-12-09, rejecting review B-S3: no UI logic for this;
-  a fix, if ever, belongs in the backend). Exports: `zero` (persisted), `calibrated` (bool,
+  tolerance, `n_min`, interval), `stir_level`. **Temperature:** the
+  calibration does not read temperatures itself. It polls
+  `thermostat.thermalized` and starts measuring once it is true (decided,
+  user 2026-12-09). The thermostat must be active during a calibration; if
+  it is not, the wait does not finish and the user cancels (no UI logic
+  for this, rejecting review B-S3).
+* **`thermostat.thermalized`** (new read-only export of the thermostat,
+  bool): true once the IR temperature has been within a tolerance of
+  `thermostat.target` for a hold time (thermostat options, e.g. 0.5 °C and
+  5 min); false after a target change, on a blind run (no usable reading)
+  or when the temperature leaves the tolerance; false on activation (the
+  thermostat's first run after an activation starts from false).
+* `od_calibration` exports: `zero` (persisted), `calibrated` (bool,
   persisted), `status` (`waiting_temperature` / `measuring` / `settled`),
   progress values (readings, mean, standard error,
-  slope, temperature deviation), `message`. The script alone decides when
+  slope), `message`. The script alone decides when
   the readings have settled; it then stores the zero in its `state`,
   publishes it, records the result and deactivates itself (B1). There is
   no timeout and no giving up (decided, user 2026-12-09): it runs until it
