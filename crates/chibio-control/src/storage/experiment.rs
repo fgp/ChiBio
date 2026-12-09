@@ -104,6 +104,13 @@ impl ExperimentStore {
         db_path(&self.layout.experiment_dir(folder))
     }
 
+    /// [`Self::db_path`] for a folder that came from a caller: refuses names
+    /// that are not a plain folder name (`..`, separators).
+    pub fn checked_db_path(&self, folder: &str) -> Result<PathBuf> {
+        check_folder(folder)?;
+        Ok(self.db_path(folder))
+    }
+
     /// Supervisor start-up: deletes leftover `*.tmp` in `state/` and in every
     /// experiment folder (an interrupted `create_experiment`).
     pub fn cleanup_stale_tmp(&self) -> Result<()> {

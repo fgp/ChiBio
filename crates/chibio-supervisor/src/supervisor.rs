@@ -1456,6 +1456,7 @@ impl ControlService for Served {
         let s = &self.0;
         let current = lock(&s.current).as_ref().map(|c| c.folder.clone());
         let folder = experiment.or(current.clone()).ok_or(ControlError::NoExperiment)?;
+        let db = s.store.checked_db_path(&folder).map_err(io_err)?;
         if Some(&folder) == current.as_ref() {
             // A running reactor knows the uncommitted tail as well.
             if let Some(rc) = s.running_reactors().into_iter().find(|r| &r.device == device) {
@@ -1465,7 +1466,6 @@ impl ControlService for Served {
                 }
             }
         }
-        let db = s.store.db_path(&folder);
         if !db.exists() {
             return Err(ControlError::NotFound { what: db.display().to_string() });
         }
@@ -1596,6 +1596,23 @@ mod tests {
         assert_eq!(w.observe(10), WalAlert::Cleared);
         assert_eq!(w.observe(10), WalAlert::None);
         assert_eq!(w.observe(200), WalAlert::Raised(200), "and again after a recovery");
+    }
+
+    #[test]
+    fn experiment_history_refuses_a_folder_that_is_not_a_plain_name() {
+        let d = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let s = Served(test_supervisor(d.path(), &rt));
+        let m0 = DeviceId::new("m0").unwrap();
+        for bad in ["../x", "..", "a/b", ""] {
+            let r = chibio_api::control::ControlService::experiment_history(
+                &s,
+                Some(bad.to_string()),
+                &m0,
+                chibio_api::control::HistoryQuery::default(),
+            );
+            assert!(matches!(r, Err(ControlError::InvalidArgument { .. })), "{bad:?}: {r:?}");
+        }
     }
 
     #[test]
