@@ -12,18 +12,92 @@
 //! raced with such a transition re-checks its lease before recording, so the
 //! safe value always wins.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chibio_api::backend::PumpDrive;
 use chibio_api::hal::{
-    FaultReason, HalError, LeaseInfo, LedVersion, OutputState, PumpRun, ReactorInfo, ReactorState,
-    SlotContent, SlotStatus,
+    ActionCompletion, ActionTag, CompletionReason, FaultReason, HalError, LeaseInfo, LedVersion,
+    OutputState, PulseRun, PumpRun, ReactorInfo, ReactorState, SlotContent, SlotStatus, TimedAction,
 };
 use chibio_api::{DeviceId, Direction, LeaseId, Output, PumpId, Resource, Slot};
-use chibio_clock::{EpochMs, MonoTime};
+use chibio_clock::{EpochMs, MonoTime, Signal};
 
 use crate::interlock::Interlock;
+
+/// Ring buffer size of the completion log (per device).
+pub(crate) const EVENT_BUFFER: usize = 1024;
+
+/// A tagged timed action that is running (docs/EVENTS.md §5).
+#[derive(Clone, Debug)]
+pub(crate) struct Tagged {
+    pub tag: ActionTag,
+    pub action: TimedAction,
+    pub requested: Duration,
+    /// When the start write returned.
+    pub started: MonoTime,
+}
+
+/// A tagged action whose bookkeeping is gone but whose stop has not been
+/// applied (written) yet; it completes when that happens.
+#[derive(Clone, Debug)]
+pub(crate) struct Pending {
+    pub res: Resource,
+    pub tagged: Tagged,
+    pub reason: CompletionReason,
+}
+
+#[derive(Clone, Debug)]
+struct StoredEvent {
+    seq: u64,
+    tag: ActionTag,
+    action: TimedAction,
+    requested: Duration,
+    stopped: MonoTime,
+    ran: Duration,
+    reason: CompletionReason,
+}
+
+/// The per-device completion log: a ring buffer of the last
+/// [`EVENT_BUFFER`] completions.
+#[derive(Debug, Default)]
+pub(crate) struct EventLog {
+    /// The seq of the newest event (0: none yet).
+    last_seq: u64,
+    buf: VecDeque<StoredEvent>,
+}
+
+/// Wakes `wait_events` callers; also holds the per-process instance id.
+#[derive(Debug)]
+pub(crate) struct EventHub {
+    pub instance_id: u64,
+    waiters: Mutex<Vec<Arc<Signal>>>,
+}
+
+impl EventHub {
+    pub fn new(instance_id: u64) -> Self {
+        EventHub { instance_id, waiters: Mutex::new(Vec::new()) }
+    }
+
+    /// A fresh signal that is raised by every [`notify`](Self::notify) until
+    /// it is unregistered.
+    pub fn register(&self) -> Arc<Signal> {
+        let s = Arc::new(Signal::new());
+        self.waiters.lock().unwrap_or_else(|e| e.into_inner()).push(s.clone());
+        s
+    }
+
+    pub fn unregister(&self, s: &Arc<Signal>) {
+        self.waiters.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| !Arc::ptr_eq(x, s));
+    }
+
+    pub fn notify(&self) {
+        for s in self.waiters.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            s.raise();
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct Spinup {
@@ -43,6 +117,14 @@ pub(crate) struct OutState {
     pub level: f64,
     pub ttl: Option<MonoTime>,
     pub spinup: Option<Spinup>,
+    /// Set by `Reactor::pulse`: the output goes off at this deadline.
+    pub pulse: Option<PulseState>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PulseState {
+    pub until: MonoTime,
+    pub tagged: Option<Tagged>,
 }
 
 impl OutState {
@@ -59,6 +141,7 @@ impl OutState {
 pub(crate) struct PumpState {
     pub dir: Direction,
     pub until: MonoTime,
+    pub tagged: Option<Tagged>,
 }
 
 pub(crate) fn drive(d: Direction) -> PumpDrive {
@@ -94,10 +177,14 @@ pub(crate) struct Device {
     pub interlock: Interlock,
     pub consecutive_failures: u32,
     pub last_ok: Option<EpochMs>,
+    /// Tagged actions that ended but whose stop is not applied yet.
+    pub pending: Vec<Pending>,
+    pub events: EventLog,
+    pub hub: Arc<EventHub>,
 }
 
 impl Device {
-    pub fn new(id: DeviceId) -> Self {
+    pub fn new(id: DeviceId, hub: Arc<EventHub>) -> Self {
         Device {
             id,
             slot: None,
@@ -113,6 +200,9 @@ impl Device {
             interlock: Interlock::default(),
             consecutive_failures: 0,
             last_ok: None,
+            pending: Vec::new(),
+            events: EventLog::default(),
+            hub,
         }
     }
 
@@ -184,6 +274,10 @@ fn hazard_of(
         let mut add = |left: Duration| grace = Some(grace.map_or(left, |g: Duration| g.max(left)));
         for (o, cap) in [(Output::Heat, cfg.max_heat_ttl), (Output::Uv, cfg.max_uv_ttl)] {
             match outputs.get(&o) {
+                // A pulse is bounded by its own deadline, not by the TTL cap.
+                Some(s) if s.pulse.is_some() && s.ttl.is_none() => {
+                    add((s.pulse.as_ref().map_or(now, |p| p.until) - now).min(cfg.max_pulse))
+                }
                 Some(s) => add(s.ttl.map(|t| t - now).unwrap_or(cap).min(cap)),
                 None if dirty.contains(&Resource::Output(o)) => add(Duration::ZERO),
                 None => {}
@@ -202,16 +296,88 @@ fn hazard_of(
 impl Device {
 
     /// Sets a resource's desired value to safe (0 / off) and marks it dirty.
-    pub fn safe_resource(&mut self, r: Resource) {
+    /// A tagged action on it ends with `reason` once the write is applied.
+    pub fn safe_resource(&mut self, r: Resource, reason: CompletionReason) {
         match r {
-            Resource::Output(o) => {
-                self.outputs.remove(&o);
-            }
-            Resource::Pump(p) => {
-                self.pumps.remove(&p);
-            }
+            Resource::Output(o) => self.retire_output(o, reason),
+            Resource::Pump(p) => self.retire_pump(p, reason),
         }
         self.dirty.insert(r);
+    }
+
+    /// Removes the pump's bookkeeping; a tagged run becomes pending.
+    pub fn retire_pump(&mut self, p: PumpId, reason: CompletionReason) {
+        if let Some(t) = self.pumps.remove(&p).and_then(|s| s.tagged) {
+            self.pending.push(Pending { res: Resource::Pump(p), tagged: t, reason });
+        }
+    }
+
+    /// Removes the output's bookkeeping; a tagged pulse becomes pending.
+    pub fn retire_output(&mut self, o: Output, reason: CompletionReason) {
+        self.retire_pulse(o, reason);
+        self.outputs.remove(&o);
+    }
+
+    /// Takes the pulse off an output's bookkeeping (the output state stays);
+    /// a tagged pulse becomes pending.
+    pub fn retire_pulse(&mut self, o: Output, reason: CompletionReason) {
+        if let Some(t) = self
+            .outputs
+            .get_mut(&o)
+            .and_then(|s| s.pulse.take())
+            .and_then(|p| p.tagged)
+        {
+            self.pending.push(Pending { res: Resource::Output(o), tagged: t, reason });
+        }
+    }
+
+    /// The stop of `res` (or, with `None`, of everything) was applied at
+    /// `t`: records the pending completions and wakes `wait_events` callers.
+    pub fn complete_pending(&mut self, res: Option<Resource>, t: MonoTime) {
+        let mut any = false;
+        let mut i = 0;
+        while i < self.pending.len() {
+            if res.is_none_or(|r| r == self.pending[i].res) {
+                let p = self.pending.remove(i);
+                self.events.push(p, t);
+                any = true;
+            } else {
+                i += 1;
+            }
+        }
+        if any {
+            self.hub.notify();
+        }
+    }
+
+    /// Records a tagged action that ended as soon as it started (e.g. its
+    /// lease was lost during the start write); the stop is still to be
+    /// written.
+    pub fn push_pending(&mut self, res: Resource, tagged: Tagged, reason: CompletionReason) {
+        self.pending.push(Pending { res, tagged, reason });
+    }
+
+    /// The completions with `seq > after`, with `age` computed at `now`, and
+    /// whether some of them were already dropped from the ring buffer.
+    pub fn events_after(&self, after: u64, now: MonoTime) -> (Vec<ActionCompletion>, bool) {
+        let ev = &self.events;
+        let oldest = ev.last_seq + 1 - ev.buf.len() as u64;
+        let truncated = after < ev.last_seq && oldest > after + 1;
+        let out = ev
+            .buf
+            .iter()
+            .filter(|e| e.seq > after)
+            .map(|e| ActionCompletion {
+                seq: e.seq,
+                tag: e.tag,
+                action: e.action,
+                requested: e.requested,
+                ran: e.ran,
+                age: now.saturating_duration_since(e.stopped),
+                reason: e.reason,
+            })
+            .collect();
+        (out, truncated)
     }
 
     /// Removes a lease and safes its resources. Returns whether it existed.
@@ -219,7 +385,7 @@ impl Device {
         match self.leases.remove(&id) {
             Some(l) => {
                 for r in l.resources {
-                    self.safe_resource(r);
+                    self.safe_resource(r, CompletionReason::LeaseLost);
                 }
                 true
             }
@@ -238,7 +404,23 @@ impl Device {
     /// Forgets all output/pump state: the chips were (re)initialised or are
     /// unreachable. Leases are kept. The caller must deal with what was
     /// dropped (see [`Dropped`]).
+    ///
+    /// Tagged actions that were running become pending with reason `Fault`
+    /// (the chips are off or unreachable, or a safety action is switching
+    /// everything off); the caller records them with
+    /// [`complete_pending`](Self::complete_pending) when that is applied.
     pub fn reset_outputs(&mut self) -> Dropped {
+        let running: Vec<(Resource, Tagged)> = self
+            .pumps
+            .iter()
+            .filter_map(|(p, s)| s.tagged.clone().map(|t| (Resource::Pump(*p), t)))
+            .chain(self.outputs.iter().filter_map(|(o, s)| {
+                s.pulse.as_ref().and_then(|p| p.tagged.clone()).map(|t| (Resource::Output(*o), t))
+            }))
+            .collect();
+        for (res, tagged) in running {
+            self.pending.push(Pending { res, tagged, reason: CompletionReason::Fault });
+        }
         Dropped {
             outputs: std::mem::take(&mut self.outputs),
             pumps: std::mem::take(&mut self.pumps),
@@ -248,12 +430,17 @@ impl Device {
 
     /// Enters `Faulted`: drops leases and output state. The caller confirms
     /// an off or escalates (see [`Dropped`]; a bus jam has its own path).
-    pub fn fault(&mut self, reason: FaultReason) -> Dropped {
+    ///
+    /// Tagged actions complete now (`Fault`, or the reason they already
+    /// ended with): the device cannot be written to any more.
+    pub fn fault(&mut self, reason: FaultReason, now: MonoTime) -> Dropped {
         tracing::warn!(device = %self.id, slot = ?self.slot, %reason, "reactor faulted");
         self.state = ReactorState::Faulted { reason };
         self.leases.clear();
         self.pass_pending = false;
-        self.reset_outputs()
+        let d = self.reset_outputs();
+        self.complete_pending(None, now);
+        d
     }
 
     pub fn info(&self, now: MonoTime) -> ReactorInfo {
@@ -284,6 +471,17 @@ impl Device {
                     spinning_up: s.spinup.is_some(),
                 })
                 .collect(),
+            pulses: self
+                .outputs
+                .iter()
+                .filter_map(|(o, s)| {
+                    s.pulse.as_ref().map(|p| PulseRun {
+                        output: *o,
+                        level: s.level,
+                        remaining: p.until - now,
+                    })
+                })
+                .collect(),
             pumps: self
                 .pumps
                 .iter()
@@ -297,6 +495,24 @@ impl Device {
             consecutive_failures: self.consecutive_failures,
             last_ok: self.last_ok,
         }
+    }
+}
+
+impl EventLog {
+    fn push(&mut self, p: Pending, stopped: MonoTime) {
+        self.last_seq += 1;
+        if self.buf.len() >= EVENT_BUFFER {
+            self.buf.pop_front();
+        }
+        self.buf.push_back(StoredEvent {
+            seq: self.last_seq,
+            tag: p.tagged.tag,
+            action: p.tagged.action,
+            requested: p.tagged.requested,
+            stopped,
+            ran: stopped.saturating_duration_since(p.tagged.started),
+            reason: p.reason,
+        });
     }
 }
 
@@ -536,9 +752,12 @@ impl State {
                     ) {
                         // Handled by the jam path: `hot` / `pumps` above,
                         // the emergency off and the power cycle.
-                        d.fault(FaultReason::BusJam {
-                            detail: detail.to_string(),
-                        })
+                        d.fault(
+                            FaultReason::BusJam {
+                                detail: detail.to_string(),
+                            },
+                            now,
+                        )
                         .handled();
                     }
                     d.init_pending = false;
@@ -573,6 +792,8 @@ impl State {
             let mut hazards = Vec::new();
             for d in self.devices.values_mut() {
                 let dropped = d.reset_outputs();
+                // The power is going away: the actions end here.
+                d.complete_pending(None, now);
                 if let (Some(s), Some(g)) = (d.slot, dropped.hazard(now, cfg)) {
                     hazards.push((s, g.max(min_grace)));
                 }

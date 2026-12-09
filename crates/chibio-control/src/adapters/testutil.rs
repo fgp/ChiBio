@@ -78,6 +78,14 @@ pub enum Call {
         pump: PumpId,
         direction: Direction,
         duration: Duration,
+        tag: Option<ActionTag>,
+    },
+    Pulse {
+        lease: LeaseId,
+        output: Output,
+        level: f64,
+        duration: Duration,
+        tag: Option<ActionTag>,
     },
     StopPumps {
         lease: LeaseId,
@@ -96,6 +104,8 @@ struct State {
     errors: HashMap<&'static str, VecDeque<HalError>>,
     temps: Temperatures,
     spectrum_fn: SpectrumFn,
+    /// Completions `wait_events` hands out (see `push_completion`).
+    events: Vec<ActionCompletion>,
 }
 
 /// A recording `Reactor` with error injection.
@@ -121,6 +131,7 @@ impl MockReactor {
                     ir_glitch: false,
                 },
                 spectrum_fn: Box::new(|r| vec![1000; r.bands.len()]),
+                events: Vec::new(),
             }),
         })
     }
@@ -154,6 +165,13 @@ impl MockReactor {
     }
     pub fn set_temps(&self, t: Temperatures) {
         self.st.lock().unwrap().temps = t;
+    }
+    /// Queues a completion for `wait_events` (its `seq` is assigned here).
+    #[allow(dead_code)]
+    pub fn push_completion(&self, mut c: ActionCompletion) {
+        let mut g = self.st.lock().unwrap();
+        c.seq = g.events.len() as u64 + 1;
+        g.events.push(c);
     }
     pub fn set_spectrum_fn(&self, f: impl Fn(&SpectrumRequest) -> Vec<u16> + Send + 'static) {
         self.st.lock().unwrap().spectrum_fn = Box::new(f);
@@ -205,6 +223,7 @@ impl Reactor for MockReactor {
             leases: vec![],
             outputs: vec![],
             pumps: vec![],
+            pulses: vec![],
             heater_lock: None,
             consecutive_failures: 0,
             last_ok: None,
@@ -293,6 +312,7 @@ impl Reactor for MockReactor {
         pump: PumpId,
         direction: Direction,
         duration: Duration,
+        tag: Option<ActionTag>,
     ) -> HalResult<()> {
         let g = self.enter(
             "run_pump",
@@ -301,9 +321,61 @@ impl Reactor for MockReactor {
                 pump,
                 direction,
                 duration,
+                tag,
             },
         )?;
         check(&g, lease, &[Resource::Pump(pump)])
+    }
+
+    fn pulse(
+        &self,
+        lease: LeaseId,
+        output: Output,
+        level: f64,
+        duration: Duration,
+        tag: Option<ActionTag>,
+    ) -> HalResult<()> {
+        let g = self.enter(
+            "pulse",
+            Call::Pulse {
+                lease,
+                output,
+                level,
+                duration,
+                tag,
+            },
+        )?;
+        check(&g, lease, &[Resource::Output(output)])?;
+        if matches!(output, Output::Stir | Output::Heat)
+            || !(level > 0.0 && level <= 1.0)
+            || duration.is_zero()
+        {
+            return Err(HalError::invalid("pulse"));
+        }
+        Ok(())
+    }
+
+    /// Hands out the queued completions after `after_seq` at once; with none,
+    /// waits (in real time) at most 50 ms, so a polling thread does not spin.
+    /// Calls are not recorded.
+    fn wait_events(&self, after_seq: u64, max_wait: Duration) -> HalResult<ActionEvents> {
+        let events: Vec<ActionCompletion> = self
+            .st
+            .lock()
+            .unwrap()
+            .events
+            .iter()
+            .filter(|e| e.seq > after_seq)
+            .cloned()
+            .collect();
+        if events.is_empty() {
+            std::thread::sleep(max_wait.min(Duration::from_millis(50)));
+        }
+        Ok(ActionEvents {
+            instance_id: 1,
+            events,
+            truncated: false,
+        })
     }
 
     fn stop_pumps(&self, lease: LeaseId) -> HalResult<()> {

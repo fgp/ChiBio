@@ -37,7 +37,11 @@ fn hal_every_method() {
     let levels = [OutputLevel::new(Output::Stir, 0.5), OutputLevel::new(Output::Heat, 0.1 + 0.2)];
     r.set_outputs(LeaseId(6), &levels, Some(Duration::from_millis(1500))).unwrap();
     r.set_outputs(LeaseId(6), &[], None).unwrap();
-    r.run_pump(LeaseId(7), PumpId::P2, Direction::Reverse, Duration::from_millis(2500)).unwrap();
+    r.run_pump(LeaseId(7), PumpId::P2, Direction::Reverse, Duration::from_millis(2500), None).unwrap();
+    r.run_pump(LeaseId(7), PumpId::P2, Direction::Forward, Duration::from_secs(1), Some(u64::MAX)).unwrap();
+    r.pulse(LeaseId(7), Output::Led(Led::D), 0.1, Duration::from_secs(12), Some(9)).unwrap();
+    r.pulse(LeaseId(7), Output::Uv, 1.0, Duration::from_millis(500), None).unwrap();
+    assert_eq!(r.wait_events(0, Duration::from_secs(5)).unwrap(), action_events());
     r.stop_pumps(LeaseId(7)).unwrap();
     assert_eq!(r.read_temperatures().unwrap(), temperatures());
     assert_eq!(r.measure_spectrum(&spectrum_request()).unwrap(), spectrum());
@@ -63,7 +67,11 @@ fn hal_every_method() {
         format!("release {id} LeaseId(5)"),
         format!("set_outputs {id} LeaseId(6) {levels:?} Some(1.5s)"),
         format!("set_outputs {id} LeaseId(6) [] None"),
-        format!("run_pump {id} LeaseId(7) P2 Reverse 2.5s"),
+        format!("run_pump {id} LeaseId(7) P2 Reverse 2.5s None"),
+        format!("run_pump {id} LeaseId(7) P2 Forward 1s Some({})", u64::MAX),
+        format!("pulse {id} LeaseId(7) Led(D) 0.1 12s Some(9)"),
+        format!("pulse {id} LeaseId(7) Uv 1.0 500ms None"),
+        format!("wait_events {id} 0 5s"),
         format!("stop_pumps {id} LeaseId(7)"),
         format!("read_temperatures {id}"),
         format!("measure_spectrum {id} {:?}", spectrum_request()),
@@ -76,6 +84,42 @@ fn hal_every_method() {
         "reprobe_slot M5".into(),
     ];
     assert_eq!(hal.beh.calls(), expect);
+}
+
+#[test]
+fn wait_events_long_poll_returns_early_and_times_out_empty() {
+    let h = Harness::new();
+    let hal = FakeHal::new();
+    let _srv = h.start_hal(&hal);
+    let client = HalClient::with_runtime(h.hal_path(), h.rt.handle());
+    let r = client.reactor(&m0());
+
+    // Events pending: returns long before max_wait.
+    let t = std::time::Instant::now();
+    let ev = r.wait_events(0, Duration::from_secs(30)).unwrap();
+    assert!(t.elapsed() < Duration::from_secs(5), "returned after {:?}", t.elapsed());
+    assert_eq!(ev, action_events());
+
+    // Nothing pending: waits max_wait, returns empty.
+    let t = std::time::Instant::now();
+    let ev = r.wait_events(5, Duration::from_millis(400)).unwrap();
+    assert!(t.elapsed() >= Duration::from_millis(400));
+    assert!(ev.events.is_empty() && !ev.truncated);
+}
+
+#[test]
+fn wait_events_deadline_covers_max_wait() {
+    // A deadline override shorter than max_wait must not time the poll out:
+    // the call's deadline is max_wait plus the (overridable) margin.
+    let h = Harness::new();
+    let hal = FakeHal::new();
+    let _srv = h.start_hal(&hal);
+    let client = HalClient::with_runtime(h.hal_path(), h.rt.handle());
+    let r = client.with_deadline(Duration::from_millis(500)).reactor(&m0());
+    let ev = r.wait_events(5, Duration::from_millis(1500)).unwrap();
+    assert!(ev.events.is_empty());
+    // Other methods keep the short deadline.
+    assert_eq!(r.info().unwrap(), full_info(&m0()));
 }
 
 #[test]

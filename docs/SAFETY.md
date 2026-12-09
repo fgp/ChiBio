@@ -28,6 +28,7 @@ at cutover (WP 6.2) selects `production`.
 | `max_heater_duty` | 1.0 | 1.0 | (0, 1] |
 | `max_stir` | 1.0 | 1.0 | (0, 1] |
 | `max_pump_run` | 300 s | 300 s | ≤ 300 s |
+| `max_pulse` | 3600 s | 3600 s | ≤ 86 400 s |
 | `max_heat_ttl` | 120 s | **30 s** | ≤ 120 s; test ≤ 30 s |
 | `max_uv_ttl` | 120 s | 120 s | ≤ 120 s |
 | `default_lease` / `min_lease` / `max_lease` | 30 / 1 / 120 s | same | ≤ 120 s |
@@ -62,17 +63,20 @@ at cutover (WP 6.2) selects `production`.
 | TTL expiry | that output → 0; the lease stays |
 | Re-setting an output | replaces its TTL; level 0 clears it |
 | Pumps | only `run_pump(pump, dir, duration ≤ 300 s)`; the HAL stops the pump when the duration ends; `duration = 0` stops it; `stop_pumps` stops all pumps of the lease |
+| Pulses | `pulse(output, level, duration)` for `LEDA`..`LEDI`, `UV`, `LASER650` only (not `STIR`, `HEAT`): level in (0, 1], `0 < duration ≤ max_pulse` (3600 s; hard limit 86 400 s). The HAL switches the output on and, at the deadline, off again, on the same precise timer as pump stops. **Not subject to `max_uv_ttl`**: the deadline is its bound (also for `UV`); losing the lease still switches it off at once. A later `set_outputs` or `pulse` of the same output replaces it (level 0 stops it) |
 
 **Worst case when a client dies:** the heater is on for at most its TTL
 (≤ 120 s, test ≤ 30 s); pumps run for at most their remaining duration
-(≤ 300 s); everything else goes off at lease expiry (≤ 120 s, typically 30 s).
+(≤ 300 s); a pulse for at most its remaining duration, but it goes off at
+lease expiry if that comes first (≤ 120 s, typically 30 s); everything else
+goes off at lease expiry too.
 
 **Timing of pump stops and spin-up steps.** A pump run is timed from the
 moment the HAL finished the write that switched the pump on; a stirrer
 spin-up step from the write of the previous step (the first from the kick
 write), as in the legacy code. The safety thread does not poll for these:
 it sleeps until the earliest pump end or spin-up step (a new run or spin-up
-wakes it) and queues the stop / next step as a safety pass at the **front**
+wakes it; pulse ends count like pump ends) and queues the stop / next step as a safety pass at the **front**
 of the slot's executor queue. Normally the pump is therefore off a few
 milliseconds after its deadline (one executor wake-up plus the bus write).
 A long measurement does not delay it by a whole job: spectrum jobs run
@@ -83,6 +87,17 @@ steps, typically 0.2 to 0.4 s), plus a retry of that shot (AS7341 failed
 once) in the worst case. A shot cannot be interrupted: the backend sleeps
 for the integration outside the bus lock, but the trait gives the HAL no
 hook to run a write during that wait.
+
+**Completion events.** A pump run or pulse that was started with a tag
+ends with a recorded `ActionCompletion` (RPC.md §3a, EVENTS.md §5.2). It is
+recorded when the stop has actually been applied, i.e. after the write that
+switched the pump / output off returned (for `Replaced` / `Stopped`: after
+the write of the new value or of 0), so `ran` is the true on-time (start
+write done to stop write done) and shows any lateness. Where the HAL drops
+its bookkeeping without a separate write (device fault, `Absent`, watchdog
+pause, re-initialisation, or the all-off paths), the completion (reason
+`fault`) is recorded when that all-off job has finished or at the moment of
+the fault, as nothing more can be done for it.
 
 **Backstop.** The safety thread also ticks every `safety_tick` (250 ms):
 lease expiry, TTLs (heater, UV, LEDs), the stale-IR rule and interlock reads

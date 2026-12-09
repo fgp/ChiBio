@@ -492,7 +492,7 @@ fn mutating_request_queued_past_its_deadline_never_runs() {
 
     // Queued behind it, with a deadline that passes long before it can start.
     let fast = client.with_deadline(Duration::from_millis(200));
-    let err = fast.reactor(&m0()).run_pump(LeaseId(1), PumpId::P1, Direction::Forward, Duration::from_secs(1)).unwrap_err();
+    let err = fast.reactor(&m0()).run_pump(LeaseId(1), PumpId::P1, Direction::Forward, Duration::from_secs(1), None).unwrap_err();
     assert!(matches!(err, HalError::Timeout { .. }), "{err:?}");
     assert!(busy.join().unwrap().is_ok());
     // The queued closure got its turn; it must not have run the pump.
@@ -553,7 +553,7 @@ fn off_writes_queued_past_their_deadline_still_run() {
     let fast = client.with_deadline(Duration::from_millis(200));
     let off = [OutputLevel { output: chibio_api::ids::Output::Heat, level: 0.0 }];
     let _ = fast.reactor(&m0()).set_outputs(LeaseId(1), &off, None);
-    let _ = fast.reactor(&m0()).run_pump(LeaseId(1), PumpId::P1, Direction::Forward, Duration::ZERO);
+    let _ = fast.reactor(&m0()).run_pump(LeaseId(1), PumpId::P1, Direction::Forward, Duration::ZERO, None);
     assert!(busy.join().unwrap().is_ok());
     assert!(
         wait_for(Duration::from_secs(3), || {

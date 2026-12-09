@@ -104,6 +104,8 @@ pub mod hard_limits {
     pub const MAX_TTL: Duration = Duration::from_secs(120);
     /// Longest single pump run.
     pub const MAX_PUMP_RUN: Duration = Duration::from_secs(300);
+    /// Longest single `pulse` (LED / UV / laser on for a duration).
+    pub const MAX_PULSE: Duration = Duration::from_secs(86_400);
     /// Longest lease.
     pub const MAX_LEASE: Duration = Duration::from_secs(120);
 }
@@ -169,6 +171,10 @@ pub struct SafetyConfig {
     /// Longest `run_pump` duration. Default 300 s.
     #[serde(with = "secs")]
     pub max_pump_run: Duration,
+    /// Longest `pulse` duration (LED / UV / laser on for a set time, off by
+    /// the HAL's timer). Default 3600 s, hard limit 86 400 s.
+    #[serde(with = "secs")]
+    pub max_pulse: Duration,
     /// Longest TTL for `HEAT > 0` (mandatory). Production 120 s, test 30 s.
     #[serde(with = "secs")]
     pub max_heat_ttl: Duration,
@@ -222,6 +228,7 @@ impl SafetyConfig {
             max_heater_duty: 1.0,
             max_stir: 1.0,
             max_pump_run: Duration::from_secs(300),
+            max_pulse: Duration::from_secs(3600),
             max_heat_ttl: Duration::from_secs(120),
             max_uv_ttl: Duration::from_secs(120),
             default_lease: Duration::from_secs(30),
@@ -297,6 +304,10 @@ impl SafetyConfig {
             "max_pump_run must be in (0, 300 s]".into(),
         );
         check(
+            self.max_pulse > Duration::ZERO && self.max_pulse <= h::MAX_PULSE,
+            "max_pulse must be in (0, 86400 s]".into(),
+        );
+        check(
             self.max_heat_ttl > Duration::ZERO && self.max_heat_ttl <= h::MAX_TTL,
             "max_heat_ttl must be in (0, 120 s]".into(),
         );
@@ -348,6 +359,8 @@ struct SafetyConfigFile {
     #[serde(default, with = "opt_secs")]
     max_pump_run: Option<Duration>,
     #[serde(default, with = "opt_secs")]
+    max_pulse: Option<Duration>,
+    #[serde(default, with = "opt_secs")]
     max_heat_ttl: Option<Duration>,
     #[serde(default, with = "opt_secs")]
     max_uv_ttl: Option<Duration>,
@@ -378,6 +391,7 @@ impl TryFrom<SafetyConfigFile> for SafetyConfig {
             max_heater_duty,
             max_stir,
             max_pump_run,
+            max_pulse,
             max_heat_ttl,
             max_uv_ttl,
             default_lease,
@@ -437,6 +451,7 @@ mod tests {
         assert_eq!((p.min_setpoint_c, p.max_setpoint_c, p.heater_cutoff_c), (0.0, 50.0, 52.0));
         assert_eq!(p.max_heat_ttl, Duration::from_secs(120));
         assert_eq!(p.max_pump_run, Duration::from_secs(300));
+        assert_eq!(p.max_pulse, Duration::from_secs(3600));
         assert_eq!(p.default_lease, Duration::from_secs(30));
     }
 
@@ -474,6 +489,17 @@ mod tests {
         assert_eq!((c.profile, c.max_setpoint_c), (SafetyProfile::Test, 30.0));
         assert!(serde_json::from_str::<SafetyConfig>(r#"{"max_setpoint_c": 40.0}"#).is_err());
         assert!(serde_json::from_str::<SafetyConfig>(r#"{"bogus": 1}"#).is_err());
+    }
+
+    #[test]
+    fn max_pulse_is_validated_and_overridable() {
+        let c: SafetyConfig = serde_json::from_str(r#"{"max_pulse": 7200.0}"#).unwrap();
+        assert_eq!(c.max_pulse, Duration::from_secs(7200));
+        assert!(serde_json::from_str::<SafetyConfig>(r#"{"max_pulse": 86401.0}"#).is_err());
+        assert!(serde_json::from_str::<SafetyConfig>(r#"{"max_pulse": 0.0}"#).is_err());
+        let mut c = SafetyConfig::test();
+        c.max_pulse = Duration::from_secs(86_400);
+        c.validate().unwrap();
     }
 
     #[test]

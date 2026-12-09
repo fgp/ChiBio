@@ -234,6 +234,34 @@ actual times, so any remaining error is at least visible.
 
 ### 5.2 Completions
 
+**Implemented** (branch `rust-wp-hal-completions`: `chibio-api::hal`,
+`chibio-hal-core`, `chibio-rpc`; RPC.md §3a, SAFETY.md §2). Deviations from
+the sketch below, all decided with the user's contract sign-off:
+
+- The record is `ActionCompletion { seq, tag, action, requested, ran, age,
+  reason }` (no `device`, which the per-device buffer implies, and no
+  absolute `started_mono` / `stopped_mono`): `ran` is the on-time (start write
+  done to stop write done) and `age` the time since the stop **at the moment
+  the reply is built**. The reactor converts: `stopped = reply_received - age`
+  (monotonic clock, minus at most the RPC latency), `started = stopped - ran`.
+  `action` is `Pump { pump, direction }` or `Pulse { output, level }`.
+- `reason` is `completed | replaced | stopped | lease_lost | fault`.
+  (`hal_restart` is made up by the reactor side when `instance_id`
+  changes; the HAL never sends it.) A pulse replaced by a later `set_outputs`
+  / `pulse` completes `replaced`; level 0 via `set_outputs`, `run_pump(..,
+  0, ..)` and `stop_pumps` complete `stopped`; device fault / absent / watchdog
+  pause / re-init and `all_off*` complete `fault`.
+- A `tag` on a zero-duration `run_pump` (a stop) is ignored; only
+  starting actions are tagged. The HAL records lease-loss completions like
+  all others; not delivering them to a failed script is the reactor's choice.
+- `wait_events` works for any known device (also `Absent` / `Faulted`, where
+  the buffer stays readable) and needs no lease; it returns `Absent` only for
+  a device the HAL has never seen. A buffer of 1024 per device, `truncated`
+  reports a gap.
+- Completion is recorded when the stop write has returned. Under a failing
+  bus that can be later than the deadline (the safety pass retries); `ran`
+  then shows it.
+
 - `run_pump` (and a new `pulse`, i.e. `set_outputs` with a deadline-off,
   which TTL nearly is already) takes an optional `tag: u64`, chosen by the
   reactor. The HAL records each tagged action's completion: `{seq, device,

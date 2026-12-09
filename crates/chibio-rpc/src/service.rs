@@ -1,6 +1,10 @@
 //! tarpc service definitions: the sync traits of `chibio-api`, 1:1, with owned
 //! arguments (docs/RPC.md).
 
+// The generated client / server methods add `self` and a context to every
+// service method's arguments.
+#![allow(clippy::too_many_arguments)]
+
 use std::time::Duration;
 
 use chibio_api::clock::EpochMs;
@@ -27,7 +31,9 @@ pub trait HalService {
     async fn renew(device: DeviceId, lease: LeaseId, duration: Duration) -> HalResult<LeaseGrant>;
     async fn release(device: DeviceId, lease: LeaseId) -> HalResult<()>;
     async fn set_outputs(device: DeviceId, lease: LeaseId, levels: Vec<OutputLevel>, ttl: Option<Duration>) -> HalResult<()>;
-    async fn run_pump(device: DeviceId, lease: LeaseId, pump: PumpId, direction: Direction, duration: Duration) -> HalResult<()>;
+    async fn run_pump(device: DeviceId, lease: LeaseId, pump: PumpId, direction: Direction, duration: Duration, tag: Option<ActionTag>) -> HalResult<()>;
+    async fn pulse(device: DeviceId, lease: LeaseId, output: Output, level: f64, duration: Duration, tag: Option<ActionTag>) -> HalResult<()>;
+    async fn wait_events(device: DeviceId, after_seq: u64, max_wait: Duration) -> HalResult<ActionEvents>;
     async fn stop_pumps(device: DeviceId, lease: LeaseId) -> HalResult<()>;
     async fn read_temperatures(device: DeviceId) -> HalResult<Temperatures>;
     async fn measure_spectrum(device: DeviceId, request: SpectrumRequest) -> HalResult<Spectrum>;

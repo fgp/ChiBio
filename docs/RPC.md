@@ -58,7 +58,7 @@ Every call carries a tarpc `context` deadline = now + the method's default
 (`chibio_rpc::deadlines`); callers may pass a different one. The server
 abandons work whose deadline has passed only where that is safe: reads, and
 HAL operations a client would repeat after a `Timeout` (`acquire`, `renew`,
-`set_outputs`, `run_pump`, `scan`, `reset_*`, `reprobe_slot`) are not started
+`set_outputs`, `run_pump`, `pulse`, `scan`, `reset_*`, `reprobe_slot`) are not started
 once their deadline has passed (the HAL core also drops them from its
 executor queue), so a request that timed out cannot act later. Safety
 operations (`all_off`, `all_off_everywhere`, `stop_pumps`, `release`,
@@ -72,7 +72,48 @@ operation has started it completes, and the client just gets `Timeout`.
 | `SCAN` | 60 s | `scan`, `reset_fault`, `reprobe_slot`, supervisor `rescan` |
 | `STOP` | 120 s | `stop`, `join_experiment`, `leave_experiment` |
 | `LONG` | 120 s | `end_experiment`, `export_csv` |
+| long poll | `max_wait` + 10 s | `wait_events` (§3a) |
 | `LIVENESS` | 10 s | the supervisor's polls of its children (HAL `health`, reactor `status`); a child is killed after `max_poll_failures` (6) failed polls in a row |
+
+### 3a. Timed actions and `wait_events`
+
+`Reactor::run_pump(lease, pump, direction, duration, tag)` takes an optional
+`tag` (`u64`, chosen by the client, echoed in the completion). New
+`Reactor::pulse(lease, output, level, duration, tag)` switches an LED / UV /
+laser output on and off again after `duration`, on the HAL's timer
+(SAFETY.md §2). Both are service methods of `HalService` with the device as
+first argument, deadline group `DEFAULT`; a request that already timed out
+is not started (they switch something on). Stops (`run_pump(.., 0, ..)`)
+stay safety operations.
+
+`Reactor::wait_events(after_seq, max_wait) -> ActionEvents { instance_id,
+events: [ActionCompletion], truncated }` is a **long poll** (EVENTS.md
+§5.2): the HAL replies as soon as the device has completions with `seq >
+after_seq`, or after `max_wait` with an empty list; `max_wait` is at most
+30 s (else `InvalidArgument`) and `0` is a plain read. Notes:
+
+* The call's deadline is `max_wait` plus a margin (`deadlines::
+  EVENT_WAIT_MARGIN`, 10 s), not a fixed group: the client computes it. A
+  `with_deadline(d)` / `method_deadlines["wait_events"]` override replaces
+  the margin, not `max_wait`, so the poll cannot be timed out by its own wait.
+* It occupies one in-flight slot of the connection (limit 32) and one
+  blocking-pool thread on the server for its duration: one poller per reactor
+  process is the intended use. It is a read (`Run::Read`): never started once
+  its deadline has passed, never needs a lease.
+* `ActionCompletion { seq, tag, action, requested, ran, age, reason }`:
+  `action` is `{"kind": "pump", "pump", "direction"}` or `{"kind": "pulse",
+  "output", "level"}`; `reason` is one of `completed`, `replaced`, `stopped`,
+  `lease_lost`, `fault`; `requested`, `ran` and `age` are seconds (floats).
+  `age` is computed when the reply is built, so a reconnecting client gets
+  correct ages for events that waited in the buffer.
+* `seq` counts per device from 1. The buffer holds the last 1024 completions
+  per device; `truncated` is set if events after `after_seq` were already
+  dropped. `instance_id` is random per HAL process: a change means the HAL
+  restarted (its seqs start over, everything was switched off).
+* A poller that gets `Unavailable` / `Timeout` just polls again with the same
+  `after_seq`; nothing is lost as long as the HAL keeps running.
+* `u64` values (`tag`, `instance_id`) are plain JSON integers: the Rust
+  peers keep full precision; a JavaScript peer would not above 2^53.
 
 **Deadlines are not a safety mechanism.** The HAL keeps outputs safe by
 itself (leases, heater/UV TTL, pump cap, interlock; docs/SAFETY.md),
@@ -159,8 +200,10 @@ once and removes the socket file.
 
 ## 8. Events
 
-None in v1. Clients poll (`status`, `info`, `health`, `records` with
-`after_seq`). The web UI polls every 2 s like the legacy UI.
+No server push. Clients poll (`status`, `info`, `health`, `records` with
+`after_seq`); the web UI polls every 2 s like the legacy UI. The one
+exception is the HAL's long poll `Reactor::wait_events` (§3a), which carries
+the completions of timed actions to the reactor process.
 
 ## 9. Fallback: hand-rolled JSON RPC
 

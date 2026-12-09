@@ -147,7 +147,7 @@ fn leases_ttl_and_pumps() {
 
     // A pump stops by itself.
     let p = r.acquire("pump", &[Resource::Pump(PumpId::P1)], Duration::from_secs(10)).unwrap();
-    r.run_pump(p.lease, PumpId::P1, Direction::Forward, Duration::from_secs(1)).unwrap();
+    r.run_pump(p.lease, PumpId::P1, Direction::Forward, Duration::from_secs(1), None).unwrap();
     assert_eq!(r.info().unwrap().pumps.len(), 1);
     std::thread::sleep(Duration::from_millis(1500));
     assert!(r.info().unwrap().pumps.is_empty());

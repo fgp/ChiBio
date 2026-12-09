@@ -115,7 +115,7 @@ fn jam_with_pump_running_is_power_cycled_although_emergency_off_succeeds() {
     let g = rx
         .acquire("dev/a", &[Resource::Pump(PumpId::P1)], Duration::from_secs(30))
         .unwrap();
-    rx.run_pump(g.lease, PumpId::P1, Direction::Forward, ms(300))
+    rx.run_pump(g.lease, PumpId::P1, Direction::Forward, ms(300), None)
         .unwrap();
     assert_ne!(r.w().r(Slot::M0).pump(PumpId::P1), PumpDrive::Off);
     {

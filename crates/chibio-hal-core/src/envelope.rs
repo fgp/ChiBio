@@ -122,6 +122,41 @@ pub(crate) fn pump_duration(cfg: &SafetyConfig, d: Duration) -> Result<(), HalEr
     Ok(())
 }
 
+/// `pulse` arguments: LED / UV / laser only, `0 < duration <= max_pulse`,
+/// `0 < level <= 1`.
+pub(crate) fn pulse(
+    cfg: &SafetyConfig,
+    output: Output,
+    level: f64,
+    duration: Duration,
+) -> Result<(), HalError> {
+    if !output.is_optical() {
+        return Err(bad(format!("{output} cannot be pulsed (LED, UV and LASER650 only)")));
+    }
+    unit_level(&output.to_string(), level)?;
+    if level <= 0.0 {
+        return Err(bad("pulse level must be > 0"));
+    }
+    if duration.is_zero() {
+        return Err(bad("pulse duration must be > 0"));
+    }
+    if duration > cfg.max_pulse {
+        return Err(bad(format!("pulse duration {duration:?} exceeds max_pulse {:?}", cfg.max_pulse)));
+    }
+    Ok(())
+}
+
+/// `wait_events` argument.
+pub(crate) fn event_wait(max_wait: Duration) -> Result<(), HalError> {
+    if max_wait > chibio_api::hal::MAX_EVENT_WAIT {
+        return Err(bad(format!(
+            "max_wait {max_wait:?} exceeds {:?}",
+            chibio_api::hal::MAX_EVENT_WAIT
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn spectrum(req: &SpectrumRequest) -> Result<(), HalError> {
     if req.bands.is_empty() || req.bands.len() > chibio_api::Band::ALL.len() {
         return Err(bad("bands: 1-11 distinct bands required"));

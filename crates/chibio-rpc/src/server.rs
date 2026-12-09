@@ -213,10 +213,34 @@ impl HalService for HalServer {
         pump: PumpId,
         direction: Direction,
         duration: std::time::Duration,
+        tag: Option<ActionTag>,
     ) -> HalResult<()> {
         // `run_pump(.., 0)` stops the pump: a safety operation (M1).
         let run = if duration.is_zero() { Run::Safety } else { Run::Mutate };
-        blocking(&ctx, run, move || self.controller.reactor(&device).run_pump(lease, pump, direction, duration)).await
+        blocking(&ctx, run, move || self.controller.reactor(&device).run_pump(lease, pump, direction, duration, tag)).await
+    }
+    #[allow(clippy::too_many_arguments)]
+    async fn pulse(
+        self,
+        ctx: Context,
+        device: DeviceId,
+        lease: LeaseId,
+        output: Output,
+        level: f64,
+        duration: std::time::Duration,
+        tag: Option<ActionTag>,
+    ) -> HalResult<()> {
+        blocking(&ctx, Run::Mutate, move || self.controller.reactor(&device).pulse(lease, output, level, duration, tag)).await
+    }
+    async fn wait_events(
+        self,
+        ctx: Context,
+        device: DeviceId,
+        after_seq: u64,
+        max_wait: std::time::Duration,
+    ) -> HalResult<ActionEvents> {
+        // A long poll: occupies a blocking-pool thread for up to `max_wait`.
+        blocking(&ctx, Run::Read, move || self.controller.reactor(&device).wait_events(after_seq, max_wait)).await
     }
     async fn stop_pumps(self, ctx: Context, device: DeviceId, lease: LeaseId) -> HalResult<()> {
         blocking(&ctx, Run::Safety, move || self.controller.reactor(&device).stop_pumps(lease)).await
