@@ -49,6 +49,11 @@ and follow it. The non-negotiable core, in case you read nothing else:
   exported by a script or the backend; a feature that needs more is
   proposed as a backend extension (a todo), not worked around in the UI.
 
+- **Control loops stay close to the legacy code** (thermostat PI gains,
+  OD regulation, pump and LED sequences, measurement procedures), unless
+  that violates a stated design goal of the rewrite. Suspected improvements
+  go to docs/todos.md; don't change the behaviour for now.
+
 ## Branching
 - `rust` is the integration branch. Do each work package on its own branch
   created from `rust` (e.g. `rust-wp-2.1-rpc`), in its own worktree.
