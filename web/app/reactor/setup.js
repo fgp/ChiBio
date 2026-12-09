@@ -4,7 +4,7 @@
 import { html, useState, useEffect } from '../lib.js';
 import { get, post, describe } from '../api.js';
 import { Action, Badge, Banner, Card, KV, confirm, toast } from '../ui.js';
-import { experiment } from '../store.js';
+import { experiment, reactors } from '../store.js';
 import { href } from '../main.js';
 
 const libCache = new Map(); // reactor id -> Promise of the library listing
@@ -74,6 +74,9 @@ function AddForm({ r, lib }) {
     if (!ok) return;
     await post(`/reactors/${encodeURIComponent(r.id)}/join`, config);
     toast('Reactor added; all controllers are off', 'ok');
+    // Switch tabs once the stream shows it (at most a few seconds), so the
+    // Controllers tab does not first show the old "not added" state.
+    for (let i = 0; i < 50 && !reactors.value[r.id]?.status?.joined; i++) await new Promise((ok) => setTimeout(ok, 100));
     location.hash = href('reactor', r.id, 'controllers');
   };
   const item = (l) => html`<label class="su-item">
