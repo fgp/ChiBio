@@ -489,3 +489,19 @@ time):
   3.54 (`rusqlite` `bundled`); external readers need SQLite ≥ 3.37, which
   rules out Debian 10's Python (3.27) on the device for now. An upgrade of
   the device's SQLite (or OS) is possible later.
+
+## 15. S5 result (device, 2026-12-09; short soak, ended early by the user)
+Details in VALIDATION.md §6b. Both reactors, standard scripts at 35 °C,
+checkpoint every 15 min: **≈ 174 MB/day per reactor** (4× less than the
+packet storage, above the 100 MB/day goal); kill -9 resume, export while
+running, clean stop with an empty WAL all fine.
+
+The 15-min checkpoints changed little against S0 (≈ 190 with a checkpoint
+per commit): the volume is per commit, not per byte. Each reactor commit
+changes the WAL's size and mtime, so ext4 flushes it within its 5 s journal
+interval, with a journal commit, whether we fsync or not; the tick adds its
+own syncs. Levers, not decided (user: later): commit records less often
+(e.g. every 5 min; a crash loses up to that much), one writer per
+experiment (the supervisor commits all reactors' records together), or
+ext4 mount options (`commit=`, `lazytime`; outside `/root/chibio`, needs
+permission).
