@@ -621,7 +621,7 @@ pub trait ControlService: Send + Sync {
     /// experiment (`NoExperiment` otherwise). 1–40 printable characters.
     fn set_reactor_name(&self, device: &DeviceId, name: Option<String>) -> ControlResult<()>;
 
-    /// Creates the experiment folder and `experiment.json`, writes
+    /// Creates the experiment folder and its database, writes
     /// `state/current_experiment.json` and tells every reactor process
     /// (`join_experiment`). Fails with `ExperimentActive` if one is current,
     /// `ClockUnconfirmed` if the time is unconfirmed and not given.

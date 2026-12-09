@@ -242,7 +242,7 @@ fn status_reports_the_run() {
     assert_eq!(
         c.status().unwrap().name.as_deref(),
         Some("R7"),
-        "names are re-read from experiment.json"
+        "names are re-read from the database"
     );
 }
 

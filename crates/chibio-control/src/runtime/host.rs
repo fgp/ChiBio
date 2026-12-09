@@ -389,8 +389,7 @@ impl ScriptHost {
                 }
             }
             // An inactive script has its `state` at the defaults (a script
-            // deactivated while the resume was pending, or by an older
-            // writer of the checkpoint).
+            // deactivated while the resume was pending).
             if !restore.active.contains(&name) {
                 lock(&c.ctx.state).reset_session();
             }

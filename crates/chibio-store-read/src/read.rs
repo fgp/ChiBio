@@ -15,7 +15,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::convert::{KIND_SAMPLE, RECORD_COLUMNS, RecordRow, VType, kind_of_name, value_from};
 use super::{DbError, Result, json_err, open_ro};
 
-/// The `experiment` row (replaces `experiment.json`).
+/// The `experiment` row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExperimentMeta {
     /// Folder name (`<created>_<sanitised name>[-n]`).
@@ -40,7 +40,7 @@ pub struct DeviceInfo {
     pub joined_at: Option<EpochMs>,
 }
 
-/// A script snapshot (replaces `scripts/<name>.rhai` + its `reactor.json` entry).
+/// A script snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScriptRow {
     pub name: String,
@@ -58,8 +58,8 @@ impl ScriptRow {
     }
 }
 
-/// The run configuration of a device in the experiment, written once at its
-/// first start (replaces `reactor.json` and `scripts/`).
+/// The run configuration of a device in the experiment, written once at the
+/// join.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunConfig {
     pub first_start: EpochMs,

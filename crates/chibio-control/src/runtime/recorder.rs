@@ -1,5 +1,5 @@
-//! Where the runtime sends data: the [`Recorder`] trait. The packet writer
-//! (WP 3.2) implements it; [`MemoryRecorder`] is a test implementation.
+//! Where the runtime sends data: the [`Recorder`] trait. The coordinator's
+//! data sink implements it; [`MemoryRecorder`] is a test implementation.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;

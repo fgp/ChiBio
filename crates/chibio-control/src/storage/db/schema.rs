@@ -16,7 +16,7 @@ pub const PAGE_SIZE: u32 = 4096;
 
 /// Creates the schema in an empty database (inside a transaction).
 pub const SCHEMA: &str = r#"
--- Experiment metadata (replaces experiment.json); supervisor-owned.
+-- Experiment metadata; supervisor-owned.
 CREATE TABLE experiment (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   folder TEXT NOT NULL,

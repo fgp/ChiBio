@@ -20,8 +20,8 @@
 //!   interrupted between marking and deleting the pointer: the pointer is
 //!   deleted and there is no current experiment (no fallback scan, which would
 //!   revive an older run).
-//! * Folders without `experiment.sqlite` (written by earlier builds) are
-//!   "old format": skipped (logged at debug level), never deleted.
+//! * Folders without `experiment.sqlite` (an interrupted `create_experiment`)
+//!   are skipped (logged at debug level), never deleted.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -119,8 +119,8 @@ impl ExperimentStore {
         Ok(())
     }
 
-    /// Runs `f` on the supervisor's connection to `folder` (opened, migrated
-    /// and checked on first use).
+    /// Runs `f` on the supervisor's connection to `folder` (opened and checked
+    /// on first use).
     fn with_sup<T>(&self, folder: &str, f: impl FnOnce(&SupervisorDb) -> std::result::Result<T, DbError>) -> Result<T> {
         check_folder(folder)?;
         let mut g = self.sup.lock().unwrap_or_else(|e| e.into_inner());
@@ -183,7 +183,7 @@ impl ExperimentStore {
             .filter_map(|f| match self.read_experiment(f) {
                 Ok(e) => Some(e),
                 Err(StorageError::NotFound(_)) => {
-                    tracing::debug!("experiment folder {f}: old format (no experiment.sqlite), skipped");
+                    tracing::debug!("experiment folder {f}: no experiment.sqlite, skipped");
                     None
                 }
                 Err(e) => {

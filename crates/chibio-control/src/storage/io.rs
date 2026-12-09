@@ -1,6 +1,6 @@
 //! Filesystem primitives with crash injection.
 //!
-//! Every mutating step of the checkpoint and packet protocols (create a
+//! Every mutating step of the storage protocols (create a
 //! directory, write a file, `fsync` a file, rename, `fsync` a directory,
 //! delete) goes through [`Io`] and counts as one *step*. A test can run a
 //! protocol once to count its steps, then re-run it with
