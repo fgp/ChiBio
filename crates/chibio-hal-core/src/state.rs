@@ -274,9 +274,13 @@ fn hazard_of(
         let mut add = |left: Duration| grace = Some(grace.map_or(left, |g: Duration| g.max(left)));
         for (o, cap) in [(Output::Heat, cfg.max_heat_ttl), (Output::Uv, cfg.max_uv_ttl)] {
             match outputs.get(&o) {
-                // A pulse is bounded by its own deadline, not by the TTL cap.
+                // A pulse is bounded by its own deadline, but never by more
+                // than the output's TTL cap (what a lease-bound
+                // `set_outputs` would have been allowed): when the off cannot
+                // be confirmed the lease is already gone, and a pulse of up to
+                // `max_pulse` (1 h) must not delay the power cycle that long.
                 Some(s) if s.pulse.is_some() && s.ttl.is_none() => {
-                    add((s.pulse.as_ref().map_or(now, |p| p.until) - now).min(cfg.max_pulse))
+                    add((s.pulse.as_ref().map_or(now, |p| p.until) - now).min(cap))
                 }
                 Some(s) => add(s.ttl.map(|t| t - now).unwrap_or(cap).min(cap)),
                 None if dirty.contains(&Resource::Output(o)) => add(Duration::ZERO),

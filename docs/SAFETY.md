@@ -63,7 +63,7 @@ at cutover (WP 6.2) selects `production`.
 | TTL expiry | that output → 0; the lease stays |
 | Re-setting an output | replaces its TTL; level 0 clears it |
 | Pumps | only `run_pump(pump, dir, duration ≤ 300 s)`; the HAL stops the pump when the duration ends; `duration = 0` stops it; `stop_pumps` stops all pumps of the lease |
-| Pulses | `pulse(output, level, duration)` for `LEDA`..`LEDI`, `UV`, `LASER650` only (not `STIR`, `HEAT`): level in (0, 1], `0 < duration ≤ max_pulse` (3600 s; hard limit 86 400 s). The HAL switches the output on and, at the deadline, off again, on the same precise timer as pump stops. **Not subject to `max_uv_ttl`**: the deadline is its bound (also for `UV`); losing the lease still switches it off at once. A later `set_outputs` or `pulse` of the same output replaces it (level 0 stops it) |
+| Pulses | `pulse(output, level, duration)` for `LEDA`..`LEDI`, `UV`, `LASER650` only (not `STIR`, `HEAT`): level in (0, 1], `0 < duration ≤ max_pulse` (3600 s; hard limit 86 400 s). The HAL switches the output on and, at the deadline, off again, on the same precise timer as pump stops. **Not subject to `max_uv_ttl`**: the deadline is its bound (also for `UV`); losing the lease still switches it off at once. If an off cannot be confirmed (jam, unreachable slot) the grace before the controlled power cycle (§6.5) is the pulse's remaining time, **capped at `max_uv_ttl`** for `UV` (pump runs are capped at `max_pump_run`). A later `set_outputs` or `pulse` of the same output replaces it (level 0 stops it) |
 
 **Worst case when a client dies:** the heater is on for at most its TTL
 (≤ 120 s, test ≤ 30 s); pumps run for at most their remaining duration
