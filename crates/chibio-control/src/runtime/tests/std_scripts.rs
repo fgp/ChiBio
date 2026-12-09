@@ -954,3 +954,27 @@ fn a_cycle_waits_for_the_previous_pump_out() {
     s.assert_healthy();
     s.finish();
 }
+
+/// Review A2: an outage that begins just before a cycle start (here the tick
+/// due at 60 s) must not start the cycle twice. The first tick after the
+/// resume ran with `ev.scheduled` = its old due time, so the cycle's expected
+/// end was already in the past and the next tick started it again.
+#[test]
+fn a_pause_just_before_a_cycle_start_starts_the_cycle_once() {
+    let s = sim(PhysicsParams::default(), 0.3, 29);
+    s.start(&["cycle"], &[]);
+    s.run_for(57.0);
+    s.assert_healthy();
+    assert_eq!(s.f("cycle.cycles"), 1.0, "cycle 1 should have been measured by 57 s");
+    s.host.pause();
+    s.run_for(120.0);
+    s.host.resume();
+    // The resumed tick (t = 177 s) starts cycle 2; the double start came 5 s
+    // later. 40 s later cycle 2 is complete and cycle 3 (due 237 s) not started.
+    s.run_for(40.0);
+    s.assert_healthy();
+    assert_eq!(s.f("cycle.cycles"), 2.0);
+    let rows = s.rec.samples().iter().filter(|(src, _)| src == "cycle").count();
+    assert_eq!(rows, 2, "one measurement row per cycle: the cycle after the outage must start exactly once");
+    s.finish();
+}

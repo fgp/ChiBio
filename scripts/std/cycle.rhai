@@ -389,7 +389,9 @@ fn record_cycle(od, t, p1, p2) {
 
 fn handle_tick(ev) {
     if !ev.dt_reliable { state.dt_ok = false; }   // a resume with an unknown gap
-    let t = ev.scheduled;
+    // After a pause or outage (`ev.missed > 0`) `ev.scheduled` is the old due time: a cycle
+    // started with it would have `cycle_ended` already in the past and start twice.
+    let t = if ev.missed > 0 { ev.now } else { ev.scheduled };
     if state.start_t >= 0.0 && t - state.start_t < PERIOD - TICK_S / 2.0 { return; }   // not due
     let why = "";
     if t < state.cycle_ended {
