@@ -1,8 +1,7 @@
 # Sleeps in the standard scripts: analysis and proposed restructuring
 
-Status: **proposal, not implemented.** Nothing in `scripts/` or the runtime
-has been changed. The changes in §4 need the user's decision on the points
-marked **Decision**.
+Status: **proposal for discussion, not implemented.** Nothing in `scripts/`,
+the runtime or the HAL has been changed. §8 lists the decisions needed.
 
 Rule used to judge each wait (the user's): *a sleep inside a handler is
 legitimate only to separate physical actions, e.g. let the liquid settle
@@ -46,13 +45,17 @@ that file).
   against the measurement (63 s pump period against the 60 s cycle). So
   pump 2 can run while the stirrer is back on, and pump 1 can run during
   settling and OD measurement (§2.3).
-- Proposal (§4): the `cycle` handler holds only *settle + measure*, about
-  12 s at most whatever the settings. Pump-out ends with an `after` timer.
-  If the next tick comes while pump 2 is still running, the next measurement
-  is deferred with an `after` timer, not with a sleep. This reproduces
-  legacy's stretched cycle without a long-running handler. It needs one
-  runtime change: a pump write restarts the PWM cycle even if the value is
-  unchanged (legacy semantics).
+- Realistic doses are short (§4). At the paper's nominal 1 ml/s, a
+  chemostat at D = 1/h needs 0.33 s of pump 1 per cycle. Every setting that
+  overruns the cycle means D ≳ 30/h, which washes out any culture. In
+  exactly that regime legacy stirred for only its 2.25 s spin-up per cycle.
+  The real issue with realistic doses is precision: the HAL stops pumps on
+  a 250 ms tick.
+- Proposal (§5–§6): the cycle period is the measurement interval, and doses
+  are validated to fit it (with a minimum mixing time). Pumps get one-shot
+  runs. Scripts react to "pump finished" through a variable-change event
+  (`pumpN.running`) instead of sleeping. If the HAL is late, the next
+  measurement is deferred, not failed. Decisions: §8.
 
 ---
 
@@ -119,7 +122,7 @@ cycle. The next run starts on the pump's own 63 s grid. Traced in the code
 - **Turbidostat**: the same whenever pump 1 is pinned at its 0.02 cap (far
   above the target) or at 0, which is common.
 
-The restructured script needs "start this pump's run now" anyway (§4), so
+The restructured script needs "start this pump's run now" anyway (§6.4), so
 the fix belongs to the same change.
 
 ---
@@ -160,7 +163,7 @@ start to the record (settle + measurement) was 5.8 s with zero latency,
 which matches the table. The "nominal latency" columns used a throwaway
 local edit of `crates/chibioctl/src/scripttest.rs` (`SimBuilder::…
 .nominal_latency(true)`), reverted and not committed. A `--latency` flag on
-`script test` would be useful; it is listed in §5.
+`script test` would be useful; it is part of §9.
 
 Even below the threshold the cycle hardly stirs in chemostat mode. At
 p1 = 0.15 the stirrer is on for about 60 − 9.4 − 42.7 − 0.5 ≈ 7 s per cycle,
@@ -174,187 +177,299 @@ starts the next cycle at once (`app.py:2287-2292`).
 
 ---
 
-## 4. Proposed restructuring
 
-### 4.1 Principle
+## 4. How much pumping is actually needed
 
-A handler holds only waits that separate physical actions *within the
-handler's own work*: the 5 s settle between "stirrer off" and "measure".
-Anything that only waits for a timed process to end (a pump run, an LED or
-UV on-time) is a one-shot `after` timer that does the next action
-(stirrer on, UV off). Measurements stay blocking calls: they are the work.
+### 4.1 Flow rate and dilution rate
 
-### 4.2 `cycle.rhai` (recommended: option A, "elastic, timer-driven")
+Chi.Bio's pumps run at "up to 1 mL s−1" (Steel et al. 2020, PLoS Biol
+18:e3000794, Introduction). The paper's experiments use 20 ml and a 60 s
+cycle. It gives no per-pump calibration and no dilution rates. The real
+flow depends on the tubing and has **not been measured** for our
+reactors. The numbers below assume 1 ml/s. If the flow is lower, the pump
+times scale up by the same factor.
 
-Sketch (names provisional; regulation, FP and record code unchanged):
+Legacy runs pump 1 for `63·p1` s per cycle (§2.3: one on-window per cycle).
+At 1 ml/s and 60 cycles per hour, the volume and dilution rate are:
+
+- volume per cycle = 63·p1 ml;
+- dilution rate D = 3780·p1 / V per hour, which is **D ≈ 189·p1 per hour**
+  at 20 ml.
+
+| Setting | p1 | pump 1 per cycle | D at 20 ml | pump 2 per cycle (`4·p1 + 0.07`) |
+|---|---|---|---|---|
+| chemostat, D = 0.1/h | 0.0005 | 0.03 s | 0.1/h | 4.5 s |
+| chemostat, D = 0.5/h | 0.0026 | 0.17 s | 0.5/h | 5.1 s |
+| chemostat, D = 1/h | 0.0053 | 0.33 s | 1/h | 5.7 s |
+| chemostat, D = 2/h | 0.0106 | 0.67 s | 2/h | 7.1 s |
+| turbidostat maximum (cap 0.02) | 0.02 | 1.26 s | 3.8/h | 9.5 s |
+| flush cycle (`n % 5 == 1`) | — | — | — | 15.8 s |
+| chemostat_p1 = 0.17 (T22 threshold) | 0.17 | 10.7 s | **32/h** | 47.3 s |
+| chemostat_p1 = 1 (option maximum) | 1 | 63 s | **189/h** | 63 s (clamped) |
+
+Typical maximum growth rates are of the order of 0.5–2 per hour (E. coli in
+rich medium at 37 °C is about 2/h). A chemostat above μmax washes out. So
+**every chemostat setting that makes the cycle overrun means D ≳ 30/h** at
+the nominal flow. Even if our pumps deliver only a quarter of the nominal
+flow, that is still D ≳ 8/h. This is not a useful operating point. The
+`chemostat_p1` option range [0, 1] is just a duty cycle with no physical
+check.
+
+The long pump-2 times in §2–3 have two sources:
+1. **The outflow rule `p2 = 4·p1 + 0.07`.** The waste needle sets the
+   volume. Pump 2 only has to remove what pump 1 added, so legacy runs it
+   4× longer plus 4.4 s (0.07 × 63) per cycle. That margin covers flow
+   differences between pumps and keeps the waste line clear. Above the
+   needle it draws air, so the extra running costs nothing physically.
+   With realistic doses this rule gives 4.5–9.5 s per cycle, and 15.8 s on
+   flush cycles.
+2. **Unrealistic chemostat settings** (table above).
+
+**Answer to "are such long pump durations ever necessary": no, not for any
+setting that keeps a culture alive at the nominal flow.** With realistic
+settings the whole cycle needs at most settle 5 s + measurement ≤ 12 s +
+pump-out ≤ 16.3 s ≈ 33 s, well inside 60 s. In turbidostat mode this holds
+for every setting.
+
+### 4.2 Stirring in legacy
+
+The stirrer is off from the start of the cycle until 0.5 s after pump 2's
+on-time. So legacy stirs for about 60 − (5 + ~6 + 63·p2 + 0.5) s per cycle,
+including the 2.25 s spin-up:
+
+- turbidostat (p2 ≤ 0.15): about 39–43 s;
+- chemostat, p1 = 0.1 (p2 = 0.47): about 18 s;
+- chemostat, p1 ≳ 0.17 (p2 ≳ 0.77): **nothing left**. The cycle stretches
+  to about 75 s, and the only stirring is the 2.25 s spin-up burst
+  (`app.py:672-683`) right before the next cycle switches the stirrer off
+  again. The culture is effectively unstirred.
+
+So the regime where the Rust script fails is one where legacy already did
+something physically meaningless.
+
+### 4.3 The real problem with realistic doses: short pulses
+
+Realistic chemostat doses are **sub-second**. The HAL stops a pump in its
+safety loop (`chibio-hal-core/src/threads.rs`, `safety_tick` = 250 ms):
+`p.until <= now` is checked once per tick. So every run is 0–250 ms longer
+than asked. For a 0.17 s dose (D = 0.5/h) that is up to +150 %, and it is
+always an over-dose. Legacy timed runs with `time.sleep(Ontime)` and was
+accurate to a few tens of ms (I2C write latency).
+
+Options:
+- **H1 (recommended):** the HAL stops each pump on its own deadline (a
+  timed wait to `until` in the executor, or a dedicated timer), with the
+  250 ms safety tick kept as the backstop. This is a HAL change with no
+  contract change.
+- **H2:** a minimum pulse length in the script. The script accumulates the
+  requested volume and pumps once the sum reaches ≥ 1 s, so the culture is
+  dosed every few cycles instead of every cycle. This is a deviation from
+  legacy and coarser for the culture.
+- **H3:** calibrate the flow per pump (ml/s) and express doses in ml, which
+  is also needed for D (§5.2). This does not fix the tick error.
+
+"Shorter, more frequent doses" are therefore not needed. Doses are already
+short, and *precision* is the issue, not length. A cap is needed, but as
+**option validation** (§5.2), not as a run-time truncation.
+
+---
+
+## 5. What defines the control cycle
+
+### 5.1 Phases
+
+One cycle consists of physical phases:
+
+```
+| settle 5 s | measure m | dose: pumps on, stirrer off  | mix: stirrer on (≥ M)  |
+^ tick       stirrer off  pump 1 t1, pump 2 t2 (+0.5 s)    until the next tick
+```
+
+- **Cycle period T**: the measurement and control interval. It is a user
+  option (legacy `Experiment.cycleTime`, 60 s). The regulation uses it, and
+  its data spacing is what the user sees.
+- **m**: 5.8–12 s depending on the FPs (§3). Fixed by the hardware.
+- **t1, t2**: set by the regulation each cycle. Legacy: `t = 1.05·T·p`.
+- **M**: a minimum mixing time. Legacy has none, which is how §4.2's "no
+  stirring at all" comes about. Something like 15–20 s seems sensible; this
+  is for the user to say.
+
+Constraint: `5 + m + max(t1, t2) + 0.5 + M ≤ T`.
+
+### 5.2 When the dose does not fit
+
+| Policy | Behaviour | Pros | Cons |
+|---|---|---|---|
+| **P1 stretch** (legacy) | next cycle starts when dosing ends | dose always delivered | irregular data spacing; dose per hour changes with the stretch; no mixing (§4.2) |
+| **P2 validate** | options that cannot fit are rejected: `chemostat_p1` gets a maximum derived from T, m and M (e.g. T = 60, m = 12, M = 20 → p2 ≤ 0.36 → `p1 ≤ 0.072`, D ≈ 13/h). Better: the chemostat option is **D (1/h)** and the script derives t1 from a per-pump flow calibration | fixed grid, physically meaningful option, problem caught at start | needs a flow calibration for D; a deviation from legacy's raw p1 |
+| **P3 cap + carry** | at run time, pump 1 and pump 2 are scaled down together to fit; the remainder is carried to the next cycle; a warning if the carry keeps growing | fixed grid, average dose kept | more state; hides a bad setting unless warned |
+| **P4 defer on overrun** | if a tick comes while dosing is still running (a HAL hiccup, a retry), the measurement starts when dosing ends: an event, not a sleep | robust, no failure | stretches only in rare cases |
+
+**Recommendation: P2 + P4.** Validation makes stretching impossible for any
+accepted setting; turbidostat settings always fit already. P4 is the
+run-time safety net and replaces the failure that T22 causes today. P3 is
+not needed once P2 holds, since the turbidostat's own cap (0.02) always
+fits.
+
+With one-shot doses (§6) the 63 s pump period and its drift (§2.3)
+disappear: each cycle issues one run per pump, as legacy effectively did.
+To keep legacy amounts, the dose stays `t = 1.05·T·p`; with D as the
+option it is `t = D·V·T / (3600·flow)`.
+
+---
+
+## 6. Event-driven scripting
+
+### 6.1 What is missing
+
+Scripts can react only to time (`every`, `after`). So "pump 2 finished"
+becomes "63·|p2| + 0.5 s later", which is a guess at what the HAL does. The
+guess is wrong after a HAL re-apply, a clipped run, a stop on a fault, or
+the PWM drift of §2.3. Physical processes end when the HAL says so. Scripts
+should be able to wait for that without blocking.
+
+### 6.2 Options
+
+| | API | Pros | Cons |
+|---|---|---|---|
+| **E1 variable-change events** (recommended) | read-only raw variables `pumpN.running` (bool) and `pumpN.remaining` (s); `on(changed("pump2.running"), "h")`, with `ev.value`, `ev.old` | general: the same mechanism later serves `temp.ir`, `od`, `stir.spinning_up`, exports of other scripts (`cycle.cycles`, which the custom programs poll every 5 s today) and thresholds. SCRIPTING.md §3.1 already plans "variable changes, thresholds" | event semantics must be specified (below) |
+| E2 dedicated events | `on(pump_done("pump2"), "h")` | simplest to explain | one mechanism per kind of event |
+| E3 blocking wait | `wait_until(|| !pump2.running)` inside a handler | reads like legacy | the handler stays open: deadline problem again, and a restart cannot resume halfway through a function (Rhai has no continuations); events + `state` survive restarts |
+
+### 6.3 Semantics for E1 (draft)
+
+- **Source of `pumpN.running`**: the adapter. It issues `run_pump` and
+  knows the HAL's deadline (start + duration). It sets `running = true` on
+  success and `false` at the deadline, and confirms with the 2 s `info()`
+  poll (`PumpRun.remaining`), which catches HAL restarts and emergency
+  stops. Alternatively the HAL could return `until` from `run_pump`
+  (`chibio-api` change).
+- **Delivery**: like timers. Queued, run when the script is idle, in time
+  order together with timers. Changes while the script is busy are
+  coalesced: one event with the latest value and `ev.changes` (like
+  `ev.missed`). Edge-triggered: an event fires only on a change.
+- **Restart**: the runtime persists the last value delivered per
+  subscription. On restore it fires once if the current value differs.
+- **Failed run**: the event is consumed, like a timer tick. The periodic
+  tick is the backstop, so a lost event cannot stop the cycle.
+- **Scope**: any readable variable. `changed(name)` takes a string so it can
+  be checked at load time.
+
+### 6.4 One-shot pump runs
+
+Together with E1, the cycle needs a non-blocking dose:
+`pump_run("pump2", seconds, direction)`. The script must own the pump. The
+run is bounded by `max_pump_run` (300 s) and stops on the HAL's timer.
+Failure of the script releases the lease, which stops the pump. Each run is
+recorded with seconds, and later ml, which is better data than a rate.
+`pumpN.rate` / `period` (slow PWM) stays for manual and continuous use.
+
+Knock-on change: the thermostat's MPC term reads `pump1.rate`. It would
+read the cycle's export instead (`cycle.pump1`, the same value, legacy
+`Pump1.target`).
+
+A blocking `run_pump(duration)` would only move the sleep, so it is not
+proposed.
+
+### 6.5 The cycle with events (sketch)
 
 ```rhai
 on(every(PERIOD), "tick");
-
-state.out_until = 0.0;     // experiment time until which pump 2 pumps out:
-                           // stirrer off, no measurement
-state.deferred = false;    // a "late" one-shot is pending
-state.last_t = -1.0;       // experiment time of the previous measurement
-
-export("pumpout_until", #{ default: 0.0, unit: "s",
-    description: "experiment time at which the current pump-out ends" });
+on(changed("pump2.running"), "pump2_changed");
+state.phase = "idle";          // "idle" | "dosing"
+state.tick_pending = false;
 
 fn tick(ev) {
-    if now() < state.out_until {
-        // Pump-out of the previous cycle still running (p2 large): measure
-        // when it ends, as legacy's stretched cycle did. No sleep.
-        if !state.deferred {
-            state.deferred = true;
-            on(after(state.out_until - now()), "late");
-        }
+    if state.phase != "idle" {          // P4: dosing still running
+        state.tick_pending = true;      // measure when it ends
+        log_warn("cycle overrun: measurement deferred until pump-out ends");
         return;
     }
-    run_cycle(ev);
+    run_cycle();
 }
 
-fn late(ev) {
-    state.deferred = false;
-    run_cycle(ev);
-}
-
-fn run_cycle(ev) {
+fn run_cycle() {
+    state.tick_pending = false;
     stir.level = 0.0;
-    sleep(SETTLE_S);                         // physical: let the liquid settle
-    // ... measure_od / read_temperatures / measure_fps (unchanged) ...
-    // ... regulate_step with dt = now() - state.last_t (see below) ...
-    pump1.rate = p1;                         // must restart the PWM cycle now (G1)
-    pump2.rate = p2;
-    // ... light_until, cycles, record (unchanged) ...
-    let out = pump2.period * p2.abs() + 0.5; // legacy Pump2Ontime
-    state.out_until = now() + out;
-    cycle.pumpout_until = state.out_until;
-    on(after(out), "stir_on");               // no stirring while pump 2 pumps out
+    sleep(SETTLE_S);                    // physical: let the liquid settle
+    // measure, regulate (dt from now() - state.last_t), record ... unchanged
+    pump_run("pump1", t1, dir1);        // one dose per cycle
+    pump_run("pump2", t2, dir2);
+    state.phase = "dosing";
+    on(after(t2 + 0.5 + 10.0), "dosing_timeout");   // backstop if no event comes
+    if t2 == 0.0 { on(after(0.5), "end_dosing"); }
 }
 
-fn stir_on(ev) {
-    // A later cycle may have started a new pump-out: then this one-shot is stale.
-    if now() >= state.out_until - 0.001 { restore_stir(); }
+fn pump2_changed(ev) {
+    if !ev.value && state.phase == "dosing" { on(after(0.5), "end_dosing"); }  // legacy +0.5 s
+}
+fn dosing_timeout(ev) { if state.phase == "dosing" { log_warn("no pump2 stop seen"); end_dosing(ev); } }
+
+fn end_dosing(ev) {
+    if state.phase != "dosing" { return; }
+    state.phase = "idle";
+    if state.tick_pending { run_cycle(); } else { restore_stir(); }   // P4
 }
 ```
 
-Properties:
+Every handler holds only the settle and the measurement, ≤ about 17 s. The
+cycle never fails for timing reasons. Stretching happens only through P4,
+and only when the HAL is late.
 
-- **Handler time** = settle + measurement ≈ 6–12 s (nominal), whatever the
-  options. `tick`, `late` and `stir_on` take milliseconds. The 60 s deadline
-  is never close, and the T22 failure cannot occur for any legal setting.
-- **Same physical sequence as legacy**: stirrer off → 5 s → measure → pumps
-  start together → stirrer off until `63·|p2| + 0.5` s after the pump write
-  → stirrer on. No measurement while pump 2 runs.
-- **Cycle timing**:
-  - for `63·|p2| + 0.5 ≤ 60 − (settle + measurement)` (all turbidostat
-    settings, chemostat p1 ≲ 0.17): identical to today, a 60 s grid;
-  - above that, the tick that finds pump-out still running defers the
-    measurement to its end. Start to start is then ≈ settle + measurement +
-    `63·|p2| + 0.5` (≈ 75 s for p2 = 1), the same stretching as legacy (≈ 77
-    s; legacy also had the 2.25 s spin-up and bookkeeping in between).
-    Ticks that fall inside the pump-out are absorbed (`state.deferred`).
-- **Failure behaviour**: if a run fails (measurement error), its one-shots
-  are discarded (SCRIPTING §10), but the `catch` already restores the
-  stirrer and stops the pumps, and the next `every` tick starts a new cycle.
-  So a broken chain cannot stop the cycle. That is why the `every` tick stays
-  and the cycle does not chain itself with `after` only.
-- **`ev.dt`**: `run_cycle` is entered from two handlers (`tick`, `late`), and
-  `ev.dt` is per handler. So the time since the previous measurement must come
-  from `now() − state.last_t`, treated as unknown when `!ev.dt_reliable`,
-  `state.last_t < 0`, or the gap is > 3 periods. This is the same rule as
-  today; only the source changes. The characterisation vectors are not
-  affected: `regulate_od` still gets a `dt`.
-
-**Decision D1: what happens when pump-out outlasts the cycle (chemostat
-p1 ≳ 0.17).**
-- *A (recommended)*: defer the next measurement until pump-out ends, as
-  above. The cycle stretches as in legacy. Deviation from legacy: no 2.25 s
-  stirrer spin-up blip between the end of pump-out and the next settle
-  (legacy switched the stirrer on and, with `sleeptime = 0`, off again at
-  once).
-- *C (simpler)*: a strict 60 s grid. The tick always measures, and the
-  previous pump-out may still run during settling and OD measurement. The
-  new write restarts pump 2, which cuts the previous run short at about
-  48 s per cycle. Deviation: OD is measured during outflow; outflow per
-  cycle is lower than requested. Legacy never did either.
-- *B (rejected)*: cap `p2` or the wait so the handler fits (the review's
-  interim fallback). Capping the wait alone leaves pump 2 running while the
-  stirrer is on; capping `p2` reduces outflow below what the chemostat
-  setting asks for. Both deviate from legacy without need.
-
-**Decision D2: pump PWM restart per cycle.** Legacy restarted both pumps'
-on-window after every measurement (§2.3). The proposal assumes the same
-(G1 below). Without G1, option A is still correct for the stirrer if
-`stir_on` uses the HAL's actual pump state (G2), but pump 1 would still dose
-during measurements in chemostat mode.
-
-### 4.3 Custom programs `c5`, `c6`
-
-They already use timers. Proposed small change: start the dose at
-`cycle.pumpout_until` (`on(after(max(0, cycle.pumpout_until − now())),
-"dose")`) instead of recomputing `pump2.period · |pump2.rate| + 0.5` after a
-poll delay of up to 5 s. This removes the extra 0–5 s and stays correct when
-the cycle stretches. No legacy deviation: legacy also waited for the
-cycle's pump-out time.
-
-### 4.4 `thermostat`, `light`, `c1`–`c4`
-
-No change. They contain no sleeps. `light` keeps its LED on until
-`cycle.light_until = ev.scheduled + PERIOD`. With option A and a stretched
-cycle, the light goes off at the nominal period end, while legacy kept it on
-until the stretched cycle ended (`app.py:2293`). Setting `light_until` to the
-expected start of the next measurement (`max(scheduled + PERIOD,
-out_until)`) would match legacy. **Decision D3** (minor): match legacy here,
-yes or no.
+**Interim without E1:** the same structure works with
+`on(after(t2 + 0.5), "end_dosing")` in place of the event. It still needs
+`pump_run` (or the "every write restarts the PWM" fix) so the run starts
+when the script thinks it does.
 
 ---
 
-## 5. What the scripting API lacks
+## 7. Consequences for deadlines and the timing review's recommendation 1
 
-| # | Gap | Needed for | Proposal | Contract change? |
-|---|---|---|---|---|
-| G1 | **Restart a pump's PWM cycle now.** A write of an unchanged `pumpN.rate` is a no-op in the adapter | legacy dosing phase (D2, §2.3) | every *write* of `pumpN.rate` restarts the cycle at once, even with the same value. The store passes a per-variable write sequence number to the adapter, which compares it instead of the value. Alternative: a native `pump_restart("pump2")` | yes: SCRIPTING.md §4.2 wording ("writing a new rate restarts" → "every write restarts"). Needs sign-off |
-| G2 | **Read the actual pump state** (`running_until`), e.g. `pump2.busy_until` (experiment time, read-only, from the HAL's `PumpRun`) | `stir_on` / deferral based on what the HAL does (a pump re-applied after a HAL restart, a clipped run), not on a recomputed 63·|p2| | read-only raw variable filled by the adapter | yes (new variable). Nice to have |
-| G3 | non-blocking single pump run `run_pump(ns, dir, s)` | — | **not needed**: rate/period + G1 express the legacy behaviour. A blocking `run_pump` would only move the sleep | — |
-| G4 | cancel a pending one-shot | stale `stir_on` | **not needed**: the `out_until` check makes stale one-shots harmless | — |
-| G5 | `script test --latency` (nominal HAL latencies) | realistic deadline tests on the host | a flag that sets `SimBuilder::nominal_latency(true)` (used for §3 as a throwaway edit) | no (tooling) |
-
----
-
-## 6. Consequences for deadlines and the timing review's recommendation 1
-
-- With §4.2 the longest standard handler is the cycle's settle +
-  measurement, ≈ 12 s nominal, independent of the options. Every other
-  handler takes milliseconds or one temperature read. The `every(p)`
-  deadline then acts as the "wedged" detector it was meant to be, with a
-  5× margin for the cycle and much more for the others.
-- Recommendation 1's **interim fallback** ("cap the pump2 wait so the
-  handler fits") should **not** be done. It is option B above and changes
-  the physical sequence. The restructuring removes the cause instead.
-- Recommendation 1's **policy change** (overrun = warning plus skipped
-  ticks; "wedged" detected per native call; retry with back-off instead of
-  terminal `Failed`, T23) is still worth doing, but it is no longer needed
-  for the standard scripts to work. A slow HAL can still push a run over its
-  deadline: a `measure_od(16)` (≈ 23 s) during a HAL hiccup, or a pause
-  overlapping a run (TIMING-REVIEW §2.3, second detail). A lower priority is
-  reasonable.
-- Script authors get a clearer rule for SCRIPTING.md §11 notes: *sleep only
-  to separate physical actions inside one handler (settling); end timed
-  processes with `after`; if the next periodic run must wait for a physical
-  process, defer it with `after` rather than sleeping in it.*
+- With §6.5 the longest handler is settle + measurement (≤ about 17 s), for
+  every setting. The `every` deadline becomes the "wedged" detector it was
+  meant to be.
+- The review's **interim fallback** (cap the pump-2 wait so the handler
+  fits) should not be done. It truncates the stirrer-off window while pump 2
+  still runs. P2 removes the cause.
+- The review's **policy change** (overrun = warning + skipped ticks, wedge
+  detection per native call, retry with back-off, T23) is still worth doing
+  for HAL slowness and pauses, but is no longer urgent for the standard
+  scripts. P4 is the script-level version of "overrun = warning".
+- SCRIPTING.md gets a rule for script authors: *sleep only to separate
+  physical actions inside one handler (settling); start timed processes and
+  react to their end with events or `after`; never sleep through them.*
 
 ---
 
-## 7. Implementation plan (after agreement)
+## 8. Decisions for the user
 
-1. G1 in the store/adapter (+ adapter test: an unchanged rate written again
-   restarts the run). SCRIPTING.md §4.2 wording.
-2. `cycle.rhai` per §4.2 with the chosen D1/D3. Keep `regulate_od` /
-   `zigzag_step` unchanged so the fixture replays still apply.
-3. `c5`, `c6`: start the dose from `cycle.pumpout_until`.
-4. Tests (host): `std_scripts.rs` 48 h simulation in chemostat mode with
-   `chemostat_p1` ∈ {0, 0.17, 0.25, 1.0}, FP on and off, with nominal
-   latency: no failure; stirrer never on while pump 2 runs; no measurement
-   while either pump runs (needs the sim's pump state); start-to-start
-   times as in §4.2. `script test --latency` (G5).
-5. Optional: G2.
+| # | Question | Options (recommended first) |
+|---|---|---|
+| D1 | What happens when a dose does not fit the cycle | P2 validate + P4 defer on overrun · P1 stretch (legacy) · P3 cap + carry |
+| D2 | Chemostat option | keep `chemostat_p1` with a computed maximum (≈ 0.07 at T = 60 s) · dilution rate D (1/h) with per-pump flow calibration |
+| D3 | Outflow rule `4·p1 + 0.07`, flush 0.25 every 5 cycles | keep (costs ≤ 16 s per cycle with realistic doses) · reduce |
+| D4 | Minimum mixing time M per cycle | e.g. 20 s · none (legacy) |
+| D5 | Short-dose precision | H1 precise pump stops in the HAL · H2 minimum pulse with accumulation |
+| D6 | Event API | E1 variable-change events + `pumpN.running` + `pump_run` · E2 dedicated pump events · interim with computed timers only |
+| D7 | Light window in a deferred cycle | match legacy (on until the next measurement) · nominal period end |
+
+Facts needed:
+- the **measured flow** of each pump at full drive (ml/s), with tubing
+  connected (e.g. 30 s into a measuring cylinder). This must be done by the
+  user; under the device rules pumps run only a few seconds with tubing
+  unconnected;
+- what chemostat dilution rates the lab actually uses.
+
+## 9. Implementation order (after agreement)
+
+1. H1: precise pump stops in the HAL (+ test: a 0.2 s run stops within
+   ±20 ms on the simulator's clock).
+2. Runtime: `pump_run`, then `pumpN.running` / `remaining` and `changed()`
+   events (E1), with the SCRIPTING.md contract update (sign-off).
+3. `cycle.rhai` per §6.5 with the chosen D1–D4; the thermostat reads
+   `cycle.pump1`; `c5`/`c6` start their dose on the pump-2 stop event
+   instead of recomputing it.
+4. Tests on the host: 48 h simulations for turbidostat and chemostat (with
+   the D2 limits), FP on/off, nominal latency (`script test --latency`).
+   Check: no failure; stirrer never on while pump 2 runs; no measurement
+   during dosing; data spacing = T.
