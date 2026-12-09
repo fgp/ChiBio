@@ -77,7 +77,7 @@ fn domain_errors_are_preserved_exactly() {
         rc.beh.set_error(Some(e.clone()));
         sup.beh.set_error(Some(e.clone()));
         assert_eq!(rcl.ping().unwrap_err(), e);
-        assert_eq!(rcl.start().unwrap_err(), e);
+        assert_eq!(rcl.deactivate_all().unwrap_err(), e);
         assert_eq!(sc.health().unwrap_err(), e);
         assert_eq!(sc.end_experiment().unwrap_err(), e);
     }

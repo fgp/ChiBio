@@ -466,6 +466,27 @@ mod tests {
     use crate::ids::Slot;
 
     #[test]
+    fn legacy_checkpoint_maps_to_an_active_set() {
+        let mut j = serde_json::json!({
+            "schema": 1, "lifecycle": "running", "elapsed_s": 1.0, "last_commit_wall": 1,
+            "last_commit_trusted": true, "segment": 0, "segment_tentative": false,
+            "unresolved_segments": [], "last_flushed_seq": 0, "timers": {},
+            "scripts": {"a": {"state": "active"}, "b": {"state": "failed", "error": "x"}},
+            "manual_owned": []
+        });
+        let cp: RunCheckpoint = serde_json::from_value(j.clone()).unwrap();
+        assert_eq!(cp.active_set(), vec!["a".to_string()]);
+        j["lifecycle"] = "idle".into();
+        let cp: RunCheckpoint = serde_json::from_value(j.clone()).unwrap();
+        assert!(cp.active_set().is_empty());
+        // New format: no lifecycle, an explicit set; round trip.
+        let cp = RunCheckpoint { lifecycle: None, active: vec!["b".into()], ..cp };
+        let back: RunCheckpoint = serde_json::from_str(&serde_json::to_string(&cp).unwrap()).unwrap();
+        assert_eq!(back.active_set(), vec!["b".to_string()]);
+        assert!(!serde_json::to_string(&cp).unwrap().contains("lifecycle"));
+    }
+
+    #[test]
     fn record_json_shape() {
         let r = Record {
             seq: 18342,

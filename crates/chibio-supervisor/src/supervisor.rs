@@ -1683,13 +1683,16 @@ mod tests {
         ) -> ControlResult<serde_json::Map<String, serde_json::Value>> {
             Err(stub_err())
         }
-        fn configure(&self, _: chibio_api::control::RunConfig) -> ControlResult<()> {
+        fn join(&self, _: chibio_api::control::RunConfig) -> ControlResult<()> {
             Err(stub_err())
         }
-        fn start(&self) -> ControlResult<()> {
+        fn activate_script(&self, _: &str) -> ControlResult<()> {
             Err(stub_err())
         }
-        fn stop(&self) -> ControlResult<()> {
+        fn deactivate_script(&self, _: &str) -> ControlResult<()> {
+            Err(stub_err())
+        }
+        fn deactivate_all(&self) -> ControlResult<()> {
             Err(stub_err())
         }
         fn history(

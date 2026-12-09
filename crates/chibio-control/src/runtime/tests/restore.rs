@@ -28,7 +28,6 @@ fn resume(snap: RestoreData, t_exp: f64, unconfirmed: bool, src: &str) -> H {
             t_exp,
             restore: Some(snap),
             clock_unconfirmed: unconfirmed,
-            ..Default::default()
         })
         .unwrap();
     h.settle();

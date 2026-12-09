@@ -58,7 +58,7 @@ use rhai::{
 
 use super::Env;
 use super::convert::{dynamic_to_value, num, type_name, value_to_dynamic};
-use super::state::StateStore;
+use super::state::{Kind, StateStore};
 
 type RResult<T> = Result<T, Box<EvalAltResult>>;
 
@@ -486,9 +486,9 @@ pub(crate) struct NsHandle {
     ctx: Arc<ScriptCtx>,
 }
 
-/// The `state` namespace.
+/// The `state` and `persist` namespaces.
 #[derive(Clone)]
-pub(crate) struct StateHandle(Arc<ScriptCtx>);
+pub(crate) struct StateHandle(Arc<ScriptCtx>, Kind);
 
 const SAMPLED: [&str; 3] = ["internal", "external", "ir"];
 
@@ -555,15 +555,15 @@ fn pending_write(c: &ScriptCtx, full: &str) -> Option<Value> {
 
 fn state_get(h: &mut StateHandle, key: &str) -> RResult<Dynamic> {
     h.0.check_stop()?;
-    lock(&h.0.state).get(key).map_err(rt)
+    lock(&h.0.state).get(h.1, key).map_err(rt)
 }
 
 fn state_set(h: &mut StateHandle, key: &str, value: Dynamic) -> RResult<()> {
     h.0.check_stop()?;
     if h.0.in_check() {
-        return Err(rt("state cannot be changed in the activation check"));
+        return Err(rt("state and persist cannot be changed in the activation check"));
     }
-    lock(&h.0.state).set(key, value).map_err(rt)
+    lock(&h.0.state).set(h.1, key, value).map_err(rt)
 }
 
 // ---------------------------------------------------------------------------
@@ -729,15 +729,19 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
         if index > 0 {
             return Ok(None); // a local already resolved to a scope slot
         }
-        let is_state = name == "state";
-        if !is_state && !c.namespaces.contains(name) {
+        let kind = match name {
+            "state" => Some(Kind::Session),
+            "persist" => Some(Kind::Persist),
+            _ => None,
+        };
+        if kind.is_none() && !c.namespaces.contains(name) {
             return Ok(None);
         }
         if ectx.scope().contains(name) {
             return Ok(None); // shadowed by a local / top-level constant
         }
-        let h = if is_state {
-            Dynamic::from(StateHandle(c.clone()))
+        let h = if let Some(kind) = kind {
+            Dynamic::from(StateHandle(c.clone(), kind))
         } else {
             Dynamic::from(NsHandle {
                 ns: name.into(),

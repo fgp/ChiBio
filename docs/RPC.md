@@ -70,10 +70,16 @@ operation has started it completes, and the client just gets `Timeout`.
 | `DEFAULT` | 30 s | every method not listed below |
 | `MEASURE` | 60 s | reactor `measure`, `calibrate_od` |
 | `SCAN` | 60 s | `scan`, `reset_fault`, `reprobe_slot`, supervisor `rescan` |
-| `STOP` | 120 s | `stop`, `join_experiment`, `leave_experiment` |
+| `STOP` | 120 s | `deactivate_script`, `deactivate_all`, `join_experiment`, `leave_experiment` |
 | `LONG` | 120 s | `end_experiment`, `export_csv` |
 | long poll | `max_wait` + 10 s | `wait_events` (§3a) |
 | `LIVENESS` | 10 s | the supervisor's polls of its children (HAL `health`, reactor `status`); a child is killed after `max_poll_failures` (6) failed polls in a row |
+
+The reactor's lifecycle calls (docs/UI-BACKEND.md B1): `join(config)` and
+`activate_script(name)` use `DEFAULT`; `deactivate_script(name)` and
+`deactivate_all()` use `STOP` and are never dropped for a passed deadline
+(they switch something off). `configure`, `start` and `stop` no longer
+exist; the "urgent lane" for deactivation is a `chibio-web` matter.
 
 ### 3a. Timed actions and `wait_events`
 

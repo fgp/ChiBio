@@ -2,6 +2,7 @@
 //! (script threads and the monitor are participants), against the store
 //! and the adapters' `MockReactor`.
 
+mod activation;
 mod basics;
 mod bench;
 mod concurrency;

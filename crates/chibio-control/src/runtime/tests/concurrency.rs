@@ -185,24 +185,22 @@ fn stop_releases_ownership_before_joining_slow_scripts() {
     assert!(!h.host.is_running());
 }
 
-/// A `start` that arrives while a `stop` is still joining must not have its
-/// ownership released by that stop.
+/// An activation that arrives while a deactivation is still waiting for the
+/// script's handler (inside a HAL call) must not have its ownership released
+/// by that deactivation.
 #[test]
-fn start_during_stop_keeps_its_ownership() {
+fn activation_during_deactivation_keeps_its_ownership() {
     let h = harness();
     h.run(&[("a", SLOW), ("b", HEATER)]);
     thread::scope(|sc| {
         let _end = OnDrop(|| h.clock.set_auto_advance(true));
-        let stopper = sc.spawn(|| h.host.stop());
-        until("stop() under way", || !h.host.is_running());
-        let starter = sc.spawn(|| h.host.start(StartOptions::default()));
-        // Give a start that does not wait for the stop the chance to run.
-        thread::sleep(Duration::from_millis(200));
-        h.clock.set_auto_advance(true);
-        stopper.join().unwrap();
-        starter.join().unwrap().unwrap();
+        let off = sc.spawn(|| h.host.deactivate("b", "user").unwrap());
+        off.join().unwrap();
+        // `a` is inside its measurement and stays so; `b` is off at once.
+        assert_eq!(h.store.owner_of("heater"), Some(Owner::None));
+        h.host.activate("b").unwrap();
+        assert_eq!(h.store.owner_of("heater"), Some(Owner::Script("b".into())));
     });
-    assert!(h.host.is_running());
     assert_eq!(h.store.owner_of("heater"), Some(Owner::Script("b".into())));
 }
 
@@ -217,20 +215,28 @@ fn spawn_failure_leaves_no_threads_and_no_ownership() {
     ])
     .unwrap();
     let base = h.clock.participant_count();
-    for fail_at in [1, 2] {
-        // 1: the second script's thread; 2: the monitor thread.
-        *h.host.fail_spawn.lock().unwrap() = Some(fail_at);
+    // `start` spawns the monitor (0).
+    {
+        *h.host.fail_spawn.lock().unwrap() = Some(0);
         let e = h.host.start(StartOptions::default()).unwrap_err();
         assert!(format!("{e:?}").contains("injected"), "{e:?}");
         assert!(!h.host.is_running());
         h.settle();
         assert_eq!(h.clock.participant_count(), base, "{}", h.clock.describe());
-        assert_eq!(h.store.owner_of("heater"), Some(Owner::None));
-        assert_eq!(h.store.owner_of("stir"), Some(Owner::None));
     }
-    // The host is still usable.
+    // A failing script thread at activation: nothing is owned afterwards.
     h.host.start(StartOptions::default()).unwrap();
     h.settle();
+    let base = h.clock.participant_count();
+    *h.host.fail_spawn.lock().unwrap() = Some(0);
+    let e = h.host.activate("a").unwrap_err();
+    assert!(format!("{e:?}").contains("injected"), "{e:?}");
+    h.settle();
+    assert_eq!(h.clock.participant_count(), base, "{}", h.clock.describe());
+    assert_eq!(h.store.owner_of("heater"), Some(Owner::None));
+    assert_eq!(h.status("a").state, ScriptState::Inactive);
+    // The host is still usable.
+    h.activate("a");
     assert_eq!(h.f("heater.duty"), 0.3);
 }
 

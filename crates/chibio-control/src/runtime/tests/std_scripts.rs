@@ -425,9 +425,15 @@ fn every_script_loads_and_the_standard_combinations_have_no_conflicts() {
     h.load(&[("thermostat", THERMOSTAT), ("cycle", CYCLE), ("light", LIGHT)]).unwrap();
     // a custom program next to the light, except c1 (shares led_d / led_f)
     h.load(&[("cycle", CYCLE), ("light", LIGHT), ("c2", C2)]).unwrap();
-    assert!(h.load(&[("cycle", CYCLE), ("light", LIGHT), ("c1", C1)]).is_err());
-    // the whole UV family conflicts with itself (all own `uv`)
-    assert!(h.load(&[("cycle", CYCLE), ("c2", C2), ("c3", C3)]).is_err());
+    // Conflicts show at activation: c1 shares led_d / led_f with the light,
+    // and the whole UV family owns `uv`.
+    h.load(&[("cycle", CYCLE), ("light", LIGHT), ("c1", C1), ("c2", C2), ("c3", C3)]).unwrap();
+    h.host.start(StartOptions::default()).unwrap();
+    h.host.activate("light").unwrap();
+    assert!(h.host.activate("c1").is_err());
+    h.host.activate("c2").unwrap();
+    assert!(h.host.activate("c3").is_err());
+    h.host.stop();
 }
 
 // ---------------------------------------------------------------------------

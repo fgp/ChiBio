@@ -221,18 +221,28 @@ fn top_level_rules() {
 }
 
 #[test]
-fn ownership_conflicts_are_rejected_at_load() {
+fn ownership_conflicts_are_rejected_at_activation() {
     let h = harness();
-    let e = h
-        .load(&[("a", "own([\"heater\"]);"), ("b", "own([\"stir\", \"heater\"]);")])
-        .unwrap_err();
+    // Declaring the same resource twice is fine: only one of them may be
+    // active at a time.
+    h.load(&[("a", "own([\"heater\"]);"), ("b", "own([\"stir\", \"heater\"]);")])
+        .unwrap();
+    h.host.start(StartOptions::default()).unwrap();
+    h.activate("a");
+    let e = h.host.activate("b").unwrap_err();
     assert_eq!(
         e,
-        chibio_api::control::ControlError::Script {
-            script: "b".into(),
-            message: "'heater' is already owned by script 'a'".into()
+        chibio_api::control::ControlError::ResourceBusy {
+            resource: "heater".into(),
+            owner: "script:a".into()
         }
     );
+    // Nothing of `b` was taken.
+    assert_eq!(h.store.owner_of("stir"), Some(Owner::None));
+    assert_eq!(h.status("b").state, ScriptState::Inactive);
+    h.host.deactivate("a", "user").unwrap();
+    h.activate("b");
+    assert_eq!(h.store.owner_of("heater"), Some(Owner::Script("b".into())));
     assert!(h.load(&[("a", ""), ("a", "")]).is_err());
 }
 

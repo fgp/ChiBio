@@ -50,12 +50,33 @@ impl FieldType {
     }
 }
 
-/// The state of one script.
+/// Which private map a field belongs to (docs/SCRIPTING.md §6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// `persist.x`: kept for the whole experiment.
+    Persist,
+    /// `state.x`: set back to its default at every deactivation.
+    Session,
+}
+
+impl Kind {
+    fn label(self) -> &'static str {
+        match self {
+            Kind::Persist => "persist",
+            Kind::Session => "state",
+        }
+    }
+}
+
+/// The two private maps (`persist` and `state`) of one script. Field names
+/// are unique across both, so a checkpoint and the API see one flat map.
 #[derive(Default)]
 pub(crate) struct StateStore {
-    fields: BTreeMap<String, FieldType>,
+    fields: BTreeMap<String, (FieldType, Kind)>,
     committed: Map,
     working: Map,
+    /// The declared defaults (for the reset of the `state` fields).
+    defaults: Map,
     loading: bool,
 }
 
@@ -67,26 +88,34 @@ impl StateStore {
         }
     }
 
-    fn declared_list(&self) -> String {
-        if self.fields.is_empty() {
+    fn declared_list(&self, kind: Kind) -> String {
+        let l: Vec<&str> = self
+            .fields
+            .iter()
+            .filter(|(_, (_, k))| *k == kind)
+            .map(|(n, _)| n.as_str())
+            .collect();
+        if l.is_empty() {
             "none".into()
         } else {
-            self.fields.keys().cloned().collect::<Vec<_>>().join(", ")
+            l.join(", ")
         }
     }
 
-    fn undeclared(&self, name: &str) -> String {
+    fn undeclared(&self, kind: Kind, name: &str) -> String {
         format!(
-            "state.{name} is not declared (declared: {})",
-            self.declared_list()
+            "{}.{name} is not declared (declared: {})",
+            kind.label(),
+            self.declared_list(kind)
         )
     }
 
     /// Checks `value` against `name`'s type; returns the (coerced) value.
     fn check(&self, name: &str, ty: FieldType, value: Dynamic) -> Result<Dynamic, String> {
         let value = value.flatten();
+        let label = self.fields.get(name).map_or("state", |(_, k)| k.label());
         // Plain data only (also checks nested contents).
-        dynamic_to_json(&value, &format!("state.{name}"))?;
+        dynamic_to_json(&value, &format!("{label}.{name}"))?;
         match (ty, FieldType::of(&value)) {
             (a, Some(b)) if a == b => Ok(value),
             (FieldType::Float, Some(FieldType::Int)) => {
@@ -98,55 +127,78 @@ impl StateStore {
                     Ok(Dynamic::from_int(x as i64))
                 } else {
                     Err(format!(
-                        "state.{name} is an int (declared with an int default); got {x} \
+                        "{label}.{name} is an int (declared with an int default); got {x} \
                          (declare it with a float default such as 0.0)"
                     ))
                 }
             }
             _ => Err(format!(
-                "state.{name} is {}; cannot assign a {}",
+                "{label}.{name} is {}; cannot assign a {}",
                 ty.name(),
                 type_name(&value)
             )),
         }
     }
 
-    /// `state.name` (reads the working copy).
-    pub fn get(&self, name: &str) -> Result<Dynamic, String> {
+    /// `state.name` / `persist.name` (reads the working copy).
+    pub fn get(&self, kind: Kind, name: &str) -> Result<Dynamic, String> {
         match self.working.get(name) {
-            Some(v) if self.fields.contains_key(name) => Ok(v.clone()),
-            _ => Err(self.undeclared(name)),
+            Some(v) if self.fields.get(name).is_some_and(|(_, k)| *k == kind) => Ok(v.clone()),
+            _ => Err(self.undeclared(kind, name)),
         }
     }
 
     /// `state.name = value`. While loading this declares the field.
-    pub fn set(&mut self, name: &str, value: Dynamic) -> Result<(), String> {
+    pub fn set(&mut self, kind: Kind, name: &str, value: Dynamic) -> Result<(), String> {
+        let label = kind.label();
         if self.loading {
             let value = value.flatten();
-            dynamic_to_json(&value, &format!("state.{name}"))?;
+            dynamic_to_json(&value, &format!("{label}.{name}"))?;
             let ty = FieldType::of(&value).ok_or_else(|| {
                 format!(
-                    "state.{name}: a {} cannot be a state field (numbers, bools, strings, arrays, maps)",
+                    "{label}.{name}: a {} cannot be a field (numbers, bools, strings, arrays, maps)",
                     type_name(&value)
                 )
             })?;
-            self.fields.insert(name.to_string(), ty);
+            if let Some((_, other)) = self.fields.get(name) {
+                if *other != kind {
+                    return Err(format!(
+                        "{label}.{name}: the name is already declared in {}",
+                        other.label()
+                    ));
+                }
+            }
+            self.fields.insert(name.to_string(), (ty, kind));
             self.working.insert(name.into(), value);
             return Ok(());
         }
-        let ty = *self
+        let (ty, _) = *self
             .fields
             .get(name)
-            .ok_or_else(|| self.undeclared(name))?;
+            .filter(|(_, k)| *k == kind)
+            .ok_or_else(|| self.undeclared(kind, name))?;
         let v = self.check(name, ty, value)?;
         self.working.insert(name.into(), v);
         Ok(())
+    }
+
+    /// Sets the `state` fields back to their defaults (deactivation).
+    pub fn reset_session(&mut self) {
+        for (name, (_, k)) in &self.fields {
+            if *k == Kind::Session {
+                if let Some(d) = self.defaults.get(name.as_str()) {
+                    self.committed.insert(name.as_str().into(), d.clone());
+                }
+            }
+        }
+        self.working = self.committed.clone();
     }
 
     /// Ends the load phase: the declared defaults become the committed state.
     pub fn finish_loading(&mut self) {
         self.loading = false;
         self.committed = self.working.clone();
+        self.defaults = self.working.clone();
     }
 
     /// Starts a handler run: a fresh working copy.
@@ -212,7 +264,7 @@ impl StateStore {
     ) -> Vec<(String, String)> {
         let mut dropped = Vec::new();
         for (k, j) in saved {
-            let Some(ty) = self.fields.get(k).copied() else {
+            let Some((ty, _)) = self.fields.get(k).copied() else {
                 dropped.push((k.clone(), "no longer declared".to_string()));
                 continue;
             };
@@ -234,9 +286,9 @@ mod tests {
 
     fn loaded() -> StateStore {
         let mut s = StateStore::new_loading();
-        s.set("n", Dynamic::from_int(0)).unwrap();
-        s.set("x", Dynamic::from_float(0.0)).unwrap();
-        s.set("list", Dynamic::from_array(vec![])).unwrap();
+        s.set(Kind::Session, "n", Dynamic::from_int(0)).unwrap();
+        s.set(Kind::Session, "x", Dynamic::from_float(0.0)).unwrap();
+        s.set(Kind::Session, "list", Dynamic::from_array(vec![])).unwrap();
         s.finish_loading();
         s
     }
@@ -245,32 +297,51 @@ mod tests {
     fn types_are_enforced_with_number_coercion() {
         let mut s = loaded();
         s.begin();
-        s.set("x", Dynamic::from_int(2)).unwrap();
-        assert!(s.get("x").unwrap().is_float());
-        s.set("n", Dynamic::from_float(3.0)).unwrap();
-        assert_eq!(s.get("n").unwrap().as_int().unwrap(), 3);
-        assert!(s.set("n", Dynamic::from_float(3.5)).unwrap_err().contains("int"));
-        assert!(s.set("x", Dynamic::from("a".to_string())).is_err());
-        let e = s.set("nn", Dynamic::from_int(1)).unwrap_err();
+        s.set(Kind::Session, "x", Dynamic::from_int(2)).unwrap();
+        assert!(s.get(Kind::Session, "x").unwrap().is_float());
+        s.set(Kind::Session, "n", Dynamic::from_float(3.0)).unwrap();
+        assert_eq!(s.get(Kind::Session, "n").unwrap().as_int().unwrap(), 3);
+        assert!(s.set(Kind::Session, "n", Dynamic::from_float(3.5)).unwrap_err().contains("int"));
+        assert!(s.set(Kind::Session, "x", Dynamic::from("a".to_string())).is_err());
+        let e = s.set(Kind::Session, "nn", Dynamic::from_int(1)).unwrap_err();
         assert_eq!(e, "state.nn is not declared (declared: list, n, x)");
-        assert!(s.get("nn").is_err());
+        assert!(s.get(Kind::Session, "nn").is_err());
     }
 
     #[test]
     fn commit_and_rollback() {
         let mut s = loaded();
         s.begin();
-        s.set("n", Dynamic::from_int(5)).unwrap();
+        s.set(Kind::Session, "n", Dynamic::from_int(5)).unwrap();
         s.commit(1 << 20).unwrap();
         s.begin();
-        s.set("n", Dynamic::from_int(6)).unwrap();
+        s.set(Kind::Session, "n", Dynamic::from_int(6)).unwrap();
         s.rollback();
         assert_eq!(s.committed_json()["n"], 5);
         s.begin();
-        s.set("list", Dynamic::from_array(vec![Dynamic::from_int(1); 100]))
+        s.set(Kind::Session, "list", Dynamic::from_array(vec![Dynamic::from_int(1); 100]))
             .unwrap();
         assert!(s.commit(50).is_err());
         assert_eq!(s.committed_json()["list"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn persist_and_session_maps() {
+        let mut s = StateStore::new_loading();
+        s.set(Kind::Persist, "keep", Dynamic::from_int(1)).unwrap();
+        s.set(Kind::Session, "tmp", Dynamic::from_int(2)).unwrap();
+        assert!(s.set(Kind::Persist, "tmp", Dynamic::from_int(0)).is_err());
+        s.finish_loading();
+        s.begin();
+        s.set(Kind::Persist, "keep", Dynamic::from_int(10)).unwrap();
+        s.set(Kind::Session, "tmp", Dynamic::from_int(20)).unwrap();
+        // A name of one map is not visible in the other.
+        assert!(s.get(Kind::Session, "keep").is_err());
+        assert!(s.set(Kind::Persist, "tmp", Dynamic::from_int(1)).is_err());
+        s.commit(1 << 20).unwrap();
+        s.reset_session();
+        assert_eq!(s.committed_json()["keep"], 10);
+        assert_eq!(s.committed_json()["tmp"], 2);
     }
 
     #[test]

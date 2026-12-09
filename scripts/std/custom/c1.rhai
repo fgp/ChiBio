@@ -41,7 +41,7 @@ export("integral", #{ default: 0.0, record: true });
 
 on(event("cycle.measured"), "handle_measured");
 
-state.integral = 0.0;
+persist.integral = 0.0;
 
 // p: #{ gfp, setpoint, balance, ki, kp, integral } -> #{ green, red, integral }
 fn c1_step(p) {
@@ -63,8 +63,8 @@ fn c1_step(p) {
 
 fn handle_measured(ev) {
     let r = c1_step(#{ gfp: cycle.fp1_emit1, setpoint: c1.setpoint, balance: c1.balance,
-                       ki: c1.ki, kp: c1.kp, integral: state.integral });
-    state.integral = r.integral;
+                       ki: c1.ki, kp: c1.kp, integral: persist.integral });
+    persist.integral = r.integral;
     c1.green = r.green;
     c1.red = r.red;
     c1.integral = r.integral;

@@ -151,9 +151,10 @@ fn reactor_control_every_method() {
     }
     client.release_manual("heater").unwrap();
     assert_eq!(client.script_state("thermostat").unwrap(), script_state_map());
-    client.configure(run_config()).unwrap();
-    client.start().unwrap();
-    client.stop().unwrap();
+    client.join(run_config()).unwrap();
+    client.activate_script("thermostat").unwrap();
+    client.deactivate_script("thermostat").unwrap();
+    client.deactivate_all().unwrap();
     let q = HistoryQuery { since_t_exp: Some(1.5), names: Some(vec!["temp.ir".into()]) };
     assert_eq!(client.history(q.clone()).unwrap(), history());
     assert_eq!(client.history(HistoryQuery::default()).unwrap(), history());
@@ -181,7 +182,10 @@ fn reactor_control_every_method() {
     let calls = rc.beh.calls();
     assert_eq!(calls[0], "ping");
     assert!(calls.contains(&"set_variable thermostat.target String(\"sträng \\\"q\\\"\")".to_string()));
-    assert!(calls.contains(&format!("configure {:?}", run_config())));
+    assert!(calls.contains(&format!("join {:?}", run_config())));
+    assert!(calls.contains(&"activate_script thermostat".to_string()));
+    assert!(calls.contains(&"deactivate_script thermostat".to_string()));
+    assert!(calls.contains(&"deactivate_all".to_string()));
     assert!(calls.contains(&format!("history {q:?}")));
     assert!(calls.contains(&format!("records {rq:?}")));
     assert!(calls.contains(&format!("records {rq2:?}")));

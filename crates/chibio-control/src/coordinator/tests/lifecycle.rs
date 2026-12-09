@@ -254,7 +254,8 @@ fn ownership_conflicts_at_activation() {
 fn deactivation_while_paused() {
     let rig = Rig::new();
     let c = rig.coordinator();
-    rig.start(&c, &[("probe", PROBE), ("other", "on(every(60.0), \"t\"); fn t(ev) {}")]);
+    rig.start(&c, &[("probe", PROBE), ("other", OTHER)]);
+    rig.run_for(70.0);
     let key = rig.sim.unplug(Slot::M0).unwrap();
     rig.hal.scan().unwrap();
     rig.run_for(5.0);
@@ -262,6 +263,9 @@ fn deactivation_while_paused() {
     // Activation is refused, deactivation is not.
     assert!(c.activate_script("probe").is_err());
     c.deactivate_script("other").unwrap();
+    // The deactivation reset `state` and kept `persist` (also while paused).
+    let o = c.script_state("other").unwrap();
+    assert_eq!((o["a"].as_i64(), o["b"].as_i64()), (Some(2), Some(0)));
     rig.sim.plug_existing(key, Slot::M0);
     rig.hal.scan().unwrap();
     rig.run_for(5.0);
@@ -280,4 +284,55 @@ fn deactivate_all_keeps_the_reactor_joined() {
     assert!(c.host().active_scripts().is_empty());
     // Idempotent.
     c.deactivate_all().unwrap();
+}
+
+const OTHER: &str = r#"
+persist.a = 0; state.b = 0;
+on(every(60.0), "t");
+fn t(ev) { persist.a += 1; state.b += 1; }
+"#;
+
+/// The resume starts the scripts that were active at the last checkpoint,
+/// without running their activation checks or writing activation records.
+#[test]
+fn resume_restores_the_active_set() {
+    let rig = Rig::new();
+    let c = rig.coordinator();
+    rig.start(&c, &[("probe", PROBE), ("other", OTHER)]);
+    rig.run_for(70.0);
+    rig.drive(|| c.deactivate_script("other").unwrap());
+    rig.run_for(5.0);
+    rig.shutdown(c);
+
+    let c = rig.coordinator();
+    rig.run_for(5.0);
+    assert!(running(&c));
+    assert_eq!(c.host().active_scripts(), vec!["probe".to_string()]);
+    let o = c.script_state("other").unwrap();
+    assert_eq!(o["a"], 2, "persist restored for an inactive script");
+    let recs = all_records(&c);
+    assert_eq!(events(&recs, "script_activated").len(), 2, "no activation records at a resume");
+    assert_eq!(events(&recs, "resume").len(), 1);
+    // And `other` can be activated again.
+    c.activate_script("other").unwrap();
+    rig.settle();
+    assert_eq!(c.host().active_scripts().len(), 2);
+}
+
+#[test]
+fn join_needs_a_ready_device() {
+    let rig = Rig::new();
+    let c = rig.coordinator();
+    let key = rig.sim.unplug(Slot::M0).unwrap();
+    rig.hal.scan().unwrap();
+    rig.run_for(5.0);
+    assert!(matches!(
+        c.join(inline(&[("probe", PROBE)])),
+        Err(ControlError::InvalidState { .. })
+    ));
+    assert!(!c.status().unwrap().joined);
+    rig.sim.plug_existing(key, Slot::M0);
+    rig.hal.scan().unwrap();
+    rig.run_for(5.0);
+    c.join(inline(&[("probe", PROBE)])).unwrap();
 }

@@ -26,7 +26,11 @@ fn handle_later(ev)  { state.log.push(["later", ev.event, ev.source, ev.time, ev
 #[test]
 fn emitted_events_reach_subscribers_in_time_order() {
     let h = harness();
-    h.run(&[("src", SRC), ("sub", SUB)]);
+    // The subscriber first: events for an inactive script are dropped.
+    h.load(&[("src", SRC), ("sub", SUB)]).unwrap();
+    h.host.start(StartOptions::default()).unwrap();
+    h.activate("sub");
+    h.activate("src");
     h.adv(1.0);
     assert_eq!(
         h.state("sub")["log"],
@@ -86,7 +90,10 @@ fn a_script_receives_its_own_events_and_names_are_checked() {
 #[test]
 fn pending_events_survive_a_restart() {
     let h = harness();
-    h.run(&[("src", SRC), ("sub", SUB)]);
+    h.load(&[("src", SRC), ("sub", SUB)]).unwrap();
+    h.host.start(StartOptions::default()).unwrap();
+    h.activate("sub");
+    h.activate("src");
     h.adv(2.0); // `later` (due at 5) is queued for `sub`
     let snap = h.host.snapshot();
     let queued: Vec<_> = snap.timers["sub"].iter().filter(|t| t.event.is_some()).collect();

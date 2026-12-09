@@ -106,7 +106,7 @@ fn failing_script_fails_after_three_and_stays_failed() {
     let err = h.status("f").last_error.unwrap();
     assert_eq!(err.handler.as_deref(), Some("run"));
     assert_eq!(err.line, Some(1));
-    assert!(h.status("f").timers.len() == 1);
+    assert!(h.status("f").timers.is_empty(), "a failed script is inactive");
     h.adv(50.0);
     assert_eq!(h.errors("f").len(), 3);
     // Failure persists across a restore …
@@ -135,6 +135,11 @@ fn failing_script_fails_after_three_and_stays_failed() {
         })
         .unwrap();
     h.settle();
+    // Not in the active set (it had failed): activating it again clears the
+    // failure; its first run fails once more.
+    assert!(!h.failed("f"));
+    assert_eq!(h.status("f").state, ScriptState::Inactive);
+    h.activate("f");
     assert!(!h.failed("f"));
     assert_eq!(h.status("f").consecutive_failures, 1);
 }

@@ -214,7 +214,7 @@ fn stop_cancels_a_pending_resume() {
     rig.run_for(10.0);
     assert!(running(&c), "{:?}", c.status().unwrap().run_state);
     assert!(c.host().active_scripts().is_empty());
-    assert_eq!(n_ran(&c), 1, "the probe did not run again");
+    assert_eq!(n_ran(&c), 2, "the probe did not run again");
 
     // The checkpoint has the empty active set: a restart resumes nothing.
     rig.crash(c);

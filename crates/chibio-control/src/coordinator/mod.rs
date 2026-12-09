@@ -16,42 +16,48 @@
 //! * `control.rs` — `impl ReactorControl for Coordinator`.
 //!
 //! # Locks and threads
-//! * `life` (one mutex) serialises lifecycle work: `start`, `stop`,
-//!   `join/leave_experiment`, resume, pause/resume, checkpoints. Lifecycle
+//! * `life` (one mutex) serialises lifecycle work: `join`, `activate`,
+//!   `deactivate`, `join/leave_experiment`, resume, pause/resume,
+//!   checkpoints. Lifecycle
 //!   API calls may wait for it (e.g. behind a checkpoint's I/O); read-only API
 //!   calls never take it.
 //! * `status` (an `RwLock`) holds what `status()` reports and is updated at
 //!   every transition; API reads take it briefly. It is a **leaf**: no other
 //!   lock is taken while it is held (`status()` collects the adapter, script
 //!   and sink values first).
-//! * Lifecycle API calls (`start`, `stop`, `join`, `leave`, `configure`) take
+//! * Lifecycle API calls (`join`, `activate`, `deactivate`, `leave`) take
 //!   `life` through `life_by`: they refuse once the shutdown began and once
 //!   their RPC deadline has passed while they waited (the client has already
 //!   been told `Timeout`; see `Served`).
 //! * The maintenance thread only ever `try_lock`s `life` (it retries 50 ms
-//!   later), so it never blocks behind a `stop` that waits for script
-//!   threads — on a `VirtualClock` it stays a well-behaved participant.
-//! * No API call waits for a script thread; `stop` waits only for the script
-//!   threads to observe the stop flag (§5.4.9).
+//!   later), so it never blocks behind a lifecycle call — on a
+//!   `VirtualClock` it stays a well-behaved participant.
+//! * No API call waits for a script thread: a deactivation sets the stop
+//!   flag and releases the script's resources at once; an activation of a
+//!   script whose thread is still unwinding waits for it at most 2 s.
+//!   Deactivation is never dropped for a passed deadline.
 //!
 //! # Lifecycle (§5.4.7)
 //! ```text
-//! WaitingForReactor ─(device Ready)─► Idle ─start─► Running ─stop─► Stopping ─► Idle
+//! WaitingForReactor ─(device Ready)─► Idle ─join─► Joined
 //!        ▲                            │               │  ▲
 //!        └──── device not Ready ◄─────┘   not Ready ─►│  │◄─ Ready again
 //!                                                   Paused
 //! ```
-//! A process that joins an experiment whose checkpoint says `running` waits
-//! in `WaitingForReactor {resume_pending}` and resumes as soon as the device
-//! is Ready (never waiting for the clock).
+//! `Joined` is the state of a reactor in the experiment, whatever scripts are
+//! active (docs/UI-BACKEND.md B1): activation and deactivation of single
+//! scripts do not change it, and are accepted in `Paused` (deactivation) or
+//! not at all (activation). A process that joins an experiment in which this
+//! reactor has joined waits in `WaitingForReactor {resume_pending}` and
+//! resumes as soon as the device is Ready (never waiting for the clock),
+//! with the scripts of the checkpoint's active set.
 //!
 //! # Experiment time and segments (STATE.md §4, §6.3)
-//! * The first start in an experiment opens segment 0 at `t_exp = 0`. It
-//!   requires a trusted clock (`ClockUnconfirmed` otherwise): the zero-gap
+//! * The join opens segment 0 at `t_exp = 0`. It requires a trusted clock (`ClockUnconfirmed` otherwise): the zero-gap
 //!   rule cannot express "t_wall wrong but t_exp right", and a user is
 //!   present to confirm the time (same reasoning as `create_experiment`).
-//! * Every later start or resume opens a new segment.
-//!   * Within one process (stop → start), monotonic time continues: no gap.
+//! * Every resume opens a new segment (and nothing else does: activating
+//!   and deactivating scripts within one process leaves `t_exp` running).
 //!   * From a checkpoint (process restart): if the clock is trusted, the
 //!     previous segment was not tentative and `wall ≥ last_commit_wall`, the
 //!     real gap is added; otherwise the gap is assumed 0 and the segment is
@@ -71,7 +77,7 @@
 //! # Recording (§5.4.11, STATE.md §6.2)
 //! Every successfully completed handler run writes one `sample` (source: the
 //! script) with every `record`-flagged variable and marks the checkpoint
-//! dirty. Events: `start`, `stop`, `resume`, `checkpoint_fallback`,
+//! dirty. Events: `joined`, `script_activated`, `script_deactivated`, `resume`, `checkpoint_fallback`,
 //! `data_fallback`, script errors/failures (from the runtime),
 //! `ownership_changed` (store hook), `device_unavailable`, `device_ready`,
 //! `slot_changed`, `outputs_reapplied`, `heater_locked/unlocked`,
@@ -83,14 +89,14 @@
 //! Records and checkpoints live in the experiment database
 //! (`experiment.sqlite`, [`ReactorDb`]). A checkpoint is committed together
 //! with the pending records in one transaction (its `last_flushed_seq` is the
-//! last record of that commit); the first start's commit also carries the run
-//! configuration (scripts, initial values). At most one checkpoint per
-//! `checkpoint_interval` (15 min) while dirty; forced at start, stop, leave and
-//! shutdown. Commits are not fsynced: the supervisor's per-minute tick
+//! last record of that commit); the join's commit also carries the run
+//! configuration (scripts). At most one checkpoint per `checkpoint_interval`
+//! (15 min) while dirty (the active set travels with it: no extra checkpoint
+//! at an activation); forced at the join, leave, resume and shutdown. Commits are not fsynced: the supervisor's per-minute tick
 //! (`wal_checkpoint`) makes them durable. After a forced commit, and every
 //! [`SELF_TICK`] in case the supervisor's tick is missing, the reactor
-//! checkpoints the WAL itself. On clean shutdown the lifecycle stays
-//! `running` (the run resumes after the restart) and the desired outputs are
+//! checkpoints the WAL itself. On clean shutdown the active set stays in the
+//! checkpoint (the scripts resume after the restart) and the desired outputs are
 //! taken *before* the scripts stop, so they are re-applied at the resume.
 //!
 //! # Supervisor integration (docs/RPC.md)
@@ -99,7 +105,7 @@
 //!   supervisor's `join_experiment` for the same folder is then a no-op, and
 //!   `create_experiment` / `end_experiment` use `join_experiment` /
 //!   `leave_experiment`.
-//! * `status().joined` turns true at the first start (its commit registers
+//! * `status().joined` turns true at the join (its commit registers
 //!   the device in the database's `devices` table, which the supervisor and
 //!   the CSV exporter read).
 //! * Clock trust is asked from the supervisor (`time_status`) with

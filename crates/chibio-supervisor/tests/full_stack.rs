@@ -17,7 +17,6 @@
 //!
 //! The binaries of other packages are built on demand (`cargo build`).
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Once;
@@ -312,15 +311,6 @@ fn run_config() -> RunConfig {
             path: format!("std/{n}.rhai"),
         },
     };
-    let mut init = BTreeMap::new();
-    init.insert(
-        VarName::new("thermostat.target").unwrap(),
-        Value::Float(30.0),
-    );
-    init.insert(
-        VarName::new("cycle.mode").unwrap(),
-        Value::String("off".into()),
-    );
     RunConfig {
         scripts: vec![
             lib("thermostat"),
@@ -330,7 +320,19 @@ fn run_config() -> RunConfig {
                 source: ScriptSource::Inline { code: PROBE.into() },
             },
         ],
-        initial_values: init,
+    }
+}
+
+/// Joins the experiment with the test's scripts, sets their options while
+/// they are inactive, and switches them on.
+fn join_and_activate(r: &ReactorClient) {
+    r.join(run_config()).unwrap();
+    r.set_variable(&VarName::new("thermostat.target").unwrap(), Value::Float(30.0))
+        .unwrap();
+    r.set_variable(&VarName::new("cycle.mode").unwrap(), Value::String("off".into()))
+        .unwrap();
+    for n in ["thermostat", "cycle", "probe"] {
+        r.activate_script(n).unwrap();
     }
 }
 
@@ -375,7 +377,7 @@ fn probe_n(r: &ReactorClient) -> i64 {
 }
 
 fn running(r: &ReactorClient) -> bool {
-    r.status().is_ok_and(|s| s.run_state == RunState::Running)
+    r.status().is_ok_and(|s| s.run_state == RunState::Joined)
 }
 
 /// Waits until the probe of `r` has advanced by `by` from now.
@@ -414,8 +416,7 @@ fn kill_tests() {
                 .then_some(())
         },
     );
-    r0.configure(run_config()).unwrap();
-    r0.start().unwrap();
+    join_and_activate(&r0);
     probe_advances(&r0, 3, "M0's probe");
     let e = sup.current_experiment().unwrap().unwrap();
     wait_for("M0 in the join list", Duration::from_secs(10), || {
@@ -428,8 +429,7 @@ fn kill_tests() {
             .then_some(())
     });
     assert!(!e.file.devices.contains(&m2));
-    r2.configure(run_config()).unwrap();
-    r2.start().unwrap();
+    join_and_activate(&r2);
     probe_advances(&r2, 3, "M2's probe");
     sup.set_reactor_name(&m0, Some("R-zero".into())).unwrap();
 
@@ -447,6 +447,13 @@ fn kill_tests() {
     wait_for("M0 resumed", Duration::from_secs(30), || {
         running(&r0).then_some(())
     });
+    // The active set goes into the checkpoints on the normal 15 min interval
+    // (docs/UI-BACKEND.md B1.2: no extra checkpoint at an activation), so the
+    // newest checkpoint of a process killed minutes after the join knows no
+    // active script: the user activates them again.
+    for n in ["thermostat", "cycle", "probe"] {
+        r0.activate_script(n).unwrap();
+    }
     probe_advances(&r0, 3, "M0's probe after the respawn");
     assert!(
         events(&all_records(&r0), "resume") >= 1,
@@ -521,8 +528,8 @@ fn kill_tests() {
     );
     let recs = all_records(&r0);
     assert!(
-        events(&recs, "stop") >= 1 && events(&recs, "resume") >= 2,
-        "stop (shutdown) and resume events"
+        events(&recs, "resume") >= 2,
+        "resume events"
     );
     probe_advances(&r0, 2, "M0's probe after the clean restart");
     assert!(n_before > 0);

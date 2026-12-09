@@ -116,16 +116,15 @@ fn reactor_control_over_rpc_with_a_simulated_hal() {
         matches!(client.status().unwrap().run_state, RunState::Idle { .. })
     });
     client
-        .configure(RunConfig {
+        .join(RunConfig {
             scripts: vec![ScriptSpec {
                 name: "probe".into(),
                 source: ScriptSource::Inline { code: PROBE.into() },
             }],
-            initial_values: BTreeMap::new(),
         })
         .unwrap();
-    client.start().unwrap();
-    assert_eq!(client.status().unwrap().run_state, RunState::Running);
+    assert_eq!(client.status().unwrap().run_state, RunState::Joined);
+    client.activate_script("probe").unwrap();
     wait_for("three runs", || {
         c.store().get_f64("probe.n").unwrap_or(0.0) >= 3.0
     });
@@ -144,7 +143,7 @@ fn reactor_control_over_rpc_with_a_simulated_hal() {
             > 0.0
     });
 
-    client.stop().unwrap();
+    client.deactivate_all().unwrap();
     let page = client
         .records(RecordQuery {
             after_seq: 0,

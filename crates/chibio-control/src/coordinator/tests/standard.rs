@@ -57,10 +57,7 @@ fn standard_experiment_48h() {
     assert_eq!(rc.scripts.len(), 2);
 
     rig.stop(&c);
-    assert!(matches!(
-        c.status().unwrap().run_state,
-        RunState::Idle { .. }
-    ));
+    assert_eq!(c.status().unwrap().run_state, RunState::Joined);
 
     // Data: every record, contiguous, with slot and segment.
     let recs = all_records(&c);
@@ -85,21 +82,25 @@ fn standard_experiment_48h() {
         cycle.len()
     );
     assert!(f(cycle.last().unwrap(), "cycle.od") > 0.0);
-    assert_eq!(events(&recs, "start").len(), 1);
-    assert_eq!(events(&recs, "stop").len(), 1);
+    assert_eq!(events(&recs, "joined").len(), 1);
+    assert_eq!(events(&recs, "script_activated").len(), 2);
+    assert_eq!(events(&recs, "script_deactivated").len(), 2);
     // t_exp of the last sample ≈ 48 h.
     let t_last = cycle.last().unwrap().t_exp;
     assert!((t_last - hours * 3600.0).abs() < 120.0, "t_exp {t_last}");
-    // The stop flushed everything.
-    let st = c.status().unwrap();
-    assert_eq!(st.last_flushed_seq, recs.last().unwrap().seq);
-
-    // The database has every record.
-    assert_eq!(db_records(&rig), recs);
-
     // History stays bounded.
     let h = c.history(Default::default()).unwrap();
     assert!(!h.points.is_empty() && h.points.len() < 200);
+
+    // Leaving the experiment flushes everything and writes the final
+    // checkpoint (no script active).
+    rig.drive(|| c.leave_experiment().unwrap());
+    let (_, last_seq, run) = db_checkpoints(&rig).pop().unwrap();
+    assert_eq!(last_seq, db_records(&rig).last().unwrap().seq);
+    assert!(run.active.is_empty());
+
+    // The database has every record (plus the end-of-experiment ones).
+    assert!(db_records(&rig).starts_with(&recs));
 
     // CSV export (the supervisor adds joined devices to experiment.json).
     rig.exps.add_device(&rig.exp.folder, &rig.id).unwrap();

@@ -32,8 +32,8 @@ const MAX_ITERS = 1000000;  // no cap on the doubling (C6 caps at 3)
 on(event("cycle.pumped_out"), "handle_pumped_out");
 on(event("c5.dose_done"), "handle_dose_done");
 
-state.n = 0;
-state.timept = 0;
+persist.n = 0;
+persist.timept = 0;
 
 // p: #{ timept (int), dose0, max_iters }
 // -> () when no dose is due, else #{ iters, dose, level, duration }
@@ -53,10 +53,10 @@ fn dose_step(p) {
 // After pump2's on-time of each cycle (legacy: sleep(Pump2Ontime) before
 // the check): count the time point, and dose if one is due.
 fn handle_pumped_out(ev) {
-    state.timept = (c5.start + state.n).to_int();
-    state.n += 1;
-    c5.timept = state.timept.to_float();
-    let r = dose_step(#{ timept: state.timept, dose0: c5.dose0, max_iters: MAX_ITERS });
+    persist.timept = (c5.start + persist.n).to_int();
+    persist.n += 1;
+    c5.timept = persist.timept.to_float();
+    let r = dose_step(#{ timept: persist.timept, dose0: c5.dose0, max_iters: MAX_ITERS });
     if r == () { return; }
     let d = r.duration;
     if d > c5.max_dose_s { d = c5.max_dose_s; }

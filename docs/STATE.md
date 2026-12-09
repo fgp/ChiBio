@@ -112,7 +112,7 @@ is defined once; commented SQL; tables
 |---|---|---|
 | `experiment` | one row: `folder`, `name`, `created`, `created_clock`, `ended`, `notes` (v2) | supervisor |
 | `devices` | `dev` (integer key), `device_id`, `name`, `joined_at` (`NULL` = named but never started) | reactor (join), supervisor (`name`) |
-| `run_config` | per device: `first_start`, `initial_values` (JSON) | reactor, once |
+| `run_config` | per device: `first_start`, `initial_values` (JSON, always `{}` since B1) | reactor, once (at the join) |
 | `scripts` | per device and script: `name`, `origin`, `sha256`, `source` | reactor, once |
 | `records` | the record stream (§6): `seq`, `kind`, times, `segment`, `slot`, `source`, `event`, `data` (JSON) | reactor |
 | `variables` | `var` (integer key) per (`name`, `type`) | any, insert only |
@@ -137,11 +137,12 @@ is trusted time: `create_experiment` requires `Synced`/`UserConfirmed`, or a
 `confirm_time` that it applies first.
 
 ### 3.3 Run configuration
-Written once, at the first start of the device in the experiment, in the
+Written once, at the join of the device to the experiment, in the
 same transaction as the first records and the first checkpoint: the scripts
 (`name`, `origin` = `inline` or `library:<path>`, `sha256` lowercase hex,
-`source`), `first_start` and `initial_values`. Later starts in the same
-experiment reuse the snapshots; library edits are ignored (D18). The
+`source`), `first_start` (the join time) and `initial_values` (obsolete,
+`{}`). Activations in the same experiment reuse the snapshots; library
+edits are ignored (D18). The
 database refuses a second run configuration for a device, and a script row
 whose hash does not match its source.
 
@@ -175,7 +176,7 @@ whose hash does not match its source.
 | `seq` | | per device, from 1, increasing by 1 |
 | `written_at` | epoch ms | wall time of the commit |
 | `last_record_seq` | | the last record committed with it: every record up to it is in the database |
-| `run` | `RunCheckpoint` (JSON) | lifecycle (`running`/`idle`), `elapsed_s` and `last_commit_wall` (taken at the same instant), `last_commit_trusted`, `segment`, `segment_tentative`, `unresolved_segments`, `last_flushed_seq` (= `last_record_seq`), script timers (including queued named events: `TimerState.event`, SCRIPTING.md §3.6), script health (`failed` persists), resources owned by `manual` |
+| `run` | `RunCheckpoint` (JSON) | the **active set** (`active`: names of the active scripts; the legacy `lifecycle` field is read only: `running` = all scripts that had not failed, `idle` = none), `last_runs` (per script and handler: the last run's `t_exp`, for `ev.first`), `elapsed_s` and `last_commit_wall` (taken at the same instant), `last_commit_trusted`, `segment`, `segment_tentative`, `unresolved_segments`, `last_flushed_seq` (= `last_record_seq`), script timers (including queued named events: `TimerState.event`, SCRIPTING.md §3.6), script health (`failed` persists), resources owned by `manual` |
 | `vars` | `VarsFile` (JSON) | every `persist` variable: desired raw outputs, calibration (`od.*`), exported and option values |
 | `script_state` | `{script: ScriptStateFile}` (JSON) | the committed `state` map of each script |
 
@@ -255,8 +256,9 @@ In one read transaction: the device's `devices` row, `run_config` and
 
 | `event` | `source` | `data` |
 |---|---|---|
-| `start` | runtime | `{scripts: {name: sha256}, initial_values}` |
-| `stop` | runtime | `{reason: "user" \| "experiment_end" \| "shutdown"}` |
+| `joined` | runtime | `{scripts: {name: sha256}}` |
+| `script_activated` | runtime | `{script, by: "user"}` |
+| `script_deactivated` | runtime | `{script, by: "user" \| "self" \| "failure" \| "experiment_end", released}` |
 | `resume` | runtime | `{checkpoint_seq, data_seq, gap_s \| null, fallback}` |
 | `checkpoint_fallback` | runtime | `{bad_seq, used_seq, error}` |
 | `record_dropped` | runtime | `{error}` (replaces a record the database refuses) |
@@ -270,7 +272,7 @@ In one read transaction: the device's `devices` row, `run_config` and
 | `outputs_reapplied` | runtime | `{boot_epoch}` |
 | `heater_locked` / `heater_unlocked` | hal | the `HeaterLock` / `{}` |
 | `variable_set` | manual | `{name, value, old}` (API writes) |
-| `od_calibrated` | manual | `{raw, actual_od, od_zero}` |
+| `od_calibrated` | manual | `{raw, actual_od, od_zero}` (removed in B2) |
 | `clock_discrepancy` | runtime | `{delta_s}` |
 | `script_log` | script | `{level, message}` (warn/error only) |
 
@@ -299,8 +301,9 @@ In one read transaction: the device's `devices` row, `run_config` and
 ## 7. Records on disk
 
 Records are buffered in memory and committed every `flush_interval` (60 s,
-D21), with every checkpoint, at every lifecycle change (start, stop,
-resume) and on clean shutdown. A commit that fails (e.g. busy timeout) is
+D21), with every checkpoint, at the join, at the end of the experiment, at
+a resume and on clean shutdown. (Activations and deactivations do not force
+one: the active set reaches the next checkpoint on the normal interval.) A commit that fails (e.g. busy timeout) is
 rolled back, the batch stays in the buffer and is retried at the next
 commit: nothing is lost unless the process dies meanwhile. Records buffered
 but not committed at a crash are lost (≤ one flush interval); commits since
@@ -327,10 +330,13 @@ from the database.
    rebuild the history and the recent-record tail from the records.
 3. Wait in `WaitingForReactor` until the HAL reports the device Ready (any
    slot). Never wait for the clock.
-4. If the persisted lifecycle is `running`: open a new segment (§4), write a
-   `resume` event, re-apply the desired outputs (acquire leases first),
-   restore the scripts (docs/SCRIPTING.md §8) and schedule their timers.
-   Otherwise go `Idle`.
+4. A device that has joined the experiment (it has a run configuration)
+   always resumes: open a new segment (§4), write a `resume` event,
+   re-apply the desired outputs (acquire leases first), and start the
+   scripts of the checkpoint's active set (docs/SCRIPTING.md §8: ownership
+   claimed and timers scheduled, the activation check does not run again;
+   `persist` and `state` restored). Without a checkpoint nothing is active.
+   A device that has not joined goes `Idle`.
 
 ## 10. CSV export (`ControlService::export_csv`, `chibioctl export`)
 * Read from the database in one read transaction per export.
@@ -372,26 +378,26 @@ Decisions where the text above left room:
 Decisions where the text above left room (module docs of `coordinator` have
 the details):
 
-* **First start needs a trusted clock** (`ClockUnconfirmed` otherwise). The
+* **The join needs a trusted clock** (`ClockUnconfirmed` otherwise). The
   zero-gap rule cannot express "t_wall wrong but t_exp right" for a run that
   has no earlier commit, and a user is present (as for `create_experiment`).
   Later starts and resumes never wait for the clock.
-* **Order of the first start:** load and validate the scripts, open the
-  stream, write the `start` record, start the scripts (initial values are
-  validated here), *then* commit the run configuration, the records and the
-  first checkpoint in one transaction. A start that fails leaves nothing
-  behind (the buffered records are discarded), so the configuration can
-  still be fixed.
+* **Order of the join:** load and validate the scripts, open the stream,
+  write the `joined` record, start the host (every script inactive), *then*
+  commit the run configuration, the records and the first checkpoint in one
+  transaction. A join that fails leaves nothing behind (the buffered records
+  are discarded), so the configuration can still be fixed. Activation and
+  deactivation write `script_activated` / `script_deactivated` records and
+  mark the state dirty: the active set goes into the next checkpoint on the
+  normal interval (no extra checkpoint).
 * **Real gap only if** the clock is trusted, the checkpoint's segment was not
   tentative and `wall ≥ last_commit_wall`. Otherwise zero gap, tentative
   segment anchored at the checkpoint's `last_commit_wall`; while tentative,
   `t_wall = last_commit_wall + (mono − mono_at_resume)` (so `gap_s` corrects
   `t_wall` and `t_exp` alike). A previous tentative segment becomes
   `clock_unresolved` when the next tentative one opens.
-* **Stop → start within one process** opens a new segment without a gap
-  (monotonic time continues); if the segment was tentative, the new one shares
-  its anchor, and the confirmation writes one `clock_confirmed` per segment
-  (same `gap_s`).
+* **Segments open only at resumes.** Deactivating and activating scripts
+  within one process does not open one; `t_exp` runs through.
 * **Pause (device Faulted/Absent, HAL down) does not open a segment**; time is
   continuous in the process. `device_unavailable` / `device_ready` mark it.
 * **No checkpoint, but a run configuration and records** (cannot be written
@@ -402,10 +408,10 @@ the details):
   has rolled back its `state`); manual measurements during an active run add
   a `manual` sample (`manual.od`, `manual.od_raw`, `manual.fp_*`,
   `manual.<band>`, `temp.*`).
-* **Clean shutdown** writes `stop {reason: "shutdown"}` but keeps
-  `lifecycle: running`, and stores the desired outputs and `manual`
+* **Clean shutdown** keeps the active set in its final checkpoint (the
+  resume starts the same scripts without running their checks), and stores the desired outputs and `manual`
   ownership from *before* the scripts stopped, so the resume re-applies them.
-* **Idle runs** (joined, not started in this process): calibration and raw
+* **Joined, waiting for the device** (resume pending): calibration and raw
   configuration values (`od.*`, `pump*.period`, …) are restored at join and
   written into the next checkpoint; everything else is carried over from the
   loaded checkpoint.

@@ -22,7 +22,7 @@ export("timept", #{ default: 0.0, record: true });
 
 on(event("cycle.measured"), "handle_measured");
 
-state.n = 0;
+persist.n = 0;
 
 // p: #{ timept, rategain } -> #{ uv }
 fn c4_step(p) {
@@ -32,8 +32,8 @@ fn c4_step(p) {
 }
 
 fn handle_measured(ev) {
-    let timept = c4.start + state.n;
-    state.n += 1;
+    let timept = c4.start + persist.n;
+    persist.n += 1;
     let r = c4_step(#{ timept: timept, rategain: c4.rategain });
     let u = clamp(r.uv, 0.0, 1.0);
     uv.level = u;

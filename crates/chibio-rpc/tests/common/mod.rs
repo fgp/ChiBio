@@ -247,17 +247,11 @@ pub fn var_snapshot() -> VarSnapshot {
 }
 
 pub fn run_config() -> RunConfig {
-    let mut initial_values = BTreeMap::new();
-    initial_values.insert(vn("thermostat.target"), Value::Float(32.5));
-    initial_values.insert(vn("cycle.period"), Value::Int(60));
-    initial_values.insert(vn("stir.on"), Value::Bool(true));
-    initial_values.insert(vn("device.label"), Value::String("a".into()));
     RunConfig {
         scripts: vec![
             ScriptSpec { name: "thermostat".into(), source: ScriptSource::Library { path: "std/thermostat.rhai".into() } },
             ScriptSpec { name: "mine".into(), source: ScriptSource::Inline { code: "fn on_start() { }\n".into() } },
         ],
-        initial_values,
     }
 }
 
@@ -299,8 +293,7 @@ pub fn status_variants() -> Vec<ReactorStatus> {
         RunState::WaitingForReactor { resume_pending: true },
         RunState::Idle { error: Some("no HAL".into()) },
         RunState::Idle { error: None },
-        RunState::Running,
-        RunState::Stopping,
+        RunState::Joined,
         RunState::Paused { reason: "HAL down".into() },
     ];
     states
@@ -679,14 +672,17 @@ impl ReactorControl for FakeReactorControl {
         self.beh.enter(format!("script_state {script}"))?;
         Ok(script_state_map())
     }
-    fn configure(&self, config: RunConfig) -> ControlResult<()> {
-        self.beh.enter(format!("configure {config:?}"))
+    fn join(&self, config: RunConfig) -> ControlResult<()> {
+        self.beh.enter(format!("join {config:?}"))
     }
-    fn start(&self) -> ControlResult<()> {
-        self.beh.enter("start".into())
+    fn activate_script(&self, name: &str) -> ControlResult<()> {
+        self.beh.enter(format!("activate_script {name}"))
     }
-    fn stop(&self) -> ControlResult<()> {
-        self.beh.enter("stop".into())
+    fn deactivate_script(&self, name: &str) -> ControlResult<()> {
+        self.beh.enter(format!("deactivate_script {name}"))
+    }
+    fn deactivate_all(&self) -> ControlResult<()> {
+        self.beh.enter("deactivate_all".into())
     }
     fn history(&self, query: HistoryQuery) -> ControlResult<History> {
         self.beh.enter(format!("history {query:?}"))?;

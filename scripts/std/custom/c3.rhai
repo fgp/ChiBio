@@ -30,8 +30,8 @@ export("integral2", #{ default: 0.0, record: true });
 
 on(event("cycle.measured"), "handle_measured");
 
-state.integral = 0.0;
-state.integral2 = 0.0;
+persist.integral = 0.0;
+persist.integral2 = 0.0;
 
 // p: #{ growth, setpoint, kp, ki, ki2, integral, integral2 }
 // -> #{ uv, integral, integral2 }
@@ -52,10 +52,10 @@ fn c3_step(p) {
 
 fn handle_measured(ev) {
     let r = c3_step(#{ growth: cycle.growth_rate, setpoint: c3.setpoint, kp: c3.kp,
-                       ki: c3.ki, ki2: c3.ki2, integral: state.integral,
-                       integral2: state.integral2 });
-    state.integral = r.integral;
-    state.integral2 = r.integral2;
+                       ki: c3.ki, ki2: c3.ki2, integral: persist.integral,
+                       integral2: persist.integral2 });
+    persist.integral = r.integral;
+    persist.integral2 = r.integral2;
     let u = clamp(r.uv, 0.0, 1.0);
     uv.level = u;
     c3.uv_level = u;

@@ -13,12 +13,14 @@ rhai 1.27 with the `sync` feature.
 * A script is one `.rhai` file. Its **name** is the file stem, e.g.
   `thermostat` for `thermostat.rhai`: `[a-z][a-z0-9_]{0,31}`, not a reserved
   namespace (§4.1).
-* A reactor run attaches several scripts (the standard run:
-  `std/thermostat.rhai` + `std/cycle.rhai`). Library scripts live in
-  `scripts/` (`scripts/std/…`, `scripts/std/custom/…`). At a reactor's first
-  start in an experiment, the attached sources are **snapshotted** into the
-  experiment; later edits to the library have no effect until the next
-  experiment.
+* A reactor **joins** an experiment with several scripts (the standard
+  set: `std/thermostat.rhai` + `std/cycle.rhai`). Library scripts live in
+  `scripts/` (`scripts/std/…`, `scripts/std/custom/…`). At the join the
+  attached sources are **snapshotted** into the experiment; later edits to
+  the library have no effect until the next experiment. After the join every
+  script is **inactive**; the user **activates** and deactivates them one by
+  one (§8). An inactive script has its variables (options and exports are
+  writable) but runs nothing and owns nothing.
 * A script has two parts:
   * the **top level** — declarations only, run when the script is loaded
     (and again on every restart);
@@ -33,12 +35,12 @@ export("target", #{ unit: "°C", min: 0.0, max: 50.0, default: 37.0,
 own(["heater"]);
 on(every(30.0), "handle_tick");
 
-state.integral = 0.0;          // persistent field, declared by its default
+persist.integral = 0.0;        // field kept for the experiment, declared by its default
 const GAIN_P = 0.25;
 
 fn handle_tick(ev) {
     let e = thermostat.target - temp.ir;   // device variables are read directly
-    heater.duty = clamp(GAIN_P * e + state.integral, 0.0, 1.0);
+    heater.duty = clamp(GAIN_P * e + persist.integral, 0.0, 1.0);
 }
 ```
 
@@ -60,7 +62,7 @@ Allowed at the top level, and nowhere else (except `on(after(..))`, §3.3):
 
 Rules (violations are load errors, shown in the UI and as `ControlError::Script`):
 * **No `let` at the top level.** Values there would silently not persist. Use
-  `state.x = …` or `const`.
+  `persist.x = …`, `state.x = …` or `const`.
 * **No hardware or measurement calls at the top level.**
   `measure_*`, `read_temperatures`, `record` and writes to device variables
   are not available while loading.
@@ -68,6 +70,8 @@ Rules (violations are load errors, shown in the UI and as `ControlError::Script`
   may not have values yet).
 * Every handler named in `on(..)` must exist and take exactly one parameter
   (`ev`).
+* `on(activate, "handler")` (at most once, top level only) declares the
+  **activation check** (§8).
 * Declared names must be identifiers (`[a-z][a-z0-9_]{0,31}`) and unique
   within the script.
 
@@ -91,8 +95,14 @@ Rules (violations are load errors, shown in the UI and as `ControlError::Script`
   write its exports; the API may write them only if `writable`.
 * **Options** are user parameters (e.g. `cycle.mode`). The API can always
   write them; **the script cannot** (writing one is an error).
-* Initial values: the default, or the run's `initial_values`, or on resume
-  the persisted value.
+* Initial values: the default, or on resume the persisted value. There are
+  no per-run initial values any more: options are set (through the API)
+  while the script is inactive, before it is activated.
+* An export with `persist: false` (status and progress values) is **not**
+  checkpointed and goes back to its default whenever the script is
+  deactivated (in every reactor state, whatever the cause) and on resume.
+  The reset is an ordinary write: it is recorded and visible at once.
+  Exports with `persist: true` keep their value across deactivation.
 
 ---
 
@@ -114,9 +124,11 @@ docs/EVENTS.md) will use the same `on(<event>, "<handler>")` form.
 
 ### 3.2 Timing rules
 * Time is **experiment time** `t_exp` (seconds; docs/STATE.md §4).
-* `every(p)`: the first run is **due immediately** when the run starts
-  (legacy: the cycle and the thermostat start at once); afterwards due at
-  `t0 + k·p`. 
+* `every(p)`: the first run is **due immediately** when the script is
+  activated (legacy: the cycle and the thermostat start at once); afterwards
+  due at `t0 + k·p`. After a re-activation `ev.dt` covers the inactive time,
+  `ev.missed` is 0 and `ev.first` is true only if the handler never ran in
+  this experiment. Events sent to an inactive script are dropped.
 * **Missed runs run once** (D19). If a handler is due while the script is
   busy (another handler, a long measurement), or the process was down, it runs once when
   possible; `ev.missed` says how many due times were skipped; the next due
@@ -269,9 +281,11 @@ re-applied on resume and after a HAL `boot_epoch` change. They are
 ### 4.3 Ownership
 * `own(["heater", "pump1"])` takes the named resource namespaces for the
   whole run. Owning a namespace means owning all its variables.
-* Ownership is exclusive across scripts. Conflicts are rejected when the run
-  starts (`ControlError::Script`). The `manual` owner yields resources to
-  scripts at start.
+* Ownership is held only while a script is **active**, and is exclusive
+  across active scripts. A conflict is rejected at the **activation**
+  (`ControlError::ResourceBusy`, naming the owner). The `manual` owner
+  yields resources to a script that is activated. Deactivation releases the
+  resources (outputs go to their safe values).
 * Writing a raw variable you do not own is an error: *"'heater.duty' is not
   owned by this script (owner: manual)"*.
 * The runtime holds a HAL lease per script for its resources and keeps the
@@ -322,6 +336,7 @@ Available in handlers and helpers (not at the top level, except `every`,
 | `pump_run(ns, seconds)`, `pump_run(ns, seconds, opts)` | () | HAL-timed pump run (§5.1); `opts`: `dir` (1 / −1), `done` |
 | `pulse(ns, level, seconds)`, `pulse(ns, level, seconds, opts)` | () | HAL-timed pulse of an LED, `uv` or `laser` (§5.1); `opts`: `done` |
 | `clamp(x, lo, hi)` | float | convenience |
+| `deactivate()` | () | switches this script off (self-deactivation): after the run's effects are committed the script is deactivated like by the user (`script_deactivated {by: "self"}`) |
 
 Measurements are atomic HAL operations; they never see another script's
 lights. They take time (an OD reading ≈ 1 s); only this script waits.
@@ -362,14 +377,25 @@ duration does not depend on the script, the runtime or the RPC latency.
 
 ---
 
-## 6. The `state` namespace (persistent values)
+## 6. The `persist` and `state` namespaces (private memory)
 
-* `state` is the running script's **private** map of persistent fields. It
-  works everywhere — handlers and helpers.
-* **Declaration:** assigning `state.x = <default>` at the top level declares
-  `x`. After loading, only declared fields exist: writing or reading an
-  undeclared field is an error (*"state.integal is not declared (declared:
-  integral, last_target)"*).
+* A script has two **private** maps, both declared at the top level by their
+  defaults, both checkpointed and restored on resume, both working
+  everywhere (handlers and helpers):
+  * `persist.x` keeps its value for the whole experiment, across
+    deactivation and re-activation: controller integrals, histories,
+    counters, a calibration's zero.
+  * `state.x` is set back to its default whenever the script is
+    **deactivated** (by the user, by itself, by a failure, by
+    `deactivate_all` or at the end of the experiment, in every reactor
+    state): per-activation bookkeeping (the time a cycle started, whether a
+    warning was given). Resume restores it if the script was active.
+* A name is declared in one of the two maps only. The rules below apply to
+  both (the text says `state`).
+* **Declaration:** assigning `state.x = <default>` (or `persist.x`) at the
+  top level declares `x`. After loading, only declared fields exist: writing
+  or reading an undeclared field is an error (*"persist.integal is not
+  declared (declared: integral, last_target)"*).
 * **Types:** each field keeps the type of its default; ints and floats
   convert into each other; assigning another type is an error. Allowed:
   numbers, bools, strings, and arrays/maps of those (contents not
@@ -410,8 +436,9 @@ duration does not depend on the script, the runtime or the RPC latency.
   (outputs go safe), a `script_failed` event is written, and the UI shows the
   error. Other scripts are unaffected — the thermostat keeps going when the
   cycle fails. A failed script stays failed across restarts until the run is
-  stopped and started again.
-* **Stopping** a run sets a stop flag: a blocking call returns at once and
+  deactivated and activated again (which clears the failure). A failed
+  script is inactive.
+* **Deactivating** a script sets a stop flag: a blocking call returns at once and
   every runtime call fails with a termination error, so handlers unwind quickly.
 * Panics in native functions are caught and become script errors.
 * Scripts cannot access files, the network or the clock other than through
@@ -421,16 +448,31 @@ duration does not depend on the script, the runtime or the RPC latency.
 
 ## 8. Lifecycle as seen from a script
 
-1. **Start** (first in the experiment): load (top level), apply
-   `initial_values`, take ownership, run every `every` handler immediately
-   with `ev.first = true`.
-2. **Stop / start again** within the experiment: the same snapshots,
-   committed `state` and timers continue; `ev.dt` covers the stopped time.
-3. **Resume** after a restart: load, restore `state` and variables, re-apply
-   outputs, then due handlers run once (`ev.missed`, `ev.dt`,
-   `ev.dt_reliable`).
-4. **Device faulted/absent or HAL down:** handlers are not run (the run is
-   `Paused`), `state` is kept; on recovery, due handlers run once.
+1. **Join** (once per experiment): the sources are snapshotted and loaded
+   (top level run, variables declared), every script is `Inactive`. `t_exp`
+   runs from here to the end of the experiment.
+2. **Activation** (`activate_script`): the **activation check** runs first,
+   if the script declares one with `on(activate, "handler")`. It is
+   read-only: no hardware, no writes, no `emit`, no `state`/`persist`
+   changes (an attempt is an error); reading variables and `now()` is fine.
+   A throw refuses the activation (`ControlError::Script` with the message).
+   Then the ownership is taken (`ResourceBusy` names the owner; `manual`
+   yields) and the script runs: every `every` handler at once, with
+   `ev.first = true` only if it never ran in this experiment.
+3. **Deactivation** (`deactivate_script`, `deactivate_all`, `deactivate()`
+   in a script, a failure, the end of the experiment): the stop flag ends a
+   running handler, its effects are discarded (after `deactivate()` the run's
+   effects are committed first), queued events and one-shots are dropped,
+   resources are released, `state` and the `persist: false` exports go back
+   to their defaults; `persist` and the other exports are kept. Accepted in
+   every state of a joined reactor, also while paused or waiting for the
+   device.
+4. **Resume** after a restart: load, restore `persist`, `state` and
+   variables, claim and re-apply outputs of the scripts that were active
+   (the check does not run again), then due handlers run once (`ev.missed`,
+   `ev.dt`, `ev.dt_reliable`).
+5. **Device faulted/absent or HAL down:** handlers are not run (the reactor
+   is `Paused`), memory is kept; on recovery, due handlers run once.
 
 ---
 
@@ -446,8 +488,8 @@ export("enabled", #{ default: true, writable: true, record: true });
 own(["heater"]);
 on(every(30.0), "handle_tick");
 
-state.integral = 0.0;
-state.last_target = -1.0;
+persist.integral = 0.0;
+persist.last_target = -1.0;
 
 const MPC_GAIN = 2.5;
 
@@ -473,7 +515,7 @@ fn handle_tick(ev) {
 
     // PI term (legacy constants; dt = the nominal 30 s period).
     let e = target - current;
-    let i = state.integral;
+    let i = persist.integral;
     let p = 0.0;
     if e.abs() < 2.0 {
         i += 0.0005 * 30.0 * e;
@@ -481,10 +523,10 @@ fn handle_tick(ev) {
     } else {
         p = 0.5 * e;
     }
-    if (target - state.last_target).abs() > 2.0 { i = 0.0; }   // big setpoint jump resets
+    if (target - persist.last_target).abs() > 2.0 { i = 0.0; }   // big setpoint jump resets
     i = clamp(i, 0.0, 1.0);
-    state.integral = i;
-    state.last_target = target;
+    persist.integral = i;
+    persist.last_target = target;
 
     heater.duty = clamp(p + i + mpc, 0.0, 1.0);
 }
@@ -505,8 +547,8 @@ export("od", #{ default: 0.0, record: true });
 on(every(60.0), "handle_cycle_start");
 
 state.cycles = 0;
-state.integral = 0.0;
-state.integral2 = 0.0;
+persist.integral = 0.0;
+persist.integral2 = 0.0;
 state.last_od = -1.0;
 state.pump1_history = [];          // last 10 pump1 rates (pastpumping check)
 state.dt = 0.0;                    // the current cycle's ev.dt / ev.dt_reliable
@@ -568,11 +610,11 @@ fn regulate(od) {
 
     let err = od - target;
     let d = od - state.last_od;
-    if err < 0.01 { state.integral = 0.0; }
-    else if d.abs() < 0.05 && err > 0.025 { state.integral += 0.1 * err; }
-    if err.abs() > 0.1 && d.abs() < 0.05 { state.integral2 = 0.0; }
-    else if d.abs() < 0.1 { state.integral2 += 0.01 * err; p1 *= 0.7; }
-    p1 += state.integral + state.integral2;
+    if err < 0.01 { persist.integral = 0.0; }
+    else if d.abs() < 0.05 && err > 0.025 { persist.integral += 0.1 * err; }
+    if err.abs() > 0.1 && d.abs() < 0.05 { persist.integral2 = 0.0; }
+    else if d.abs() < 0.1 { persist.integral2 += 0.01 * err; p1 *= 0.7; }
+    p1 += persist.integral + persist.integral2;
     if d > 0.04 { p1 = 0.0; }
     clamp(p1, 0.0, 0.02)
 }

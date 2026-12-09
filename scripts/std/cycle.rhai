@@ -164,14 +164,14 @@ export("fp3_emit1", #{ default: 0.0 });
 export("fp3_emit2", #{ default: 0.0 });
 export("cycles", #{ default: 0, description: "number of the current cycle (set after the measurement)" });
 
-state.cycles = 0;
-state.integral = 0.0;
-state.integral2 = 0.0;
-state.last_od = 0.0;
-state.have_last = false;
-state.p1_hist = [];            // signed pump1 rates of the last 10 cycles, oldest first
-state.zz_target = 0.0;
-state.zz_switch = 0;
+persist.cycles = 0;
+persist.integral = 0.0;
+persist.integral2 = 0.0;
+persist.last_od = 0.0;
+persist.have_last = false;
+persist.p1_hist = [];            // signed pump1 rates of the last 10 cycles, oldest first
+persist.zz_target = 0.0;
+persist.zz_switch = 0;
 state.started = 0;             // number of the cycle in progress
 state.ev_dt = 0.0;             // time since the previous cycle's start (0: unknown)
 state.ev_dt_reliable = false;
@@ -337,30 +337,30 @@ fn regulate_step(n, od) {
     // Time since the previous cycle: unknown on the first run, after an
     // unconfirmed-clock resume, or after a long gap -> no regulation step.
     let dt = state.ev_dt;
-    if !state.have_last || !state.ev_dt_reliable || dt <= 0.0 || dt > 3.0 * PERIOD { dt = (); }
+    if !persist.have_last || !state.ev_dt_reliable || dt <= 0.0 || dt > 3.0 * PERIOD { dt = (); }
     let od_prev = ();
-    if state.have_last { od_prev = state.last_od; }
+    if persist.have_last { od_prev = persist.last_od; }
     let mode = cycle.mode;
     let i = #{ cycles: n, od: od, od_target: cycle.od_target, volume: cycle.volume_ml,
                dt: dt, od_prev: od_prev, rate_dt: dt };
-    i.integral = state.integral;
-    i.integral2 = state.integral2;
-    i.p1_hist = state.p1_hist;
+    i.integral = persist.integral;
+    i.integral2 = persist.integral2;
+    i.p1_hist = persist.p1_hist;
     i.chemostat = mode == "chemostat";
     i.chemostat_p1 = cycle.chemostat_p1;
     i.zigzag = cycle.zigzag;
     i.zig = cycle.zigzag_width;
-    i.zz_target = state.zz_target;
-    i.zz_switch = state.zz_switch;
+    i.zz_target = persist.zz_target;
+    i.zz_switch = persist.zz_switch;
     i.growth = cycle.growth_rate;
     i.dir1 = cycle.pump1_direction;
     i.dir2 = cycle.pump2_direction;
     let r = regulate_od(i);
     if r.warning != () { log_warn(r.warning); }
-    state.integral = r.integral;
-    state.integral2 = r.integral2;
-    state.zz_target = r.zz_target;
-    state.zz_switch = r.zz_switch;
+    persist.integral = r.integral;
+    persist.integral2 = r.integral2;
+    persist.zz_target = r.zz_target;
+    persist.zz_switch = r.zz_switch;
     cycle.growth_rate = r.growth;
     #{ p1: r.p1, p2: r.p2 }
 }
@@ -402,7 +402,7 @@ fn handle_tick(ev) {
     }
     if why != "" {
         if !state.delay_warned {             // once per cycle
-            log_warn("cycle " + (state.cycles + 1) + " delayed: " + why);
+            log_warn("cycle " + (persist.cycles + 1) + " delayed: " + why);
             state.delay_warned = true;
         }
         return;
@@ -412,7 +412,7 @@ fn handle_tick(ev) {
 
 fn start_cycle(t) {
     stir.level = 0.0;
-    state.started = state.cycles + 1;        // this cycle's number (legacy: incremented first)
+    state.started = persist.cycles + 1;        // this cycle's number (legacy: incremented first)
     state.ev_dt = 0.0;
     if state.start_t >= 0.0 { state.ev_dt = t - state.start_t; }
     state.ev_dt_reliable = state.dt_ok;
@@ -453,14 +453,14 @@ fn handle_settled(ev) {
     }
     pump1.rate = p1;                         // slow PWM, continuous (legacy)
     pump2.rate = 0.0;                        // pump2: one timed run per cycle
-    state.p1_hist.push(p1);
-    if state.p1_hist.len() > 10 { state.p1_hist.remove(0); }
+    persist.p1_hist.push(p1);
+    if persist.p1_hist.len() > 10 { persist.p1_hist.remove(0); }
 
     cycle.cycles = n;
     record_cycle(od, t, p1, p2);
-    state.last_od = od;
-    state.have_last = true;
-    state.cycles = n;
+    persist.last_od = od;
+    persist.have_last = true;
+    persist.cycles = n;
 
     emit("measured");                        // light, custom programs
     // Pump out (no stirring meanwhile); the HAL reports the end.
@@ -482,7 +482,7 @@ fn handle_pumpout_done(ev) {
 
 fn handle_pumped_out(ev) {
     emit("pumped_out");
-    if state.started == state.cycles {       // (not a newer cycle's settle)
+    if state.started == persist.cycles {       // (not a newer cycle's settle)
         restore_stir();
         state.mixed_since = now();
         state.cycle_ended = 0.0;

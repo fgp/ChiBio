@@ -19,7 +19,8 @@ use chibio_api::control::{
     ControlError, ControlResult, HandlerRun, ScriptErrorInfo, ScriptState, ScriptStatus,
 };
 use chibio_api::data::{PersistedScriptState, TimerState, events};
-use chibio_api::vars::{Owner, Value, VarMeta, VarName};
+use chibio_api::vars::{Owner, Value, VarKind, VarMeta, VarName};
+use crate::store::Writer;
 use chibio_clock::Signal;
 use rhai::{Dynamic, Map};
 use sha2::{Digest, Sha256};
@@ -386,6 +387,12 @@ impl ScriptHost {
                         serde_json::json!({"script": name, "field": field, "reason": why}),
                     );
                 }
+            }
+            // An inactive script has its `state` at the defaults (a script
+            // deactivated while the resume was pending, or by an older
+            // writer of the checkpoint).
+            if !restore.active.contains(&name) {
+                lock(&c.ctx.state).reset_session();
             }
             let mut timers = Timers::default();
             let from_timers = restore
@@ -779,6 +786,20 @@ impl ScriptHost {
         }
     }
 
+    /// Waits until the threads of the inactive scripts have ended (a handler
+    /// inside a HAL call has to return first). For tests and clean shutdowns;
+    /// `deactivate` itself never waits.
+    #[allow(dead_code)]
+    pub(crate) fn join_inactive(&self) {
+        let slots = lock(&self.inner).slots.clone();
+        for s in slots.iter().filter(|s| !s.is_active()) {
+            let t = lock(&s.thread).take();
+            if let Some(t) = t {
+                let _ = t.join();
+            }
+        }
+    }
+
     /// Stops (if running) and removes the scripts' variables from the store.
     pub fn unload(&self) {
         self.stop();
@@ -1063,6 +1084,7 @@ fn deactivate_slot(env: &Env, slot: &Slot, by: &str) -> bool {
         let name = &slot.info.name;
         lock(&hw.actions).pending.retain(|_, p| &p.script != name);
     }
+    reset_memory(env, slot);
     tracing::info!(script = %slot.info.name, %by, "script deactivated");
     env.recorder.event(
         "runtime",
@@ -1070,6 +1092,20 @@ fn deactivate_slot(env: &Env, slot: &Slot, by: &str) -> bool {
         serde_json::json!({"script": slot.info.name, "by": by, "released": released}),
     );
     true
+}
+
+/// At every deactivation (whatever the cause): the `state` map goes back to
+/// its defaults, and so do the exports with `persist: false`. The writes are
+/// recorded like any other.
+fn reset_memory(env: &Env, slot: &Slot) {
+    lock(&slot.ctx.state).reset_session();
+    for m in &slot.info.decl.vars {
+        if m.kind == VarKind::Exported && !m.persist {
+            let _ = env
+                .store
+                .write(m.name.as_str(), m.default.clone(), Writer::Runtime);
+        }
+    }
 }
 
 fn fail(env: &Env, slot: &Slot, error: String) {
@@ -1093,6 +1129,7 @@ fn fail(env: &Env, slot: &Slot, error: String) {
         events::SCRIPT_FAILED,
         serde_json::json!({"script": name, "error": error, "released": released}),
     );
+    reset_memory(env, slot);
     if was_active {
         env.recorder.event(
             "runtime",

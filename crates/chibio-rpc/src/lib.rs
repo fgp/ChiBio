@@ -101,7 +101,7 @@ pub mod deadlines {
     pub const MEASURE: Duration = Duration::from_secs(60);
     /// `scan`, `reset_fault`, `reprobe_slot`, `rescan`.
     pub const SCAN: Duration = Duration::from_secs(60);
-    /// `stop`, `join_experiment`, `leave_experiment`.
+    /// `deactivate_script`, `deactivate_all`, `join_experiment`, `leave_experiment`.
     pub const STOP: Duration = Duration::from_secs(120);
     /// `end_experiment`, `export_csv`.
     pub const LONG: Duration = Duration::from_secs(120);

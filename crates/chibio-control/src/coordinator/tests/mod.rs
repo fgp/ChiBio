@@ -42,10 +42,10 @@ export("missed", #{ default: 0, record: true });
 export("reliable", #{ default: true, record: true });
 export("first", #{ default: false, record: true });
 on(every(60.0), "tick");
-state.n = 0;
+persist.n = 0;
 fn tick(ev) {
-    state.n += 1;
-    probe.n = state.n;
+    persist.n += 1;
+    probe.n = persist.n;
     probe.dt = ev.dt;
     probe.missed = ev.missed;
     probe.reliable = ev.dt_reliable;
@@ -275,7 +275,10 @@ impl Rig {
 
     /// Every script off (the reactor stays joined).
     pub fn stop(&self, c: &Coordinator) {
-        self.drive(|| c.deactivate_all().unwrap());
+        self.drive(|| {
+            c.deactivate_all().unwrap();
+            c.host().join_inactive();
+        });
     }
 
     /// Joins (unless joined already) and switches the named scripts on.

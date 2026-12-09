@@ -61,7 +61,7 @@ pub use ids::{Band, DeviceId, Direction, LeaseId, Led, Output, PumpId, Resource,
 /// (docs/SCRIPTING.md "Namespaces").
 pub const RESERVED_NAMESPACES: &[&str] = &[
     "heater", "stir", "uv", "laser", "led_a", "led_b", "led_c", "led_d", "led_e", "led_f", "led_g", "led_h", "led_i",
-    "led_v", "pump1", "pump2", "pump3", "pump4", "temp", "od", "device", "state", "ev", "manual", "runtime", "hal",
+    "led_v", "pump1", "pump2", "pump3", "pump4", "temp", "od", "device", "state", "persist", "ev", "manual", "runtime", "hal",
     "global", "experiment",
 ];
 

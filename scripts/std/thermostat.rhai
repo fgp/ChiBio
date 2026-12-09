@@ -77,8 +77,8 @@ const IR_MAX_DRIFT = 2.0 / 60.0;  // ... this per second since it (deg C/s)
 const BLIND_DECAY = 0.02;    // integral decrease per run without a usable reading
 on(every(PERIOD), "handle_tick");
 
-state.integral = 0.0;
-state.last_target = -1.0;
+persist.integral = 0.0;
+persist.last_target = -1.0;
 state.last_good_ir = 0.0;
 state.last_good_t = -1.0;    // experiment time of the last usable reading (< 0: none)
 state.faults = 0;
@@ -147,11 +147,11 @@ fn warn_blind(ir, was, duty) {
 // One run without a usable reading: the duty (the decaying integral, 0 if
 // there never was a usable reading).
 fn blind_run(ir, have_last) {
-    let was = state.integral;
+    let was = persist.integral;
     let duty = 0.0;
     if have_last {
         let b = blind_step(#{ integral: was });
-        state.integral = b.integral;
+        persist.integral = b.integral;
         duty = b.duty;
     }
     warn_blind(ir, was, duty);
@@ -182,15 +182,15 @@ fn handle_tick(ev) {
     state.last_good_t = now();
     let r = thermostat_step(#{
         target: thermostat.target,
-        last: state.last_target,
-        integral: state.integral,
+        last: persist.last_target,
+        integral: persist.integral,
         dt: PERIOD,
         ir: t.ir,
         external: temp.external,
         pumping: pump1.rate,
     });
-    state.integral = r.integral;
-    state.last_target = r.last;
+    persist.integral = r.integral;
+    persist.last_target = r.last;
     heater.duty = r.duty;
     thermostat.duty = r.duty;
 }
