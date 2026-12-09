@@ -18,7 +18,7 @@ fn standard_experiment_48h() {
         c.status().unwrap().run_state,
         RunState::Idle { .. }
     ));
-    rig.start(&c, &[("thermostat", THERMOSTAT), ("cycle", CYCLE)]);
+    rig.start(&c, &[("thermostat", THERMOSTAT), ("od_calibration", "own([]);"), ("cycle", CYCLE)]); // stub: the inline cycle does not read it
     assert!(running(&c));
     let st = c.status().unwrap();
     assert!(st.joined);
@@ -54,7 +54,7 @@ fn standard_experiment_48h() {
         .run_config(&rig.id)
         .unwrap()
         .unwrap();
-    assert_eq!(rc.scripts.len(), 2);
+    assert_eq!(rc.scripts.len(), 3);
 
     rig.stop(&c);
     assert_eq!(c.status().unwrap().run_state, RunState::Joined);
@@ -83,8 +83,8 @@ fn standard_experiment_48h() {
     );
     assert!(f(cycle.last().unwrap(), "cycle.od") > 0.0);
     assert_eq!(events(&recs, "joined").len(), 1);
-    assert_eq!(events(&recs, "script_activated").len(), 2);
-    assert_eq!(events(&recs, "script_deactivated").len(), 2);
+    assert_eq!(events(&recs, "script_activated").len(), 3);
+    assert_eq!(events(&recs, "script_deactivated").len(), 3);
     // t_exp of the last sample ≈ 48 h.
     let t_last = cycle.last().unwrap().t_exp;
     assert!((t_last - hours * 3600.0).abs() < 120.0, "t_exp {t_last}");

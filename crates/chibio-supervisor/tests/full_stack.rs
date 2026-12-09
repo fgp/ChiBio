@@ -314,6 +314,7 @@ fn run_config() -> RunConfig {
     RunConfig {
         scripts: vec![
             lib("thermostat"),
+            lib("od_calibration"),
             lib("cycle"),
             ScriptSpec {
                 name: "probe".into(),
@@ -323,17 +324,46 @@ fn run_config() -> RunConfig {
     }
 }
 
+fn var(r: &ReactorClient, name: &str) -> Option<Value> {
+    r.variables()
+        .ok()?
+        .vars
+        .into_iter()
+        .find(|v| v.meta.name.as_str() == name)
+        .map(|v| v.value)
+}
+
+fn set(r: &ReactorClient, name: &str, v: Value) {
+    r.set_variable(&VarName::new(name).unwrap(), v).unwrap();
+}
+
+/// Runs a real, fast OD calibration in the simulator (the thermostat is
+/// active; tolerance wide and hold 0 so that it counts as thermalized at its
+/// first run; 3 readings 6 s apart) and then activates `cycle`, which refuses
+/// to start before.
+fn calibrate_and_activate_cycle(r: &ReactorClient) {
+    set(r, "thermostat.thermalized_tol", Value::Float(10.0));
+    set(r, "thermostat.thermalized_hold_s", Value::Float(0.0));
+    set(r, "od_calibration.n_min", Value::Int(3));
+    set(r, "od_calibration.interval_s", Value::Float(6.0));
+    set(r, "od_calibration.rel_tol", Value::Float(0.2));
+    r.activate_script("od_calibration").unwrap();
+    wait_for("the OD calibration settled", Duration::from_secs(120), || {
+        (var(r, "od_calibration.calibrated") == Some(Value::Bool(true))).then_some(())
+    });
+    r.activate_script("cycle").unwrap();
+}
+
 /// Joins the experiment with the test's scripts, sets their options while
-/// they are inactive, and switches them on.
+/// they are inactive, and switches them on (the cycle after a calibration).
 fn join_and_activate(r: &ReactorClient) {
     r.join(run_config()).unwrap();
-    r.set_variable(&VarName::new("thermostat.target").unwrap(), Value::Float(30.0))
-        .unwrap();
-    r.set_variable(&VarName::new("cycle.mode").unwrap(), Value::String("off".into()))
-        .unwrap();
-    for n in ["thermostat", "cycle", "probe"] {
+    set(r, "thermostat.target", Value::Float(30.0));
+    set(r, "cycle.mode", Value::String("off".into()));
+    for n in ["thermostat", "probe"] {
         r.activate_script(n).unwrap();
     }
+    calibrate_and_activate_cycle(r);
 }
 
 fn all_records(r: &ReactorClient) -> Vec<Record> {
@@ -451,9 +481,12 @@ fn kill_tests() {
     // (docs/UI-BACKEND.md B1.2: no extra checkpoint at an activation), so the
     // newest checkpoint of a process killed minutes after the join knows no
     // active script: the user activates them again.
-    for n in ["thermostat", "cycle", "probe"] {
+    // The calibration is in `persist`, which is checkpointed the same way, so
+    // the cycle needs a new one too.
+    for n in ["thermostat", "probe"] {
         r0.activate_script(n).unwrap();
     }
+    calibrate_and_activate_cycle(&r0);
     probe_advances(&r0, 3, "M0's probe after the respawn");
     assert!(
         events(&all_records(&r0), "resume") >= 1,
@@ -571,7 +604,7 @@ fn kill_tests() {
         let rc = r.run_config(d).unwrap().expect("run configuration");
         let mut names: Vec<&str> = rc.scripts.iter().map(|s| s.name.as_str()).collect();
         names.sort();
-        assert_eq!(names, ["cycle", "probe", "thermostat"]);
+        assert_eq!(names, ["cycle", "od_calibration", "probe", "thermostat"]);
         let ckpts: i64 = r
             .connection()
             .query_row(

@@ -1465,6 +1465,14 @@ impl Inner {
             return Err(ControlError::ClockUnconfirmed);
         }
         let sources = self.resolve_sources(&config)?;
+        let has = |n: &str| sources.iter().any(|s| s.name == n);
+        if has("cycle") && !has("od_calibration") {
+            return Err(ControlError::InvalidArgument {
+                message: "the script `cycle` needs the script `od_calibration` in the run \
+                          (it converts readings with the experiment's calibration)"
+                    .into(),
+            });
+        }
         let pairs: Vec<(String, String)> = sources
             .iter()
             .map(|s| (s.name.clone(), s.source.clone()))
