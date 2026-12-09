@@ -690,6 +690,9 @@ impl ScriptHost {
             return Ok(());
         }
         self.reap(&slot)?;
+        // The stop of the last deactivation must not reach the check below
+        // (it would die at its first `check_stop`) or the new handlers.
+        slot.ctx.reset_for_activation();
         self.run_check(&slot)?;
         self.claim_for(&slot)?;
         let t = self.make_timers(&slot, None, self.env.timeline.exp_now(), false);

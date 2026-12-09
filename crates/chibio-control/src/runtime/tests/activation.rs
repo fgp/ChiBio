@@ -250,3 +250,110 @@ fn events_for_inactive_scripts_are_dropped() {
     h.adv(10.0);
     assert_eq!(h.state("sub")["log"], serde_json::json!(["ticked"]), "no stale event");
 }
+
+// ---- re-activation after a deactivation (a stale stop must not leak) -------
+
+/// Has an activation check (a runtime call, which fails on a stale stop flag),
+/// a long handler that sleeps, and `persist` bookkeeping.
+const SLEEPER: &str = r#"
+own(["stir"]);
+persist.done = 0;
+on(activate, "check");
+on(every(10.0), "run");
+fn check(ev) { if stir.level > 5.0 { throw "never"; } }
+fn run(ev) { measure_od_raw(16); persist.done += 1; stir.level = 0.4; }
+"#;
+
+fn done(h: &H) -> i64 {
+    h.state("s")["done"].as_i64().unwrap()
+}
+
+#[test]
+fn activation_after_a_deactivation_in_the_middle_of_a_run() {
+    let h = harness();
+    h.load(&[("s", SLEEPER)]).unwrap();
+    h.host.start(StartOptions::default()).unwrap();
+    h.activate("s");
+    h.adv(1.0); // inside the measurement
+    assert!(matches!(h.status("s").state, ScriptState::InHandler { .. }));
+    h.host.deactivate("s", "user").unwrap();
+    h.adv(6.0); // a HAL call needs time to return
+    // The old run has no effects (it was stopped), and the script can be
+    // switched on again at once.
+    assert_eq!(h.store.owner_of("stir"), Some(Owner::None));
+    h.activate("s");
+    h.adv(35.0);
+    assert!(h.errors("s").is_empty(), "{:?}", h.errors("s"));
+    assert_eq!(h.f("stir.level"), 0.4);
+    assert!(done(&h) >= 1, "the new run completed with its effects");
+}
+
+#[test]
+fn repeated_on_off_cycles_mid_run() {
+    let h = harness();
+    h.load(&[("s", SLEEPER)]).unwrap();
+    h.host.start(StartOptions::default()).unwrap();
+    for i in 0..5 {
+        h.activate("s");
+        h.adv(1.0 + 0.2 * i as f64);
+        h.host.deactivate("s", "user").unwrap();
+        h.adv(6.0);
+    }
+    h.activate("s");
+    h.adv(45.0);
+    assert!(h.errors("s").is_empty(), "{:?}", h.errors("s"));
+    assert!(!h.failed("s"));
+    assert!(done(&h) >= 1);
+    assert_eq!(h.rec.events("script_activated").len(), 6);
+}
+
+#[test]
+fn deactivate_all_mid_run_then_activate_everything() {
+    let h = harness();
+    h.load(&[
+        ("s", SLEEPER),
+        ("t", r#"on(every(10.0), "tick"); persist.n = 0; fn tick(ev) { persist.n += 1; }"#),
+    ])
+    .unwrap();
+    h.host.start(StartOptions::default()).unwrap();
+    activate_all(&h.host);
+    h.settle();
+    h.adv(1.0);
+    h.host.deactivate_all("user");
+    h.adv(6.0);
+    assert!(h.host.active_scripts().is_empty());
+    activate_all(&h.host);
+    h.settle();
+    h.adv(45.0);
+    assert!(h.errors("s").is_empty() && h.errors("t").is_empty());
+    assert_eq!(h.host.active_scripts().len(), 2);
+    assert!(done(&h) >= 1);
+    assert!(h.state("t")["n"].as_i64().unwrap() >= 3);
+}
+
+/// A stop from the old activation reaches neither the activation check nor
+/// the new handlers or timers (here also with a one-shot pending at the stop).
+#[test]
+fn a_stale_stop_does_not_leak_into_the_next_activation() {
+    let h = harness();
+    let one_shot = r#"
+own(["stir"]);
+persist.late = 0;
+on(activate, "check");
+on(every(20.0), "kick");
+fn check(ev) { let x = stir.level; }
+fn kick(ev) { on(after(5.0), "later"); }
+fn later(ev) { persist.late = 1; stir.level = 0.2; }
+"#;
+    h.load(&[("o", one_shot)]).unwrap();
+    h.host.start(StartOptions::default()).unwrap();
+    h.activate("o");
+    h.adv(2.0); // the one-shot is pending
+    h.host.deactivate("o", "user").unwrap();
+    h.settle();
+    h.activate("o");
+    h.adv(30.0);
+    assert!(h.errors("o").is_empty(), "{:?}", h.errors("o"));
+    assert_eq!(h.state("o")["late"], 1);
+    assert_eq!(h.f("stir.level"), 0.2);
+}
