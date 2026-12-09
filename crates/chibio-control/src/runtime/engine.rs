@@ -1267,6 +1267,7 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
         for (k, v) in [("internal", t.internal), ("external", t.external), ("ir", t.ir)] {
             m.insert(k.into(), v.map(Dynamic::from_float).unwrap_or(Dynamic::UNIT));
         }
+        m.insert("ir_glitch".into(), Dynamic::from_bool(t.ir_glitch));
         Ok(m)
     });
 

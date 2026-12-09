@@ -59,10 +59,20 @@ pub(super) fn harness_rec(
     clock_confirmed: bool,
     wrap: impl FnOnce(Arc<MemoryRecorder>, Arc<dyn Clock>) -> Arc<dyn Recorder>,
 ) -> H {
+    harness_full(limits, clock_confirmed, wrap, SafetyConfig::test())
+}
+
+/// Like [`harness_rec`] with another safety profile (e.g. set-points above
+/// the test profile's cap, for a mock reactor that heats nothing).
+pub(super) fn harness_full(
+    limits: Limits,
+    clock_confirmed: bool,
+    wrap: impl FnOnce(Arc<MemoryRecorder>, Arc<dyn Clock>) -> Arc<dyn Recorder>,
+    safety: SafetyConfig,
+) -> H {
     let clock = VirtualClock::new(EpochMs(1_800_000_000_000));
     clock.set_quiesce_timeout(Duration::from_secs(20));
     let c: Arc<dyn Clock> = clock.clone();
-    let safety = SafetyConfig::test();
     let store = Store::new(c.clone(), &safety);
     declare_standard(
         &store,
