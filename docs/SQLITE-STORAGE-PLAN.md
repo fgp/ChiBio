@@ -485,3 +485,7 @@ time):
   the whole controller is rare, and the records are still committed every
   minute. Most commits then carry records only. The S5 soak measures the
   real stack.
+* **`STRICT` tables stay** (user, 2026-12-09). Our binaries bundle SQLite
+  3.54 (`rusqlite` `bundled`); external readers need SQLite ≥ 3.37, which
+  rules out Debian 10's Python (3.27) on the device for now. An upgrade of
+  the device's SQLite (or OS) is possible later.
