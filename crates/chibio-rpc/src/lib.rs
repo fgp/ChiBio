@@ -52,9 +52,6 @@ pub fn socket_dir(explicit: Option<&Path>) -> PathBuf {
 
 /// Default socket directory during development (D7).
 pub const DEV_SOCKET_DIR: &str = "/tmp/chibio";
-/// Socket directory in production (systemd `RuntimeDirectory=chibio`; needs
-/// permission, D7).
-pub const PROD_SOCKET_DIR: &str = "/run/chibio";
 /// Environment variable overriding the socket directory for every binary.
 pub const SOCKET_DIR_ENV: &str = "CHIBIO_SOCKET_DIR";
 

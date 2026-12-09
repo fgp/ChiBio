@@ -440,11 +440,6 @@ impl HalClient {
         HalClientReactor { client: self.clone(), device: id.clone() }
     }
 
-    /// The async client behind this facade.
-    pub fn as_async(&self) -> &AsyncHalClient {
-        &self.inner
-    }
-
     fn run<T, Fut>(&self, f: impl FnOnce(AsyncHalClient) -> Fut) -> HalResult<T>
     where
         T: Send + 'static,
@@ -574,10 +569,6 @@ pub struct ReactorClient {
 facade_common!(ReactorClient, AsyncReactorClient);
 
 impl ReactorClient {
-    /// The async client behind this facade.
-    pub fn as_async(&self) -> &AsyncReactorClient {
-        &self.inner
-    }
 
     fn run<T, Fut>(&self, f: impl FnOnce(AsyncReactorClient) -> Fut) -> ControlResult<T>
     where
@@ -650,10 +641,6 @@ pub struct SupervisorClient {
 facade_common!(SupervisorClient, AsyncSupervisorClient);
 
 impl SupervisorClient {
-    /// The async client behind this facade.
-    pub fn as_async(&self) -> &AsyncSupervisorClient {
-        &self.inner
-    }
 
     fn run<T, Fut>(&self, f: impl FnOnce(AsyncSupervisorClient) -> Fut) -> ControlResult<T>
     where

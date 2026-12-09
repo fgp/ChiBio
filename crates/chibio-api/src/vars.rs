@@ -281,7 +281,7 @@ pub struct VarMeta {
     pub writable: bool,
     /// Included in sample records.
     pub record: bool,
-    /// Saved in checkpoints (`vars.json`) and restored on resume.
+    /// Saved in checkpoints and restored on resume.
     pub persist: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<VarRole>,

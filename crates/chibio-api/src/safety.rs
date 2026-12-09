@@ -26,12 +26,6 @@ use crate::serde_util::{opt_secs, secs};
 pub mod legacy {
     use std::time::Duration;
 
-    /// Reactor PCA9685 (`0x60`) prescale: `0x03` ≈ 1526 Hz.
-    pub const REACTOR_PWM_PRESCALE: u8 = 0x03;
-    /// Pump-board PCA9685 (`0x61`) prescale: `0x1e` ≈ 200 Hz.
-    pub const PUMP_PWM_PRESCALE: u8 = 0x1e;
-    /// Laser DAC scaling: DAC code = `int(level * LASER_DAC_SCALE * 4095.9)`.
-    pub const LASER_DAC_SCALE: f64 = 0.303;
     /// Stirrer spin-up: first step, always.
     pub const STIR_KICK_LEVEL: f64 = 1.0;
     /// Duration of the first spin-up step.
@@ -46,8 +40,6 @@ pub mod legacy {
     pub const STIR_STEP3_IF_ABOVE: f64 = 0.8;
     /// Duration of the second and third steps.
     pub const STIR_STEP: Duration = Duration::from_millis(750);
-    /// The legacy default stirring level (use this in tests).
-    pub const STIR_DEFAULT_LEVEL: f64 = 0.5;
     /// Legacy IR glitch filter: readings above this are discarded (the
     /// MLX90614 sometimes returns ~1000 °C on a bad read).
     pub const IR_GLITCH_ABOVE_C: f64 = 100.0;

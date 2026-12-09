@@ -236,7 +236,6 @@ pub struct ReactorInfo {
     /// Pumps that are currently running.
     pub pumps: Vec<PumpRun>,
     /// Pulses (`Reactor::pulse`) that are currently running.
-    #[serde(default)]
     pub pulses: Vec<PulseRun>,
     /// The heater lock, if the thermal interlock has locked the heater.
     pub heater_lock: Option<HeaterLock>,
@@ -347,7 +346,6 @@ pub struct Temperatures {
     /// returned with `ir_glitch = true`; `None` if there is none.
     pub ir: Option<f64>,
     /// See `ir`.
-    #[serde(default)]
     pub ir_glitch: bool,
 }
 

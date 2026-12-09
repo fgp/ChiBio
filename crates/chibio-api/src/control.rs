@@ -491,7 +491,7 @@ pub trait ReactorControl: Send + Sync {
     fn measure(&self, request: MeasureRequest) -> ControlResult<MeasureResult>;
 
     /// Supervisor → reactor: `experiment` is now current. The process loads
-    /// or creates its folder state lazily (on start/resume). Called at
+    /// or creates its folder state lazily (at the join or a resume). Called at
     /// supervisor start-up (for resume) and on `create_experiment`.
     fn join_experiment(&self, experiment: ExperimentRef) -> ControlResult<()>;
 
@@ -548,16 +548,14 @@ pub struct SystemHealth {
 /// An experiment as reported by the supervisor.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExperimentInfo {
-    /// Contents of `experiment.json`.
+    /// The experiment's metadata.
     #[serde(flatten)]
     pub file: ExperimentFile,
     /// Absolute folder path.
     pub path: String,
     /// Absolute path of the experiment database (`<path>/experiment.sqlite`).
     /// `chibio-web` opens it read-only for long-range history (docs/STATE.md
-    /// §14); there is no path building on its side. Empty from an older
-    /// supervisor.
-    #[serde(default)]
+    /// §14); there is no path building on its side.
     pub db_path: String,
     /// Whether this is the current experiment.
     pub current: bool,

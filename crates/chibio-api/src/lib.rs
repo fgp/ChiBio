@@ -15,7 +15,7 @@
 //! | [`safety`] | `SafetyConfig` (profiles `test` (default) and `production`), legacy constants, heater lock | §5.2.3a, docs/SAFETY.md |
 //! | [`vars`] | variable names, values, metadata, owners, snapshots | §5.4.1, docs/SCRIPTING.md |
 //! | [`control`] | `ReactorControl`, `ControlService`, their DTOs, `ControlError` | §5.3, §5.4.9 |
-//! | [`data`] | records, packets, checkpoint files, experiment metadata | §5.4.8, §5.4.11, docs/STATE.md |
+//! | [`data`] | records, checkpoint, experiment metadata | §5.4.8, §5.4.11, docs/STATE.md |
 //! | [`time`] | `ClockTrust`, `TimeStatus`, folder timestamps | §5.5 |
 //!
 //! Time values come from [`chibio_clock`] (re-exported as [`clock`]).

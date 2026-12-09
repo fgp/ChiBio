@@ -1,10 +1,10 @@
 //! Persisted data formats (REFACTORING.md §5.4.8, §5.4.11; docs/STATE.md):
-//! data records and packets, checkpoint files, experiment/reactor metadata
-//! and the current-experiment pointer.
+//! data records, the controller checkpoint, experiment metadata and the
+//! current-experiment pointer.
 //!
-//! All files are UTF-8 JSON. Every top-level file carries `"schema"`; readers
-//! reject versions they do not know. Field order in the structs is the
-//! serialised order.
+//! The checkpoint parts and the pointer are UTF-8 JSON and carry `"schema"`;
+//! readers reject versions they do not know. Field order in the structs is
+//! the serialised order.
 
 use std::collections::BTreeMap;
 
@@ -12,7 +12,7 @@ use chibio_clock::EpochMs;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{DeviceId, Slot};
-use crate::time::{ClockTrust, TimeSource};
+use crate::time::ClockTrust;
 use crate::vars::{VarName, Value, is_identifier};
 
 /// Schema version of every file defined in this module.
@@ -112,14 +112,8 @@ pub mod events {
     /// "failure" | "experiment_end").
     pub const SCRIPT_DEACTIVATED: &str = "script_deactivated";
     /// Resumed after a restart (`data`: checkpoint_seq, data_seq, gap_s or
-    /// null if unconfirmed, fallback: bool).
+    /// null if unconfirmed).
     pub const RESUME: &str = "resume";
-    /// The latest checkpoint was invalid; an older one was used
-    /// (`data`: bad_seq, used_seq, error).
-    pub const CHECKPOINT_FALLBACK: &str = "checkpoint_fallback";
-    /// The newest packet's latest version was unreadable; the previous version
-    /// was used (`data`: packet, bad_version, used_version, lost_after_seq).
-    pub const DATA_FALLBACK: &str = "data_fallback";
     /// A handler run failed (`data`: script, handler, error, consecutive).
     pub const SCRIPT_ERROR: &str = "script_error";
     /// A script became `Failed` (`data`: script, error).
@@ -145,86 +139,9 @@ pub mod events {
     pub const HEATER_UNLOCKED: &str = "heater_unlocked";
     /// A variable was written through the API (`data`: name, value, old).
     pub const VARIABLE_SET: &str = "variable_set";
-    /// NTP corrected the clock after a user confirmation (`data`: delta_s).
-    pub const CLOCK_DISCREPANCY: &str = "clock_discrepancy";
     /// A script `log(...)` at level warn or error (`data`: script, level,
     /// message). Info logs go to the process log only.
     pub const SCRIPT_LOG: &str = "script_log";
-}
-
-// ---------------------------------------------------------------------------
-// Packets
-// ---------------------------------------------------------------------------
-
-/// One version of one packet file (§5.4.11, docs/STATE.md "Packets").
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Packet {
-    pub schema: u32,
-    /// Experiment folder name.
-    pub experiment: String,
-    pub device_id: DeviceId,
-    /// Packet number, from 1.
-    pub packet: u64,
-    /// Version of this packet, from 1.
-    pub version: u64,
-    /// `seq` of the first and last record (never written empty).
-    pub first_seq: u64,
-    pub last_seq: u64,
-    pub records: Vec<Record>,
-}
-
-/// File name of a packet: `packet-000041.json` (final) or
-/// `packet-000042.v000017.json` (a version of the newest packet). Numbers are
-/// zero-padded to at least 6 digits.
-pub fn packet_file_name(packet: u64, version: Option<u64>) -> String {
-    match version {
-        None => format!("packet-{packet:06}.json"),
-        Some(v) => format!("packet-{packet:06}.v{v:06}.json"),
-    }
-}
-
-/// Parses a packet file name; returns `(packet, version)`. Ignores `.tmp`
-/// files (returns `None`).
-pub fn parse_packet_file_name(name: &str) -> Option<(u64, Option<u64>)> {
-    let stem = name.strip_prefix("packet-")?.strip_suffix(".json")?;
-    match stem.split_once(".v") {
-        None => Some((stem.parse().ok()?, None)),
-        Some((p, v)) => Some((p.parse().ok()?, Some(v.parse().ok()?))),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Checkpoints
-// ---------------------------------------------------------------------------
-
-/// Directory name of checkpoint `seq`: `ckpt-000124` (`.tmp` / `.corrupt`
-/// suffixes are added by the protocol).
-pub fn checkpoint_dir_name(seq: u64) -> String {
-    format!("ckpt-{seq:06}")
-}
-
-/// `MANIFEST.json`, written last; its presence commits the checkpoint.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CheckpointManifest {
-    pub schema: u32,
-    pub seq: u64,
-    pub device_id: DeviceId,
-    /// Experiment folder name.
-    pub experiment: String,
-    pub written_at: EpochMs,
-    /// Script name → SHA-256 (lowercase hex) of its snapshot in `scripts/`.
-    pub script_hashes: BTreeMap<String, String>,
-    /// Every other file of the checkpoint (relative paths, `/`-separated).
-    pub files: Vec<ManifestFile>,
-}
-
-/// One file listed in a [`CheckpointManifest`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ManifestFile {
-    pub path: String,
-    pub size: u64,
-    /// Lowercase hex SHA-256 of the file contents.
-    pub sha256: String,
 }
 
 /// A timer of a script, persisted so `ev.dt` / `ev.missed` survive restarts.
@@ -240,7 +157,7 @@ pub struct TimerState {
     pub next_due_exp_s: f64,
     /// A queued named event (`<source>.<name>`) to deliver to `handler` at
     /// `next_due_exp_s` (docs/EVENTS.md §4); `None` for a timer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub event: Option<String>,
 }
 
@@ -254,7 +171,7 @@ pub enum PersistedScriptState {
     Failed { error: String },
 }
 
-/// `run.json` in a checkpoint.
+/// The `run` part of a checkpoint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunCheckpoint {
     pub schema: u32,
@@ -272,7 +189,7 @@ pub struct RunCheckpoint {
     pub segment_tentative: bool,
     /// Earlier tentative segments that can no longer be resolved.
     pub unresolved_segments: Vec<u32>,
-    /// Highest data `seq` flushed to a packet when the checkpoint was taken.
+    /// Highest data `seq` committed when the checkpoint was taken.
     pub last_flushed_seq: u64,
     /// Per script: timers.
     pub timers: BTreeMap<String, Vec<TimerState>>,
@@ -284,7 +201,7 @@ pub struct RunCheckpoint {
     pub manual_owned: Vec<String>,
 }
 
-/// `script_state/<script>.json` in a checkpoint: the committed `state` map.
+/// The committed `state` map of one script, in a checkpoint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScriptStateFile {
     pub schema: u32,
@@ -293,7 +210,7 @@ pub struct ScriptStateFile {
     pub state: serde_json::Map<String, serde_json::Value>,
 }
 
-/// `vars.json` in a checkpoint: all `persist`-flagged variables.
+/// The `vars` part of a checkpoint: all `persist`-flagged variables.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VarsFile {
     pub schema: u32,
@@ -311,21 +228,14 @@ pub struct HistoryPoint {
     pub values: BTreeMap<String, f64>,
 }
 
-/// `history.json` in a checkpoint (≤ 200 points, legacy downsampling).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct HistoryFile {
-    pub schema: u32,
-    pub points: Vec<HistoryPoint>,
-}
-
 // ---------------------------------------------------------------------------
 // Experiment metadata
 // ---------------------------------------------------------------------------
 
-/// `experiments/<folder>/experiment.json`.
+/// The metadata of an experiment (the `experiment` and `devices` tables of
+/// `experiments/<folder>/experiment.sqlite`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExperimentFile {
-    pub schema: u32,
     /// The name exactly as the user typed it.
     pub name: String,
     /// The folder name (`<created>_<sanitised name>[-n]`).
@@ -338,40 +248,11 @@ pub struct ExperimentFile {
     /// Devices that have joined (started at least once), in join order.
     pub devices: Vec<DeviceId>,
     /// Optional readable names. UI and CSV only; never used in paths.
-    #[serde(default)]
     pub reactor_names: BTreeMap<DeviceId, String>,
     /// Set when the experiment was ended.
     pub ended: Option<EpochMs>,
     /// Free-text notes (at most 64 KiB; docs/UI-BACKEND.md B7). Empty if none.
-    #[serde(default)]
     pub notes: String,
-}
-
-/// Source snapshot of one attached script.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScriptSnapshot {
-    /// Script name (namespace of its exports), `[a-z][a-z0-9_]*`.
-    pub name: String,
-    /// Path relative to the reactor folder: `scripts/<name>.rhai`.
-    pub file: String,
-    /// Lowercase hex SHA-256 of the file.
-    pub sha256: String,
-    /// Where it was copied from (e.g. `scripts/std/thermostat.rhai`), for
-    /// information.
-    pub origin: String,
-}
-
-/// `experiments/<folder>/<device-id>/reactor.json`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ReactorFile {
-    pub schema: u32,
-    pub device_id: DeviceId,
-    /// First start of this reactor in the experiment.
-    pub first_start: EpochMs,
-    pub scripts: Vec<ScriptSnapshot>,
-    /// Obsolete (B1): the run configuration has no initial values.
-    #[serde(default)]
-    pub initial_values: BTreeMap<VarName, Value>,
 }
 
 /// `state/current_experiment.json`: pointer to the current experiment.
@@ -419,11 +300,6 @@ pub fn is_valid_script_name(s: &str) -> bool {
     is_identifier(s) && !crate::RESERVED_NAMESPACES.contains(&s)
 }
 
-/// Convenience: the `source` string for a [`TimeSource`].
-pub fn time_source_str(s: TimeSource) -> &'static str {
-    s.as_str()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,16 +336,6 @@ mod tests {
         let j = serde_json::to_value(&c).unwrap();
         assert_eq!(j["kind"], "clock_confirmed");
         assert_eq!(serde_json::from_value::<Record>(j).unwrap(), c);
-    }
-
-    #[test]
-    fn packet_names() {
-        assert_eq!(packet_file_name(41, None), "packet-000041.json");
-        assert_eq!(packet_file_name(42, Some(17)), "packet-000042.v000017.json");
-        assert_eq!(parse_packet_file_name("packet-000042.v000017.json"), Some((42, Some(17))));
-        assert_eq!(parse_packet_file_name("packet-000041.json"), Some((41, None)));
-        assert_eq!(parse_packet_file_name("packet-000042.v000017.json.tmp"), None);
-        assert_eq!(checkpoint_dir_name(124), "ckpt-000124");
     }
 
     #[test]

@@ -398,7 +398,6 @@ pub fn experiment_info(current: bool) -> ExperimentInfo {
     names.insert(m0(), "Reactor 1".to_string());
     ExperimentInfo {
         file: ExperimentFile {
-            schema: 1,
             name: "test".into(),
             folder: "2026-12-08T15-30-00_test".into(),
             created: EpochMs(1_796_743_800_000),
