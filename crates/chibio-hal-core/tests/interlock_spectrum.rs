@@ -91,7 +91,8 @@ fn over_temperature_cutoff_lock_and_auto_unlock() {
 }
 
 #[test]
-fn stale_reading_trips_and_three_good_reads_clear() {
+fn no_trip_without_ir_reads() {
+    // No stale-reading rule: failed IR reads never trip, however long.
     let (r, rx, lease) = heat_rig(25.0);
     set_ir(
         &r,
@@ -100,42 +101,57 @@ fn stale_reading_trips_and_three_good_reads_clear() {
         }),
     );
     heat(&*rx, lease).unwrap();
-    assert!(eventually(ms(1000), || r.w().r(Slot::M0).out(Output::Heat) == 0.0));
-    assert!(matches!(
-        locked(&*rx),
-        Some(HeaterLockReason::StaleReading { .. })
-    ));
+    // Several times the old 400 ms test-config stale limit (6 s in
+    // production); the TTL (5 s) is renewed meanwhile.
+    for _ in 0..8 {
+        std::thread::sleep(ms(250));
+        heat(&*rx, lease).unwrap();
+    }
+    assert_eq!(r.w().r(Slot::M0).out(Output::Heat), 0.3);
+    assert!(locked(&*rx).is_none());
     assert!(
         rx.info().unwrap().state == chibio_api::hal::ReactorState::Ready,
         "IR failures alone do not fault the reactor"
     );
-    set_ir(&r, Ok(25.0));
-    assert!(eventually(ms(1000), || locked(&*rx).is_none()));
-    heat(&*rx, lease).unwrap();
 }
 
 #[test]
-fn implausible_range_and_jump_trip() {
+fn implausible_values_do_not_trip() {
     let (r, rx, lease) = heat_rig(25.0);
     heat(&*rx, lease).unwrap();
-    std::thread::sleep(ms(250)); // a good reference read
-    set_ir(&r, Ok(31.0)); // jump of 6 °C
-    assert!(eventually(ms(600), || r.w().r(Slot::M0).out(Output::Heat) == 0.0));
-    assert!(
-        matches!(locked(&*rx), Some(HeaterLockReason::Implausible { previous_c: Some(p), .. }) if p == 25.0)
-    );
-    // Back near the reference: 3 good reads clear. (31 °C would stay a
-    // "jump" while the 25 °C reference is < 30 s old.)
-    set_ir(&r, Ok(26.0));
-    assert!(eventually(ms(1000), || locked(&*rx).is_none()));
+    std::thread::sleep(ms(250));
+    for v in [31.0, -5.0] {
+        set_ir(&r, Ok(v)); // jump / out of the old plausible range
+        std::thread::sleep(ms(400));
+        assert!(locked(&*rx).is_none(), "{v}");
+        assert_eq!(r.w().r(Slot::M0).out(Output::Heat), 0.3, "{v}");
+    }
+}
+
+#[test]
+fn over_temperature_needs_three_consecutive_reads() {
+    let (r, rx, lease) = heat_rig(33.0);
     heat(&*rx, lease).unwrap();
     std::thread::sleep(ms(250));
-    // Out of the plausible range [0, 80] (checked before the jump rule).
-    set_ir(&r, Ok(-5.0));
+    // Two high reads (interval 100 ms), then a good read at the cut-off
+    // resets the count.
+    r.w().r(Slot::M0).ir_script.extend([Ok(36.5), Ok(36.5), Ok(36.0)]);
+    std::thread::sleep(ms(700));
+    assert!(r.w().r(Slot::M0).ir_script.is_empty(), "script consumed");
+    assert!(locked(&*rx).is_none(), "1-2 high reads do not trip");
+    assert_eq!(r.w().r(Slot::M0).out(Output::Heat), 0.3);
+    // Failed and glitch reads in between neither count nor reset.
+    r.w().r(Slot::M0).ir_script.extend([
+        Ok(36.5),
+        Err(chibio_api::backend::BackendError::Bus { detail: "x".into() }),
+        Ok(36.5),
+        Ok(1037.0),
+    ]);
+    std::thread::sleep(ms(700));
+    assert!(locked(&*rx).is_none());
+    set_ir(&r, Ok(36.5));
     assert!(eventually(ms(600), || r.w().r(Slot::M0).out(Output::Heat) == 0.0));
-    assert!(
-        matches!(locked(&*rx), Some(HeaterLockReason::Implausible { value_c, .. }) if value_c == -5.0)
-    );
+    assert!(locked(&*rx).is_some());
 }
 
 #[test]
@@ -186,46 +202,41 @@ fn read_temperatures_fails_only_if_all_fail_and_internal_loss_faults() {
 }
 
 #[test]
-fn latching_after_three_trips_needs_admin_reset() {
+fn no_latch_and_admin_reset_still_works() {
     let (r, rx, lease) = heat_rig(33.0);
-    for k in 1..=3 {
+    for k in 1..=5 {
         heat(&*rx, lease).unwrap();
         std::thread::sleep(ms(150));
         set_ir(&r, Ok(36.5));
-        assert!(eventually(ms(600), || locked(&*rx).is_some()), "trip {k}");
-        let l = rx.info().unwrap().heater_lock.unwrap();
-        assert_eq!((l.trips_in_window, l.latched), (k, k == 3));
+        assert!(eventually(ms(1000), || locked(&*rx).is_some()), "trip {k}");
+        assert!(!rx.info().unwrap().heater_lock.unwrap().latched);
         set_ir(&r, Ok(33.0));
-        if k < 3 {
-            assert!(eventually(ms(600), || locked(&*rx).is_none()));
-        }
+        assert!(eventually(ms(1000), || locked(&*rx).is_none()), "auto-clear {k}");
     }
-    std::thread::sleep(ms(500));
-    assert!(
-        matches!(
-            heat(&*rx, lease),
-            Err(HalError::HeaterLocked { latched: true, .. })
-        ),
-        "latched: no auto-clear"
-    );
+    // Early clear by the admin call.
+    heat(&*rx, lease).unwrap();
     set_ir(&r, Ok(36.5));
+    assert!(eventually(ms(1000), || locked(&*rx).is_some()));
     assert!(
         matches!(
             r.hal.reset_heater_lock(&id(ID0)),
-            Err(HalError::HeaterLocked { .. })
+            Err(HalError::HeaterLocked { latched: false, .. })
         ),
         "condition must hold"
     );
     set_ir(&r, Ok(33.0));
     r.hal.reset_heater_lock(&id(ID0)).unwrap();
     assert!(locked(&*rx).is_none());
+    r.hal.reset_heater_lock(&id(ID0)).unwrap();
     heat(&*rx, lease).unwrap();
 }
 
 #[test]
-fn heating_refused_when_last_reading_above_cutoff() {
+fn heating_refused_when_last_readings_above_cutoff() {
     let (_r, rx, lease) = heat_rig(36.5);
-    rx.read_temperatures().unwrap();
+    for _ in 0..3 {
+        rx.read_temperatures().unwrap();
+    }
     assert!(matches!(
         heat(&*rx, lease),
         Err(HalError::HeaterLocked { .. })

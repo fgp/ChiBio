@@ -98,10 +98,6 @@ pub mod hard_limits {
     pub const TEST_MAX_SETPOINT_C: f64 = 35.0;
     /// Test profile: highest cut-off.
     pub const TEST_MAX_CUTOFF_C: f64 = 36.0;
-    /// Upper bound of plausible IR readings.
-    pub const MAX_PLAUSIBLE_C: f64 = 80.0;
-    /// Longest time without a good IR read while heating.
-    pub const MAX_IR_STALE: Duration = Duration::from_secs(6);
     /// Longest interlock read interval.
     pub const MAX_INTERLOCK_INTERVAL: Duration = Duration::from_secs(2);
     /// Longest heater / UV TTL.
@@ -159,28 +155,10 @@ pub struct SafetyConfig {
     /// independently of any script. Default 2 s.
     #[serde(with = "secs")]
     pub interlock_read_interval: Duration,
-    /// While `HEAT > 0`: no successful IR read for this long → off + lock
-    /// (sensor fault). Default 6 s.
-    #[serde(with = "secs")]
-    pub ir_stale_after: Duration,
-    /// Readings below this (°C) are implausible → off + lock. Default 0.
-    pub plausible_min_c: f64,
-    /// Readings above this (°C) are implausible → off + lock. Default 80.
-    /// (Readings above [`legacy::IR_GLITCH_ABOVE_C`] are instead discarded as
-    /// glitches, i.e. count as failed reads.)
-    pub plausible_max_c: f64,
-    /// A jump of more than this (°C) between consecutive good IR reads is
-    /// implausible → off + lock. Default 5.
-    pub max_jump_c: f64,
-    /// After a sensor-fault lock (stale / implausible), this many consecutive
-    /// good reads clear it. Default 3.
-    pub sensor_fault_clear_reads: u32,
-    /// This many trips within `latch_window` latch the lock until an explicit
-    /// `HalAdmin::reset_heater_lock`. Default 3.
-    pub latch_trips: u32,
-    /// Window for counting trips. Default 30 min.
-    #[serde(with = "secs")]
-    pub latch_window: Duration,
+    /// Over-temperature trips only after this many consecutive good IR reads
+    /// above `heater_cutoff_c` (failed / glitch reads neither count nor
+    /// reset; a good read at or below the cut-off resets). Default 3, >= 1.
+    pub overtemp_reads: u32,
     /// Highest heater duty the HAL accepts (`set_outputs(HEAT, x)` with
     /// `x > max_heater_duty` → `InvalidArgument`). Default 1.0 (legacy).
     pub max_heater_duty: f64,
@@ -240,13 +218,7 @@ impl SafetyConfig {
             heater_cutoff_c: 52.0,
             cutoff_clear_margin_c: 2.0,
             interlock_read_interval: Duration::from_secs(2),
-            ir_stale_after: Duration::from_secs(6),
-            plausible_min_c: 0.0,
-            plausible_max_c: 80.0,
-            max_jump_c: 5.0,
-            sensor_fault_clear_reads: 3,
-            latch_trips: 3,
-            latch_window: Duration::from_secs(30 * 60),
+            overtemp_reads: 3,
             max_heater_duty: 1.0,
             max_stir: 1.0,
             max_pump_run: Duration::from_secs(300),
@@ -282,9 +254,6 @@ impl SafetyConfig {
             self.max_setpoint_c,
             self.heater_cutoff_c,
             self.cutoff_clear_margin_c,
-            self.plausible_min_c,
-            self.plausible_max_c,
-            self.max_jump_c,
             self.max_heater_duty,
             self.max_stir,
         ];
@@ -317,19 +286,7 @@ impl SafetyConfig {
             self.interlock_read_interval > Duration::ZERO && self.interlock_read_interval <= h::MAX_INTERLOCK_INTERVAL,
             "interlock_read_interval must be in (0, 2 s]".into(),
         );
-        check(
-            self.ir_stale_after > self.interlock_read_interval && self.ir_stale_after <= h::MAX_IR_STALE,
-            "ir_stale_after must be in (interlock_read_interval, 6 s]".into(),
-        );
-        check(
-            self.plausible_min_c >= 0.0
-                && self.plausible_max_c <= h::MAX_PLAUSIBLE_C
-                && self.plausible_max_c > self.heater_cutoff_c,
-            "plausible range must lie within [0, 80] and above the cut-off".into(),
-        );
-        check(self.max_jump_c > 0.0 && self.max_jump_c <= 5.0, "max_jump_c must be in (0, 5]".into());
-        check(self.sensor_fault_clear_reads >= 1, "sensor_fault_clear_reads must be >= 1".into());
-        check(self.latch_trips >= 1, "latch_trips must be >= 1".into());
+        check(self.overtemp_reads >= 1, "overtemp_reads must be >= 1".into());
         check(
             self.max_heater_duty > 0.0 && self.max_heater_duty <= 1.0,
             "max_heater_duty must be in (0, 1]".into(),
@@ -385,15 +342,7 @@ struct SafetyConfigFile {
     cutoff_clear_margin_c: Option<f64>,
     #[serde(default, with = "opt_secs")]
     interlock_read_interval: Option<Duration>,
-    #[serde(default, with = "opt_secs")]
-    ir_stale_after: Option<Duration>,
-    plausible_min_c: Option<f64>,
-    plausible_max_c: Option<f64>,
-    max_jump_c: Option<f64>,
-    sensor_fault_clear_reads: Option<u32>,
-    latch_trips: Option<u32>,
-    #[serde(default, with = "opt_secs")]
-    latch_window: Option<Duration>,
+    overtemp_reads: Option<u32>,
     max_heater_duty: Option<f64>,
     max_stir: Option<f64>,
     #[serde(default, with = "opt_secs")]
@@ -425,13 +374,7 @@ impl TryFrom<SafetyConfigFile> for SafetyConfig {
             heater_cutoff_c,
             cutoff_clear_margin_c,
             interlock_read_interval,
-            ir_stale_after,
-            plausible_min_c,
-            plausible_max_c,
-            max_jump_c,
-            sensor_fault_clear_reads,
-            latch_trips,
-            latch_window,
+            overtemp_reads,
             max_heater_duty,
             max_stir,
             max_pump_run,
@@ -455,15 +398,10 @@ impl TryFrom<SafetyConfigFile> for SafetyConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HeaterLockReason {
-    /// IR temperature exceeded the cut-off. Clears when fresh readings are
-    /// below `cutoff - cutoff_clear_margin_c`.
+    /// IR temperature exceeded the cut-off in `overtemp_reads` consecutive
+    /// good reads. Clears when a fresh reading is below
+    /// `cutoff - cutoff_clear_margin_c`.
     OverTemperature { ir_c: f64, cutoff_c: f64 },
-    /// No successful IR read for `ir_stale_after` while heating. Clears after
-    /// `sensor_fault_clear_reads` consecutive good reads.
-    StaleReading { last_good_age_s: f64 },
-    /// A reading outside the plausible range, or a jump larger than
-    /// `max_jump_c`. Clears like `StaleReading`.
-    Implausible { value_c: f64, previous_c: Option<f64>, detail: String },
 }
 
 /// The heater lock of one reactor, as reported in `ReactorInfo::heater_lock`.
@@ -473,10 +411,8 @@ pub struct HeaterLock {
     pub reason: HeaterLockReason,
     /// When the lock was set (HAL wall clock).
     pub since: EpochMs,
-    /// Trips within the latch window, including this one.
-    pub trips_in_window: u32,
-    /// `true` once `latch_trips` was reached: the lock no longer clears by
-    /// itself; only `HalAdmin::reset_heater_lock` clears it.
+    /// Always `false`: the latch was removed. Kept so that the type and its
+    /// wire format stay unchanged for existing clients.
     pub latched: bool,
 }
 

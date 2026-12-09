@@ -214,7 +214,7 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                     .any(|l| l.output == Output::Heat && l.level > 0.0)
                 {
                     d.interlock.heater_allowed()?;
-                    if d.interlock.check_before_heating(cfg, now, wall) {
+                    if d.interlock.check_before_heating(cfg, &inner.tuning, now, wall) {
                         d.safe_resource(Resource::Output(Output::Heat));
                         let e = d.interlock.heater_allowed().unwrap_err();
                         inner.request_pass(&mut st, &id);
@@ -315,9 +315,6 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                         }
                     }
                     if p.level > 0.0 {
-                        if p.output == Output::Heat && !d.heating() {
-                            d.interlock.heat_on_since = Some(now);
-                        }
                         let ttl = ttl.map(|t| now + t);
                         d.outputs.insert(
                             p.output,
@@ -509,7 +506,7 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                         tracing::debug!(device = %id, raw, "IR glitch discarded");
                         (prev, true)
                     }
-                    Reading::Good(v) | Reading::Implausible { value: v, .. } => (Some(v), false),
+                    Reading::Good(v) => (Some(v), false),
                 };
                 if let (Err(e), Ok(_)) = (&int, &ir) {
                     return Err(OpError::Fault(FaultReason::InternalThermometer {
@@ -645,7 +642,7 @@ impl<B: Backend> Inner<B> {
         let heating = d.heating();
         let (r, tripped) =
             d.interlock
-                .on_read(&self.cfg.safety, &self.tuning, raw, now, wall, heating);
+                .on_read(&self.cfg.safety, raw, now, wall, heating);
         if tripped {
             d.safe_resource(Resource::Output(Output::Heat));
             self.request_pass(&mut st, id);

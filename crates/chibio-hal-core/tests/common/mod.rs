@@ -415,10 +415,8 @@ pub fn ms(n: u64) -> Duration {
 pub fn fast_config() -> HalConfig {
     let mut safety = SafetyConfig::test();
     safety.interlock_read_interval = ms(100);
-    safety.ir_stale_after = ms(400);
     safety.powercycle_off_s = ms(300);
     safety.min_lease = ms(50);
-    safety.latch_window = Duration::from_secs(60);
     HalConfig {
         safety,
         watchdog: WatchdogConfig {

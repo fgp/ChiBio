@@ -542,7 +542,9 @@ pub enum HalError {
     #[error("invalid argument: {message}")]
     InvalidArgument { message: String },
     /// `set_outputs(HEAT > 0)` while the thermal interlock has locked the
-    /// heater. Setting `HEAT = 0` always succeeds.
+    /// heater (over-temperature; clears by itself once the IR temperature is
+    /// below cut-off minus margin). Setting `HEAT = 0` always succeeds.
+    /// `latched` is deprecated and always `false` (the latch was removed).
     #[error("heater locked ({}): {reason:?}", if *.latched { "latched" } else { "auto-clearing" })]
     HeaterLocked { reason: HeaterLockReason, latched: bool },
     /// An I2C operation failed after retries (or a PWM read-back mismatched).
@@ -695,9 +697,12 @@ pub trait HalAdmin: Send + Sync {
     /// (bumps `boot_epoch`). Fails if it is still unhealthy.
     fn reset_fault(&self, device: &DeviceId) -> HalResult<ReactorInfo>;
 
-    /// Clears a heater lock, including a latched one (a user action). Fails
-    /// with `HeaterLocked` if the clearing condition does not hold right now
-    /// (e.g. IR still above the cut-off).
+    /// Clears an over-temperature heater lock early, if the clearing
+    /// condition holds right now (a fresh good IR read below cut-off minus
+    /// margin). Rarely needed: the lock clears by itself as the HAL keeps
+    /// reading IR. Fails with `HeaterLocked` (nothing changed) if the
+    /// condition does not hold (e.g. IR still above the cut-off); succeeds
+    /// without effect if there is no lock.
     fn reset_heater_lock(&self, device: &DeviceId) -> HalResult<()>;
 
     /// Re-probes `slot` now ("re-probe now", docs/SAFETY.md §6.2): runs the

@@ -205,9 +205,6 @@ impl Device {
     pub fn safe_resource(&mut self, r: Resource) {
         match r {
             Resource::Output(o) => {
-                if o == Output::Heat {
-                    self.interlock.heat_on_since = None;
-                }
                 self.outputs.remove(&o);
             }
             Resource::Pump(p) => {
@@ -242,7 +239,6 @@ impl Device {
     /// unreachable. Leases are kept. The caller must deal with what was
     /// dropped (see [`Dropped`]).
     pub fn reset_outputs(&mut self) -> Dropped {
-        self.interlock.heat_on_since = None;
         Dropped {
             outputs: std::mem::take(&mut self.outputs),
             pumps: std::mem::take(&mut self.pumps),
