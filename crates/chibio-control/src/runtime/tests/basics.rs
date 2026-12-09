@@ -367,6 +367,7 @@ fn now_and_shift_of_experiment_time() {
             ..Default::default()
         })
         .unwrap();
+    super::activate_all(&h.host);
     h.settle();
     h.adv(10.0);
     h.host.shift_exp_time(1000.0);

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use chibio_api::data::{PersistedLifecycle, Record, RecordBody, RunCheckpoint, SCHEMA_VERSION, ScriptStateFile, VarsFile};
+use chibio_api::data::{Record, RecordBody, RunCheckpoint, SCHEMA_VERSION, ScriptStateFile, VarsFile};
 use chibio_api::ids::{DeviceId, Slot};
 use chibio_api::time::ClockTrust;
 use chibio_api::vars::Value;
@@ -57,7 +57,9 @@ pub(crate) fn ckpt(last_commit_wall: i64, marker: i64) -> CheckpointData {
     CheckpointData {
         run: RunCheckpoint {
             schema: SCHEMA_VERSION,
-            lifecycle: PersistedLifecycle::Running,
+            lifecycle: None,
+            active: vec![],
+            last_runs: BTreeMap::new(),
             elapsed_s: marker as f64,
             last_commit_wall: EpochMs(last_commit_wall),
             last_commit_trusted: true,

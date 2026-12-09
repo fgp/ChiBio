@@ -308,7 +308,7 @@ fn no_valid_checkpoint_refuses_to_resume() {
         matches!(&st.run_state, RunState::Idle { error: Some(e) } if e.contains("no valid checkpoint")),
         "{st:?}"
     );
-    assert!(matches!(c.start(), Err(ControlError::InvalidState { .. })));
+    assert!(matches!(c.activate_script("probe"), Err(ControlError::InvalidState { .. })));
     // Left untouched for inspection.
     assert_eq!(db_checkpoints_raw_count(&rig), 2);
 }

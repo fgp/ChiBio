@@ -160,7 +160,7 @@ fn failed_hal_polls_below_the_limit_do_not_pause() {
     assert!(script.info_errors.lock().unwrap().is_empty(), "polled");
     assert_eq!(unavailable_events(&c), 0);
     assert!(
-        matches!(c.status().unwrap().run_state, RunState::Running),
+        matches!(c.status().unwrap().run_state, RunState::Joined),
         "{:?}",
         c.status().unwrap().run_state
     );
@@ -184,7 +184,7 @@ fn three_failed_hal_polls_pause_and_the_run_resumes() {
     let recs = all_records(&c);
     assert_eq!(events(&recs, "device_unavailable").len(), 1);
     assert_eq!(events(&recs, "device_ready").len(), 1);
-    assert!(matches!(c.status().unwrap().run_state, RunState::Running));
+    assert!(matches!(c.status().unwrap().run_state, RunState::Joined));
     rig.crash(c);
 }
 
@@ -219,7 +219,7 @@ fn a_hal_restart_is_reapplied_once_with_or_without_a_pause() {
             .collect();
         assert_eq!(reapplied.len(), 1, "{failures} failed polls");
         assert_eq!(unavailable_events(&c), usize::from(failures >= 3));
-        assert!(matches!(c.status().unwrap().run_state, RunState::Running));
+        assert!(matches!(c.status().unwrap().run_state, RunState::Joined));
         rig.crash(c);
     }
 }

@@ -6,11 +6,10 @@
 //! * **Blocking, sync.** Same as the HAL traits: in-process calls block until
 //!   done; over RPC every call has a deadline (docs/RPC.md).
 //! * **Never waits on a script.** No `ReactorControl` method waits for a
-//!   script thread (§5.4.9); `stop` waits only for threads to observe the
-//!   stop flag, which interrupts `sleep` at once and a HAL call at its end.
+//!   script thread (§5.4.9); deactivating a script only raises its stop flag
+//!   (which ends a handler at its next runtime call) and releases its
+//!   resources.
 //! * **Thread-safety.** `Send + Sync`; any number of concurrent callers.
-
-use std::collections::BTreeMap;
 
 use chibio_clock::EpochMs;
 use serde::{Deserialize, Serialize};
@@ -97,32 +96,34 @@ pub type ControlResult<T> = Result<T, ControlError>;
 // Reactor process DTOs
 // ---------------------------------------------------------------------------
 
-/// Lifecycle of a reactor process (§5.4.7).
+/// Lifecycle of a reactor process (§5.4.7; docs/UI-BACKEND.md B1.3).
 ///
 /// ```text
-/// WaitingForReactor ─(device Ready)─► Idle ─start─► Running ─stop─► Stopping ─► Idle
-///                                                    │   ▲
-///                       device Faulted/Absent/HAL ───┘   └── device Ready again
-///                       unavailable → Paused ──────────────── (resumes, D5)
+/// WaitingForReactor ─(device Ready)─► Idle ─join─► Joined (until the experiment ends)
+///                                                   │   ▲
+///                       device Faulted/Absent/HAL ──┘   └── device Ready again
+///                       unavailable → Paused ─────────────── (resumes, D5)
 /// ```
-/// A process starts in `WaitingForReactor`; if the persisted lifecycle was
-/// `Running`, it resumes into `Running` as soon as the device is Ready
-/// (never waiting for the clock, D2).
+/// A process starts in `WaitingForReactor`; if the experiment has a
+/// checkpoint of this reactor (it had joined), it resumes into `Joined` as
+/// soon as the device is Ready (never waiting for the clock, D2), with the
+/// scripts that were active.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum RunState {
-    /// The device is not Ready yet (or the HAL is unreachable) and the run was
-    /// not active.
+    /// The device is not Ready yet (or the HAL is unreachable) and the
+    /// reactor has not joined the experiment (or is about to resume).
     WaitingForReactor { resume_pending: bool },
-    /// No run active. Manual control only. `error` explains a refused resume
+    /// Not joined: manual control only. `error` explains a refused resume
     /// (e.g. no valid checkpoint).
     Idle { error: Option<String> },
-    Running,
-    /// Scripts are being stopped.
-    Stopping,
-    /// The run is active but the device is Faulted/Absent or the HAL is
-    /// unreachable: scripts are paused with their state kept; resumes by
-    /// itself when the device is Ready (in any slot).
+    /// Joined the current experiment: scripts can be switched on and off
+    /// (`activate_script` / `deactivate_script`). There is no leaving before
+    /// the experiment ends.
+    Joined,
+    /// Joined, but the device is Faulted/Absent or the HAL is unreachable:
+    /// the active scripts are paused with their state kept; resumes by itself
+    /// when the device is Ready (in any slot). Deactivation still works.
     Paused { reason: String },
 }
 
@@ -150,14 +151,18 @@ pub struct ScriptErrorInfo {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ScriptState {
-    /// Loaded but the run is not active.
+    /// Loaded, but the reactor has not joined the experiment yet (or the
+    /// runtime is stopped).
     Loaded,
-    /// Waiting for its next event.
+    /// Joined, but the script is switched off: it holds no resources, runs
+    /// no handlers and receives no events. Its `state` and exports are kept.
+    Inactive,
+    /// Active and waiting for its next event.
     Idle,
     /// Running a handler (possibly inside `sleep` or a measurement).
     InHandler { handler: String, since: EpochMs },
-    /// Disabled after repeated failures or a deadline miss; its resources were
-    /// released.
+    /// Inactive after repeated failures or a deadline miss; its resources
+    /// were released. Activating it again clears the failure.
     Failed { error: String },
 }
 
@@ -207,25 +212,22 @@ pub struct ScriptSpec {
     pub source: ScriptSource,
 }
 
-/// The scripts of a reactor run. Fixed at the first start in an experiment
-/// (snapshotted, D18); changing it afterwards fails with `InvalidState`.
+/// The scripts of a reactor in the experiment. Fixed at the join (snapshotted,
+/// D18). There are no initial values: options and writable exports are set
+/// while the script is inactive, before switching it on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunConfig {
     pub scripts: Vec<ScriptSpec>,
-    /// Initial values for exported/option variables, applied at the first
-    /// start (validated like `set_variable`).
-    #[serde(default)]
-    pub initial_values: BTreeMap<VarName, Value>,
 }
 
 impl RunConfig {
-    /// The standard run (§5.4.7): `std/thermostat.rhai` + `std/cycle.rhai`.
+    /// The standard set (§5.4.7): `std/thermostat.rhai` + `std/cycle.rhai`.
     pub fn standard() -> Self {
         let lib = |name: &str| ScriptSpec {
             name: name.to_string(),
             source: ScriptSource::Library { path: format!("std/{name}.rhai") },
         };
-        RunConfig { scripts: vec![lib("thermostat"), lib("cycle")], initial_values: BTreeMap::new() }
+        RunConfig { scripts: vec![lib("thermostat"), lib("cycle")] }
     }
 }
 
@@ -398,23 +400,33 @@ pub trait ReactorControl: Send + Sync {
     /// Committed `state` map of a script (read-only, for debugging).
     fn script_state(&self, script: &str) -> ControlResult<serde_json::Map<String, serde_json::Value>>;
 
-    /// Sets the scripts of the run. Allowed while not `Running`, and only
-    /// until the first start in the current experiment (afterwards the
-    /// snapshot is fixed → `InvalidState`). Validates by loading the scripts
-    /// (`Script` errors). Default if never called: [`RunConfig::standard`].
-    fn configure(&self, config: RunConfig) -> ControlResult<()>;
+    /// Adds this reactor to the current experiment, once (docs/UI-BACKEND.md
+    /// B1.1): validates and snapshots the scripts (D18), writes the `devices`
+    /// row, the run configuration, a `joined` event and the first checkpoint
+    /// in one transaction. All scripts are inactive afterwards; `t_exp`
+    /// starts now. Needs a current experiment (`NoExperiment`), the device
+    /// Ready (`InvalidState`) and a trusted clock (`ClockUnconfirmed`);
+    /// joined already → `InvalidState`. Script errors → `Script`.
+    fn join(&self, config: RunConfig) -> ControlResult<()>;
 
-    /// Starts the run (requires a current experiment → `NoExperiment`; device
-    /// Ready → `InvalidState`). Steps (§5.4.7): snapshot scripts on the first
-    /// start, validate and check ownership conflicts, take ownership (manual
-    /// yields), write checkpoint and `start` record, run `first` events.
-    /// Returns when running.
-    fn start(&self) -> ControlResult<()>;
+    /// Switches a script on (B1.2). Only while joined and not paused
+    /// (`InvalidState`); unknown name → `NotFound`. Runs the script's
+    /// activation check (`on(activate, ..)`; a refusal is
+    /// `ControlError::Script` with the script's message), then takes its
+    /// resources (`ResourceBusy` naming the owner if another active script
+    /// holds one; `manual` yields), then starts it: `every` handlers are due
+    /// at once. Clears a failure. Idempotent for an active script.
+    fn activate_script(&self, name: &str) -> ControlResult<()>;
 
-    /// Stops the run: stop flag, threads exit, ownership released (outputs go
-    /// safe), checkpoint and `stop` record written, data flushed. Returns when
-    /// `Idle`. Idempotent.
-    fn stop(&self) -> ControlResult<()>;
+    /// Switches a script off (B1.2): its handler is interrupted, one-shots
+    /// and queued events dropped, its resources released (outputs go safe);
+    /// `state` and exports are kept. Accepted in every state of a joined
+    /// reactor, including `Paused` and `WaitingForReactor`. Idempotent.
+    fn deactivate_script(&self, name: &str) -> ControlResult<()>;
+
+    /// Switches every script off ("stop" of one reactor, urgent). The reactor
+    /// stays in the experiment. Accepted in every state of a joined reactor.
+    fn deactivate_all(&self) -> ControlResult<()>;
 
     /// Downsampled history for the UI.
     fn history(&self, query: HistoryQuery) -> ControlResult<History>;
@@ -436,9 +448,10 @@ pub trait ReactorControl: Send + Sync {
     /// supervisor start-up (for resume) and on `create_experiment`.
     fn join_experiment(&self, experiment: ExperimentRef) -> ControlResult<()>;
 
-    /// Supervisor → reactor: the current experiment ends. Stops the run if
-    /// active, writes the final checkpoint, flushes data, and forgets the
-    /// experiment. Returns when done (deadline 60 s).
+    /// Supervisor → reactor: the current experiment ends. Deactivates every
+    /// script (`by: "experiment_end"`), writes the final checkpoint, flushes
+    /// data, releases the reactor and forgets the experiment. Returns when
+    /// done (deadline 120 s).
     fn leave_experiment(&self) -> ControlResult<()>;
 }
 

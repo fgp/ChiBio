@@ -55,9 +55,10 @@ pub trait ReactorService {
     async fn set_variable(name: VarName, value: Value) -> ControlResult<Value>;
     async fn release_manual(resource: String) -> ControlResult<()>;
     async fn script_state(script: String) -> ControlResult<serde_json::Map<String, serde_json::Value>>;
-    async fn configure(config: RunConfig) -> ControlResult<()>;
-    async fn start() -> ControlResult<()>;
-    async fn stop() -> ControlResult<()>;
+    async fn join(config: RunConfig) -> ControlResult<()>;
+    async fn activate_script(name: String) -> ControlResult<()>;
+    async fn deactivate_script(name: String) -> ControlResult<()>;
+    async fn deactivate_all() -> ControlResult<()>;
     async fn history(query: HistoryQuery) -> ControlResult<History>;
     async fn records(query: RecordQuery) -> ControlResult<RecordPage>;
     async fn measure(request: MeasureRequest) -> ControlResult<MeasureResult>;

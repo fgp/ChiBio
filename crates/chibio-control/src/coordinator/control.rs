@@ -116,16 +116,20 @@ impl ReactorControl for Coordinator {
         self.inner.host.script_state(script)
     }
 
-    fn configure(&self, config: RunConfig) -> ControlResult<()> {
-        self.inner.configure(config)
+    fn join(&self, config: RunConfig) -> ControlResult<()> {
+        self.inner.join_run(config)
     }
 
-    fn start(&self) -> ControlResult<()> {
-        self.inner.start()
+    fn activate_script(&self, name: &str) -> ControlResult<()> {
+        self.inner.activate(name)
     }
 
-    fn stop(&self) -> ControlResult<()> {
-        self.inner.stop("user")
+    fn deactivate_script(&self, name: &str) -> ControlResult<()> {
+        self.inner.deactivate(Some(name))
+    }
+
+    fn deactivate_all(&self) -> ControlResult<()> {
+        self.inner.deactivate(None)
     }
 
     fn history(&self, query: HistoryQuery) -> ControlResult<History> {

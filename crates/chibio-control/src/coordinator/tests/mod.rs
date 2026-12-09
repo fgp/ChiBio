@@ -102,7 +102,6 @@ pub(super) fn inline(scripts: &[(&str, &str)]) -> RunConfig {
                 },
             })
             .collect(),
-        initial_values: BTreeMap::new(),
     }
 }
 
@@ -274,15 +273,19 @@ impl Rig {
         });
     }
 
+    /// Every script off (the reactor stays joined).
     pub fn stop(&self, c: &Coordinator) {
-        self.drive(|| c.stop().unwrap());
+        self.drive(|| c.deactivate_all().unwrap());
     }
 
+    /// Joins (unless joined already) and switches the named scripts on.
     pub fn start(&self, c: &Coordinator, scripts: &[(&str, &str)]) {
         if !c.status().unwrap().joined {
-            c.configure(inline(scripts)).unwrap();
+            c.join(inline(scripts)).unwrap();
         }
-        c.start().unwrap();
+        for (n, _) in scripts {
+            c.activate_script(n).unwrap();
+        }
         self.settle();
     }
 }
@@ -396,5 +399,5 @@ pub(super) fn assert_contiguous(recs: &[Record]) {
 }
 
 pub(super) fn running(c: &Coordinator) -> bool {
-    c.status().unwrap().run_state == RunState::Running
+    c.status().unwrap().run_state == RunState::Joined
 }

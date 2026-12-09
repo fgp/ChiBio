@@ -317,9 +317,10 @@ async_client! {
     set_variable(name: VarName, value: Value) -> Value = DEFAULT;
     release_manual(resource: String) -> () = DEFAULT;
     script_state(script: String) -> serde_json::Map<String, serde_json::Value> = DEFAULT;
-    configure(config: RunConfig) -> () = DEFAULT;
-    start() -> () = DEFAULT;
-    stop() -> () = STOP;
+    join(config: RunConfig) -> () = DEFAULT;
+    activate_script(name: String) -> () = DEFAULT;
+    deactivate_script(name: String) -> () = STOP;
+    deactivate_all() -> () = STOP;
     history(query: HistoryQuery) -> History = DEFAULT;
     records(query: RecordQuery) -> RecordPage = DEFAULT;
     measure(request: MeasureRequest) -> MeasureResult = MEASURE;
@@ -609,14 +610,19 @@ impl ReactorControl for ReactorClient {
         let script = script.to_string();
         self.run(|c| async move { c.script_state(script).await })
     }
-    fn configure(&self, config: RunConfig) -> ControlResult<()> {
-        self.run(|c| async move { c.configure(config).await })
+    fn join(&self, config: RunConfig) -> ControlResult<()> {
+        self.run(|c| async move { c.join(config).await })
     }
-    fn start(&self) -> ControlResult<()> {
-        self.run(|c| async move { c.start().await })
+    fn activate_script(&self, name: &str) -> ControlResult<()> {
+        let name = name.to_string();
+        self.run(|c| async move { c.activate_script(name).await })
     }
-    fn stop(&self) -> ControlResult<()> {
-        self.run(|c| async move { c.stop().await })
+    fn deactivate_script(&self, name: &str) -> ControlResult<()> {
+        let name = name.to_string();
+        self.run(|c| async move { c.deactivate_script(name).await })
+    }
+    fn deactivate_all(&self) -> ControlResult<()> {
+        self.run(|c| async move { c.deactivate_all().await })
     }
     fn history(&self, query: HistoryQuery) -> ControlResult<History> {
         self.run(|c| async move { c.history(query).await })

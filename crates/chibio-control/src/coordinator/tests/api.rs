@@ -226,7 +226,7 @@ fn status_reports_the_run() {
     rig.start(&c, &[("probe", PROBE)]);
     rig.run_for(61.0);
     let st = c.status().unwrap();
-    assert_eq!(st.run_state, RunState::Running);
+    assert_eq!(st.run_state, RunState::Joined);
     assert!(st.joined);
     assert_eq!(st.scripts.len(), 1);
     assert!((st.t_exp.unwrap() - 61.0).abs() < 0.5);

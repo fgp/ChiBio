@@ -206,37 +206,26 @@ fn stop_cancels_a_pending_resume() {
             resume_pending: true
         }
     );
-    c.stop().unwrap();
-    assert_eq!(
-        c.status().unwrap().run_state,
-        RunState::WaitingForReactor {
-            resume_pending: false
-        }
-    );
+    // Deactivation is accepted while waiting: the resume starts nothing.
+    c.deactivate_all().unwrap();
 
     rig.sim.plug_existing(key, Slot::M2);
     rig.drive(|| rig.hal.scan().unwrap());
     rig.run_for(10.0);
-    assert!(
-        matches!(c.status().unwrap().run_state, RunState::Idle { .. }),
-        "{:?}",
-        c.status().unwrap().run_state
-    );
-    assert!(c.host().status().is_empty() || !running(&c));
+    assert!(running(&c), "{:?}", c.status().unwrap().run_state);
+    assert!(c.host().active_scripts().is_empty());
+    assert_eq!(n_ran(&c), 1, "the probe did not run again");
 
-    // The checkpoint says idle: a restart does not resume it either.
+    // The checkpoint has the empty active set: a restart resumes nothing.
     rig.crash(c);
     let c = rig.coordinator();
     rig.run_for(10.0);
-    assert!(
-        matches!(c.status().unwrap().run_state, RunState::Idle { .. }),
-        "{:?}",
-        c.status().unwrap().run_state
-    );
-    // And it can be started by hand.
-    c.start().unwrap();
+    assert!(running(&c), "{:?}", c.status().unwrap().run_state);
+    assert!(c.host().active_scripts().is_empty());
+    // And it can be activated by hand.
+    c.activate_script("probe").unwrap();
     rig.settle();
-    assert!(running(&c));
+    assert!(c.host().active_scripts().contains(&"probe".to_string()));
 }
 
 // ---- C13 ----------------------------------------------------------------------
@@ -253,8 +242,8 @@ fn shutdown_is_bounded_and_refuses_queued_lifecycle_calls() {
 
     let guard = c.inner.life.lock().unwrap(); // a long `join` / `stop`
     let (stop, start) = std::thread::scope(|s| {
-        let t_stop = s.spawn(|| c.stop());
-        let t_start = s.spawn(|| c.start());
+        let t_stop = s.spawn(|| c.deactivate_all());
+        let t_start = s.spawn(|| c.activate_script("probe"));
         let t0 = Instant::now();
         c.inner.shutdown_run(Duration::from_millis(100));
         assert!(t0.elapsed() < Duration::from_secs(30));
@@ -269,7 +258,10 @@ fn shutdown_is_bounded_and_refuses_queued_lifecycle_calls() {
         matches!(start, Err(ControlError::Unavailable { .. })),
         "{start:?}"
     );
-    assert!(running(&c), "the queued stop did not act");
+    assert!(
+        c.host().active_scripts().contains(&"probe".to_string()),
+        "the queued deactivation did not act"
+    );
     rig.crash(c);
     let c = rig.coordinator();
     assert!(running(&c), "the checkpoint still says running");
@@ -284,11 +276,11 @@ fn no_lifecycle_call_after_the_final_checkpoint() {
     rig.run_for(5.0);
     rig.drive(|| c.shutdown());
     assert!(matches!(
-        c.stop(),
+        c.deactivate_all(),
         Err(ControlError::Unavailable { .. })
     ));
     assert!(matches!(
-        c.start(),
+        c.activate_script("probe"),
         Err(ControlError::Unavailable { .. })
     ));
     assert!(matches!(
@@ -309,12 +301,12 @@ fn no_lifecycle_call_after_the_final_checkpoint() {
 fn expired_lifecycle_calls_do_nothing() {
     let rig = Rig::new();
     let c = rig.coordinator();
-    c.configure(inline(&[("probe", PROBE)])).unwrap();
+    let cfg = inline(&[("probe", PROBE)]);
 
     let guard = c.inner.life.lock().unwrap();
     let by = Instant::now() + Duration::from_millis(50);
     let res = std::thread::scope(|s| {
-        let t = s.spawn(|| c.start_by(by));
+        let t = s.spawn(|| c.join_run_by(cfg.clone(), by));
         while Instant::now() < by {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -324,23 +316,25 @@ fn expired_lifecycle_calls_do_nothing() {
     assert!(matches!(res, Err(ControlError::Timeout { .. })), "{res:?}");
     rig.settle();
     assert!(!running(&c));
-    assert!(!c.status().unwrap().joined, "nothing was started");
+    assert!(!c.status().unwrap().joined, "nothing was joined");
 
     // A call within its deadline works as before.
-    c.start_by(Instant::now() + Duration::from_secs(600)).unwrap();
+    c.join_run_by(cfg, Instant::now() + Duration::from_secs(600)).unwrap();
+    c.activate_script("probe").unwrap();
     rig.settle();
     assert!(running(&c));
-    // A stop is never dropped, however long it waited (CONC-FIX review M2).
+    // A deactivation is never dropped, however long it waited (CONC-FIX
+    // review M2).
     let guard = c.inner.life.lock().unwrap();
     let res = std::thread::scope(|s| {
-        let t = s.spawn(|| ReactorControl::stop(&*c));
+        let t = s.spawn(|| ReactorControl::deactivate_all(&*c));
         std::thread::sleep(Duration::from_millis(100));
         drop(guard);
         t.join().unwrap()
     });
     assert!(res.is_ok(), "{res:?}");
     rig.settle();
-    assert!(!running(&c));
+    assert!(c.host().active_scripts().is_empty());
 }
 
 // ---- C17 ----------------------------------------------------------------------
@@ -395,4 +389,8 @@ fn flush_keeps_the_batch_when_a_record_is_refused() {
     assert_eq!(on_disk.last().unwrap().seq, last);
     assert_eq!(events(&on_disk, "record_dropped").len(), 1);
     assert_eq!(events(&on_disk, "c").len(), 1);
+}
+
+fn n_ran(c: &Coordinator) -> i64 {
+    c.script_state("probe").unwrap()["n"].as_i64().unwrap_or(0)
 }

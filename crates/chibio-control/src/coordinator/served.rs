@@ -77,19 +77,25 @@ impl ReactorControl for Served {
     ) -> ControlResult<serde_json::Map<String, serde_json::Value>> {
         self.0.script_state(script)
     }
-    fn configure(&self, config: RunConfig) -> ControlResult<()> {
+    fn join(&self, config: RunConfig) -> ControlResult<()> {
         let by = by(deadlines::DEFAULT);
-        self.0.configure_by(config, by)
+        self.off_runtime(move |c| c.join_run_by(config, by))
     }
-    fn start(&self) -> ControlResult<()> {
-        let by = by(deadlines::DEFAULT);
-        self.off_runtime(move |c| c.start_by(by))
+    fn activate_script(&self, name: &str) -> ControlResult<()> {
+        // (Takes ownership and starts a thread: not dropped silently, but
+        // it is quick, so it carries no deadline of its own.)
+        let name = name.to_string();
+        self.off_runtime(move |c| c.activate_script(&name))
     }
-    // `stop` and `leave` switch things off: never dropped because the
+    // Deactivation and `leave` switch things off: never dropped because the
     // caller gave up while they waited for the lifecycle lock (CONC-FIX
     // review M2). Only calls that start something carry a deadline (C14).
-    fn stop(&self) -> ControlResult<()> {
-        self.off_runtime(ReactorControl::stop)
+    fn deactivate_script(&self, name: &str) -> ControlResult<()> {
+        let name = name.to_string();
+        self.off_runtime(move |c| c.deactivate_script(&name))
+    }
+    fn deactivate_all(&self) -> ControlResult<()> {
+        self.off_runtime(ReactorControl::deactivate_all)
     }
     fn history(&self, query: HistoryQuery) -> ControlResult<History> {
         self.0.history(query)

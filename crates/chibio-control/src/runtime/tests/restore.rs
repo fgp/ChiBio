@@ -141,7 +141,7 @@ fn pending_after_one_shots_persist() {
 }
 
 #[test]
-fn initial_values_are_applied_before_the_first_run() {
+fn options_set_while_inactive_are_seen_by_the_first_run() {
     let h = harness();
     h.load(&[(
         "t",
@@ -149,26 +149,8 @@ fn initial_values_are_applied_before_the_first_run() {
            state.seen = 0.0; fn run(ev) { state.seen = t.target; }"#,
     )])
     .unwrap();
-    let mut iv = std::collections::BTreeMap::new();
-    iv.insert("t.target".parse().unwrap(), Value::Float(33.0));
-    h.host
-        .start(StartOptions {
-            initial_values: iv,
-            ..Default::default()
-        })
-        .unwrap();
-    h.settle();
+    h.host.start(StartOptions::default()).unwrap();
+    h.store.write("t.target", Value::Float(33.0), Writer::Api).unwrap();
+    h.activate("t");
     assert_eq!(h.state("t")["seen"], 33.0);
-    h.host.stop();
-    let mut bad = std::collections::BTreeMap::new();
-    bad.insert("t.nope".parse().unwrap(), Value::Float(1.0));
-    assert!(
-        h.host
-            .start(StartOptions {
-                initial_values: bad,
-                ..Default::default()
-            })
-            .is_err()
-    );
-    assert!(!h.host.is_running());
 }

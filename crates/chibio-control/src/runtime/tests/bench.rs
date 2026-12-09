@@ -53,6 +53,7 @@ fn bench_handler_overhead_and_rss() {
     h.host.load(&srcs).unwrap();
     let load = t.elapsed();
     h.host.start(StartOptions::default()).unwrap();
+    super::activate_all(&h.host);
     h.settle();
     let rss1 = rss_kb();
     let n = 500u32;

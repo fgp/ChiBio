@@ -1,6 +1,12 @@
-//! [`ScriptHost`]: the scripts of one reactor run, their threads and the
-//! deadline monitor (REFACTORING.md §5.4.4–§5.4.7; docs/SCRIPTING.md §3,
-//! §6–§8).
+//! [`ScriptHost`]: the scripts of one reactor in the experiment, their
+//! threads and the deadline monitor (REFACTORING.md §5.4.4–§5.4.7;
+//! docs/SCRIPTING.md §3, §6–§8; docs/UI-BACKEND.md B1).
+//!
+//! `start` loads every script as **inactive** (slots with their `state`, no
+//! thread, no ownership); [`activate`](ScriptHost::activate) /
+//! [`deactivate`](ScriptHost::deactivate) switch scripts on and off one by
+//! one. Only an active script owns resources, runs handlers and receives
+//! events. A script thread exists only while its script is active.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,7 +27,6 @@ use sha2::{Digest, Sha256};
 use super::engine::{Compiled, Declarations, EventSpec, ScriptCtx, ScriptError, load, var_error};
 use super::timers::{EPS, Fire, Timers};
 use super::{Env, RuntimeEnv};
-use crate::store::Writer;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -57,6 +62,12 @@ pub struct RestoreData {
     pub timers: BTreeMap<String, Vec<TimerState>>,
     /// Scripts that are `Failed` (they are not started again).
     pub failed: BTreeMap<String, String>,
+    /// The active set: re-activated by `start` without running the
+    /// activation check.
+    pub active: Vec<String>,
+    /// Per script and handler: experiment time of its last run (of inactive
+    /// scripts too: `ev.first` / `ev.dt` survive a re-activation).
+    pub last_runs: BTreeMap<String, BTreeMap<String, f64>>,
     /// Variable values to restore (persisted exports, options, desired
     /// outputs), written after ownership is taken. Unknown / invalid ones are
     /// skipped with a warning.
@@ -84,10 +95,7 @@ impl RestoreData {
 pub struct StartOptions {
     /// Experiment time now (s).
     pub t_exp: f64,
-    /// The run's `initial_values` (first start); validated, an error aborts
-    /// the start.
-    pub initial_values: BTreeMap<VarName, Value>,
-    /// Restore (stop/start within an experiment, or resume after a restart).
+    /// Restore (resume after a restart): state, timers, the active set.
     pub restore: Option<RestoreData>,
     /// The resume happened while the clock was unconfirmed: the first run of
     /// every handler gets `ev.dt_reliable = false` and `ev.missed = 0` (§5.5).
@@ -114,6 +122,14 @@ struct Slot {
     /// What the script thread is doing, for the monitor's liveness check
     /// (REVIEW.md D3). Taken alone, never with another lock held.
     phase: Mutex<Phase>,
+    /// The script is switched on. Checked by event delivery **under the
+    /// target's `timers` lock** (an atomic, so no lock order is involved):
+    /// deactivation clears it first, so no event can arrive after it.
+    active: AtomicBool,
+    /// The loaded script, while no thread owns it (taken under `op`).
+    compiled: Mutex<Option<Compiled>>,
+    /// The running thread; it hands the script back to `compiled` when it ends (`op`).
+    thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 /// The script thread's phase, with the monotonic time it began.
@@ -159,6 +175,10 @@ impl Slot {
     fn failed(&self) -> bool {
         lock(&self.status).failed.is_some()
     }
+
+    fn is_active(&self) -> bool {
+        self.active.load(Ordering::SeqCst)
+    }
 }
 
 struct Monitor {
@@ -169,8 +189,7 @@ struct Monitor {
 #[derive(Default)]
 struct Inner {
     loaded: Vec<(ScriptInfo, String)>,
-    slots: Vec<Arc<Slot>>,
-    threads: Vec<JoinHandle<()>>,
+    slots: Arc<Vec<Arc<Slot>>>,
     monitor: Option<(Arc<Monitor>, JoinHandle<()>)>,
     running: bool,
     /// What this host declared in the store, per script namespace.
@@ -185,9 +204,10 @@ struct Inner {
 /// threads to unwind) and never wait for a handler.
 pub struct ScriptHost {
     env: Arc<Env>,
-    /// Serialises `start` and `stop` (which joins threads without holding
-    /// `inner`): a `start` cannot interleave with a `stop` in progress, so the
-    /// stop cannot release the new run's ownership (owner key = script name).
+    /// Serialises `start`, `stop`, `activate` and `deactivate` (`stop` joins
+    /// threads without holding `inner`): a `start` cannot interleave with a
+    /// `stop` in progress, so the stop cannot release the new run's ownership
+    /// (owner key = script name).
     op: Mutex<()>,
     inner: Mutex<Inner>,
     /// When the current pause began (`None`: not paused).
@@ -256,20 +276,11 @@ impl ScriptHost {
         let names: Vec<String> = scripts.iter().map(|(n, _)| n.clone()).collect();
         let ns = namespaces(&names);
         let mut out: Vec<(ScriptInfo, Compiled)> = Vec::new();
-        let mut owners: BTreeMap<String, String> = BTreeMap::new();
         for (name, src) in scripts {
             if out.iter().any(|(i, _)| &i.name == name) {
                 return Err(script_err(name, "attached twice"));
             }
             let c = load(name, src, &self.env, &ns).map_err(|e| script_err(name, e))?;
-            for o in &c.decl.owns {
-                if let Some(prev) = owners.insert(o.clone(), name.clone()) {
-                    return Err(script_err(
-                        name,
-                        format!("'{o}' is already owned by script '{prev}'"),
-                    ));
-                }
-            }
             let info = ScriptInfo {
                 name: name.clone(),
                 sha256: sha256_hex(src),
@@ -280,8 +291,8 @@ impl ScriptHost {
         Ok(out)
     }
 
-    /// Loads every script (top level) and checks ownership conflicts, without
-    /// side effects. `scripts`: `(name, source)`.
+    /// Loads every script (top level), without side effects. Ownership
+    /// conflicts are not checked: they are checked at each activation. `scripts`: `(name, source)`.
     pub fn validate(&self, scripts: &[(String, String)]) -> ControlResult<Vec<ScriptInfo>> {
         Ok(self
             .compile_all(scripts)?
@@ -305,7 +316,7 @@ impl ScriptHost {
             .cloned()
             .zip(scripts.iter().map(|(_, s)| s.clone()))
             .collect();
-        g.slots.clear();
+        g.slots = Arc::default();
         Ok(infos)
     }
 
@@ -319,12 +330,15 @@ impl ScriptHost {
         lock(&self.inner).running
     }
 
-    /// Starts the loaded scripts (REFACTORING.md §5.4.7): the top levels run
-    /// again; exports and options are declared in the store; ownership is
-    /// taken (`manual` yields; another owner is an error); initial and
-    /// restored values are written; `state` and timers are restored; then the
-    /// threads start and due handlers run (every `every` handler at once on a
-    /// first start). Scripts listed as failed in `restore` stay `Failed`.
+    /// Starts the host: the reactor has joined the experiment. The top levels
+    /// run again; exports and options are declared in the store; `state` and
+    /// last-run history are restored; every script is **inactive** (no
+    /// thread, no ownership) except those in `restore.active`, which are
+    /// re-activated at once, without the activation check (a resume): they
+    /// take ownership (`manual` yields; a script whose resources are held by
+    /// another one stays inactive, with a `script_deactivated` record), their
+    /// timers are restored, then restored values are written and the threads
+    /// start. Scripts listed as failed in `restore` stay `Failed`.
     pub fn start(&self, opts: StartOptions) -> ControlResult<()> {
         let _op = lock(&self.op);
         let mut g = lock(&self.inner);
@@ -356,50 +370,11 @@ impl ScriptHost {
             }
         }
 
-        // Ownership (all or nothing).
-        let active: Vec<&(ScriptInfo, Compiled)> = compiled
-            .iter()
-            .filter(|(i, _)| !restore.failed.contains_key(&i.name))
-            .collect();
-        let release = |upto: usize| {
-            for (i, _) in active.iter().take(upto) {
-                store.release_all(&Owner::Script(i.name.clone()));
-            }
-        };
-        for (k, (info, _)) in active.iter().enumerate() {
-            let owns: Vec<&str> = info.decl.owns.iter().map(String::as_str).collect();
-            if owns.is_empty() {
-                continue;
-            }
-            if let Err(e) = store.claim(&owns, &Owner::Script(info.name.clone())) {
-                release(k);
-                return Err(match e {
-                    ControlError::Script { .. } => e,
-                    e => script_err(&info.name, var_error(&e)),
-                });
-            }
-        }
-
-        // Values: initial (strict), then restored (lenient).
-        for (n, v) in &opts.initial_values {
-            if let Err(e) = store.write(n.as_str(), v.clone(), Writer::Runtime) {
-                release(active.len());
-                return Err(ControlError::InvalidArgument {
-                    message: format!("initial value of {n}: {}", var_error(&e)),
-                });
-            }
-        }
-        for n in store.restore(&restore.values) {
-            tracing::warn!(variable = %n, "restored value skipped (unknown or invalid)");
-        }
-
-        // State, timers, slots.
+        // State, history, slots: all inactive.
         env.timeline.set(opts.t_exp);
         env.paused.store(false, Ordering::SeqCst);
         *lock(&self.paused_at) = None;
-        let now = opts.t_exp;
         let mut slots = Vec::new();
-        let mut runnable = Vec::new();
         for (info, c) in compiled {
             let name = info.name.clone();
             if let Some(saved) = restore.states.get(&name) {
@@ -412,9 +387,25 @@ impl ScriptHost {
                     );
                 }
             }
-            let timers = build_timers(&c, restore.timers.get(&name), now, opts.clock_unconfirmed);
+            let mut timers = Timers::default();
+            let from_timers = restore
+                .timers
+                .get(&name)
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s.last_run_exp_s.map(|l| (s.handler.clone(), l)));
+            let from_runs = restore
+                .last_runs
+                .get(&name)
+                .into_iter()
+                .flatten()
+                .map(|(h, l)| (h.clone(), *l));
+            for (h, l) in from_timers.chain(from_runs) {
+                let e = timers.last_run.entry(h).or_insert(l);
+                *e = e.max(l);
+            }
             let failed = restore.failed.get(&name).cloned();
-            let slot = Arc::new(Slot {
+            slots.push(Arc::new(Slot {
                 info,
                 ctx: c.ctx.clone(),
                 timers: Mutex::new(timers),
@@ -422,79 +413,42 @@ impl ScriptHost {
                 status: Mutex::new(SlotStatus {
                     state: match &failed {
                         Some(e) => ScriptState::Failed { error: e.clone() },
-                        None => ScriptState::Idle,
+                        None => ScriptState::Inactive,
                     },
                     last_run: None,
                     consecutive: 0,
                     last_error: None,
-                    failed: failed.clone(),
+                    failed,
                 }),
-            });
-            if failed.is_none() {
-                env.health.set_healthy(&slot.ctx.owner, true);
-                runnable.push((slot.clone(), c));
-            }
-            slots.push(slot);
+                active: AtomicBool::new(false),
+                compiled: Mutex::new(Some(c)),
+                thread: Mutex::new(None),
+            }));
         }
+        let slots = Arc::new(slots);
 
-        // Threads.
+        // The monitor (threads register as clock participants before `start`
+        // returns, so a virtual-time driver never sees them missing).
         let monitor = Arc::new(Monitor {
             sig: Signal::new(),
             stop: AtomicBool::new(false),
         });
-        // Threads register as clock participants before `start` returns (so
-        // a virtual-time driver never sees them missing).
         let (reg_tx, reg_rx) = std::sync::mpsc::channel::<()>();
-        let mut spawned = 0;
-        let mut threads = Vec::new();
-        let mut mh = None;
-        let mut spawn_err = None;
-        let all = Arc::new(slots.clone());
-        for (slot, c) in runnable {
-            let (env, m, tx) = (self.env.clone(), monitor.clone(), reg_tx.clone());
-            let all = all.clone();
-            let name = format!("script:{}", slot.info.name);
-            match self.spawn_thread(name, move || script_thread(env, slot, all, c, m, tx)) {
-                Ok(h) => {
-                    threads.push(h);
-                    spawned += 1;
-                }
-                Err(e) => {
-                    spawn_err = Some(format!("spawning a script thread: {e}"));
-                    break;
-                }
-            }
-        }
-        if spawn_err.is_none() {
-            let (env2, m2, s2, tx2) = (self.env.clone(), monitor.clone(), slots.clone(), reg_tx);
-            match self.spawn_thread("script-monitor".into(), move || {
-                monitor_thread(env2, s2, m2, tx2)
-            }) {
-                Ok(h) => mh = Some(h),
-                Err(e) => spawn_err = Some(format!("spawning the monitor thread: {e}")),
-            }
-        }
-        if let Some(message) = spawn_err {
-            // Undo the start: no orphan threads, no ownership left claimed.
-            for s in &slots {
-                s.ctx.request_stop();
-                store.release_all(&s.ctx.owner);
-            }
-            monitor.stop.store(true, Ordering::SeqCst);
-            monitor.sig.raise();
-            for t in threads.into_iter().chain(mh) {
-                let _ = t.join();
-            }
-            return Err(ControlError::Internal { message });
-        }
-        let mh = mh.expect("monitor thread spawned");
-        for _ in 0..=spawned {
-            let _ = reg_rx.recv();
-        }
+        let (env2, m2, s2) = (self.env.clone(), monitor.clone(), slots.clone());
+        let mh = self
+            .spawn_thread("script-monitor".into(), move || {
+                monitor_thread(env2, s2, m2, reg_tx)
+            })
+            .map_err(|e| ControlError::Internal {
+                message: format!("spawning the monitor thread: {e}"),
+            })?;
+        let _ = reg_rx.recv();
+        g.slots = slots.clone();
+        g.monitor = Some((monitor, mh));
         if self.env.hardware.is_some() {
             // Detached: it ends after its current long poll once stopped.
             let (stop, sig) = (Arc::new(AtomicBool::new(false)), Signal::new());
-            let (env, all, st, sg) = (self.env.clone(), all.clone(), stop.clone(), sig.clone());
+            let (env, all, st, sg) = (self.env.clone(), slots.clone(), stop.clone(), sig.clone());
             match std::thread::Builder::new()
                 .name("script-completions".into())
                 .spawn(move || completion_thread(env, all, st, sg))
@@ -503,24 +457,289 @@ impl ScriptHost {
                 Err(e) => tracing::error!("spawning the completion thread: {e}"),
             }
         }
-        g.slots = slots;
-        g.threads = threads;
-        g.monitor = Some((monitor, mh));
         g.running = true;
+
+        // The active set: ownership first (a claim resets the namespace's
+        // raw values), then the restored values, then the threads.
+        let mut claimed = Vec::new();
+        for slot in slots.iter() {
+            let name = &slot.info.name;
+            if !restore.active.contains(name) || slot.failed() {
+                continue;
+            }
+            match self.claim_for(slot) {
+                Ok(()) => claimed.push(slot.clone()),
+                Err(e) => {
+                    tracing::error!(script = %name, "not re-activated: {e}");
+                    env.recorder.event(
+                        "runtime",
+                        events::SCRIPT_DEACTIVATED,
+                        serde_json::json!({"script": name, "by": "failure", "error": e.to_string()}),
+                    );
+                }
+            }
+        }
+        for n in store.restore(&restore.values) {
+            tracing::warn!(variable = %n, "restored value skipped (unknown or invalid)");
+        }
+        for slot in &claimed {
+            let t = self.make_timers(
+                slot,
+                restore.timers.get(&slot.info.name),
+                opts.t_exp,
+                opts.clock_unconfirmed,
+            );
+            if let Err(message) = self.launch(&g, slot, t) {
+                drop(g);
+                self.stop_locked();
+                return Err(ControlError::Internal { message });
+            }
+        }
         Ok(())
     }
 
-    /// Stops the run: the stop flag ends a blocking call at once and makes every
-    /// runtime call fail, so handlers unwind (their uncommitted `state` is
-    /// discarded); releases ownership (outputs go safe) at once, then waits
-    /// for the threads. Committed state and timers stay available for
-    /// [`snapshot`](Self::snapshot). Idempotent.
+    /// Takes `slot`'s resources (`manual` yields; another script's are
+    /// `ResourceBusy`, naming it).
+    fn claim_for(&self, slot: &Slot) -> ControlResult<()> {
+        let store = &self.env.store;
+        let name = &slot.info.name;
+        let owner = Owner::Script(name.clone());
+        for ns in &slot.info.decl.owns {
+            if let Some(Owner::Script(o)) = store.owner_of(ns) {
+                if &o != name {
+                    return Err(ControlError::ResourceBusy {
+                        resource: ns.clone(),
+                        owner: format!("script:{o}"),
+                    });
+                }
+            }
+        }
+        let owns: Vec<&str> = slot.info.decl.owns.iter().map(String::as_str).collect();
+        if owns.is_empty() {
+            return Ok(());
+        }
+        store.claim(&owns, &owner).map_err(|e| match e {
+            ControlError::Script { .. } => e,
+            e => script_err(name, var_error(&e)),
+        })
+    }
+
+    /// The timers of a script that is about to run: saved ones (a resume), or
+    /// fresh ones (`every` handlers due at once), with the run history kept.
+    fn make_timers(
+        &self,
+        slot: &Slot,
+        saved: Option<&Vec<TimerState>>,
+        now: f64,
+        unreliable: bool,
+    ) -> Timers {
+        let history = lock(&slot.timers).last_run.clone();
+        let mut t = match lock(&slot.compiled).as_ref() {
+            Some(c) => build_timers(c, saved, now, unreliable),
+            None => Timers::default(),
+        };
+        for (h, l) in history {
+            let e = t.last_run.entry(h).or_insert(l);
+            *e = e.max(l);
+        }
+        t
+    }
+
+    /// Starts `slot`'s thread with `timers`; the slot becomes active.
+    /// Ownership must be taken already. On an error the slot stays inactive.
+    fn launch(&self, g: &Inner, slot: &Arc<Slot>, timers: Timers) -> Result<(), String> {
+        let monitor = g
+            .monitor
+            .as_ref()
+            .map(|(m, _)| m.clone())
+            .ok_or("the scripts are not started")?;
+        slot.ctx.reset_for_activation();
+        *lock(&slot.phase) = Phase::Waiting(None);
+        {
+            // `status` before `timers`.
+            let mut st = lock(&slot.status);
+            st.state = ScriptState::Idle;
+            st.failed = None;
+            st.consecutive = 0;
+            st.last_error = None;
+            *lock(&slot.timers) = timers;
+            slot.active.store(true, Ordering::SeqCst);
+        }
+        self.env.health.set_healthy(&slot.ctx.owner, true);
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let (env, sl, all) = (self.env.clone(), slot.clone(), g.slots.clone());
+        let name = format!("script:{}", slot.info.name);
+        match self.spawn_thread(name, move || script_thread(env, sl, all, monitor, tx)) {
+            Ok(h) => {
+                *lock(&slot.thread) = Some(h);
+                let _ = rx.recv();
+                Ok(())
+            }
+            Err(e) => {
+                slot.active.store(false, Ordering::SeqCst);
+                slot.ctx.request_stop();
+                self.env.health.set_healthy(&slot.ctx.owner, false);
+                self.env.store.release_all(&slot.ctx.owner);
+                lock(&slot.status).state = ScriptState::Inactive;
+                Err(format!("spawning a script thread: {e}"))
+            }
+        }
+    }
+
+    /// Waits (briefly) for the previous thread of `slot` to end: a script
+    /// that was switched off may still be unwinding a handler.
+    fn reap(&self, slot: &Slot) -> ControlResult<()> {
+        let h = lock(&slot.thread).take();
+        let Some(h) = h else { return Ok(()) };
+        let t0 = std::time::Instant::now();
+        while !h.is_finished() {
+            if t0.elapsed() > Duration::from_secs(2) {
+                *lock(&slot.thread) = Some(h);
+                return Err(ControlError::InvalidState {
+                    message: format!(
+                        "script '{}' is still stopping (a handler is in a blocking call); try again",
+                        slot.info.name
+                    ),
+                });
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let _ = h.join();
+        Ok(())
+    }
+
+    /// Runs the activation check (`on(activate, ..)`): a read-only run (no
+    /// hardware, no writes, no events, no `state` changes); a throw refuses
+    /// the activation with the script's message.
+    fn run_check(&self, slot: &Slot) -> ControlResult<()> {
+        let Some(handler) = slot.ctx.activation_handler() else {
+            return Ok(());
+        };
+        let mut cg = lock(&slot.compiled);
+        let c = cg.as_mut().ok_or_else(|| ControlError::Internal {
+            message: format!("script '{}' is not available (its thread died)", slot.info.name),
+        })?;
+        let first = lock(&slot.timers).last_run.is_empty();
+        let f = Fire {
+            handler: handler.clone(),
+            period: None,
+            now: self.env.timeline.exp_now(),
+            scheduled: self.env.timeline.exp_now(),
+            dt: 0.0,
+            missed: 0,
+            first,
+            dt_reliable: true,
+            event: None,
+        };
+        let ctx = &slot.ctx;
+        ctx.set_check_mode(true);
+        ctx.begin_run(&handler, None);
+        let res = c.call(&handler, ev_map(&f));
+        let _ = ctx.end_run();
+        ctx.set_check_mode(false);
+        res.map_err(|e| ControlError::Script {
+            script: slot.info.name.clone(),
+            message: e.message,
+        })
+    }
+
+    /// Switches a script on (docs/UI-BACKEND.md B1.2): the activation check
+    /// runs first (nothing changes if it throws), then ownership is taken
+    /// (`ResourceBusy` naming the owner, `manual` yields), then the script's
+    /// timers start (`every` handlers due at once; `state` and exports carry
+    /// over) and a `script_activated` record is written. A failed script is
+    /// activated again, clearing the failure. Idempotent for an active one.
+    pub fn activate(&self, name: &str) -> ControlResult<()> {
+        let _op = lock(&self.op);
+        let g = lock(&self.inner);
+        if !g.running {
+            return Err(ControlError::InvalidState {
+                message: "the scripts are not started (the reactor has not joined)".into(),
+            });
+        }
+        let slot = g
+            .slots
+            .iter()
+            .find(|s| s.info.name == name)
+            .cloned()
+            .ok_or_else(|| ControlError::NotFound {
+                what: format!("script '{name}'"),
+            })?;
+        if slot.is_active() {
+            return Ok(());
+        }
+        self.reap(&slot)?;
+        self.run_check(&slot)?;
+        self.claim_for(&slot)?;
+        let t = self.make_timers(&slot, None, self.env.timeline.exp_now(), false);
+        if let Err(message) = self.launch(&g, &slot, t) {
+            self.env.store.release_all(&slot.ctx.owner);
+            return Err(ControlError::Internal { message });
+        }
+        self.env.recorder.event(
+            "runtime",
+            events::SCRIPT_ACTIVATED,
+            serde_json::json!({"script": name, "by": "user"}),
+        );
+        Ok(())
+    }
+
+    /// Switches a script off (B1.2): the stop flag ends a running handler,
+    /// pending one-shots and queued events are dropped (at the next
+    /// activation the timers start afresh), its resources are released
+    /// (outputs go safe), its `state` and exports are kept. Never waits for
+    /// the script's thread. Returns whether it was active (idempotent). `by`
+    /// is the record's `by` (`user`, `experiment_end`).
+    pub fn deactivate(&self, name: &str, by: &str) -> ControlResult<bool> {
+        let _op = lock(&self.op);
+        let g = lock(&self.inner);
+        let slot = g
+            .slots
+            .iter()
+            .find(|s| s.info.name == name)
+            .ok_or_else(|| ControlError::NotFound {
+                what: format!("script '{name}'"),
+            })?;
+        Ok(deactivate_slot(&self.env, slot, by))
+    }
+
+    /// Switches every active script off; returns their names.
+    pub fn deactivate_all(&self, by: &str) -> Vec<String> {
+        let _op = lock(&self.op);
+        let g = lock(&self.inner);
+        g.slots
+            .iter()
+            .filter(|s| deactivate_slot(&self.env, s, by))
+            .map(|s| s.info.name.clone())
+            .collect()
+    }
+
+    /// The active scripts, in declaration order.
+    pub fn active_scripts(&self) -> Vec<String> {
+        lock(&self.inner)
+            .slots
+            .iter()
+            .filter(|s| s.is_active())
+            .map(|s| s.info.name.clone())
+            .collect()
+    }
+
+    /// Stops everything (leaving the experiment, shutdown): every script's
+    /// stop flag ends its handler at once, ownership is released (outputs go
+    /// safe) at once, then the threads are waited for. Committed state and
+    /// timers stay available for [`snapshot`](Self::snapshot), which still
+    /// reports the active set as it was (a clean shutdown resumes with it).
+    /// Idempotent.
     ///
     /// A handler inside a HAL call is waited for until the call returns. (On
-    /// a `VirtualClock`, a script inside `measure_od` needs time to advance:
+    /// a `VirtualClock`, a script inside a measurement needs time to advance:
     /// stop with auto-advance on.)
     pub fn stop(&self) {
         let _op = lock(&self.op);
+        self.stop_locked();
+    }
+
+    fn stop_locked(&self) {
         let (threads, monitor, slots) = {
             let mut g = lock(&self.inner);
             if !g.running {
@@ -536,15 +755,13 @@ impl ScriptHost {
             // script's heater at its last value (CONCURRENCY-REVIEW.md C7).
             // Late writes of a handler still unwinding are rejected by the
             // store's owner check.
-            for s in &g.slots {
+            let mut threads = Vec::new();
+            for s in g.slots.iter() {
                 s.ctx.request_stop();
                 self.env.store.release_all(&s.ctx.owner);
+                threads.extend(lock(&s.thread).take());
             }
-            (
-                std::mem::take(&mut g.threads),
-                g.monitor.take(),
-                g.slots.clone(),
-            )
+            (threads, g.monitor.take(), g.slots.clone())
         };
         for t in threads {
             let _ = t.join();
@@ -554,7 +771,7 @@ impl ScriptHost {
             m.sig.raise();
             let _ = h.join();
         }
-        for s in &slots {
+        for s in slots.iter() {
             let mut st = lock(&s.status);
             if st.failed.is_none() {
                 st.state = ScriptState::Loaded;
@@ -571,7 +788,7 @@ impl ScriptHost {
         }
         g.declared.clear();
         g.loaded.clear();
-        g.slots.clear();
+        g.slots = Arc::default();
     }
 
     /// Pauses the run (device faulted / absent, HAL down): no new handler
@@ -598,14 +815,14 @@ impl ScriptHost {
         // Before `paused` is cleared, so the monitor cannot see a deadline
         // that passed during the pause.
         if let Some(d) = paused_for {
-            for s in &g.slots {
+            for s in g.slots.iter() {
                 if let Some(dl) = lock(&s.ctx.run).deadline.as_mut() {
                     *dl = *dl + d;
                 }
             }
         }
         self.env.paused.store(false, Ordering::SeqCst);
-        for s in &g.slots {
+        for s in g.slots.iter() {
             s.ctx.wake.raise();
         }
         if let Some((m, _)) = &g.monitor {
@@ -638,7 +855,7 @@ impl ScriptHost {
             t.shift(g);
         }
         drop(timers);
-        for s in &gi.slots {
+        for s in gi.slots.iter() {
             s.ctx.wake.raise();
         }
     }
@@ -668,6 +885,7 @@ impl ScriptHost {
             .iter()
             .map(|s| {
                 let st = lock(&s.status);
+                let timers = if s.is_active() { lock(&s.timers).status() } else { Vec::new() };
                 ScriptStatus {
                     name: s.info.name.clone(),
                     state: st.state.clone(),
@@ -675,7 +893,7 @@ impl ScriptHost {
                     owns: s.info.decl.owns.clone(),
                     exports: exports_of(&s.info.decl, false),
                     options: exports_of(&s.info.decl, true),
-                    timers: lock(&s.timers).status(),
+                    timers,
                     last_run: st.last_run.clone(),
                     consecutive_failures: st.consecutive,
                     last_error: st.last_error.clone(),
@@ -708,14 +926,22 @@ impl ScriptHost {
             values: self.env.store.persisted_values(),
             ..Default::default()
         };
-        for s in &g.slots {
+        for s in g.slots.iter() {
             let n = s.info.name.clone();
             {
                 // Atomic with a handler's commit and its `after` timers.
                 let t = lock(&s.timers);
                 r.states
                     .insert(n.clone(), lock(&s.ctx.state).committed_json());
-                r.timers.insert(n.clone(), t.persist());
+                if s.is_active() {
+                    r.active.push(n.clone());
+                    r.timers.insert(n.clone(), t.persist());
+                } else {
+                    r.timers.insert(n.clone(), Vec::new());
+                }
+                if !t.last_run.is_empty() {
+                    r.last_runs.insert(n.clone(), t.last_run.clone());
+                }
             }
             if let Some(e) = &lock(&s.status).failed {
                 r.failed.insert(n, e.clone());
@@ -752,7 +978,7 @@ fn build_timers(
                 match ev {
                     EventSpec::Every(p) => t.add(h, Some(*p), now),
                     EventSpec::After(d) => t.add(h, None, now + d),
-                    EventSpec::Event(_) => {}
+                    EventSpec::Event(_) | EventSpec::Activate => {}
                 }
             }
         }
@@ -813,6 +1039,39 @@ fn build_timers(
 // Threads
 // ---------------------------------------------------------------------------
 
+/// Switches a script off: `active` is cleared first (event delivery checks
+/// it under the `timers` lock), the stop flag ends a running handler,
+/// ownership is released (outputs go safe), pending one-shots, queued events
+/// and the completions of in-flight timed actions are dropped. `state` and
+/// exports stay. Never waits for the script thread. Returns whether the
+/// script was active.
+fn deactivate_slot(env: &Env, slot: &Slot, by: &str) -> bool {
+    if !slot.active.swap(false, Ordering::SeqCst) {
+        return false;
+    }
+    slot.ctx.request_stop();
+    env.health.set_healthy(&slot.ctx.owner, false);
+    let released = env.store.release_all(&slot.ctx.owner);
+    {
+        let mut st = lock(&slot.status);
+        if st.failed.is_none() {
+            st.state = ScriptState::Inactive;
+        }
+        lock(&slot.timers).timers.clear();
+    }
+    if let Some(hw) = &env.hardware {
+        let name = &slot.info.name;
+        lock(&hw.actions).pending.retain(|_, p| &p.script != name);
+    }
+    tracing::info!(script = %slot.info.name, %by, "script deactivated");
+    env.recorder.event(
+        "runtime",
+        events::SCRIPT_DEACTIVATED,
+        serde_json::json!({"script": slot.info.name, "by": by, "released": released}),
+    );
+    true
+}
+
 fn fail(env: &Env, slot: &Slot, error: String) {
     {
         let mut st = lock(&slot.status);
@@ -824,6 +1083,7 @@ fn fail(env: &Env, slot: &Slot, error: String) {
             error: error.clone(),
         };
     }
+    let was_active = slot.active.swap(false, Ordering::SeqCst);
     let name = &slot.info.name;
     tracing::error!(script = %name, "script failed: {error}");
     env.health.set_healthy(&slot.ctx.owner, false);
@@ -833,6 +1093,13 @@ fn fail(env: &Env, slot: &Slot, error: String) {
         events::SCRIPT_FAILED,
         serde_json::json!({"script": name, "error": error, "released": released}),
     );
+    if was_active {
+        env.recorder.event(
+            "runtime",
+            events::SCRIPT_DEACTIVATED,
+            serde_json::json!({"script": name, "by": "failure"}),
+        );
+    }
     slot.ctx.request_stop();
 }
 
@@ -846,17 +1113,19 @@ fn script_thread(
     env: Arc<Env>,
     slot: Arc<Slot>,
     all: Arc<Vec<Arc<Slot>>>,
-    mut c: Compiled,
     monitor: Arc<Monitor>,
     registered: std::sync::mpsc::Sender<()>,
 ) {
     let _p = env.clock.participant(&format!("script:{}", slot.info.name));
     let _end = EndGuard(&slot, &monitor);
     let _ = registered.send(());
+    // The script is handed back to the slot when the thread ends, so it can
+    // be activated again.
+    let Some(mut c) = lock(&slot.compiled).take() else { return };
     loop {
         slot.set_phase(Phase::Busy(env.clock.now()), &monitor);
         slot.ctx.wake.clear();
-        if slot.ctx.stopped() || slot.failed() {
+        if slot.ctx.stopped() || slot.failed() || !slot.is_active() {
             break;
         }
         let next = {
@@ -881,6 +1150,7 @@ fn script_thread(
             }
         }
     }
+    *lock(&slot.compiled) = Some(c);
 }
 
 fn ev_map(f: &Fire) -> Map {
@@ -906,6 +1176,12 @@ fn ev_map(f: &Fire) -> Map {
 /// Queues event `name` (full name) at experiment time `time` for each of
 /// `target`'s handlers subscribed to it; whether there was one.
 fn deliver_into(t: &mut Timers, target: &Slot, name: &str, time: f64) -> bool {
+    // Events for an inactive script are dropped (docs/UI-BACKEND.md B1.2).
+    // The caller holds `target`'s `timers` lock, which deactivation takes
+    // after clearing the flag: nothing can arrive after it.
+    if !target.is_active() {
+        return false;
+    }
     let mut any = false;
     for (spec, h) in &target.ctx.decl_events() {
         if matches!(spec, EventSpec::Event(n) if n == name) {
@@ -928,7 +1204,7 @@ fn deliver_into(t: &mut Timers, target: &Slot, name: &str, time: f64) -> bool {
 /// each subscriber's queue is updated on its own.
 fn publish(all: &[Arc<Slot>], name: &str, time: f64) {
     for target in all {
-        if target.failed() || target.ctx.stopped() {
+        if !target.is_active() || target.failed() || target.ctx.stopped() {
             continue;
         }
         let any = deliver_into(&mut lock(&target.timers), target, name, time);
@@ -1064,6 +1340,7 @@ fn run_handler(
     let res = c.call(&f.handler, ev_map(&f));
     slot.set_phase(Phase::Busy(env.clock.now()), monitor);
     let effects = ctx.end_run();
+    let self_deactivate = effects.deactivate;
     // A run's effects apply together, and only if it succeeds: the state
     // (checked first), the device-variable writes (all or nothing, one store
     // step), the `after` timers and the records.
@@ -1072,6 +1349,11 @@ fn run_handler(
     // `after` due time is computed here, in the timeline of the moment, from
     // how long ago it was requested.
     let res = res.and_then(|()| {
+        // A run that a stop (deactivation) interrupted has no effects, even
+        // if it got to its end.
+        if ctx.stopped() {
+            return Err(ScriptError::plain("script stopped"));
+        }
         lock(&ctx.state)
             .check_size(env.limits.max_state_bytes)
             .map_err(ScriptError::plain)?;
@@ -1129,6 +1411,10 @@ fn run_handler(
     let ok = res.is_ok();
     if ok && !effects.actions.is_empty() {
         start_actions(env, slot, all, effects.actions);
+    }
+    if ok && self_deactivate {
+        // The run's state is committed: now the script switches itself off.
+        deactivate_slot(env, slot, "self");
     }
     let duration_s = (env.clock.now() - start).as_secs_f64();
     match res {
@@ -1190,7 +1476,7 @@ fn run_handler(
     {
         let mut st = lock(&slot.status);
         st.last_run = Some(run.clone());
-        if st.failed.is_none() {
+        if st.failed.is_none() && slot.is_active() {
             st.state = ScriptState::Idle;
         }
     }
@@ -1199,7 +1485,7 @@ fn run_handler(
 
 fn monitor_thread(
     env: Arc<Env>,
-    slots: Vec<Arc<Slot>>,
+    slots: Arc<Vec<Arc<Slot>>>,
     m: Arc<Monitor>,
     registered: std::sync::mpsc::Sender<()>,
 ) {
@@ -1213,8 +1499,8 @@ fn monitor_thread(
         let now = env.clock.now();
         let mut earliest = None;
         let mut overdue = Vec::new();
-        for s in &slots {
-            if s.failed() {
+        for s in slots.iter() {
+            if !s.is_active() || s.failed() {
                 continue;
             }
             let r = lock(&s.ctx.run);
@@ -1240,9 +1526,9 @@ fn monitor_thread(
         }
         // Liveness of the script threads themselves.
         let mut stalled = Vec::new();
-        for s in &slots {
+        for s in slots.iter() {
             let phase = *lock(&s.phase);
-            if s.failed() || s.ctx.stopped() {
+            if !s.is_active() || s.failed() || s.ctx.stopped() {
                 continue;
             }
             let limit = match phase {

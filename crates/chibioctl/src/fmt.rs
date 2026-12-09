@@ -29,8 +29,7 @@ pub fn run_state(r: &RunState) -> String {
         RunState::WaitingForReactor { .. } => "waiting".into(),
         RunState::Idle { error: Some(e) } => format!("idle (error: {e})"),
         RunState::Idle { error: None } => "idle".into(),
-        RunState::Running => "running".into(),
-        RunState::Stopping => "stopping".into(),
+        RunState::Joined => "joined".into(),
         RunState::Paused { reason } => format!("paused ({reason})"),
     }
 }
@@ -49,7 +48,8 @@ pub fn hal_state(s: &ReactorState) -> String {
 pub fn script_state(s: &ScriptState) -> String {
     match s {
         ScriptState::Loaded => "loaded".into(),
-        ScriptState::Idle => "idle".into(),
+        ScriptState::Inactive => "inactive".into(),
+        ScriptState::Idle => "active".into(),
         ScriptState::InHandler { handler, .. } => format!("in {handler}"),
         ScriptState::Failed { error } => format!("FAILED: {error}"),
     }

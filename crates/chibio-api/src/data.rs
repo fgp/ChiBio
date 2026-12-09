@@ -104,10 +104,13 @@ impl Record {
 /// Event names used in [`RecordBody::Event`] (docs/STATE.md lists the `data`
 /// fields of each). Producers must use these constants.
 pub mod events {
-    /// Reactor run started (`data`: scripts with hashes, initial values).
-    pub const START: &str = "start";
-    /// Reactor run stopped (`data`: reason: "user" | "experiment_end").
-    pub const STOP: &str = "stop";
+    /// The reactor joined the experiment (`data`: scripts with hashes).
+    pub const JOINED: &str = "joined";
+    /// A script was switched on (`data`: script, by: "user").
+    pub const SCRIPT_ACTIVATED: &str = "script_activated";
+    /// A script was switched off (`data`: script, by: "user" | "self" |
+    /// "failure" | "experiment_end").
+    pub const SCRIPT_DEACTIVATED: &str = "script_deactivated";
     /// Resumed after a restart (`data`: checkpoint_seq, data_seq, gap_s or
     /// null if unconfirmed, fallback: bool).
     pub const RESUME: &str = "resume";
@@ -226,13 +229,13 @@ pub struct ManifestFile {
     pub sha256: String,
 }
 
-/// Persisted lifecycle of a reactor run (what to do on resume).
+/// Persisted lifecycle of a reactor run before B1 (docs/UI-BACKEND.md):
+/// `running` = every script active, `idle` = none. No longer written; read
+/// from older checkpoints only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PersistedLifecycle {
-    /// Resume running.
     Running,
-    /// Start Idle.
     Idle,
 }
 
@@ -257,8 +260,9 @@ pub struct TimerState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum PersistedScriptState {
+    /// Not failed (whether it is active is `RunCheckpoint::active`).
     Active,
-    /// Stays failed across a resume until the run is stopped and started.
+    /// Stays failed across a resume until it is activated again.
     Failed { error: String },
 }
 
@@ -266,7 +270,14 @@ pub enum PersistedScriptState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunCheckpoint {
     pub schema: u32,
-    pub lifecycle: PersistedLifecycle,
+    /// Before B1 only (see [`PersistedLifecycle`]); not written any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<PersistedLifecycle>,
+    /// The active scripts, restored without running their activation check
+    /// (a checkpoint exists only for a joined reactor). Use
+    /// [`active_set`](Self::active_set).
+    #[serde(default)]
+    pub active: Vec<String>,
     /// Accumulated experiment time at `last_commit_wall`, seconds.
     pub elapsed_s: f64,
     /// Wall time of the commit (used for the gap and the clock sanity check).
@@ -282,9 +293,31 @@ pub struct RunCheckpoint {
     pub last_flushed_seq: u64,
     /// Per script: timers.
     pub timers: BTreeMap<String, Vec<TimerState>>,
+    /// Per script and handler: experiment time of its last run (also of
+    /// inactive scripts, so `ev.first` / `ev.dt` survive a re-activation).
+    #[serde(default)]
+    pub last_runs: BTreeMap<String, BTreeMap<String, f64>>,
     pub scripts: BTreeMap<String, PersistedScriptState>,
     /// Raw resource namespaces held by the `manual` owner.
     pub manual_owned: Vec<String>,
+}
+
+impl RunCheckpoint {
+    /// The scripts to re-activate on resume: the saved active set, or, for a
+    /// checkpoint written before B1, every script that is not failed if the
+    /// lifecycle was `running`.
+    pub fn active_set(&self) -> Vec<String> {
+        match self.lifecycle {
+            Some(PersistedLifecycle::Running) => self
+                .scripts
+                .iter()
+                .filter(|(_, s)| matches!(s, PersistedScriptState::Active))
+                .map(|(n, _)| n.clone())
+                .collect(),
+            Some(PersistedLifecycle::Idle) => Vec::new(),
+            None => self.active.clone(),
+        }
+    }
 }
 
 /// `script_state/<script>.json` in a checkpoint: the committed `state` map.
@@ -369,7 +402,7 @@ pub struct ReactorFile {
     /// First start of this reactor in the experiment.
     pub first_start: EpochMs,
     pub scripts: Vec<ScriptSnapshot>,
-    /// Values of exported/option variables applied at the first start.
+    /// Obsolete (B1): the run configuration has no initial values.
     #[serde(default)]
     pub initial_values: BTreeMap<VarName, Value>,
 }

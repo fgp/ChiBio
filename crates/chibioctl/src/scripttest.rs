@@ -92,10 +92,8 @@ pub fn run(o: Options) -> Result<bool> {
         name: name.clone(),
         source: ScriptSource::Inline { code },
     });
-    let config = RunConfig {
-        scripts,
-        initial_values: o.init.clone(),
-    };
+    let names: Vec<String> = scripts.iter().map(|s| s.name.clone()).collect();
+    let config = RunConfig { scripts };
 
     // Simulated world.
     let start_wall = chibio_clock::SystemClock.wall();
@@ -150,9 +148,16 @@ pub fn run(o: Options) -> Result<bool> {
         .map_err(|e| anyhow::anyhow!("join: {e}"))?;
     clock.advance(Duration::ZERO);
 
+    // Join, set the options while the scripts are inactive, switch them on.
     let started = (|| {
-        coord.configure(config)?;
-        coord.start()
+        coord.join(config)?;
+        for (k, v) in &o.init {
+            coord.set_variable(k, v.clone())?;
+        }
+        for n in &names {
+            coord.activate_script(n)?;
+        }
+        Ok::<(), chibio_api::control::ControlError>(())
     })();
     clock.advance(Duration::ZERO);
     if let Err(e) = started {

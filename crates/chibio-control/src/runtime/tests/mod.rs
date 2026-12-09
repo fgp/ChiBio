@@ -26,6 +26,14 @@ use crate::adapters::vars::{DeviceFacts, declare_standard};
 use crate::adapters::{AdapterConfig, HealthRegistry, Liveness, RawAdapters};
 use crate::store::{Store, Writer};
 
+/// Switches every loaded script on (the scripts of a "run": in a joined
+/// reactor they all start inactive).
+pub(super) fn activate_all(host: &ScriptHost) {
+    for i in host.scripts() {
+        host.activate(&i.name).unwrap();
+    }
+}
+
 pub(super) struct H {
     pub clock: Arc<VirtualClock>,
     pub store: Arc<Store>,
@@ -109,6 +117,13 @@ impl H {
     pub fn run(&self, scripts: &[(&str, &str)]) {
         self.load(scripts).unwrap();
         self.host.start(StartOptions::default()).unwrap();
+        activate_all(&self.host);
+        self.settle();
+    }
+
+    /// Switches a script on and lets it run.
+    pub fn activate(&self, name: &str) {
+        self.host.activate(name).unwrap();
         self.settle();
     }
 

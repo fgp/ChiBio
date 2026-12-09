@@ -519,9 +519,12 @@ impl Sim {
         for (k, x) in initial {
             iv.insert(chibio_api::vars::VarName::new(*k).unwrap(), x.clone());
         }
-        self.host
-            .start(StartOptions { initial_values: iv, ..StartOptions::default() })
-            .unwrap();
+        self.host.start(StartOptions::default()).unwrap();
+        // Options are set while the scripts are inactive.
+        for (k, v) in iv {
+            self.store.write(k.as_str(), v, Writer::Api).unwrap();
+        }
+        super::activate_all(&self.host);
     }
 
     fn run_for(&self, secs: f64) {
@@ -860,6 +863,7 @@ fn timed_actions_report_their_end() {
     "#;
     s.host.load(&[("t".to_string(), src.to_string())]).unwrap();
     s.host.start(StartOptions::default()).unwrap();
+    super::activate_all(&s.host);
     s.run_for(2.0);
     let lvl = s.sim.output_level(Slot::M0, Output::Led(Led::D)).unwrap();
     assert!((lvl - 0.2).abs() < 1e-3, "{lvl}");

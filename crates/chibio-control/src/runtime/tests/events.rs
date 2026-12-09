@@ -44,11 +44,9 @@ fn emitted_events_reach_subscribers_in_time_order() {
 fn a_failed_run_publishes_nothing() {
     let h = harness();
     h.load(&[("src", SRC), ("sub", SUB)]).unwrap();
-    let mut iv = std::collections::BTreeMap::new();
-    iv.insert("src.fail".parse().unwrap(), Value::Bool(true));
-    h.host
-        .start(StartOptions { initial_values: iv, ..Default::default() })
-        .unwrap();
+    h.host.start(StartOptions::default()).unwrap();
+    h.store.write("src.fail", Value::Bool(true), Writer::Api).unwrap();
+    super::activate_all(&h.host);
     h.settle();
     h.adv(10.0);
     assert_eq!(h.errors("src").len(), 1);

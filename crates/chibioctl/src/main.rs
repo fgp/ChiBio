@@ -148,9 +148,10 @@ enum ReactorCmd {
     Set { name: String, value: String },
     /// Give a raw resource back from manual control.
     Release { resource: String },
-    /// Configure (optional) and start the run.
-    Start {
-        /// The standard run (std/thermostat + std/cycle).
+    /// Add the reactor to the current experiment with its scripts (all
+    /// inactive afterwards).
+    Join {
+        /// The standard scripts (std/thermostat + std/cycle).
         #[arg(long)]
         std: bool,
         /// A script: NAME=lib:PATH (library) or NAME=FILE (inline); repeatable.
@@ -159,12 +160,13 @@ enum ReactorCmd {
         /// A run configuration as JSON (`RunConfig`).
         #[arg(long)]
         config: Option<PathBuf>,
-        /// Initial value VAR=VALUE; repeatable.
-        #[arg(long)]
-        init: Vec<String>,
     },
-    /// Stop the run.
-    Stop,
+    /// Switch a script on (its options are set before: `reactor set`).
+    Activate { script: String },
+    /// Switch a script off.
+    Deactivate { script: String },
+    /// Switch every script off (the reactor stays in the experiment).
+    AllOff,
     /// Records of the data stream.
     Records {
         #[arg(long, default_value_t = 0)]
@@ -739,11 +741,10 @@ fn reactor(ctx: &Ctx, device: &str, cmd: ReactorCmd) -> Result<bool> {
             ctx.print(&stored, || println!("{name} = {}", fmt::value(&stored)))?;
         }
         ReactorCmd::Release { resource } => rc.release_manual(&resource)?,
-        ReactorCmd::Start {
+        ReactorCmd::Join {
             std,
             script,
             config,
-            init,
         } => {
             let status = rc.status()?;
             let mut cfg: Option<RunConfig> = match config {
@@ -757,10 +758,7 @@ fn reactor(ctx: &Ctx, device: &str, cmd: ReactorCmd) -> Result<bool> {
                 cfg = Some(RunConfig::standard());
             }
             if !script.is_empty() {
-                let c = cfg.get_or_insert_with(|| RunConfig {
-                    scripts: vec![],
-                    initial_values: BTreeMap::new(),
-                });
+                let c = cfg.get_or_insert_with(|| RunConfig { scripts: vec![] });
                 for s in &script {
                     let (n, src) = s.split_once('=').ok_or_else(|| {
                         anyhow!("--script {s:?}: expected NAME=lib:PATH or NAME=FILE")
@@ -779,49 +777,34 @@ fn reactor(ctx: &Ctx, device: &str, cmd: ReactorCmd) -> Result<bool> {
                     });
                 }
             }
-            if !init.is_empty() {
-                let c = cfg.get_or_insert_with(|| {
-                    status
-                        .run_config
-                        .clone()
-                        .unwrap_or_else(RunConfig::standard)
-                });
-                for a in &init {
-                    let (k, v) = parse_assign(a)?;
-                    c.initial_values.insert(k, v);
-                }
+            let cfg = cfg.unwrap_or_else(RunConfig::standard);
+            if status.joined {
+                bail!("the reactor has already joined the experiment");
             }
-            if ctx.limits {
-                let profile = ctx.profile();
-                match &cfg {
-                    Some(c) => limits::check_run_config(c, profile)?,
-                    None if status.joined => {
-                        // The snapshot is fixed: check the current set-points.
-                        let snap = rc.variables()?;
-                        for v in &snap.vars {
-                            if v.meta.role == Some(chibio_api::vars::VarRole::TemperatureSetpoint) {
-                                limits::check_set(v, &v.value, profile)?;
-                            }
-                        }
-                    }
-                    None => limits::check_run_config(
-                        &status
-                            .run_config
-                            .clone()
-                            .unwrap_or_else(RunConfig::standard),
-                        profile,
-                    )?,
-                }
-            }
-            if let Some(c) = cfg {
-                rc.configure(c)?;
-            }
-            rc.start()?;
-            println!("started");
+            rc.join(cfg)?;
+            println!("joined");
         }
-        ReactorCmd::Stop => {
-            rc.stop()?;
-            println!("stopped");
+        ReactorCmd::Activate { script } => {
+            if ctx.limits {
+                let status = rc.status()?;
+                let owns = status
+                    .scripts
+                    .iter()
+                    .find(|s| s.name == script)
+                    .map(|s| s.owns.clone())
+                    .ok_or_else(|| anyhow!("no script {script:?} on this reactor"))?;
+                limits::check_activation(&script, &owns, &rc.variables()?, ctx.profile())?;
+            }
+            rc.activate_script(&script)?;
+            println!("activated {script}");
+        }
+        ReactorCmd::Deactivate { script } => {
+            rc.deactivate_script(&script)?;
+            println!("deactivated {script}");
+        }
+        ReactorCmd::AllOff => {
+            rc.deactivate_all()?;
+            println!("all scripts off");
         }
         ReactorCmd::Records {
             after,

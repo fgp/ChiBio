@@ -1,62 +1,53 @@
 //! Lifecycle: start/stop, restart within the experiment, faults, leaving.
 
 use super::*;
-use chibio_api::control::ControlError;
-use chibio_api::data::PersistedLifecycle;
+use chibio_api::control::{ControlError, ScriptState};
 
 fn n(c: &Coordinator) -> i64 {
     c.store().get("probe.n").unwrap().as_f64().unwrap() as i64
 }
 
-/// ARCH §6.3: stop and start again within one cycle must neither duplicate
-/// the handler threads nor lose or repeat a run.
+/// ARCH §6.3: deactivate and activate again within one cycle must neither
+/// duplicate the handler threads nor lose a run.
 #[test]
-fn stop_start_within_one_cycle() {
+fn deactivate_activate_within_one_cycle() {
     let rig = Rig::new();
     let c = rig.coordinator();
     rig.start(&c, &[("probe", PROBE)]);
     assert_eq!(n(&c), 1, "first run at once");
     rig.run_for(1.0);
-    c.stop().unwrap();
-    assert!(matches!(
-        c.status().unwrap().run_state,
-        RunState::Idle { .. }
-    ));
+    rig.drive(|| c.deactivate_script("probe").unwrap());
+    // The reactor stays joined; only the script is off.
+    assert_eq!(c.status().unwrap().run_state, RunState::Joined);
+    assert_eq!(c.status().unwrap().scripts[0].state, ScriptState::Inactive);
     rig.run_for(1.0);
-    c.start().unwrap();
+    c.activate_script("probe").unwrap();
     rig.settle();
     assert!(running(&c));
-    assert_eq!(n(&c), 1, "no extra run: the timer continues");
-    rig.run_for(58.5);
-    assert_eq!(n(&c), 2, "exactly one run at t = 60 s");
+    assert_eq!(n(&c), 2, "an activation runs the handlers at once");
     // Rapid toggling.
     for _ in 0..5 {
-        c.stop().unwrap();
-        c.start().unwrap();
+        c.deactivate_script("probe").unwrap();
+        c.activate_script("probe").unwrap();
     }
     rig.settle();
-    rig.run_for(60.0);
-    assert_eq!(n(&c), 3);
     assert_eq!(c.host().status().len(), 1);
+    assert!(c.host().active_scripts().contains(&"probe".to_string()));
 
     let recs = all_records(&c);
     assert_contiguous(&recs);
-    assert_eq!(events(&recs, "start").len(), 7);
-    assert_eq!(events(&recs, "stop").len(), 6);
-    let probe = samples(&recs, "probe");
-    let ns: Vec<i64> = probe
-        .iter()
-        .map(|r| val(r, "probe.n").as_f64().unwrap() as i64)
-        .collect();
-    assert_eq!(ns, vec![1, 2, 3]);
-    // Each start opened a segment.
-    assert_eq!(c.status().unwrap().segment, Some(6));
+    assert_eq!(events(&recs, "joined").len(), 1);
+    assert_eq!(events(&recs, "script_activated").len(), 7);
+    assert_eq!(events(&recs, "script_deactivated").len(), 6);
+    assert_eq!(event_data(events(&recs, "script_deactivated")[0])["by"], "user");
+    // Segments only at resumes.
+    assert_eq!(c.status().unwrap().segment, Some(0));
 }
 
-/// A stopped run started again continues the stream, the state and the
-/// timers; `ev.dt` covers the stopped time.
+/// A deactivated script keeps its state; reactivated, `ev.dt` covers the
+/// inactive time and `first` stays false.
 #[test]
-fn restart_within_experiment() {
+fn reactivation_within_experiment() {
     let rig = Rig::new();
     let c = rig.coordinator();
     rig.start(&c, &[("probe", PROBE)]);
@@ -66,46 +57,47 @@ fn restart_within_experiment() {
     // Outputs safe / ownership released, state kept.
     assert_eq!(c.script_state("probe").unwrap()["n"], 3);
     rig.run_for(600.0);
-    assert_eq!(n(&c), 3, "nothing runs while stopped");
-    // configure is refused now: the snapshot is fixed.
+    assert_eq!(n(&c), 3, "nothing runs while inactive");
+    // Joining twice is refused: the snapshot is fixed.
     assert!(matches!(
-        c.configure(inline(&[("probe", PROBE)])),
+        c.join(inline(&[("probe", PROBE)])),
         Err(ControlError::InvalidState { .. })
     ));
-    c.start().unwrap();
+    c.activate_script("probe").unwrap();
     rig.settle();
-    assert_eq!(n(&c), 4, "the missed run executes once");
+    assert_eq!(n(&c), 4);
     let dt = c.store().get_f64("probe.dt").unwrap();
     assert!((dt - 630.0).abs() < 5.0, "dt {dt}");
-    assert!(c.store().get("probe.missed").unwrap().as_f64().unwrap() as i64 >= 9);
+    assert_eq!(c.store().get("probe.missed").unwrap().as_f64().unwrap() as i64, 0);
     assert_eq!(c.store().get("probe.first").unwrap(), Value::Bool(false));
     let recs = all_records(&c);
     assert_contiguous(&recs);
     let last = samples(&recs, "probe").last().cloned().unwrap();
-    assert_eq!(last.segment, 1);
+    assert_eq!(last.segment, 0);
     assert!(
         (last.t_exp - 750.0).abs() < 5.0,
-        "t_exp continues through the stop: {}",
+        "t_exp runs through the inactive time: {}",
         last.t_exp
     );
 
-    // Leaving the experiment stops the run and writes the final checkpoint.
+    // Leaving the experiment deactivates everything and writes the final
+    // checkpoint.
     rig.drive(|| c.leave_experiment().unwrap());
     let st = c.status().unwrap();
     assert!(st.experiment.is_none());
     assert!(!st.joined);
-    assert!(matches!(c.start(), Err(ControlError::NoExperiment)));
+    assert!(matches!(
+        c.join(inline(&[("probe", PROBE)])),
+        Err(ControlError::NoExperiment)
+    ));
     let (_, last_record_seq, run) = db_checkpoints(&rig).pop().unwrap();
-    assert_eq!(run.lifecycle, PersistedLifecycle::Idle);
+    assert!(run.active.is_empty());
     // The final checkpoint knows every record.
     let recs2 = db_records(&rig);
     assert_eq!(last_record_seq, recs2.last().unwrap().seq);
     assert_eq!(run.last_flushed_seq, last_record_seq);
-    assert!(!events(&recs2, "stop").is_empty());
-    assert_eq!(
-        event_data(events(&recs2, "stop").last().unwrap())["reason"],
-        "experiment_end"
-    );
+    let off = events(&recs2, "script_deactivated");
+    assert_eq!(event_data(off.last().unwrap())["by"], "experiment_end");
 }
 
 /// A faulted / absent device pauses the scripts with their state kept; the
@@ -175,50 +167,117 @@ fn faulted_device_pauses_and_resumes() {
 }
 
 #[test]
-fn first_start_needs_a_trusted_clock_and_an_experiment() {
+fn join_needs_a_trusted_clock_and_an_experiment() {
     let rig = Rig::new();
     rig.trust.set(ClockTrust::Unconfirmed);
     let c = rig.coordinator();
-    c.configure(inline(&[("probe", PROBE)])).unwrap();
-    assert!(matches!(c.start(), Err(ControlError::ClockUnconfirmed)));
+    assert!(matches!(
+        c.join(inline(&[("probe", PROBE)])),
+        Err(ControlError::ClockUnconfirmed)
+    ));
     assert!(!c.status().unwrap().joined);
     rig.trust.set(ClockTrust::UserConfirmed);
     rig.run_for(2.0);
-    c.start().unwrap();
+    c.join(inline(&[("probe", PROBE)])).unwrap();
     assert!(c.status().unwrap().joined);
+    // Everything is inactive after the join; t_exp runs.
+    assert_eq!(c.status().unwrap().scripts[0].state, ScriptState::Inactive);
+    assert!(c.host().active_scripts().is_empty());
     rig.drive(|| c.leave_experiment().unwrap());
-    assert!(matches!(c.start(), Err(ControlError::NoExperiment)));
+    assert!(matches!(
+        c.join(inline(&[("probe", PROBE)])),
+        Err(ControlError::NoExperiment)
+    ));
 }
 
 #[test]
 fn bad_scripts_are_refused_without_side_effects() {
     let rig = Rig::new();
     let c = rig.coordinator();
-    let bad = inline(&[("a", "own([\"heater\"]);"), ("b", "own([\"heater\"]);")]);
-    assert!(matches!(c.configure(bad), Err(ControlError::Script { .. })));
-    // Default config: library scripts that do not exist here.
-    assert!(c.start().is_err());
-    assert!(!c.status().unwrap().joined);
-    // Invalid initial values abort the first start; nothing is committed.
-    let mut cfg = inline(&[("probe", PROBE)]);
-    cfg.initial_values.insert(
-        chibio_api::vars::VarName::new("probe.n").unwrap(),
-        Value::String("x".into()),
-    );
-    c.configure(cfg).unwrap();
-    assert!(c.start().is_err());
+    // Syntax error.
+    assert!(matches!(
+        c.join(inline(&[("a", "fn (")])),
+        Err(ControlError::Script { .. })
+    ));
+    // Library scripts that do not exist here.
+    assert!(c.join(RunConfig::standard()).is_err());
     assert!(!c.status().unwrap().joined);
     assert!(
         crate::storage::db::DbReader::open(&rig.exps.db_path(&rig.exp.folder))
-            .unwrap()
-            .run_config(&rig.id)
-            .unwrap()
+            .ok()
+            .and_then(|r| r.run_config(&rig.id).ok().flatten())
             .is_none()
     );
-    c.configure(inline(&[("probe", PROBE)])).unwrap();
-    c.start().unwrap();
+    c.join(inline(&[("probe", PROBE)])).unwrap();
+    c.activate_script("probe").unwrap();
     rig.settle();
     let recs = all_records(&c);
     assert_eq!(recs[0].seq, 1);
-    assert_eq!(events(&recs, "start").len(), 1);
+    assert_eq!(events(&recs, "joined").len(), 1);
+}
+
+/// Activation is refused when a resource has another owner; the owner is
+/// named. `manual` yields.
+#[test]
+fn ownership_conflicts_at_activation() {
+    let rig = Rig::new();
+    let c = rig.coordinator();
+    c.join(inline(&[
+        ("a", "own([\"heater\"]);"),
+        ("b", "own([\"heater\"]);"),
+        ("s", "own([\"stir\"]);"),
+    ]))
+    .unwrap();
+    c.activate_script("a").unwrap();
+    match c.activate_script("b") {
+        Err(ControlError::ResourceBusy { owner, .. }) => assert!(owner.contains('a'), "{owner}"),
+        e => panic!("{e:?}"),
+    }
+    assert_eq!(c.status().unwrap().scripts[1].state, ScriptState::Inactive);
+    rig.drive(|| c.deactivate_script("a").unwrap());
+    c.activate_script("b").unwrap();
+    // The manual owner yields to a script.
+    rig.drive(|| c.deactivate_script("b").unwrap());
+    let stir = chibio_api::vars::VarName::new("stir.level").unwrap();
+    c.set_variable(&stir, Value::Float(0.1)).unwrap();
+    assert_eq!(c.store().owner_of("stir"), Some(chibio_api::vars::Owner::Manual));
+    c.activate_script("s").unwrap();
+    assert_eq!(
+        c.store().owner_of("stir"),
+        Some(chibio_api::vars::Owner::Script("s".into()))
+    );
+}
+
+/// Deactivation is accepted while paused; resume starts only what is
+/// still active.
+#[test]
+fn deactivation_while_paused() {
+    let rig = Rig::new();
+    let c = rig.coordinator();
+    rig.start(&c, &[("probe", PROBE), ("other", "on(every(60.0), \"t\"); fn t(ev) {}")]);
+    let key = rig.sim.unplug(Slot::M0).unwrap();
+    rig.hal.scan().unwrap();
+    rig.run_for(5.0);
+    assert!(matches!(c.status().unwrap().run_state, RunState::Paused { .. }));
+    // Activation is refused, deactivation is not.
+    assert!(c.activate_script("probe").is_err());
+    c.deactivate_script("other").unwrap();
+    rig.sim.plug_existing(key, Slot::M0);
+    rig.hal.scan().unwrap();
+    rig.run_for(5.0);
+    assert!(running(&c));
+    assert_eq!(c.host().active_scripts(), vec!["probe".to_string()]);
+}
+
+/// `deactivate_all` leaves the reactor joined.
+#[test]
+fn deactivate_all_keeps_the_reactor_joined() {
+    let rig = Rig::new();
+    let c = rig.coordinator();
+    rig.start(&c, &[("probe", PROBE)]);
+    c.deactivate_all().unwrap();
+    assert!(c.status().unwrap().joined);
+    assert!(c.host().active_scripts().is_empty());
+    // Idempotent.
+    c.deactivate_all().unwrap();
 }

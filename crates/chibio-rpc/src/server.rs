@@ -306,14 +306,17 @@ impl ReactorService for ReactorServer {
     ) -> ControlResult<serde_json::Map<String, serde_json::Value>> {
         blocking(&ctx, Run::Read, move || self.inner.script_state(&script)).await
     }
-    async fn configure(self, ctx: Context, config: RunConfig) -> ControlResult<()> {
-        blocking(&ctx, Run::Always, move || self.inner.configure(config)).await
+    async fn join(self, ctx: Context, config: RunConfig) -> ControlResult<()> {
+        blocking(&ctx, Run::Always, move || self.inner.join(config)).await
     }
-    async fn start(self, ctx: Context) -> ControlResult<()> {
-        blocking(&ctx, Run::Always, move || self.inner.start()).await
+    async fn activate_script(self, ctx: Context, name: String) -> ControlResult<()> {
+        blocking(&ctx, Run::Always, move || self.inner.activate_script(&name)).await
     }
-    async fn stop(self, ctx: Context) -> ControlResult<()> {
-        blocking(&ctx, Run::Always, move || self.inner.stop()).await
+    async fn deactivate_script(self, ctx: Context, name: String) -> ControlResult<()> {
+        blocking(&ctx, Run::Always, move || self.inner.deactivate_script(&name)).await
+    }
+    async fn deactivate_all(self, ctx: Context) -> ControlResult<()> {
+        blocking(&ctx, Run::Always, move || self.inner.deactivate_all()).await
     }
     async fn history(self, ctx: Context, query: HistoryQuery) -> ControlResult<History> {
         blocking(&ctx, Run::Read, move || self.inner.history(query)).await

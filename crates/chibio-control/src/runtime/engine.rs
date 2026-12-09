@@ -70,6 +70,10 @@ pub enum EventSpec {
     /// A named event of this reactor, by full name `<source>.<name>`
     /// (docs/EVENTS.md §3).
     Event(String),
+    /// `on(activate, "handler")`: the activation check (docs/UI-BACKEND.md
+    /// B1.2). Not an event: the handler runs synchronously at each
+    /// activation and may refuse it by throwing.
+    Activate,
 }
 
 /// Most `emit` / `emit_after` calls in one run (docs/EVENTS.md §4).
@@ -114,6 +118,9 @@ pub(crate) struct RunInfo {
     pub pending_actions: Vec<ActionReq>,
     /// The "effects before a blocking call" warning was given in this run.
     pub warned_blocking: bool,
+    /// `deactivate()` was called: the script switches itself off when the
+    /// run has committed.
+    pub deactivate: bool,
 }
 
 /// The effects of a handler run, applied together when it commits.
@@ -124,6 +131,7 @@ pub(crate) struct RunEffects {
     pub records: Vec<BTreeMap<String, Value>>,
     pub emits: Vec<(String, f64, MonoTime)>,
     pub actions: Vec<ActionReq>,
+    pub deactivate: bool,
 }
 
 /// A `pump_run` / `pulse` call (docs/SCRIPTING.md §5.1).
@@ -153,6 +161,9 @@ pub(crate) struct ScriptCtx {
     pub stop_sig: Signal,
     /// Wakes the idle thread (stop, resume, new timers, time shift).
     pub wake: Signal,
+    /// An activation check is running: the script may only read (no
+    /// hardware, no writes, no events, no `state` changes).
+    check_mode: AtomicBool,
     pub run: Mutex<RunInfo>,
     /// The current run hit its deadline.
     pub deadline_hit: AtomicBool,
@@ -221,6 +232,7 @@ impl ScriptCtx {
             stop: AtomicBool::new(false),
             stop_sig: Signal::new(),
             wake: Signal::new(),
+            check_mode: AtomicBool::new(false),
             run: Mutex::new(RunInfo::default()),
             deadline_hit: AtomicBool::new(false),
             last_ops: AtomicU64::new(0),
@@ -235,6 +247,31 @@ impl ScriptCtx {
 
     pub fn stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
+    }
+
+    /// Clears the stop flag and signals of an earlier activation.
+    pub fn reset_for_activation(&self) {
+        self.stop.store(false, Ordering::SeqCst);
+        self.stop_sig.clear();
+        self.wake.clear();
+        self.deadline_hit.store(false, Ordering::SeqCst);
+    }
+
+    pub fn set_check_mode(&self, on: bool) {
+        self.check_mode.store(on, Ordering::SeqCst);
+    }
+
+    pub fn in_check(&self) -> bool {
+        self.check_mode.load(Ordering::SeqCst)
+    }
+
+    /// The handler of `on(activate, ..)`, if declared.
+    pub fn activation_handler(&self) -> Option<String> {
+        lock(&self.decl)
+            .events
+            .iter()
+            .find(|(e, _)| *e == EventSpec::Activate)
+            .map(|(_, h)| h.clone())
     }
 
     /// Requests a stop: every runtime call and the progress callback fail
@@ -267,6 +304,7 @@ impl ScriptCtx {
         r.pending_emits.clear();
         r.pending_actions.clear();
         r.warned_blocking = false;
+        r.deactivate = false;
     }
 
     /// Ends a run; returns its effects (`on(after(..))` calls, device
@@ -280,6 +318,7 @@ impl ScriptCtx {
             records: std::mem::take(&mut r.pending_records),
             emits: std::mem::take(&mut r.pending_emits),
             actions: std::mem::take(&mut r.pending_actions),
+            deactivate: std::mem::take(&mut r.deactivate),
         }
     }
 
@@ -373,6 +412,11 @@ impl ScriptCtx {
     /// Entry check of runtime-only functions.
     fn runtime_call(&self, what: &str) -> RResult<()> {
         self.check_stop()?;
+        if self.in_check() && !matches!(what, "now" | "wall_now" | "clock_confirmed") {
+            return Err(rt(format!(
+                "{what}() is not allowed in the activation check (it may only read variables)"
+            )));
+        }
         if self.is_loading() {
             return Err(rt(format!(
                 "{what}() is not available at the top level (only in functions)"
@@ -471,6 +515,11 @@ fn ns_get(h: &mut NsHandle, key: &str) -> RResult<Dynamic> {
 fn ns_set(h: &mut NsHandle, key: &str, value: Dynamic) -> RResult<()> {
     h.ctx.check_stop()?;
     let full = format!("{}.{key}", h.ns);
+    if h.ctx.in_check() {
+        return Err(rt(format!(
+            "writing '{full}' is not allowed in the activation check (it may only read variables)"
+        )));
+    }
     if h.ctx.is_loading() {
         return Err(rt(format!(
             "writing '{full}' is not allowed at the top level (only in functions)"
@@ -511,6 +560,9 @@ fn state_get(h: &mut StateHandle, key: &str) -> RResult<Dynamic> {
 
 fn state_set(h: &mut StateHandle, key: &str, value: Dynamic) -> RResult<()> {
     h.0.check_stop()?;
+    if h.0.in_check() {
+        return Err(rt("state cannot be changed in the activation check"));
+    }
     lock(&h.0.state).set(key, value).map_err(rt)
 }
 
@@ -901,10 +953,18 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
     engine.register_fn("on", move |ev: EventSpec, handler: &str| -> RResult<()> {
         c.check_stop()?;
         if c.is_loading() {
-            lock(&c.decl).events.push((ev, handler.to_string()));
+            let mut d = lock(&c.decl);
+            if ev == EventSpec::Activate && d.events.iter().any(|(e, _)| *e == EventSpec::Activate) {
+                return Err(rt("on(activate, ..) is declared twice"));
+            }
+            d.events.push((ev, handler.to_string()));
             return Ok(());
         }
+        if c.in_check() {
+            return Err(rt("on(..) is not allowed in the activation check"));
+        }
         match ev {
+            EventSpec::Activate => Err(rt("on(activate, ..) is only allowed at the top level")),
             EventSpec::Every(_) => Err(rt("on(every(..)) is only allowed at the top level")),
             EventSpec::Event(_) => Err(rt("on(event(..)) is only allowed at the top level")),
             EventSpec::After(d) => {
@@ -976,6 +1036,13 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
     engine.register_fn("now", move || -> RResult<f64> {
         c.runtime_call("now")?;
         Ok(c.env.timeline.exp_now())
+    });
+    let c = ctx.clone();
+    engine.register_fn("deactivate", move || -> RResult<()> {
+        c.runtime_call("deactivate")?;
+        // Takes effect when the run commits (its `state` first).
+        lock(&c.run).deactivate = true;
+        Ok(())
     });
     let c = ctx.clone();
     engine.register_fn("wall_now", move || -> RResult<i64> {
@@ -1156,6 +1223,10 @@ fn build_engine(ctx: &Arc<ScriptCtx>) -> Engine {
     engine.set_max_array_size(lim.max_collection_len);
     engine.set_max_map_size(lim.max_collection_len);
     register_api(&mut engine, ctx);
+    // `on(activate, "handler")`: the bare word `activate`.
+    let mut m = Module::new();
+    m.set_var("activate", EventSpec::Activate);
+    engine.register_global_module(m.into());
     engine
 }
 

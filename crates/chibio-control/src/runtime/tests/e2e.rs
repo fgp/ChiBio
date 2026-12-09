@@ -135,6 +135,7 @@ fn standard_scripts_against_hal_core_and_simulator() {
         ])
         .unwrap();
     s.host.start(StartOptions::default()).unwrap();
+    super::activate_all(&s.host);
     s.run_for(20.0 * 60.0 + 30.0);
 
     // The thermostat heats towards 33 °C (≤ 35 °C: test profile).

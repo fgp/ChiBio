@@ -133,8 +133,8 @@ use chibio_api::control::{
     ScriptSource as ApiScriptSource, ScriptSpec,
 };
 use chibio_api::data::{
-    PersistedLifecycle, PersistedScriptState, Record, RunCheckpoint, SCHEMA_VERSION,
-    ScriptStateFile, VarsFile, events,
+    PersistedScriptState, Record, RunCheckpoint, SCHEMA_VERSION, ScriptStateFile, VarsFile,
+    events,
 };
 use chibio_api::hal::{Controller, LedVersion, Reactor, ReactorInfo, ReactorState};
 use chibio_api::ids::DeviceId;
@@ -255,10 +255,10 @@ struct Life {
     experiment: Option<ExperimentRef>,
     config: Option<RunConfig>,
     run: Option<Run>,
-    /// The script host has been started for this run in this process.
+    /// The reactor has joined and the script host is started in this process
+    /// (`Joined` or `Paused`).
     host_started: bool,
-    /// The run is active (Running or Paused): persisted as `running`.
-    active: bool,
+    /// Joined in an earlier process; resumes when the device is Ready.
     resume_pending: bool,
     /// Why the run cannot start / resume (e.g. no valid checkpoint).
     error: Option<String>,
@@ -495,18 +495,13 @@ impl Coordinator {
         self.inner.adapters.shutdown();
     }
 
-    /// [`start`](ReactorControl::start) unless `by` has passed by the time the
+    /// [`join`](ReactorControl::join) unless `by` has passed by the time the
     /// lifecycle lock is obtained (the caller has given up: C14).
-    pub fn start_by(&self, by: Instant) -> ControlResult<()> {
-        self.inner.start_by(Some(by))
+    pub fn join_run_by(&self, config: RunConfig, by: Instant) -> ControlResult<()> {
+        self.inner.join_run_by(config, Some(by))
     }
 
-    /// Like [`start_by`](Self::start_by) for `configure`.
-    pub fn configure_by(&self, config: RunConfig, by: Instant) -> ControlResult<()> {
-        self.inner.configure_by(config, Some(by))
-    }
-
-    /// Like [`start_by`](Self::start_by) for `join_experiment`.
+    /// Like [`join_run_by`](Self::join_run_by) for `join_experiment`.
     pub fn join_by(&self, r: ExperimentRef, by: Instant) -> ControlResult<()> {
         self.inner.join_by(r, Some(by))
     }
@@ -725,7 +720,7 @@ impl Inner {
                             tracing::warn!("the HAL restarted: re-applying all desired outputs");
                             self.adapters.force_reapply();
                         }
-                        if lock_try(&self.life).is_none_or(|l| l.active) {
+                        if lock_try(&self.life).is_none_or(|l| l.host_started) {
                             self.sink.event(
                                 "runtime",
                                 events::OUTPUTS_REAPPLIED,
@@ -852,7 +847,7 @@ impl Inner {
                     resume_pending: false,
                 });
             }
-            RunState::Running if !ready => {
+            RunState::Joined if !ready => {
                 let (state, reason) = self.unavailable_reason().unwrap_or_default();
                 tracing::warn!("pausing the run: {reason}");
                 self.host.pause();
@@ -881,7 +876,7 @@ impl Inner {
                     }),
                 );
                 self.host.resume();
-                self.set_run_state(RunState::Running);
+                self.set_run_state(RunState::Joined);
             }
             _ => {}
         }
@@ -945,9 +940,9 @@ impl Inner {
         {
             return Ok(());
         }
-        if life.active {
+        if life.host_started {
             return Err(ControlError::InvalidState {
-                message: "a run of another experiment is active; leave it first".into(),
+                message: "the reactor has joined another experiment; leave it first".into(),
             });
         }
         let file = self.exps.read_experiment(&r.folder).map_err(|e| match e {
@@ -972,10 +967,10 @@ impl Inner {
             Ok((db, loaded)) if loaded.run_config.is_some() => {
                 match self.open_existing(db, loaded, &mut life) {
                     Ok(run) => {
-                        resume = run
-                            .loaded
-                            .as_ref()
-                            .is_some_and(|c| c.data.run.lifecycle == PersistedLifecycle::Running);
+                        // A run in the database means this reactor had
+                        // joined: it resumes with the scripts that were
+                        // active.
+                        resume = true;
                         life.run = Some(run);
                     }
                     Err(msg) => {
@@ -1059,10 +1054,7 @@ impl Inner {
         self.host
             .load(&pairs)
             .map_err(|e| format!("loading the snapshotted scripts: {e}"))?;
-        life.config = Some(RunConfig {
-            scripts: specs,
-            initial_values: rc.initial_values.clone(),
-        });
+        life.config = Some(RunConfig { scripts: specs });
 
         let corrections = ClockCorrections::from_segments(&loaded.segments);
         let max_segment = loaded.segments.iter().map(|s| s.segment).max();
@@ -1198,8 +1190,12 @@ impl Inner {
         if life.experiment.is_none() {
             return;
         }
-        if life.active {
-            self.stop_locked(life, "experiment_end");
+        if life.host_started {
+            // Every controller off, then the final checkpoint (with the
+            // empty active set) and the release of the reactor.
+            self.host.deactivate_all("experiment_end");
+            self.sink.set_samples(false);
+            let _ = self.persist(life, true, None);
         } else if life.run.is_some() && (self.sink.stream().is_some() || self.sink.is_dirty()) {
             let _ = self.persist(life, true, None);
         }
@@ -1311,7 +1307,7 @@ impl Inner {
         (gap, unconfirmed)
     }
 
-    fn restore_from(&self, cp: &LoadedCheckpoint, keep_failed: bool) -> RestoreData {
+    fn restore_from(&self, cp: &LoadedCheckpoint) -> RestoreData {
         RestoreData {
             states: cp
                 .data
@@ -1320,19 +1316,18 @@ impl Inner {
                 .map(|(k, v)| (k.clone(), v.state.clone()))
                 .collect(),
             timers: cp.data.run.timers.clone(),
-            failed: if keep_failed {
-                cp.data
-                    .run
-                    .scripts
-                    .iter()
-                    .filter_map(|(k, v)| match v {
-                        PersistedScriptState::Failed { error } => Some((k.clone(), error.clone())),
-                        PersistedScriptState::Active => None,
-                    })
-                    .collect()
-            } else {
-                BTreeMap::new()
-            },
+            failed: cp
+                .data
+                .run
+                .scripts
+                .iter()
+                .filter_map(|(k, v)| match v {
+                    PersistedScriptState::Failed { error } => Some((k.clone(), error.clone())),
+                    PersistedScriptState::Active => None,
+                })
+                .collect(),
+            active: cp.data.run.active_set(),
+            last_runs: cp.data.run.last_runs.clone(),
             values: cp.data.vars.values.clone(),
         }
     }
@@ -1345,7 +1340,9 @@ impl Inner {
         }
     }
 
-    /// Resumes a persisted running run (maintenance thread, device Ready).
+    /// Resumes a joined reactor after a process restart (maintenance thread,
+    /// device Ready): the scripts that were active are re-activated, without
+    /// their activation check.
     fn do_resume(&self, life: &mut Life) {
         life.resume_pending = false;
         let Some(run) = life.run.as_mut() else {
@@ -1354,26 +1351,27 @@ impl Inner {
             });
             return;
         };
-        let Some(cp) = run.loaded.clone() else {
-            self.set_run_state(RunState::Idle { error: None });
-            return;
-        };
+        // (No checkpoint: the process died before the join's first
+        // checkpoint was written; the reactor is joined, nothing is active.)
+        let cp = run.loaded.clone();
         let (gap, unconfirmed) = self.go_live(run);
         let data_seq = run.data_seq;
         let fallback = run.fallback;
-        tracing::info!(gap_s = ?gap, unconfirmed, checkpoint = cp.seq, "resuming the run");
+        let cp_seq = cp.as_ref().map(|c| c.seq);
+        tracing::info!(gap_s = ?gap, unconfirmed, checkpoint = ?cp_seq, "resuming");
         self.sink.event(
             "runtime",
             events::RESUME,
-            json!({"checkpoint_seq": cp.seq, "data_seq": data_seq, "gap_s": gap, "fallback": fallback}),
+            json!({"checkpoint_seq": cp_seq, "data_seq": data_seq, "gap_s": gap, "fallback": fallback}),
         );
-        self.reclaim_manual(&cp);
+        if let Some(cp) = &cp {
+            self.reclaim_manual(cp);
+        }
         self.sink.set_samples(true);
         let t_exp = self.sink.t_exp().unwrap_or(0.0);
         let res = self.host.start(StartOptions {
             t_exp,
-            initial_values: BTreeMap::new(),
-            restore: Some(self.restore_from(&cp, true)),
+            restore: cp.as_ref().map(|c| self.restore_from(c)),
             clock_unconfirmed: unconfirmed,
         });
         match res {
@@ -1381,8 +1379,7 @@ impl Inner {
                 run.loaded = None;
                 run.base = None;
                 life.host_started = true;
-                life.active = true;
-                self.set_run_state(RunState::Running);
+                self.set_run_state(RunState::Joined);
                 let _ = self.persist(life, true, None);
             }
             Err(e) => {
@@ -1426,51 +1423,25 @@ impl Inner {
         Ok(out)
     }
 
-    pub(crate) fn configure(&self, config: RunConfig) -> ControlResult<()> {
-        self.configure_by(config, None)
+    // -----------------------------------------------------------------------
+    // Joining the experiment, switching scripts
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn join_run(&self, config: RunConfig) -> ControlResult<()> {
+        self.join_run_by(config, None)
     }
 
-    pub(crate) fn configure_by(&self, config: RunConfig, by: Option<Instant>) -> ControlResult<()> {
-        let mut life = self.life_by(by)?;
-        if life.active {
-            return Err(ControlError::InvalidState {
-                message: "cannot configure while the run is active".into(),
-            });
-        }
-        if life.run.as_ref().is_some_and(|r| r.config.is_some()) {
-            return Err(ControlError::InvalidState {
-                message: "the scripts are fixed after the first start in this experiment".into(),
-            });
-        }
-        let sources = self.resolve_sources(&config)?;
-        let pairs: Vec<(String, String)> = sources
-            .iter()
-            .map(|s| (s.name.clone(), s.source.clone()))
-            .collect();
-        self.host.validate(&pairs)?;
-        life.config = Some(config.clone());
-        self.status
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .run_config = Some(config);
-        Ok(())
-    }
-
-    pub(crate) fn start(&self) -> ControlResult<()> {
-        self.start_by(None)
-    }
-
-    pub(crate) fn start_by(&self, by: Option<Instant>) -> ControlResult<()> {
+    /// `ReactorControl::join` (docs/UI-BACKEND.md B1.1): validates and
+    /// snapshots the scripts, writes the `devices` row, the configuration,
+    /// the `joined` event and the first checkpoint in one transaction. All
+    /// scripts are inactive afterwards.
+    pub(crate) fn join_run_by(&self, config: RunConfig, by: Option<Instant>) -> ControlResult<()> {
         let mut life = self.life_by(by)?;
         let exp = life.experiment.clone().ok_or(ControlError::NoExperiment)?;
-        match self.run_state() {
-            RunState::Running | RunState::Paused { .. } => return Ok(()),
-            RunState::Stopping => {
-                return Err(ControlError::InvalidState {
-                    message: "the run is stopping".into(),
-                });
-            }
-            _ => {}
+        if life.run.as_ref().is_some_and(|r| r.config.is_some()) || life.resume_pending {
+            return Err(ControlError::InvalidState {
+                message: "this reactor has already joined the experiment".into(),
+            });
         }
         if !self.device_ready() {
             let why = self
@@ -1484,20 +1455,9 @@ impl Inner {
         if let Some(e) = &life.error {
             return Err(ControlError::InvalidState { message: e.clone() });
         }
-        let first = life.run.as_ref().is_none_or(|r| r.config.is_none());
-        if first {
-            self.first_start(&mut life, &exp)?;
-        } else {
-            self.restart(&mut life)?;
-        }
-        Ok(())
-    }
-
-    fn first_start(&self, life: &mut Life, exp: &ExperimentRef) -> ControlResult<()> {
         if !self.trust_now().is_trusted() {
             return Err(ControlError::ClockUnconfirmed);
         }
-        let config = life.config.clone().unwrap_or_else(RunConfig::standard);
         let sources = self.resolve_sources(&config)?;
         let pairs: Vec<(String, String)> = sources
             .iter()
@@ -1514,15 +1474,11 @@ impl Inner {
             .iter()
             .map(|i| (i.name.clone(), i.sha256.clone()))
             .collect();
-        self.sink.event(
-            "runtime",
-            events::START,
-            json!({"scripts": scripts, "initial_values": config.initial_values}),
-        );
+        self.sink
+            .event("runtime", events::JOINED, json!({"scripts": scripts}));
         let t_exp = self.sink.t_exp().unwrap_or(0.0);
         if let Err(e) = self.host.start(StartOptions {
             t_exp,
-            initial_values: config.initial_values.clone(),
             restore: None,
             clock_unconfirmed: false,
         }) {
@@ -1533,137 +1489,98 @@ impl Inner {
         // first checkpoint, in one transaction.
         run.config = Some(DbRunConfig {
             first_start: self.clock.wall(),
-            initial_values: config.initial_values.clone(),
+            initial_values: BTreeMap::new(),
             scripts: sources,
         });
         run.config_pending = true;
         life.host_started = true;
-        life.active = true;
-        if let Err(e) = self.persist(life, true, None) {
+        if let Err(e) = self.persist(&mut life, true, None) {
             self.host.stop();
             self.sink.discard_pending();
             life.host_started = false;
-            life.active = false;
             if let Some(run) = life.run.as_mut() {
                 run.config = None;
                 run.config_pending = false;
                 run.last_ckpt_mono = None;
             }
-            return Err(io_error(format!("writing the first start: {e}")));
+            return Err(io_error(format!("writing the join: {e}")));
         }
-        tracing::info!(experiment = %exp.folder, "first start in this experiment");
+        tracing::info!(experiment = %exp.folder, "joined the experiment");
         life.config = Some(config.clone());
         {
             let mut st = self.status.write().unwrap_or_else(|e| e.into_inner());
             st.joined = true;
             st.run_config = Some(config);
-            st.run_state = RunState::Running;
+            st.run_state = RunState::Joined;
         }
         Ok(())
     }
 
-    fn restart(&self, life: &mut Life) -> ControlResult<()> {
-        let host_started = life.host_started;
-        let run = life.run.as_mut().ok_or_else(|| ControlError::Internal {
-            message: "no run".into(),
-        })?;
-        let restore = if host_started {
-            let mut r = self.host.snapshot();
-            r.failed.clear();
-            r
-        } else if let Some(cp) = &run.loaded {
-            self.reclaim_manual(cp);
-            self.restore_from(cp, false)
-        } else {
-            RestoreData::default()
+    /// `ReactorControl::activate_script`: only while joined and not paused.
+    pub(crate) fn activate(&self, name: &str) -> ControlResult<()> {
+        let life = self.life_by(None)?;
+        match self.run_state() {
+            RunState::Joined if life.host_started => {}
+            RunState::Paused { reason } => {
+                return Err(ControlError::InvalidState {
+                    message: format!("the reactor is paused ({reason}); scripts cannot be activated"),
+                });
+            }
+            _ => {
+                return Err(ControlError::InvalidState {
+                    message: "the reactor has not joined the experiment (or is waiting for the device)"
+                        .into(),
+                });
+            }
+        }
+        self.host.activate(name)?;
+        // The active set goes into the next checkpoint (no extra one, B1.2).
+        self.sink.mark_dirty();
+        Ok(())
+    }
+
+    /// `deactivate_script` / `deactivate_all` (`only`: one script): accepted
+    /// in every state of a joined reactor. Never dropped for a passed
+    /// deadline (it switches something off).
+    pub(crate) fn deactivate(&self, only: Option<&str>) -> ControlResult<()> {
+        let mut life = self.life_by(None)?;
+        if life.host_started {
+            match only {
+                Some(n) => {
+                    self.host.deactivate(n, "user")?;
+                }
+                None => {
+                    self.host.deactivate_all("user");
+                }
+            }
+            self.sink.mark_dirty();
+            return Ok(());
+        }
+        // Joined, but the resume is still pending (the device is not Ready
+        // yet): nothing runs and nothing is owned; the resume must start
+        // only what is still active.
+        let Some(cp) = life.run.as_mut().and_then(|r| r.loaded.as_mut()) else {
+            return Err(ControlError::InvalidState {
+                message: "the reactor has not joined the experiment".into(),
+            });
         };
-        let (gap, unconfirmed) = self.go_live(run);
-        let hashes = run.config.as_ref().map(script_hashes).unwrap_or_default();
-        self.sink.set_samples(true);
-        self.sink.event(
-            "runtime",
-            events::START,
-            json!({"scripts": hashes, "initial_values": {}, "gap_s": gap}),
-        );
-        let t_exp = self.sink.t_exp().unwrap_or(0.0);
-        if let Err(e) = self.host.start(StartOptions {
-            t_exp,
-            initial_values: BTreeMap::new(),
-            restore: Some(restore),
-            clock_unconfirmed: unconfirmed,
-        }) {
-            self.sink.set_samples(false);
-            self.sink.event(
-                "runtime",
-                events::STOP,
-                json!({"reason": "start_failed", "error": e.to_string()}),
-            );
-            return Err(e);
+        let run = &mut cp.data.run;
+        if let Some(n) = only
+            && !run.scripts.contains_key(n)
+        {
+            return Err(ControlError::NotFound {
+                what: format!("script '{n}'"),
+            });
         }
-        run.loaded = None;
-        run.base = None;
-        life.host_started = true;
-        life.active = true;
-        life.resume_pending = false;
-        self.set_run_state(RunState::Running);
-        let _ = self.persist(life, true, None);
+        let mut active = run.active_set();
+        match only {
+            Some(n) => active.retain(|a| a != n),
+            None => active.clear(),
+        }
+        run.lifecycle = None;
+        run.active = active;
+        self.sink.mark_dirty();
         Ok(())
-    }
-
-    pub(crate) fn stop(&self, reason: &str) -> ControlResult<()> {
-        self.stop_by(reason, None)
-    }
-
-    pub(crate) fn stop_by(&self, reason: &str, by: Option<Instant>) -> ControlResult<()> {
-        let mut life = self.life_by(by)?;
-        self.stop_locked(&mut life, reason);
-        Ok(())
-    }
-
-    fn stop_locked(&self, life: &mut Life, reason: &str) {
-        if !life.active {
-            if life.resume_pending {
-                self.cancel_resume(life);
-            }
-            return;
-        }
-        self.set_run_state(RunState::Stopping);
-        self.host.stop();
-        self.sink.set_samples(false);
-        self.sink
-            .event("runtime", events::STOP, json!({"reason": reason}));
-        life.active = false;
-        let ready = self.device_ready();
-        self.set_run_state(if ready {
-            RunState::Idle { error: None }
-        } else {
-            RunState::WaitingForReactor {
-                resume_pending: false,
-            }
-        });
-        let _ = self.persist(life, true, None);
-    }
-
-    /// `stop` while a resume is pending (the device was not Ready yet): the
-    /// run stays stopped. The checkpoint is rewritten as idle, so a restart
-    /// does not resume it either (CONCURRENCY-REVIEW.md C3).
-    fn cancel_resume(&self, life: &mut Life) {
-        life.resume_pending = false;
-        tracing::info!("stop: the pending resume is cancelled");
-        if let Some(cp) = life.run.as_mut().and_then(|r| r.loaded.as_mut()) {
-            cp.data.run.lifecycle = PersistedLifecycle::Idle;
-        }
-        let ready = self.device_ready();
-        self.set_run_state(if ready {
-            RunState::Idle {
-                error: life.error.clone(),
-            }
-        } else {
-            RunState::WaitingForReactor {
-                resume_pending: false,
-            }
-        });
-        let _ = self.persist(life, true, None);
     }
 
     fn shutdown_run(&self, wait: Duration) {
@@ -1684,16 +1601,14 @@ impl Inner {
             }
             std::thread::sleep(Duration::from_millis(20));
         };
-        if life.active {
-            // Keep the desired outputs and the manual ownership for the resume.
+        if life.host_started {
+            // Keep the desired outputs and the manual ownership for the
+            // resume. The host reports the active set as it was when it was
+            // stopped, so the resume re-activates exactly these scripts.
             let values = self.store.persisted_values();
             let manual = manual_owned(&self.store);
-            self.set_run_state(RunState::Stopping);
             self.host.stop();
             self.sink.set_samples(false);
-            self.sink
-                .event("runtime", events::STOP, json!({"reason": "shutdown"}));
-            // Still `running` on disk: the run resumes after the restart.
             let _ = self.persist(&mut life, true, Some((values, manual)));
         } else if life.run.is_some() && (self.sink.stream().is_some() || self.sink.is_dirty()) {
             let _ = self.persist(&mut life, true, None);
@@ -1718,13 +1633,12 @@ impl Inner {
         force: bool,
         over: Option<(BTreeMap<VarName, Value>, Vec<String>)>,
     ) -> Result<(), DbError> {
-        let active = life.active;
         let host_started = life.host_started;
         let Some(run) = life.run.as_mut() else {
             return self.sink.flush().map(|_| ());
         };
         let was_dirty = self.sink.take_dirty();
-        let payload = self.payload(run, active, host_started, over);
+        let payload = self.payload(run, host_started, over);
         let rc = run.config.as_ref().filter(|_| run.config_pending);
         match self.sink.commit(rc, payload.clone()) {
             Ok(rep) => {
@@ -1766,16 +1680,10 @@ impl Inner {
     fn payload(
         &self,
         run: &Run,
-        active: bool,
         host_started: bool,
         over: Option<(BTreeMap<VarName, Value>, Vec<String>)>,
     ) -> Option<CheckpointData> {
         let names: Vec<String> = run.config.as_ref()?.scripts.iter().map(|s| s.name.clone()).collect();
-        let lifecycle = if active {
-            PersistedLifecycle::Running
-        } else {
-            PersistedLifecycle::Idle
-        };
         let (over_values, over_manual) = match over {
             Some((v, m)) => (Some(v), Some(m)),
             None => (None, None),
@@ -1804,7 +1712,8 @@ impl Inner {
                 Some(CheckpointData {
                     run: RunCheckpoint {
                         schema: SCHEMA_VERSION,
-                        lifecycle,
+                        lifecycle: None,
+                        active: snap.active.clone(),
                         elapsed_s: t_exp,
                         last_commit_wall: t_wall,
                         last_commit_trusted: !tentative,
@@ -1814,6 +1723,7 @@ impl Inner {
                         // Set to the commit's last record by the sink.
                         last_flushed_seq: 0,
                         timers: snap.timers.clone(),
+                        last_runs: snap.last_runs.clone(),
                         scripts: snap.persisted_scripts(&names),
                         manual_owned: manual,
                     },
@@ -1836,8 +1746,9 @@ impl Inner {
                         values.insert(n, v);
                     }
                 }
-                // The lifecycle stays as loaded: only a start makes the run
-                // live, and a pending resume must survive this checkpoint.
+                // The checkpoint stays as loaded (apart from a deactivation
+                // while the resume is pending): only the resume makes the run
+                // live, and it must survive this checkpoint.
                 Some(CheckpointData {
                     run: cp.data.run.clone(),
                     vars: VarsFile {
@@ -1849,14 +1760,6 @@ impl Inner {
             }
         }
     }
-}
-
-/// Script name → SHA-256 (the `start` event's `scripts`).
-fn script_hashes(rc: &DbRunConfig) -> BTreeMap<String, String> {
-    rc.scripts
-        .iter()
-        .map(|s| (s.name.clone(), s.sha256.clone()))
-        .collect()
 }
 
 fn lock_try<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {

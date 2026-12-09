@@ -235,6 +235,7 @@ fn wedged_native_call_fails_through_the_monitor() {
     )])
     .unwrap();
     host.start(StartOptions::default()).unwrap();
+    host.activate("w").unwrap();
     let t0 = std::time::Instant::now();
     while !matches!(host.status()[0].state, ScriptState::Failed { .. }) {
         assert!(t0.elapsed() < Duration::from_millis(2500), "not failed in time");

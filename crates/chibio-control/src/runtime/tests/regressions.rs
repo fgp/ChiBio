@@ -92,6 +92,7 @@ fn scripting_md_examples_load_and_run() {
     h.reactor.set_spectrum_fn(|r| vec![30000; r.bands.len()]);
     h.load(&[("thermostat", blocks[0]), ("cycle", blocks[1])]).unwrap();
     h.host.start(StartOptions::default()).unwrap();
+    super::activate_all(&h.host);
     h.adv(150.0);
     assert!(h.errors("thermostat").is_empty(), "{:?}", h.errors("thermostat"));
     assert!(h.errors("cycle").is_empty(), "{:?}", h.errors("cycle"));
