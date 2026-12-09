@@ -13,12 +13,15 @@
 // Deviation: the exponent is limited to 50 (the level is clamped to [0, 1]
 // anyway); stopping the script switches the UV off.
 
+describe(#{ title: "C4: exponentially increasing UV",
+            description: "UV rises exponentially with the time since the program started." });
+needs(["cycle"]);
 own(["uv"]);
 
-option("rategain", #{ min: -10.0, max: 10.0, default: 0.01 });
-option("start", #{ min: 0.0, max: 100000.0, default: 0.0 });
-export("uv_level", #{ default: 0.0, record: true });
-export("timept", #{ default: 0.0, record: true });
+option("rategain", #{ min: -10.0, max: 10.0, default: 0.01, label: "Rate gain", group: "UV", step: 0.001 });
+option("start", #{ min: 0.0, max: 100000.0, default: 0.0, label: "Start time point", group: "UV" });
+export("uv_level", #{ default: 0.0, record: true, label: "UV level", group: "Status", precision: 4 });
+export("timept", #{ default: 0.0, record: true, label: "Time point", group: "Status", advanced: true });
 
 on(event("cycle.measured"), "handle_measured");
 

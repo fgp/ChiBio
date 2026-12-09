@@ -325,6 +325,8 @@ async_client! {
     deactivate_all() -> () = STOP;
     history(query: HistoryQuery) -> History = DEFAULT;
     records(query: RecordQuery) -> RecordPage = DEFAULT;
+    library() -> Vec<LibraryScript> = DEFAULT;
+    validate_config(config: RunConfig) -> ConfigCheck = DEFAULT;
     measure(request: MeasureRequest) -> MeasureResult = MEASURE;
     join_experiment(experiment: ExperimentRef) -> () = STOP;
     leave_experiment() -> () = STOP;
@@ -630,6 +632,12 @@ impl ReactorControl for ReactorClient {
     }
     fn records(&self, query: RecordQuery) -> ControlResult<RecordPage> {
         self.run(|c| async move { c.records(query).await })
+    }
+    fn library(&self) -> ControlResult<Vec<LibraryScript>> {
+        self.run(|c| async move { c.library().await })
+    }
+    fn validate_config(&self, config: RunConfig) -> ControlResult<ConfigCheck> {
+        self.run(|c| async move { c.validate_config(config).await })
     }
     fn measure(&self, request: MeasureRequest) -> ControlResult<MeasureResult> {
         self.run(|c| async move { c.measure(request).await })

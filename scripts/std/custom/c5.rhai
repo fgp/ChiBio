@@ -18,14 +18,17 @@
 // timing of a dose within the cycle is the same as legacy (it starts on the
 // event `cycle.pumped_out`).
 
+describe(#{ title: "C5: UV dosing, doubling dose",
+            description: "A UV dose every 300 cycles, doubling each time." });
+needs(["cycle"]);
 own(["uv"]);
 
-option("dose0", #{ min: 0.0, max: 3600.0, default: 30.0, unit: "s" });
-option("start", #{ min: 0.0, max: 1000000.0, default: 0.0 });
-option("max_dose_s", #{ min: 1.0, max: 86400.0, default: 3600.0, unit: "s" });
-export("uv_level", #{ default: 0.0, record: true });
-export("timept", #{ default: 0.0, record: true });
-export("dose_s", #{ default: 0.0, unit: "s" });
+option("dose0", #{ min: 0.0, max: 3600.0, default: 30.0, unit: "s", label: "First dose", group: "UV" });
+option("start", #{ min: 0.0, max: 1000000.0, default: 0.0, label: "Start time point", group: "UV" });
+option("max_dose_s", #{ min: 1.0, max: 86400.0, default: 3600.0, unit: "s", label: "Largest dose", group: "UV" });
+export("uv_level", #{ default: 0.0, record: true, label: "UV level", group: "Status", precision: 4 });
+export("timept", #{ default: 0.0, record: true, label: "Time point", group: "Status", advanced: true });
+export("dose_s", #{ default: 0.0, unit: "s", label: "Current dose", group: "Status" });
 
 const TIMELENGTH = 300;     // minutes between doses
 const MAX_ITERS = 1000000;  // no cap on the doubling (C6 caps at 3)

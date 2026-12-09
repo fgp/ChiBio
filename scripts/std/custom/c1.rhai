@@ -27,17 +27,20 @@
 // of sleeping threads; `green` is not clamped for the display (legacy printed it
 // unclamped) but the on-time is.
 
+describe(#{ title: "C1: optogenetic control",
+            description: "Integral control of the FP1 emission with a green (LEDD) and a red (LEDF) LED. Needs FP1 enabled in the cycle." });
+needs(["cycle"]);
 own(["led_d", "led_f"]);
 
-option("setpoint", #{ min: 0.0, max: 1000.0, default: 0.0, description: "FP1 emit1 set-point" });
-option("balance", #{ min: 0.0, max: 1.0, default: 0.5 });
-option("ki", #{ min: -1000.0, max: 1000.0, default: 0.0 });
-option("kp", #{ min: -1000.0, max: 1000.0, default: 0.0 });
-option("green_level", #{ min: 0.0, max: 1.0, default: 0.1 });
-option("red_level", #{ min: 0.0, max: 1.0, default: 0.1 });
-export("green", #{ default: 0.0, record: true });
-export("red", #{ default: 0.0, record: true });
-export("integral", #{ default: 0.0, record: true });
+option("setpoint", #{ min: 0.0, max: 1000.0, default: 0.0, description: "FP1 emit1 set-point", label: "FP1 emission set-point", group: "Control", precision: 3 });
+option("balance", #{ min: 0.0, max: 1.0, default: 0.5, label: "Balance", group: "Control", step: 0.05, precision: 2 });
+option("ki", #{ min: -1000.0, max: 1000.0, default: 0.0, label: "Integral gain", group: "Control", advanced: true });
+option("kp", #{ min: -1000.0, max: 1000.0, default: 0.0, label: "Proportional gain", group: "Control", advanced: true });
+option("green_level", #{ min: 0.0, max: 1.0, default: 0.1, label: "Green LED intensity", group: "Light", step: 0.05, precision: 2 });
+option("red_level", #{ min: 0.0, max: 1.0, default: 0.1, label: "Red LED intensity", group: "Light", step: 0.05, precision: 2 });
+export("green", #{ default: 0.0, record: true, label: "Green LED share", group: "Status", precision: 3 });
+export("red", #{ default: 0.0, record: true, label: "Red LED share", group: "Status", precision: 3 });
+export("integral", #{ default: 0.0, record: true, label: "Integral", group: "Status", advanced: true });
 
 on(event("cycle.measured"), "handle_measured");
 

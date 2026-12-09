@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chibio_api::control::{
-    ControlError, ControlResult, ExperimentRef, History, HistoryQuery, MeasureRequest,
+    ConfigCheck, ControlError, ControlResult, LibraryScript, ExperimentRef, History, HistoryQuery, MeasureRequest,
     MeasureResult, PingInfo, ReactorControl, ReactorStatus, RecordPage, RecordQuery,
     RunConfig,
 };
@@ -83,6 +83,12 @@ impl ReactorControl for Served {
         script: &str,
     ) -> ControlResult<serde_json::Map<String, serde_json::Value>> {
         self.0.script_state(script)
+    }
+    fn library(&self) -> ControlResult<Vec<LibraryScript>> {
+        self.0.library()
+    }
+    fn validate_config(&self, config: RunConfig) -> ControlResult<ConfigCheck> {
+        self.0.validate_config(config)
     }
     fn join(&self, config: RunConfig) -> ControlResult<()> {
         let by = by(deadlines::DEFAULT);

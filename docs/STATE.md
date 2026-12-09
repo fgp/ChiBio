@@ -398,7 +398,9 @@ the details):
   zero-gap rule cannot express "t_wall wrong but t_exp right" for a run that
   has no earlier commit, and a user is present (as for `create_experiment`).
   Resumes never wait for the clock.
-* **Order of the join:** load and validate the scripts, open the stream,
+* **Order of the join:** run the `validate_config` checks (docs/SCRIPTING.md
+  §2.2: needed scripts, names, loading; errors refuse the join, warnings do
+  not) and load the scripts, open the stream,
   write the `joined` record, start the host (every script inactive), *then*
   commit the run configuration, the records and the first checkpoint in one
   transaction. A join that fails leaves nothing behind (the buffered records

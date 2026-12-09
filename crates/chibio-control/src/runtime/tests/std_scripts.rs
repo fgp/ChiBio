@@ -1212,7 +1212,33 @@ fn thermalized_in_the_simulation() {
     s.finish();
 }
 
-const THERMOSTAT_STUB: &str = r#"export("thermalized", #{ default: true, persist: false });"#;
+/// A fresh simulated reactor (25 C ambient, default physics) reaches
+/// `thermostat.thermalized` at the default target (37, capped to 35 by the
+/// test profile) without any option changes. The approach is not a plateau
+/// but slow: the legacy PI constants (integral 0.0005/s, P 0.25) against a
+/// plant with a 300 s time constant need about 20 min to bring the IR within
+/// 0.5 C (it passes 34.4 C at about 10 min), plus the 300 s hold.
+#[test]
+fn a_fresh_simulation_thermalizes_at_the_default_target() {
+    for seed in [1, 5, 9] {
+        let s = sim(PhysicsParams::default(), 0.0, seed);
+        s.start_with(&["thermostat"], &[], false);
+        assert_eq!(s.f("thermostat.target"), 35.0);
+        let th = |s: &Sim| s.store.get("thermostat.thermalized").unwrap() == Value::Bool(true);
+        s.run_for(600.0);
+        assert!(!th(&s), "seed {seed}: thermalized after 10 min");
+        let ir = s.sim.snapshot(Slot::M0).unwrap().temp_c;
+        assert!((34.0..35.0).contains(&ir), "seed {seed}: IR {ir} after 10 min");
+        s.run_for(1200.0); // 30 min in all
+        assert!(th(&s), "seed {seed}: not thermalized after 30 min, IR {}", s.sim.snapshot(Slot::M0).unwrap().temp_c);
+        let ir = s.sim.snapshot(Slot::M0).unwrap().temp_c;
+        assert!((ir - 35.0).abs() < 0.5, "seed {seed}: IR {ir}");
+        s.assert_healthy();
+        s.finish();
+    }
+}
+
+const THERMOSTAT_STUB: &str =r#"export("thermalized", #{ default: true, persist: false });"#;
 
 #[test]
 fn cycle_needs_the_calibration() {
@@ -1252,6 +1278,7 @@ fn od_calibration_rejects_an_implausible_zero_and_can_be_cancelled() {
     h.set_api("od_calibration.interval_s", 6.0);
     // The thermostat is not thermalized (here: the stub says so): the script waits.
     h.store.write("thermostat.thermalized", Value::Bool(false), Writer::Runtime).unwrap();
+    assert_eq!(h.f("od_calibration.calibrated_at"), -1.0);
     h.activate("od_calibration");
     h.adv(60.0);
     assert_eq!(h.get("od_calibration.status"), Value::from("waiting_temperature"));
@@ -1284,6 +1311,9 @@ fn od_calibration_rejects_an_implausible_zero_and_can_be_cancelled() {
     h.set_api("od_calibration.true_od", 0.5);
     h.adv(40.0);
     assert_eq!(h.get("od_calibration.calibrated"), Value::Bool(true));
+    // `calibrated_at` is the experiment time of the acceptance; -1 before.
+    let at = h.f("od_calibration.calibrated_at");
+    assert!(at > 100.0 && at <= h.host.t_exp() + 1e-9, "calibrated_at {at}, t_exp {}", h.host.t_exp());
     let zero = h.f("od_calibration.zero");
     let (a, b) = CAL;
     assert!((od_from_raw(30000.0, zero, a, b) - 0.5).abs() < 1e-9, "{zero}");
@@ -1300,6 +1330,7 @@ fn od_calibration_rejects_an_implausible_zero_and_can_be_cancelled() {
     let snap = h.host.snapshot();
     assert!(snap.values.contains_key(&"od_calibration.zero".parse().unwrap()));
     assert!(snap.values.contains_key(&"od_calibration.calibrated".parse().unwrap()));
+    assert!(snap.values.contains_key(&"od_calibration.calibrated_at".parse().unwrap()));
     assert!(!snap.values.contains_key(&"od_calibration.status".parse().unwrap()));
     assert!(h.errors("od_calibration").is_empty(), "{:?}", h.errors("od_calibration"));
 }

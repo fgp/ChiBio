@@ -114,6 +114,9 @@
 // `regulate_od`, `zigzag_step` are pure functions (map in, map out): the
 // characterisation tests replay tests/fixtures/vectors against them.
 
+describe(#{ title: "Cycle", standard: true,
+            description: "The experiment cycle every minute: OD measurement, turbidostat / chemostat regulation, pumps, stirring, fluorescence." });
+needs(["od_calibration"]);
 own(["stir", "pump1", "pump2"]);
 on(activate, "check_calibrated");
 on(event("cycle.pumpout_done"), "handle_pumpout_done");
@@ -125,52 +128,74 @@ const MEASURE_MAX_S = 60.0;    // bound on the measurement, for `cycle_ended`
 const END_SLACK_S = 2.0;       // slack on the expected end of a cycle
 on(every(TICK_S), "handle_tick");
 
-option("mode", #{ default: "turbidostat", description: "turbidostat | chemostat | off" });
+option("mode", #{ default: "turbidostat", label: "Mode", group: "Regulation",
+                  choices: ["turbidostat", "chemostat", "off"],
+                  description: "turbidostat | chemostat | off" });
 export("od_target", #{ unit: "OD", min: 0.0, max: 10.0, default: 0.5, writable: true,
+                       label: "OD target", group: "Regulation", step: 0.05, precision: 3,
                        description: "OD set-point" });
-option("chemostat_p1", #{ min: 0.0, max: 1.0, default: 0.0,
-                          description: "chemostat: pump1 rate" });
-option("zigzag", #{ default: false, description: "zigzag OD dithering and growth-rate estimation" });
-option("zigzag_width", #{ min: 0.0, max: 1.0, default: 0.04, description: "zigzag band half width" });
-option("volume_ml", #{ unit: "ml", min: 1.0, max: 50.0, default: 20.0 });
-option("stir_on", #{ default: true });
-option("stir_level", #{ min: 0.0, max: 1.0, default: 0.5 });
-option("min_mix_s", #{ unit: "s", min: 0.0, max: 600.0, default: 20.0,
+option("chemostat_p1", #{ min: 0.0, max: 1.0, default: 0.0, label: "Chemostat pump 1 rate", group: "Regulation",
+                          step: 0.01, precision: 3, description: "chemostat: pump1 rate" });
+option("zigzag", #{ default: false, label: "Zigzag", group: "Zigzag",
+                    description: "zigzag OD dithering and growth-rate estimation" });
+option("zigzag_width", #{ min: 0.0, max: 1.0, default: 0.04, label: "Zigzag width", group: "Zigzag",
+                          step: 0.01, precision: 3, description: "zigzag band half width" });
+option("volume_ml", #{ unit: "ml", min: 1.0, max: 50.0, default: 20.0, label: "Culture volume", group: "Culture",
+                       step: 1.0 });
+option("stir_on", #{ default: true, label: "Stirring", group: "Stirring" });
+option("stir_level", #{ min: 0.0, max: 1.0, default: 0.5, label: "Stirring level", group: "Stirring",
+                        step: 0.1, precision: 2 });
+option("min_mix_s", #{ unit: "s", min: 0.0, max: 600.0, default: 20.0, label: "Mixing time before a cycle",
+                       group: "Stirring", advanced: true,
                        description: "minimum stirring between a pump-out and the next cycle" });
-option("pump1_direction", #{ min: -1.0, max: 1.0, default: 1.0 });
-option("pump2_direction", #{ min: -1.0, max: 1.0, default: 1.0 });
+option("pump1_direction", #{ min: -1.0, max: 1.0, default: 1.0, label: "Pump 1 direction", group: "Pumps",
+                             advanced: true, description: "+1 forward, -1 reverse" });
+option("pump2_direction", #{ min: -1.0, max: 1.0, default: 1.0, label: "Pump 2 direction", group: "Pumps",
+                             advanced: true, description: "+1 forward, -1 reverse" });
 
-option("fp1_enabled", #{ default: false });
-option("fp1_led", #{ default: "LEDB" });
-option("fp1_base_band", #{ default: "CLEAR" });
-option("fp1_emit1_band", #{ default: "nm510" });
-option("fp1_emit2_band", #{ default: "nm550" });
-option("fp1_gain", #{ min: 0, max: 10, default: 10 });
-option("fp2_enabled", #{ default: false });
-option("fp2_led", #{ default: "LEDD" });
-option("fp2_base_band", #{ default: "CLEAR" });
-option("fp2_emit1_band", #{ default: "nm583" });
-option("fp2_emit2_band", #{ default: "nm620" });
-option("fp2_gain", #{ min: 0, max: 10, default: 10 });
-option("fp3_enabled", #{ default: false });
-option("fp3_led", #{ default: "LEDE" });
-option("fp3_base_band", #{ default: "CLEAR" });
-option("fp3_emit1_band", #{ default: "nm620" });
-option("fp3_emit2_band", #{ default: "nm670" });
-option("fp3_gain", #{ min: 0, max: 10, default: 10 });
+option("fp1_enabled", #{ default: false, label: "FP 1 enabled", group: "FP 1" });
+option("fp1_led", #{ default: "LEDB", label: "FP 1 LED", group: "FP 1", choices: ["LEDA", "LEDB", "LEDC", "LEDD", "LEDE", "LEDF", "LEDG", "LASER650"] });
+option("fp1_base_band", #{ default: "CLEAR", label: "FP 1 base band", group: "FP 1", choices: ["CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
+option("fp1_emit1_band", #{ default: "nm510", label: "FP 1 emission band 1", group: "FP 1", choices: ["CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
+option("fp1_emit2_band", #{ default: "nm550", label: "FP 1 emission band 2", group: "FP 1", choices: ["OFF", "CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"],
+                             description: "OFF: unused" });
+option("fp1_gain", #{ min: 0, max: 10, default: 10, label: "FP 1 gain", group: "FP 1",
+                       description: "AS7341 gain index 0..10 (10 = 512x)" });
 
-export("od", #{ default: 0.0, unit: "OD", description: "last OD (mean of 4 readings)" });
-export("growth_rate", #{ default: 0.0, unit: "1/h", description: "zigzag growth-rate estimate" });
-export("fp1_base", #{ default: 0.0 });
-export("fp1_emit1", #{ default: 0.0 });
-export("fp1_emit2", #{ default: 0.0 });
-export("fp2_base", #{ default: 0.0 });
-export("fp2_emit1", #{ default: 0.0 });
-export("fp2_emit2", #{ default: 0.0 });
-export("fp3_base", #{ default: 0.0 });
-export("fp3_emit1", #{ default: 0.0 });
-export("fp3_emit2", #{ default: 0.0 });
-export("cycles", #{ default: 0, description: "number of the current cycle (set after the measurement)" });
+option("fp2_enabled", #{ default: false, label: "FP 2 enabled", group: "FP 2" });
+option("fp2_led", #{ default: "LEDD", label: "FP 2 LED", group: "FP 2", choices: ["LEDA", "LEDB", "LEDC", "LEDD", "LEDE", "LEDF", "LEDG", "LASER650"] });
+option("fp2_base_band", #{ default: "CLEAR", label: "FP 2 base band", group: "FP 2", choices: ["CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
+option("fp2_emit1_band", #{ default: "nm583", label: "FP 2 emission band 1", group: "FP 2", choices: ["CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
+option("fp2_emit2_band", #{ default: "nm620", label: "FP 2 emission band 2", group: "FP 2", choices: ["OFF", "CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"],
+                             description: "OFF: unused" });
+option("fp2_gain", #{ min: 0, max: 10, default: 10, label: "FP 2 gain", group: "FP 2",
+                       description: "AS7341 gain index 0..10 (10 = 512x)" });
+
+option("fp3_enabled", #{ default: false, label: "FP 3 enabled", group: "FP 3" });
+option("fp3_led", #{ default: "LEDE", label: "FP 3 LED", group: "FP 3", choices: ["LEDA", "LEDB", "LEDC", "LEDD", "LEDE", "LEDF", "LEDG", "LASER650"] });
+option("fp3_base_band", #{ default: "CLEAR", label: "FP 3 base band", group: "FP 3", choices: ["CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
+option("fp3_emit1_band", #{ default: "nm620", label: "FP 3 emission band 1", group: "FP 3", choices: ["CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
+option("fp3_emit2_band", #{ default: "nm670", label: "FP 3 emission band 2", group: "FP 3", choices: ["OFF", "CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"],
+                             description: "OFF: unused" });
+option("fp3_gain", #{ min: 0, max: 10, default: 10, label: "FP 3 gain", group: "FP 3",
+                       description: "AS7341 gain index 0..10 (10 = 512x)" });
+
+
+export("od", #{ default: 0.0, unit: "OD", label: "OD", group: "Measurements", precision: 3,
+                description: "last OD (mean of 4 readings)" });
+export("growth_rate", #{ default: 0.0, unit: "1/h", label: "Growth rate", group: "Measurements", precision: 3,
+                         description: "zigzag growth-rate estimate" });
+export("fp1_base", #{ default: 0.0, label: "FP 1 base", group: "FP 1", precision: 1 });
+export("fp1_emit1", #{ default: 0.0, label: "FP 1 emission 1", group: "FP 1", precision: 4 });
+export("fp1_emit2", #{ default: 0.0, label: "FP 1 emission 2", group: "FP 1", precision: 4 });
+export("fp2_base", #{ default: 0.0, label: "FP 2 base", group: "FP 2", precision: 1 });
+export("fp2_emit1", #{ default: 0.0, label: "FP 2 emission 1", group: "FP 2", precision: 4 });
+export("fp2_emit2", #{ default: 0.0, label: "FP 2 emission 2", group: "FP 2", precision: 4 });
+export("fp3_base", #{ default: 0.0, label: "FP 3 base", group: "FP 3", precision: 1 });
+export("fp3_emit1", #{ default: 0.0, label: "FP 3 emission 1", group: "FP 3", precision: 4 });
+export("fp3_emit2", #{ default: 0.0, label: "FP 3 emission 2", group: "FP 3", precision: 4 });
+export("cycles", #{ default: 0, label: "Cycles", group: "Measurements", advanced: true,
+                    description: "number of the current cycle (set after the measurement)" });
 
 persist.cycles = 0;
 persist.integral = 0.0;

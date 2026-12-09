@@ -17,13 +17,16 @@
 // Deviation: none in the algorithm; stopping the script switches the UV off
 // (runtime), legacy left it on.
 
+describe(#{ title: "C2: UV growth-rate control",
+            description: "UV integral control of the growth rate. Needs zigzag on in the cycle." });
+needs(["cycle"]);
 own(["uv"]);
 
-option("setpoint", #{ min: -10.0, max: 10.0, default: 0.0, description: "growth-rate target (1/h)" });
-option("kp", #{ min: -1000.0, max: 1000.0, default: 0.005 });
-option("ki", #{ min: -1000.0, max: 1000.0, default: 0.00002 });
-export("uv_level", #{ default: 0.0, record: true });
-export("integral", #{ default: 0.0, record: true });
+option("setpoint", #{ min: -10.0, max: 10.0, default: 0.0, description: "growth-rate target (1/h)", label: "Growth-rate target", group: "Control", step: 0.05 });
+option("kp", #{ min: -1000.0, max: 1000.0, default: 0.005, label: "Proportional gain", group: "Control", advanced: true });
+option("ki", #{ min: -1000.0, max: 1000.0, default: 0.00002, label: "Integral gain", group: "Control", advanced: true });
+export("uv_level", #{ default: 0.0, record: true, label: "UV level", group: "Status", precision: 4 });
+export("integral", #{ default: 0.0, record: true, label: "Integral", group: "Status", advanced: true });
 
 on(event("cycle.measured"), "handle_measured");
 

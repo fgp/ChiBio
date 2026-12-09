@@ -49,6 +49,12 @@ fn meta(name: &str, kind: VarKind, ty: VarType, default: Value) -> VarMeta {
             Owner::Runtime
         },
         description: None,
+        label: None,
+        group: None,
+        advanced: false,
+        choices: Vec::new(),
+        step: None,
+        precision: None,
     }
 }
 

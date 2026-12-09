@@ -21,13 +21,15 @@
 // Owns:    stir
 // Exports: zero          raw laser reading of the blank (legacy OD0), 0 .. 100000
 //          calibrated    true once a zero has been accepted in this experiment
+//          calibrated_at experiment time (s, `now()`, like the other time values) of the
+//                        last accepted calibration; -1 while not calibrated
 //          status        "waiting_temperature" | "measuring" | "settled"  (not persisted)
 //          readings      readings taken since the temperature settled (not persisted)
 //          mean          mean raw reading of the window (not persisted)
 //          std_error     standard error of that mean (not persisted)
 //          slope         drift of the raw reading in counts/min (not persisted)
 //          message       what the script is waiting for (not persisted)
-//          `zero` and `calibrated` are persisted: the calibration lives for the
+//          `zero`, `calibrated` and `calibrated_at` are persisted: the calibration lives for the
 //          experiment (it survives restarts and deactivation), a new experiment
 //          starts uncalibrated. `cycle` refuses to be activated before.
 // Options: true_od      OD of the medium in the vial (default 0)
@@ -58,24 +60,39 @@
 // is not accepted: the script keeps measuring and warns once (`log_warn`)
 // when the condition starts.
 
+describe(#{ title: "OD calibration", standard: true,
+            description: "Measures the OD zero with a medium of known OD in the vial. The cycle cannot be switched on before this has been done." });
 own(["stir"]);
 
-export("zero", #{ min: 0.0, max: 100000.0, default: 0.0,
-                  description: "raw laser reading of the blank (legacy OD0)" });
-export("calibrated", #{ default: false, description: "a zero has been accepted in this experiment" });
-export("status", #{ default: "idle", persist: false,
-                    description: "waiting_temperature | measuring | settled" });
-export("readings", #{ default: 0, persist: false, description: "readings taken since the temperature settled" });
-export("mean", #{ default: 0.0, persist: false, description: "mean raw reading of the window" });
-export("std_error", #{ default: 0.0, persist: false, description: "standard error of that mean" });
-export("slope", #{ unit: "counts/min", default: 0.0, persist: false, description: "drift of the raw reading" });
-export("message", #{ default: "", persist: false });
+export("zero", #{ min: 0.0, max: 100000.0, default: 0.0, label: "Zero (raw reading)", group: "Result",
+                  precision: 0, description: "raw laser reading of the blank (legacy OD0)" });
+export("calibrated", #{ default: false, label: "Calibrated", group: "Result",
+                        description: "a zero has been accepted in this experiment" });
+export("calibrated_at", #{ unit: "s", default: -1.0, label: "Calibrated at", group: "Result", precision: 0,
+                           description: "experiment time (s) of the last accepted calibration; -1: not calibrated" });
+export("status", #{ default: "idle", persist: false, label: "Status", group: "Progress",
+                    choices: ["idle", "waiting_temperature", "measuring", "settled"],
+                    description: "idle | waiting_temperature | measuring | settled" });
+export("readings", #{ default: 0, persist: false, label: "Readings", group: "Progress",
+                      description: "readings taken since the temperature settled" });
+export("mean", #{ default: 0.0, persist: false, label: "Mean reading", group: "Progress", precision: 0,
+                  description: "mean raw reading of the window" });
+export("std_error", #{ default: 0.0, persist: false, label: "Standard error", group: "Progress", precision: 1,
+                       description: "standard error of that mean" });
+export("slope", #{ unit: "counts/min", default: 0.0, persist: false, label: "Drift", group: "Progress", precision: 1,
+                   description: "drift of the raw reading" });
+export("message", #{ default: "", persist: false, label: "Message", group: "Progress" });
 
-option("true_od", #{ unit: "OD", min: 0.0, max: 10.0, default: 0.0, description: "OD of the medium in the vial" });
-option("rel_tol", #{ min: 0.00001, max: 0.5, default: 0.003, description: "relative tolerance of the settling test" });
-option("n_min", #{ min: 3, max: 200, default: 10, description: "readings that must agree (window size)" });
-option("interval_s", #{ unit: "s", min: 6.0, max: 3600.0, default: 30.0, description: "time between measurements" });
-option("stir_level", #{ min: 0.0, max: 1.0, default: 0.5, description: "stirrer level while waiting and between readings" });
+option("true_od", #{ unit: "OD", min: 0.0, max: 10.0, default: 0.0, label: "OD of the medium", group: "Calibration",
+                     step: 0.01, precision: 3, description: "OD of the medium in the vial" });
+option("rel_tol", #{ min: 0.00001, max: 0.5, default: 0.003, label: "Settling tolerance", group: "Settling",
+                     advanced: true, description: "relative tolerance of the settling test" });
+option("n_min", #{ min: 3, max: 200, default: 10, label: "Readings that must agree", group: "Settling",
+                   advanced: true, description: "readings that must agree (window size)" });
+option("interval_s", #{ unit: "s", min: 6.0, max: 3600.0, default: 30.0, label: "Measurement interval", group: "Settling",
+                        advanced: true, description: "time between measurements" });
+option("stir_level", #{ min: 0.0, max: 1.0, default: 0.5, label: "Stirring level", group: "Settling",
+                        step: 0.1, advanced: true, description: "stirrer level while waiting and between readings" });
 
 const TICK_S = 5.0;
 const SETTLE_S = 5.0;           // stirrer off before a measurement (as in cycle)
@@ -265,6 +282,7 @@ fn handle_sample(ev) {
     persist.calibrated = true;
     od_calibration.zero = zero;
     od_calibration.calibrated = true;
+    od_calibration.calibrated_at = now();
     od_calibration.status = "settled";
     od_calibration.message = "zero " + zero + " (raw " + st.mean + " is OD " + true_od + ")";
     record(#{ zero: zero, raw: st.mean, true_od: true_od });
