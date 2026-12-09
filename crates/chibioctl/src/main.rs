@@ -123,6 +123,48 @@ enum TimeCmd {
     Confirm { time: String },
 }
 
+#[derive(clap::Args)]
+struct HistoryArgs {
+    /// Variables (repeatable), e.g. --names cycle.od.
+    #[arg(long, required = true)]
+    names: Vec<String>,
+    /// Start of the range, experiment seconds (default 0).
+    #[arg(long)]
+    from: Option<f64>,
+    /// End of the range (default: now).
+    #[arg(long)]
+    to: Option<f64>,
+    /// Buckets (points per series).
+    #[arg(long, default_value_t = 500)]
+    max_points: u32,
+}
+
+impl HistoryArgs {
+    fn query(self) -> HistoryQuery {
+        HistoryQuery { names: self.names, from_t_exp: self.from, to_t_exp: self.to, max_points: self.max_points }
+    }
+}
+
+fn print_history(ctx: &Ctx, h: &chibio_api::control::HistoryRange) -> Result<()> {
+    ctx.print(h, || {
+        println!("range {:.1}..{:.1} s, bucket {:.2} s, up to seq {}", h.from_t_exp, h.to_t_exp, h.bucket_s, h.last_seq);
+        for s in &h.series {
+            println!("{} ({} points)", s.name, s.points.len());
+            for p in &s.points {
+                println!(
+                    "  t={:>9.1}s mean={:.4} min={:.4} max={:.4} n={}{}",
+                    p.t_exp,
+                    p.mean,
+                    p.min,
+                    p.max,
+                    p.n,
+                    if p.unresolved { " unresolved" } else if p.tentative { " tentative" } else { "" }
+                );
+            }
+        }
+    })
+}
+
 #[derive(Subcommand)]
 enum ExpCmd {
     /// Create an experiment (needs a trusted clock, or --confirm-time).
@@ -151,6 +193,15 @@ enum ExpCmd {
         /// Experiment folder (default: the current one).
         #[arg(long)]
         experiment: Option<String>,
+    },
+    /// Variable history of a device in an experiment (default: the current
+    /// one; ended experiments are answered from the database).
+    History {
+        device: String,
+        #[arg(long)]
+        experiment: Option<String>,
+        #[command(flatten)]
+        query: HistoryArgs,
     },
     /// Set (or with --clear remove) a reactor's readable name.
     Name {
@@ -238,10 +289,21 @@ enum ReactorCmd {
         #[arg(long)]
         source: Vec<String>,
     },
-    /// The UI history (≤ 200 points).
+    /// Variable history: min/max/mean per bucket, committed and not yet
+    /// committed values (B9).
     History {
+        #[command(flatten)]
+        query: HistoryArgs,
+    },
+    /// Live variable updates of the recorded samples after a `seq`.
+    Updates {
+        #[arg(long, default_value_t = 0)]
+        after: u64,
+        /// Only these variables (default: all); repeatable.
         #[arg(long)]
         names: Vec<String>,
+        #[arg(long, default_value_t = 100)]
+        limit: u32,
     },
     /// The committed state of a script.
     ScriptState { script: String },
@@ -760,6 +822,11 @@ fn experiment(ctx: &Ctx, cmd: ExpCmd) -> Result<()> {
             };
             ctx.print(&e, || print!("{}", e.file.notes))?;
         }
+        ExpCmd::History { device, experiment, query } => {
+            let id = ctx.device(&device)?;
+            let h = sup.experiment_history(experiment, &id, query.query())?;
+            print_history(ctx, &h)?;
+        }
         ExpCmd::Name {
             device,
             name,
@@ -1058,20 +1125,17 @@ fn reactor(ctx: &Ctx, device: &str, cmd: ReactorCmd) -> Result<bool> {
                 }
             }
         }
-        ReactorCmd::History { names } => {
-            let h = rc.history(HistoryQuery {
-                since_t_exp: None,
-                names: (!names.is_empty()).then_some(names),
-            })?;
-            ctx.print(&h, || {
-                for p in &h.points {
-                    let vals: Vec<String> = p
-                        .values
-                        .iter()
-                        .map(|(k, v)| format!("{k}={v:.4}"))
-                        .collect();
-                    println!("t={:>9.1}s {}", p.t_exp, vals.join(" "));
+        ReactorCmd::History { query } => {
+            let h = rc.history(query.query())?;
+            print_history(ctx, &h)?;
+        }
+        ReactorCmd::Updates { after, names, limit } => {
+            let u = rc.variable_updates(after, names, limit)?;
+            ctx.print(&u, || {
+                for x in &u.updates {
+                    println!("seq={} t={:.1}s {}={}", x.seq, x.t_exp, x.name, fmt::value(&x.value));
                 }
+                println!("last_seq={}{}", u.last_seq, if u.truncated { " (truncated: reload the history)" } else { "" });
             })?;
         }
         ReactorCmd::ScriptState { script } => {

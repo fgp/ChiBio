@@ -61,7 +61,8 @@ pub trait ReactorService {
     async fn activate_script(name: String) -> ControlResult<()>;
     async fn deactivate_script(name: String) -> ControlResult<()>;
     async fn deactivate_all() -> ControlResult<()>;
-    async fn history(query: HistoryQuery) -> ControlResult<History>;
+    async fn history(query: HistoryQuery) -> ControlResult<HistoryRange>;
+    async fn variable_updates(after_seq: u64, names: Vec<String>, limit: u32) -> ControlResult<VariableUpdates>;
     async fn records(query: RecordQuery) -> ControlResult<RecordPage>;
     async fn measure(request: MeasureRequest) -> ControlResult<MeasureResult>;
     async fn join_experiment(experiment: ExperimentRef) -> ControlResult<()>;
@@ -84,6 +85,7 @@ pub trait SupervisorService {
     async fn end_experiment() -> ControlResult<ExperimentInfo>;
     async fn set_experiment_notes(experiment: Option<String>, notes: String) -> ControlResult<ExperimentInfo>;
     async fn export_csv(request: ExportRequest) -> ControlResult<ExportResult>;
+    async fn experiment_history(experiment: Option<String>, device: DeviceId, query: HistoryQuery) -> ControlResult<HistoryRange>;
     async fn reset_fault(device: DeviceId) -> ControlResult<()>;
     async fn reset_heater_lock(device: DeviceId) -> ControlResult<()>;
 }

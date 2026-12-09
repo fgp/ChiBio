@@ -8,10 +8,12 @@
 use std::collections::BTreeMap;
 
 use chibio_api::control::{
-    ControlError, ControlResult, ExperimentRef, History, HistoryQuery, MeasureRequest,
+    ControlError, ControlResult, ExperimentRef, HistoryQuery, HistoryRange, MeasureRequest,
     MeasureResult, PingInfo, ReactorControl, ReactorStatus, RecordPage, RecordQuery,
-    RunConfig,
+    RunConfig, VariableUpdate, VariableUpdates,
 };
+use chibio_api::data::RecordBody;
+use crate::storage::history;
 use chibio_api::data::events;
 use chibio_api::ids::ManualSession;
 use chibio_api::vars::{Value, VarName, VarSnapshot};
@@ -130,18 +132,61 @@ impl ReactorControl for Coordinator {
         self.inner.deactivate(None)
     }
 
-    fn history(&self, query: HistoryQuery) -> ControlResult<History> {
-        let mut points = self.inner.sink.history();
-        if let Some(t) = query.since_t_exp {
-            points.retain(|p| p.t_exp > t);
+    fn history(&self, query: HistoryQuery) -> ControlResult<HistoryRange> {
+        let i = &self.inner;
+        let folder = i
+            .status
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .experiment
+            .as_ref()
+            .map(|e| e.folder.clone())
+            .ok_or(ControlError::NoExperiment)?;
+        let recent = i.sink.tail_newer(i.sink.last_flushed_seq());
+        let newest = recent
+            .iter()
+            .rev()
+            .find(|r| matches!(r.body, RecordBody::Sample { .. }))
+            .map(|r| r.t_exp);
+        let sink = &i.sink;
+        let newer = |after: u64| sink.tail_newer(after);
+        history::with_tail(
+            &i.exps.db_path(&folder),
+            &i.device,
+            &query,
+            &history::Tail { newest_t_exp: newest, newer: &newer },
+        )
+    }
+
+    fn variable_updates(&self, after_seq: u64, names: Vec<String>, limit: u32) -> ControlResult<VariableUpdates> {
+        if !(1..=1000).contains(&limit) {
+            return Err(ControlError::InvalidArgument { message: format!("limit {limit} not in 1..=1000") });
         }
-        if let Some(names) = &query.names {
-            for p in &mut points {
-                p.values.retain(|k, _| names.contains(k));
+        let sink = &self.inner.sink;
+        let last_seq = sink.last_seq();
+        let mut recs = sink.tail_newer(after_seq);
+        let truncated = recs.first().is_some_and(|r| r.seq > after_seq + 1);
+        recs.truncate(limit as usize);
+        let mut out = VariableUpdates {
+            updates: Vec::new(),
+            last_seq: recs.last().map_or(last_seq.max(after_seq), |r| r.seq),
+            truncated,
+        };
+        for r in &recs {
+            let RecordBody::Sample { values } = &r.body else { continue };
+            for (name, v) in values {
+                if names.is_empty() || names.contains(name) {
+                    out.updates.push(VariableUpdate {
+                        seq: r.seq,
+                        t_exp: r.t_exp,
+                        t_tentative: r.t_tentative,
+                        name: name.clone(),
+                        value: v.clone(),
+                    });
+                }
             }
-            points.retain(|p| !p.values.is_empty());
         }
-        Ok(History { points })
+        Ok(out)
     }
 
     fn records(&self, query: RecordQuery) -> ControlResult<RecordPage> {

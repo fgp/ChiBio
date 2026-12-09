@@ -83,8 +83,10 @@ fn standard_experiment_48h() {
     let t_last = cycle.last().unwrap().t_exp;
     assert!((t_last - hours * 3600.0).abs() < 120.0, "t_exp {t_last}");
     // History stays bounded.
-    let h = c.history(Default::default()).unwrap();
-    assert!(!h.points.is_empty() && h.points.len() < 200);
+    let h = c
+        .history(chibio_api::control::HistoryQuery { names: vec!["cycle.od".into()], max_points: 200, ..Default::default() })
+        .unwrap();
+    assert!(!h.series[0].points.is_empty() && h.series[0].points.len() <= 200);
 
     // Leaving the experiment flushes everything and writes the final
     // checkpoint (no script active).

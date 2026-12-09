@@ -14,7 +14,7 @@
 use chibio_clock::EpochMs;
 use serde::{Deserialize, Serialize};
 
-use crate::data::{ExperimentFile, HistoryPoint, Record};
+use crate::data::{ExperimentFile, Record};
 use crate::hal::{HalError, HalHealth, LedVersion, ReactorState, ScanResult, Spectrum, SpectrumRequest, Temperatures};
 use crate::ids::{Band, DeviceId, ManualSession, Output, Slot};
 use crate::safety::HeaterLock;
@@ -277,20 +277,106 @@ pub struct ReactorStatus {
     pub alerts: Vec<String>,
 }
 
-/// History selection.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct HistoryQuery {
-    /// Only points with `t_exp >` this.
-    pub since_t_exp: Option<f64>,
-    /// Only these variables (default: all recorded numeric ones).
-    pub names: Option<Vec<String>>,
+/// Longest history query: names per call and points per series.
+pub const HISTORY_MAX_NAMES: usize = 64;
+pub const HISTORY_MAX_POINTS: u32 = 10_000;
+
+fn default_max_points() -> u32 {
+    500
 }
 
-/// UI history (≤ 200 points, downsampled like the legacy code). Tentative
-/// points already have known clock corrections applied.
+/// A history query (docs/UI-BACKEND.md B9): downsampled series of recorded
+/// variables over a `t_exp` range. Times are corrected experiment times
+/// (seconds, STATE.md §6.3).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct History {
-    pub points: Vec<HistoryPoint>,
+pub struct HistoryQuery {
+    /// The variables (numeric, boolean as 0/1; others and unknown names give
+    /// empty series). At most [`HISTORY_MAX_NAMES`].
+    #[serde(default)]
+    pub names: Vec<String>,
+    /// Start of the range; default 0.
+    #[serde(default)]
+    pub from_t_exp: Option<f64>,
+    /// End of the range; default *now* (the newest sample, committed or not).
+    #[serde(default)]
+    pub to_t_exp: Option<f64>,
+    /// The range is cut into this many equal buckets (1..=[`HISTORY_MAX_POINTS`],
+    /// default 500); each non-empty bucket is one point.
+    #[serde(default = "default_max_points")]
+    pub max_points: u32,
+}
+
+impl Default for HistoryQuery {
+    fn default() -> Self {
+        HistoryQuery { names: Vec::new(), from_t_exp: None, to_t_exp: None, max_points: default_max_points() }
+    }
+}
+
+/// One bucket of one variable.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RangePoint {
+    /// Mean corrected `t_exp` of the samples in the bucket (seconds).
+    pub t_exp: f64,
+    pub min: f64,
+    pub max: f64,
+    pub mean: f64,
+    /// Samples in the bucket.
+    pub n: u32,
+    /// At least one sample's time is still uncorrected: its segment was
+    /// recorded with an unconfirmed clock and has no `clock_confirmed` gap
+    /// (UI-REDESIGN D5).
+    pub tentative: bool,
+    /// At least one such segment is marked `clock_unresolved`: its time
+    /// can never be corrected.
+    pub unresolved: bool,
+}
+
+/// The points of one variable, ordered by time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RangeSeries {
+    pub name: String,
+    pub points: Vec<RangePoint>,
+}
+
+/// The answer to a [`HistoryQuery`] (B9).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HistoryRange {
+    /// The range that was served (corrected `t_exp`, seconds).
+    pub from_t_exp: f64,
+    pub to_t_exp: f64,
+    /// Width of a bucket: `(to - from) / max_points`.
+    pub bucket_s: f64,
+    /// One entry per requested name, in the order requested.
+    pub series: Vec<RangeSeries>,
+    /// The highest record `seq` of the device that the result includes
+    /// (committed or not). Live updates (`variable_updates`) with a higher
+    /// `seq` continue the series exactly.
+    pub last_seq: u64,
+}
+
+/// One value of a variable at a time, from a `sample` record
+/// ([`ReactorControl::variable_updates`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VariableUpdate {
+    /// `seq` of the record the value comes from.
+    pub seq: u64,
+    pub t_exp: f64,
+    /// As recorded (not clock-corrected: tentative times are the live ones).
+    pub t_tentative: bool,
+    pub name: String,
+    pub value: crate::vars::Value,
+}
+
+/// A batch of live variable updates, oldest first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VariableUpdates {
+    pub updates: Vec<VariableUpdate>,
+    /// Continue with `after_seq = last_seq`: the highest `seq` examined (the
+    /// newest record of the stream when nothing matched).
+    pub last_seq: u64,
+    /// Records after `after_seq` had already left the in-memory tail: the
+    /// client should reload the history (`history`).
+    pub truncated: bool,
 }
 
 /// Raw record selection (paging through the data stream), forward or
@@ -509,8 +595,24 @@ pub trait ReactorControl: Send + Sync {
     /// stays in the experiment. Accepted in every state of a joined reactor.
     fn deactivate_all(&self) -> ControlResult<()>;
 
-    /// Downsampled history for the UI.
-    fn history(&self, query: HistoryQuery) -> ControlResult<History>;
+    /// Full variable history (docs/UI-BACKEND.md B9): downsampled
+    /// min/max/mean per bucket over a `t_exp` range, covering everything up to
+    /// now, committed to the database or not (the reactor merges the database
+    /// with its in-memory tail; nothing is lost or doubled around a flush).
+    /// `InvalidArgument` for an empty or non-finite range, `max_points`
+    /// outside 1..=10 000 or more than 64 names; `NoExperiment` while the
+    /// reactor has no experiment. For ended experiments use
+    /// `ControlService::experiment_history`.
+    fn history(&self, query: HistoryQuery) -> ControlResult<HistoryRange>;
+
+    /// Live values of recorded variables: the values of `sample` records with
+    /// `seq > after_seq` (all of them if `names` is empty), as
+    /// `{seq, t_exp, name, value}`, from the in-memory tail. At most `limit`
+    /// records (1..=1000) are examined per call. A client appends them to the
+    /// series it got from `history` (join: `seq > HistoryRange::last_seq`).
+    /// Poll again with `after_seq = last_seq`; `chibio-web` turns the batches
+    /// into a stream event.
+    fn variable_updates(&self, after_seq: u64, names: Vec<String>, limit: u32) -> ControlResult<VariableUpdates>;
 
     /// Records from the data stream (flushed and buffered).
     fn records(&self, query: RecordQuery) -> ControlResult<RecordPage>;
@@ -677,6 +779,22 @@ pub trait ControlService: Send + Sync {
     /// Writes CSV exports into `<experiment>/export/` and returns the paths
     /// (the web service streams the file; nothing large crosses the RPC).
     fn export_csv(&self, request: ExportRequest) -> ControlResult<ExportResult>;
+
+    /// Variable history of one device in an experiment (B9): `experiment` is
+    /// a folder name, `None` = the current experiment. While the experiment
+    /// is current and the device's reactor process is up, the reactor answers
+    /// (`ReactorControl::history`: database plus uncommitted tail); otherwise
+    /// the supervisor answers from the experiment database alone (ended
+    /// experiments, a reactor that is restarting). The caller does not need
+    /// to know which. `NotFound` for an unknown experiment, `NoExperiment` if
+    /// `experiment` is `None` and none is current; an unknown device gives
+    /// empty series. `to_t_exp = None` means the end of the recorded data.
+    fn experiment_history(
+        &self,
+        experiment: Option<String>,
+        device: &DeviceId,
+        query: HistoryQuery,
+    ) -> ControlResult<HistoryRange>;
 
     /// Passes through `HalAdmin::reset_fault`.
     fn reset_fault(&self, device: &DeviceId) -> ControlResult<()>;

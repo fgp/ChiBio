@@ -70,7 +70,7 @@ fn buckets_hold_min_max_mean_and_the_series_follow_the_request() {
     write(&p, DEV_A, &recs);
     write(&p, DEV_B, &[s(1, 5.0, -1.0, 0, false)]);
     let h = history_range(&p, &dev(DEV_A), &names(&["cycle.od", "nope", "cycle.on", "cycle.mode"]), 0.0, 100.0, 10).unwrap();
-    assert_eq!((h.from_t_exp, h.to_t_exp, h.bucket_s, h.db_last_seq), (0.0, 100.0, 10.0, 100));
+    assert_eq!((h.from_t_exp, h.to_t_exp, h.bucket_s, h.last_seq), (0.0, 100.0, 10.0, 100));
     assert_eq!(h.series.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["cycle.od", "nope", "cycle.on", "cycle.mode"]);
     let od = &h.series[0].points;
     assert_eq!(od.len(), 10);
@@ -97,7 +97,7 @@ fn buckets_hold_min_max_mean_and_the_series_follow_the_request() {
     let h = history_range(&p, &dev(DEV_B), &names(&["cycle.od"]), 0.0, 10.0, 1).unwrap();
     assert_eq!((h.series[0].points[0].n, h.series[0].points[0].min), (1, -1.0));
     let h = history_range(&p, &dev("nobody"), &names(&["cycle.od"]), 0.0, 10.0, 1).unwrap();
-    assert!(h.series[0].points.is_empty() && h.db_last_seq == 0);
+    assert!(h.series[0].points.is_empty() && h.last_seq == 0);
     // An empty name list is fine.
     assert!(history_range(&p, &dev(DEV_A), &[], 0.0, 10.0, 1).unwrap().series.is_empty());
 }
@@ -249,7 +249,7 @@ fn a_reader_runs_while_a_writer_commits() {
     // up the WAL: it truncates at once.
     let h = history_range(&p, &a, &n, 0.0, 1000.0, 20).unwrap();
     assert_eq!(total_n(&h, 0) as u64, batches * per);
-    assert_eq!(h.db_last_seq, batches * per);
+    assert_eq!(h.last_seq, batches * per);
     let r = sup.shutdown_tick().unwrap();
     assert!(!r.busy, "{r:?}");
     assert_eq!(sup.wal_bytes(), 0);

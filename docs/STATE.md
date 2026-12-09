@@ -329,16 +329,18 @@ the last durability tick are lost on a power cut (≤ 15 min, §2).
 `records()` (the RPC) serves the newest records from memory and older ones
 from the database.
 
-## 8. UI history (`ReactorControl::history`, in memory)
-* One `HistoryPoint` per sample record (numeric values only), including
-  `t_exp`, `t_wall`, `t_tentative`, `segment`.
-* When the history reaches 200 points it is downsampled as in the legacy
-  `downsample`: keep the last 10 points as they are and resample the rest
-  to `round(len / 2) − 1` points at evenly spaced `t_exp` (nearest point).
-* Known clock corrections are applied in place.
-* Not persisted: when a run is reopened, it is rebuilt from the device's
-  sample records (read in pages), with the corrections of the `segments`
-  table.
+## 8. Variable history (`ReactorControl::history`, B9)
+* Served on demand, not kept as a separate structure: the database's
+  `sample_values` (§14) up to its highest `seq`, plus the sample records of
+  the in-memory tail (`TAIL_LEN` = 1000 records) above that `seq`, in one set
+  of buckets (min/max/mean per bucket, `HistoryQuery`/`HistoryRange`, RPC.md
+  §8c). The memory snapshot is taken before the database is read, so a flush
+  in between loses and doubles nothing.
+* Clock corrections come from the `segments` table plus the
+  `clock_confirmed` / `clock_unresolved` records still in memory.
+* The older in-memory ≤ 200-point history (`HistoryPoint`, `DataSink::history`)
+  is no longer served by any call; it is kept internally only and can be
+  removed.
 
 ## 9. Resume (reactor process start-up)
 1. The supervisor passes the current experiment (`join_experiment`), or none.
@@ -490,8 +492,11 @@ the mean corrected `t_exp`, and the flags `tentative` (some sample's time is
 still uncorrected) and `unresolved` (its segment is marked
 `clock_unresolved`); samples of unresolved segments are included, flagged.
 Numeric values only (float, int, bool as 0/1). The result also carries
-`db_last_seq` (the highest `seq` of the device in the database) for joining
-with the live stream. The path is `ExperimentInfo.db_path` (supervisor).
+`last_seq` (the highest `seq` of the device in the database) for joining
+with the live stream. It is an implementation detail of the backend since B9
+(`chibio_control::storage::history`, which adds the reactor's uncommitted
+tail through `Buckets`); `chibio-web` calls `ControlService::experiment_history`
+instead.
 A `device` argument selects whose `t_exp` axis is meant: each device has its
 own.
 

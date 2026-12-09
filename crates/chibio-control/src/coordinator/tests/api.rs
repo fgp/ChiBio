@@ -228,12 +228,13 @@ fn status_reports_the_run() {
     assert_eq!(c.script_state("probe").unwrap()["n"], 2);
     let h = c
         .history(HistoryQuery {
-            since_t_exp: Some(30.0),
-            names: Some(vec!["probe.n".into()]),
+            names: vec!["probe.n".into()],
+            from_t_exp: Some(30.0),
+            ..Default::default()
         })
         .unwrap();
-    assert_eq!(h.points.len(), 1);
-    assert_eq!(h.points[0].values.len(), 1);
+    assert_eq!(h.series.len(), 1);
+    assert_eq!(h.series[0].points.iter().map(|p| p.n).sum::<u32>(), 1);
     // Joining the same experiment again is a no-op; another is refused while running.
     c.join_experiment(rig.exp.clone()).unwrap();
     let mut other = rig.exp.clone();

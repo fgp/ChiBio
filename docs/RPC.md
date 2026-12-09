@@ -243,10 +243,53 @@ the completions of timed actions to the reactor process.
     that wants that without the reactor process (the web service) reads the
     database itself with the shared read crate (docs/UI-BACKEND.md B4).
 * `ExperimentInfo.db_path` (default `""`): the absolute path of the experiment
-  database. **There is no RPC for long-range history** (B4): `chibio-web` opens
-  that database read-only with `chibio-store-read` (`history_range`, filtered
-  `query_records`), following the reader rules of STATE.md §14, so a long query
-  can never block a reactor process.
+  database (informational; `chibio-web` no longer reads it for history: B9
+  below replaced B4's direct read).
+
+### 8c. Variable history and live updates (docs/UI-BACKEND.md B9)
+
+The web service needs no knowledge of the database or of what is committed.
+
+* `ReactorControl::history(HistoryQuery) -> HistoryRange` (`ReactorService.history`,
+  `Run::Read`, deadline `DEFAULT`; **replaces** the old `history(since_t_exp,
+  names) -> History` with its 200 points):
+  * `HistoryQuery {names: [string] (<= 64), from_t_exp: f64|null (default 0),
+    to_t_exp: f64|null (default: the newest sample, committed or not),
+    max_points: u32 (1..=10000, default 500)}`. Times are corrected experiment
+    seconds. Bad range or sizes: `InvalidArgument`; no experiment:
+    `NoExperiment`.
+  * `HistoryRange {from_t_exp, to_t_exp, bucket_s, series: [{name, points:
+    [{t_exp, min, max, mean, n, tentative, unresolved}]}], last_seq}`: the
+    range cut into `max_points` equal buckets, one point per non-empty bucket
+    (min/max/mean, mean time, sample count); series in the order of `names`;
+    numeric values only (bool as 0/1); unknown names give empty series.
+    `last_seq` is the highest record `seq` included.
+  * The reactor merges the database (read-only connection, bounded chunks,
+    statement time limits: STATE.md §14) with its in-memory tail of records
+    above the database's highest `seq`: committed and uncommitted values both
+    appear, once each, whatever the flush timing. Clock corrections still in
+    memory apply to committed samples too.
+* `ControlService::experiment_history(experiment: Option<String>, device,
+  HistoryQuery) -> HistoryRange` (`SupervisorService.experiment_history`, deadline
+  `DEFAULT`): the call the web service uses. `experiment = None` is the
+  current one. If it is the current experiment and the device's reactor
+  process is up, the supervisor forwards to the reactor's `history`; otherwise
+  (ended experiment, reactor restarting, not yet joined) it answers from the
+  experiment database alone, with the same shape (`last_seq` = the database's
+  highest). Unknown folder: `NotFound`; none given and none current:
+  `NoExperiment`.
+* `ReactorControl::variable_updates(after_seq: u64, names: [string], limit: u32)
+  -> VariableUpdates` (`Run::Read`): the values of `sample` records with `seq >
+  after_seq` from the in-memory tail, as `{updates: [{seq, t_exp, t_tentative,
+  name, value}], last_seq, truncated}`. `names` empty = all; `limit` (1..=1000)
+  counts records examined. Poll again with `after_seq = last_seq`; the first
+  call after a `history` uses its `last_seq`, which joins the two exactly.
+  `truncated` means records after `after_seq` already left the tail (reload the
+  history). The reactor has no push channel: `chibio-web` polls this and
+  publishes each batch as a stream event (`{t_exp, name, value}` per update),
+  so UI clients never subscribe to raw `sample` records.
+* `chibio_store_read::history_range` remains as the implementation
+  (`chibio_control::storage::history`); nothing else calls it.
 
 ### 8b. Manual control (docs/UI-BACKEND.md B8)
 

@@ -389,6 +389,16 @@ per stream connection, keep-alive) is the web session's.
 
 ## B9. Full variable history, independent of storage (decided, user 2026-12-09)
 
+**Status: implemented** on `rust-wp-ui-history` (backend, RPC, `chibioctl`;
+route, stream consumer and charts in `chibio-web` are the web session's).
+Shapes: RPC.md §8c. The ended-experiment case lives in the supervisor
+(`ControlService::experiment_history`, which also forwards to a running
+reactor), so the web service makes one call. Live updates are
+`ReactorControl::variable_updates` (polled, since the reactor has no push
+channel); `chibio-web` turns batches into the stream event. `history_range`
+stays in `chibio-store-read` but only `chibio-control::storage::history` uses
+it. The old `history(since_t_exp, names)` call and its DTOs were replaced.
+
 The UI plots the history of exported variables. It must not know how or
 where that history is stored: it neither reads the database (B4's
 `history_range` on the DB file) nor fills the not-yet-committed tail from

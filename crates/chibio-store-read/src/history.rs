@@ -10,9 +10,10 @@
 //! The range is found with the index `records_t_exp (dev, t_exp)` (schema 2);
 //! clock corrections (STATE.md §6.3) are applied from the `segments` table.
 //!
-//! The database lags the reactor by up to one flush interval (60 s): the
-//! caller joins the result with the live stream by `seq`
-//! ([`HistoryRange::db_last_seq`]).
+//! The database lags the reactor by up to one flush interval (60 s). The
+//! reactor adds its uncommitted tail to the same [`Buckets`] (docs/UI-BACKEND.md
+//! B9), so a caller never sees the lag; this module is an implementation
+//! detail of the backend (`chibio-web` does not call it).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -22,7 +23,7 @@ use std::time::Duration;
 use chibio_api::ids::DeviceId;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, ErrorCode, params, params_from_iter};
-use serde::{Deserialize, Serialize};
+pub use chibio_api::control::{HistoryRange, RangePoint, RangeSeries};
 
 use crate::corrections::{ClockCorrections, TimeState};
 use crate::{DbError, Result, dev_of, last_seq, open_ro, read_segments};
@@ -50,49 +51,6 @@ impl Default for ReadLimits {
     }
 }
 
-/// One bucket of one variable.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct RangePoint {
-    /// Mean corrected `t_exp` of the samples in the bucket (seconds).
-    pub t_exp: f64,
-    pub min: f64,
-    pub max: f64,
-    pub mean: f64,
-    /// Samples in the bucket.
-    pub n: u32,
-    /// At least one sample's time is still uncorrected: its segment was
-    /// recorded with an unconfirmed clock and has no `clock_confirmed` gap
-    /// (UI-REDESIGN D5).
-    pub tentative: bool,
-    /// At least one such segment is marked `clock_unresolved`: its time
-    /// can never be corrected.
-    pub unresolved: bool,
-}
-
-/// The points of one variable, ordered by time. Empty if the variable has no
-/// samples in the range (or does not exist).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct RangeSeries {
-    pub name: String,
-    pub points: Vec<RangePoint>,
-}
-
-/// The result of [`history_range`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct HistoryRange {
-    /// The requested range (corrected `t_exp`, seconds).
-    pub from_t_exp: f64,
-    pub to_t_exp: f64,
-    /// Width of a bucket: `(to - from) / max_points`.
-    pub bucket_s: f64,
-    /// One entry per requested name, in the order requested.
-    pub series: Vec<RangeSeries>,
-    /// The highest `seq` of the device in the database when the query ran;
-    /// records above it are only in the reactor's memory (join with the live
-    /// stream here).
-    pub db_last_seq: u64,
-}
-
 /// Runs `f` (which must materialise its result) on `conn` with a time limit:
 /// a watchdog thread interrupts the statement when the limit passes.
 pub fn guarded<T>(conn: &Connection, limit: Duration, f: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -115,7 +73,7 @@ pub fn guarded<T>(conn: &Connection, limit: Duration, f: impl FnOnce() -> Result
 }
 
 #[derive(Default)]
-struct Acc {
+pub struct Acc {
     min: f64,
     max: f64,
     sum: f64,
@@ -126,7 +84,7 @@ struct Acc {
 }
 
 impl Acc {
-    fn add(&mut self, v: f64, t: f64, state: TimeState) {
+    pub fn add(&mut self, v: f64, t: f64, state: TimeState) {
         if self.n == 0 {
             self.min = v;
             self.max = v;
@@ -142,12 +100,89 @@ impl Acc {
     }
 }
 
+/// The accumulator of a history query: `max_points` equal buckets over
+/// `[from, to]` for each of `names`. Filled from the database
+/// ([`history_buckets`]) and, by the reactor, from its in-memory tail.
+pub struct Buckets {
+    names: Vec<String>,
+    from: f64,
+    to: f64,
+    bucket_s: f64,
+    max_points: usize,
+    acc: Vec<BTreeMap<usize, Acc>>,
+}
+
+impl Buckets {
+    /// Validates the query (`DbError::Invalid`).
+    pub fn new(names: &[String], from_t_exp: f64, to_t_exp: f64, max_points: usize) -> Result<Buckets> {
+        let invalid = |m: String| Err(DbError::Invalid(m));
+        if !(from_t_exp.is_finite() && to_t_exp.is_finite() && from_t_exp < to_t_exp) {
+            return invalid(format!("the range [{from_t_exp}, {to_t_exp}] is empty or not finite"));
+        }
+        if !(1..=MAX_POINTS).contains(&max_points) {
+            return invalid(format!("max_points {max_points} is not in 1..={MAX_POINTS}"));
+        }
+        if names.len() > MAX_NAMES {
+            return invalid(format!("{} names; at most {MAX_NAMES}", names.len()));
+        }
+        Ok(Buckets {
+            names: names.to_vec(),
+            from: from_t_exp,
+            to: to_t_exp,
+            bucket_s: (to_t_exp - from_t_exp) / max_points as f64,
+            max_points,
+            acc: names.iter().map(|_| BTreeMap::new()).collect(),
+        })
+    }
+
+    /// The index of `name` among the requested names.
+    pub fn series_of(&self, name: &str) -> Option<usize> {
+        self.names.iter().position(|n| n == name)
+    }
+
+    /// Adds one sample (corrected time `t`) to series `series`; times outside
+    /// the range are ignored.
+    pub fn add(&mut self, series: usize, v: f64, t: f64, state: TimeState) {
+        if t < self.from || t > self.to {
+            return;
+        }
+        let idx = (((t - self.from) / self.bucket_s).floor() as usize).min(self.max_points - 1);
+        self.acc[series].entry(idx).or_default().add(v, t, state);
+    }
+
+    /// The finished series; `last_seq` goes into the result.
+    pub fn finish(self, last_seq: u64) -> HistoryRange {
+        let series = self
+            .names
+            .into_iter()
+            .zip(self.acc)
+            .map(|(name, buckets)| RangeSeries {
+                name,
+                points: buckets
+                    .into_values()
+                    .map(|a| RangePoint {
+                        t_exp: a.sum_t / a.n as f64,
+                        min: a.min,
+                        max: a.max,
+                        mean: a.sum / a.n as f64,
+                        n: a.n,
+                        tentative: a.tentative,
+                        unresolved: a.unresolved,
+                    })
+                    .collect(),
+            })
+            .collect();
+        HistoryRange { from_t_exp: self.from, to_t_exp: self.to, bucket_s: self.bucket_s, series, last_seq }
+    }
+}
+
 /// Downsampled history of `names` for `device` between `from_t_exp` and
 /// `to_t_exp` (corrected `t_exp`, seconds), at most `max_points` points per
 /// variable: the range is cut into `max_points` equal buckets, and each
 /// non-empty one gives min, max and mean. Numeric values (float, int, bool as
 /// 0/1) only; unresolved segments are included and flagged. An unknown device
-/// or variable gives empty series. [`ReadLimits::default`] applies.
+/// or variable gives empty series. `last_seq` of the result is the highest
+/// `seq` in the database. [`ReadLimits::default`] applies.
 pub fn history_range(
     db_path: &Path,
     device: &DeviceId,
@@ -169,35 +204,57 @@ pub fn history_range_with(
     max_points: usize,
     limits: &ReadLimits,
 ) -> Result<HistoryRange> {
-    let invalid = |m: String| Err(DbError::Invalid(m));
-    if !(from_t_exp.is_finite() && to_t_exp.is_finite() && from_t_exp < to_t_exp) {
-        return invalid(format!("the range [{from_t_exp}, {to_t_exp}] is empty or not finite"));
-    }
-    if !(1..=MAX_POINTS).contains(&max_points) {
-        return invalid(format!("max_points {max_points} is not in 1..={MAX_POINTS}"));
-    }
-    if names.len() > MAX_NAMES {
-        return invalid(format!("{} names; at most {MAX_NAMES}", names.len()));
-    }
+    let mut b = Buckets::new(names, from_t_exp, to_t_exp, max_points)?;
+    let (last, _) = history_buckets(db_path, device, &mut b, limits, &[])?;
+    Ok(b.finish(last))
+}
+
+/// The newest `t_exp` (raw) of a sample record of `device`, `None` without
+/// samples. For "up to now" defaults.
+pub fn last_sample_t_exp(db_path: &Path, device: &DeviceId) -> Result<Option<f64>> {
+    let conn = open_ro(db_path)?;
+    let limits = ReadLimits::default();
+    conn.busy_timeout(limits.busy_timeout)?;
+    let Some(dev) = guarded(&conn, limits.statement_timeout, || dev_of(&conn, device))? else {
+        return Ok(None);
+    };
+    guarded(&conn, limits.statement_timeout, || {
+        Ok(conn
+            .query_row("SELECT MAX(t_exp) FROM records WHERE dev = ?1 AND kind = 0", params![dev], |r| {
+                r.get::<_, Option<f64>>(0)
+            })?)
+    })
+}
+
+/// Adds the committed samples of `device` to `buckets`. `extra` are records
+/// not yet in the database (the reactor's tail): their `clock_confirmed` /
+/// `clock_unresolved` records are added to the corrections. Returns the
+/// highest `seq` in the database (0 for an unknown device) and the clock
+/// corrections (for applying to the uncommitted records).
+pub fn history_buckets(
+    db_path: &Path,
+    device: &DeviceId,
+    buckets: &mut Buckets,
+    limits: &ReadLimits,
+    extra: &[chibio_api::data::Record],
+) -> Result<(u64, ClockCorrections)> {
+    let names = buckets.names.clone();
+    let (from_t_exp, to_t_exp) = (buckets.from, buckets.to);
     let conn = open_ro(db_path)?;
     conn.busy_timeout(limits.busy_timeout)?;
     let lim = limits.statement_timeout;
-    let bucket_s = (to_t_exp - from_t_exp) / max_points as f64;
-    let mut out = HistoryRange {
-        from_t_exp,
-        to_t_exp,
-        bucket_s,
-        series: names.iter().map(|n| RangeSeries { name: n.clone(), points: Vec::new() }).collect(),
-        db_last_seq: 0,
-    };
     let Some(dev) = guarded(&conn, lim, || dev_of(&conn, device))? else {
-        return Ok(out);
+        let mut c = ClockCorrections::default();
+        extra.iter().for_each(|r| c.add(r));
+        return Ok((0, c));
     };
-    out.db_last_seq = guarded(&conn, lim, || last_seq(&conn, dev))?;
+    let db_last_seq = guarded(&conn, lim, || last_seq(&conn, dev))?;
+    let mut corrections = ClockCorrections::from_segments(&guarded(&conn, lim, || read_segments(&conn, dev))?);
+    extra.iter().for_each(|r| corrections.add(r));
     if names.is_empty() {
-        return Ok(out);
+        return Ok((db_last_seq, corrections));
     }
-
+    let names = &names[..];
     // The variables: (var id) -> series index. Strings are not numeric.
     let vars: HashMap<i64, usize> = guarded(&conn, lim, || {
         let marks = vec!["?"; names.len()].join(",");
@@ -214,10 +271,9 @@ pub fn history_range_with(
     .filter_map(|(var, name, _)| names.iter().position(|n| *n == name).map(|i| (var, i)))
     .collect();
     if vars.is_empty() {
-        return Ok(out);
+        return Ok((db_last_seq, corrections));
     }
 
-    let corrections = ClockCorrections::from_segments(&guarded(&conn, lim, || read_segments(&conn, dev))?);
     // Corrected = raw + gap for tentative records of a confirmed segment, so
     // the raw range to scan is wider by the largest gap.
     let pad = corrections.max_abs_gap_s();
@@ -227,7 +283,6 @@ pub fn history_range_with(
     let values_sql = format!(
         "SELECT seq, var, value FROM sample_values WHERE dev = ?1 AND seq BETWEEN ?2 AND ?3 AND var IN ({var_list})"
     );
-    let mut acc: Vec<BTreeMap<usize, Acc>> = names.iter().map(|_| BTreeMap::new()).collect();
     let chunk = limits.chunk_records.max(1) as i64;
     let (mut cur_t, mut cur_seq) = (lo, 0i64);
     loop {
@@ -269,30 +324,12 @@ pub fn history_range_with(
                 continue;
             };
             let (t, state) = corrections.apply_t_exp(tentative, segment as u32, t_raw);
-            if t < from_t_exp || t > to_t_exp {
-                continue;
-            }
-            let idx = (((t - from_t_exp) / bucket_s).floor() as usize).min(max_points - 1);
-            acc[series].entry(idx).or_default().add(x, t, state);
+            buckets.add(series, x, t, state);
         }
         if (recs.len() as i64) < chunk {
             break;
         }
         (cur_t, cur_seq) = (last_t, last_seq_in_chunk);
     }
-    for (s, buckets) in out.series.iter_mut().zip(acc) {
-        s.points = buckets
-            .into_values()
-            .map(|a| RangePoint {
-                t_exp: a.sum_t / a.n as f64,
-                min: a.min,
-                max: a.max,
-                mean: a.sum / a.n as f64,
-                n: a.n,
-                tentative: a.tentative,
-                unresolved: a.unresolved,
-            })
-            .collect();
-    }
-    Ok(out)
+    Ok((db_last_seq, corrections))
 }

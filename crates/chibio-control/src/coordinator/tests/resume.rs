@@ -166,9 +166,13 @@ fn resume_with_unconfirmed_clock_and_later_correction() {
     assert!(!after[0].t_tentative);
     assert!(bool_of(after[0], "probe.reliable"));
     // The history was corrected in place.
-    let h = c.history(Default::default()).unwrap();
-    assert!(h.points.iter().all(|p| !p.t_tentative));
-    assert!(h.points.windows(2).all(|w| w[0].t_exp <= w[1].t_exp));
+    let h = c
+        .history(chibio_api::control::HistoryQuery { names: vec!["probe.n".into()], max_points: 100, ..Default::default() })
+        .unwrap();
+    let pts = &h.series[0].points;
+    assert!(!pts.is_empty());
+    assert!(pts.iter().all(|p| !p.tentative), "{pts:?}");
+    assert!(pts.windows(2).all(|w| w[0].t_exp <= w[1].t_exp));
 
     // The CSV export applies the correction: corrected rows are not tentative
     // and their times line up with the final ones.
