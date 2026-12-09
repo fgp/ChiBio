@@ -525,7 +525,6 @@ impl FakeSupervisor {
         let folder = format!("{}_{}", chibio_api::time::folder_timestamp(EpochMs(created)), name);
         ExperimentInfo {
             file: ExperimentFile {
-                schema: 1,
                 name: name.into(),
                 folder: folder.clone(),
                 created: EpochMs(created),
