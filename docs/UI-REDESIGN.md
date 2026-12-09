@@ -464,4 +464,4 @@ Decided (user, 2026-12-09):
 
 No UI questions are open.
 
-Backend: only the sign-off of the contract changes is open (UI-BACKEND.md).
+Backend: nothing open; the contract changes of UI-BACKEND.md are signed off (user, 2026-12-09).
