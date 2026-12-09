@@ -168,36 +168,6 @@ pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
             "pump PWM period",
         ));
     }
-    // Timed actions (`pump_run` / `pulse`, docs/SCRIPTING.md §5.1): status,
-    // written by the runtime, read-only for scripts and the API. In their own
-    // namespace `actions` (not the resource's: those are owned as a whole).
-    let mut timed: Vec<String> = (1..=4).map(|n| format!("pump{n}")).collect();
-    timed.extend(('a'..='i').map(|l| format!("led_{l}")));
-    timed.extend(["uv".to_string(), "laser".to_string()]);
-    for ns in &timed {
-        v.push(VarMeta {
-            description: Some("a timed action (pump_run / pulse) is running".into()),
-            ..meta(&format!("actions.{ns}_running"), VarKind::Sensor, VarType::Bool, Value::Bool(false))
-        });
-        v.push(VarMeta {
-            unit: Some("s".into()),
-            description: Some("actual on-time of the last timed action".into()),
-            ..meta(&format!("actions.{ns}_last_ran"), VarKind::Sensor, VarType::Float, Value::Float(0.0))
-        });
-        v.push(VarMeta {
-            description: Some(
-                "how the last timed action ended: completed, replaced, stopped, lease_lost, \
-                 fault, hal_restart, error (empty: none yet)"
-                    .into(),
-            ),
-            ..meta(
-                &format!("actions.{ns}_last_reason"),
-                VarKind::Sensor,
-                VarType::String,
-                Value::String(String::new()),
-            )
-        });
-    }
     for (n, d) in [
         ("internal", "reactor board thermometer"),
         ("external", "air / media reference thermometer"),

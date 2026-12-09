@@ -89,7 +89,7 @@ for the integration outside the bus lock, but the trait gives the HAL no
 hook to run a write during that wait.
 
 **Completion events.** A pump run or pulse that was started with a tag
-ends with a recorded `ActionCompletion` (RPC.md §3a, EVENTS.md §5.2). It is
+ends with a recorded `ActionCompletion` (RPC.md §3a, EVENTS.md §5). It is
 recorded when the stop has actually been applied, i.e. after the write that
 switched the pump / output off returned (for `Replaced` / `Stopped`: after
 the write of the new value or of 0), so `ran` is the true on-time (start

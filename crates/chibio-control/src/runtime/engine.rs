@@ -68,7 +68,7 @@ pub enum EventSpec {
     Every(f64),
     After(f64),
     /// A named event of this reactor, by full name `<source>.<name>`
-    /// (docs/EVENTS.md §3.1).
+    /// (docs/EVENTS.md §3).
     Event(String),
 }
 

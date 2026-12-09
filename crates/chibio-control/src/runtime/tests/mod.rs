@@ -32,6 +32,7 @@ pub(super) struct H {
     pub reactor: Arc<MockReactor>,
     pub health: Arc<HealthRegistry>,
     pub rec: Arc<MemoryRecorder>,
+    pub adapters: Arc<RawAdapters>,
     pub host: ScriptHost,
 }
 
@@ -77,6 +78,7 @@ pub(super) fn harness_rec(
     ad.read_temperatures().unwrap(); // first sample: temp.* readable
     let rec = MemoryRecorder::new();
     let hw = Hardware::new(reactor.clone(), store.clone(), c.clone(), ad.clone());
+    let adapters = ad.clone();
     let wrapped = wrap(rec.clone(), c.clone());
     let env = RuntimeEnv::new(store.clone(), c, health.clone())
         .with_hardware(hw)
@@ -89,6 +91,7 @@ pub(super) fn harness_rec(
         reactor,
         health,
         rec,
+        adapters,
         host: ScriptHost::new(env),
     }
 }

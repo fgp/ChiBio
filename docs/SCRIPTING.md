@@ -241,12 +241,11 @@ inside its scope.
 | `temp` | sensors (read-only) | runtime |
 | `od` | OD calibration | API / calibration action |
 | `device` | device info (read-only) | runtime |
-| `actions` | status of timed actions (`pump_run`, `pulse`; §5.1), read-only | runtime |
 | `<script>` | that script's exports and options | the script |
 | `state` | the running script's own persistent fields (§6) | the script |
 
 Reserved (not usable as script names): all of the above plus `ev`,
-`manual`, `runtime`, `hal`, `global`, `experiment`, `actions`
+`manual`, `runtime`, `hal`, `global`, `experiment`
 (`chibio_api::RESERVED_NAMESPACES`).
 
 ### 4.2 Raw variables
@@ -351,12 +350,12 @@ duration does not depend on the script, the runtime or the RPC latency.
 * `done: "x"`: when the action ends, for whatever reason, the event
   `<script>.x` is emitted (§3.6; subscribe with
   `on(event("<script>.x"), ..)`), with `ev.time` = when it stopped.
-* The end is recorded in `actions.<ns>_running` (bool),
-  `actions.<ns>_last_ran` (actual on-time, s) and
-  `actions.<ns>_last_reason`: `completed`, `replaced`, `stopped`,
-  `lease_lost`, `fault` (device faulted / absent, emergency off),
-  `hal_restart`, or `error` (the HAL rejected the call; the error is in the
-  script's log). These are written *before* the `done` event is queued.
+* An action that ends early — the HAL stopped it (`stopped`, `lease_lost`,
+  `fault`: device faulted / absent, emergency off) or restarted — is a
+  warning in the script's log, e.g. `pump2 ended early (fault) after 2.1 s
+  of 5.7 s`; one the HAL rejects is an error there. Either way its `done`
+  event still comes (for a rejected one at once), so the chain continues.
+  Being replaced by the script's own next action is not a warning.
 * Not delivered after a **reactor process** restart: actions in flight then
   end without a `done` event (the HAL still stops them on time). Hence
   the rule of §3.6: a chain of events must start at a timer.

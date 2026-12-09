@@ -210,7 +210,7 @@ fn sha256_hex(s: &str) -> String {
 
 fn namespaces(names: &[String]) -> Arc<HashSet<String>> {
     let mut s: HashSet<String> = RAW_RESOURCES.iter().map(|(n, _)| n.to_string()).collect();
-    for n in ["temp", "od", "device", "actions"] {
+    for n in ["temp", "od", "device"] {
         s.insert(n.to_string());
     }
     s.extend(names.iter().cloned());
@@ -888,7 +888,7 @@ fn ev_map(f: &Fire) -> Map {
     m.insert("handler".into(), Dynamic::from(f.handler.clone()));
     m.insert("now".into(), Dynamic::from_float(f.now));
     if let Some(e) = &f.event {
-        // A named event (docs/EVENTS.md §3.1): no timer fields.
+        // A named event (docs/EVENTS.md §3): no timer fields.
         let source = e.split_once('.').map_or("", |(s, _)| s);
         m.insert("event".into(), Dynamic::from(e.clone()));
         m.insert("source".into(), Dynamic::from(source.to_string()));
@@ -939,8 +939,8 @@ fn publish(all: &[Arc<Slot>], name: &str, time: f64) {
 }
 
 /// Issues a committed run's `pump_run` / `pulse` calls (docs/SCRIPTING.md
-/// §5.1). A call the HAL rejects ends at once with reason `error` (and its
-/// `done` event), so the script's chain continues.
+/// §5.1). A call the HAL rejects is logged as the script's error and ends at
+/// once (its `done` event is emitted), so the script's chain continues.
 fn start_actions(env: &Env, slot: &Slot, all: &[Arc<Slot>], actions: Vec<super::engine::ActionReq>) {
     let Some(hw) = &env.hardware else { return };
     let script = &slot.info.name;
@@ -949,44 +949,33 @@ fn start_actions(env: &Env, slot: &Slot, all: &[Arc<Slot>], actions: Vec<super::
             script: script.clone(),
             ns: a.ns.clone(),
             done: a.done.clone(),
+            requested: a.duration.as_secs_f64(),
         });
-        let _ = env.store.write(&format!("actions.{}_running", a.ns), Value::Bool(true), Writer::Runtime);
         if let Err(e) = hw.adapters.start_action(&slot.ctx.owner, &a.action, a.duration, tag) {
-            let busy = {
-                let mut acts = lock(&hw.actions);
-                acts.pending.remove(&tag);
-                acts.busy(&a.ns)
-            };
-            slot.ctx.log_error_now(&format!("{} on {}: {e}", if matches!(a.action, chibio_api::hal::TimedAction::Pump { .. }) { "pump_run" } else { "pulse" }, a.ns));
-            finish_action(env, all, script, &a.ns, a.done.as_deref(), busy, "error", 0.0, env.timeline.exp_now());
+            lock(&hw.actions).pending.remove(&tag);
+            let what = if matches!(a.action, chibio_api::hal::TimedAction::Pump { .. }) { "pump_run" } else { "pulse" };
+            slot.ctx.log_error_now(&format!("{what} on {}: {e}", a.ns));
+            if let Some(d) = &a.done {
+                publish(all, &format!("{script}.{d}"), env.timeline.exp_now());
+            }
         }
     }
 }
 
-/// Records the end of a timed action in its status variables, then emits its
+/// The end of a timed action: a warning in the script's log if it ended
+/// early (not `completed`, nor `replaced` by the script itself), then its
 /// `done` event.
-#[allow(clippy::too_many_arguments)]
-fn finish_action(
-    env: &Env,
-    all: &[Arc<Slot>],
-    script: &str,
-    ns: &str,
-    done: Option<&str>,
-    still_busy: bool,
-    reason: &str,
-    ran: f64,
-    time: f64,
-) {
-    let _ = env.store.write_many(
-        vec![
-            (format!("actions.{ns}_running"), Value::Bool(still_busy)),
-            (format!("actions.{ns}_last_ran"), Value::Float(ran)),
-            (format!("actions.{ns}_last_reason"), Value::String(reason.to_string())),
-        ],
-        Writer::Runtime,
-    );
-    if let Some(d) = done {
-        publish(all, &format!("{script}.{d}"), time);
+fn finish_action(all: &[Arc<Slot>], p: &super::PendingAction, reason: &str, ran: f64, time: f64) {
+    if reason != "completed" && reason != "replaced" {
+        if let Some(slot) = all.iter().find(|s| s.info.name == p.script) {
+            slot.ctx.log_warn_now(&format!(
+                "{} ended early ({reason}) after {ran:.1} s of {:.1} s",
+                p.ns, p.requested
+            ));
+        }
+    }
+    if let Some(d) = &p.done {
+        publish(all, &format!("{}.{d}", p.script), time);
     }
 }
 
@@ -1039,10 +1028,9 @@ fn completion_thread(env: Arc<Env>, all: Arc<Vec<Arc<Slot>>>, stop: Arc<AtomicBo
                     }
                 }
             }
-            let busy: Vec<bool> = ended.iter().map(|(p, ..)| a.busy(&p.ns)).collect();
             drop(a);
-            for ((p, reason, ran, time), busy) in ended.into_iter().zip(busy) {
-                finish_action(&env, &all, &p.script, &p.ns, p.done.as_deref(), busy, &reason, ran, time);
+            for (p, reason, ran, time) in ended {
+                finish_action(&all, &p, &reason, ran, time);
             }
         }
     }

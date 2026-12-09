@@ -12,7 +12,8 @@
 use std::collections::HashSet;
 
 use chibio_api::hal::{Controller, HalConfig};
-use chibio_api::ids::{Led, Output, Slot};
+use chibio_api::backend::PumpDrive;
+use chibio_api::ids::{Led, Output, PumpId, Slot};
 use chibio_hal_core::{HalCore, HalCoreOptions};
 use chibio_sim::{PhysicsParams, ReactorConfig, SimBackend, SimBuilder};
 use rhai::{CallFnOptions, Dynamic};
@@ -67,7 +68,7 @@ impl Pure {
             .iter()
             .map(|(n, _)| n.to_string())
             .collect();
-        for n in ["temp", "od", "device", "actions", "cycle", "thermostat", "light"] {
+        for n in ["temp", "od", "device", "cycle", "thermostat", "light"] {
             ns.insert(n.into());
         }
         let c = load(name, src(name), &env, &Arc::new(ns))
@@ -626,18 +627,23 @@ fn chemostat_mode_pumps_at_the_set_rate() {
         ],
     );
     // pump2 runs once per cycle as a HAL-timed run (pump_run) of
-    // |p2| x pump2.period; its completion is reported back.
-    let reason = |s: &Sim| s.store.get("actions.pump2_last_reason").unwrap();
-    s.run_for(30.0); // first cycle (cycle 1: flush with 0.25) done
+    // |p2| x pump2.period (63 s): measure its on-time in each cycle.
+    let on_time = |s: &Sim, secs: f64| {
+        let mut on = 0.0_f64;
+        for _ in 0..(secs / 0.1).round() as usize {
+            s.run_for(0.1);
+            if s.sim.pump_drive(Slot::M0, PumpId::P2) == Some(PumpDrive::Forward) {
+                on += 0.1;
+            }
+        }
+        on
+    };
+    let c1 = on_time(&s, 60.0); // cycle 1: flush with 0.25
     assert!((s.f("pump1.rate") - 0.01).abs() < 1e-12);
-    assert_eq!(s.f("pump2.rate"), 0.0);
-    assert_eq!(reason(&s), Value::String("completed".into()));
-    let ran = s.f("actions.pump2_last_ran");
-    assert!((ran - 0.25 * 63.0).abs() < 0.2, "cycle 1 flushes: ran {ran}");
-    s.run_for(60.0); // cycle 2: 4 * 0.01 + 0.07
-    let ran = s.f("actions.pump2_last_ran");
-    assert!((ran - 0.11 * 63.0).abs() < 0.2, "cycle 2: ran {ran}");
-    assert_eq!(s.store.get("actions.pump2_running").unwrap(), Value::Bool(false));
+    assert_eq!(s.f("pump2.rate"), 0.0, "pump2 is driven by pump_run, not the rate");
+    assert!((c1 - 0.25 * 63.0).abs() < 0.3, "cycle 1 flushes: on {c1} s");
+    let c2 = on_time(&s, 60.0); // cycle 2: 4 * 0.01 + 0.07
+    assert!((c2 - 0.11 * 63.0).abs() < 0.3, "cycle 2: on {c2} s");
     // The chemostat pumps in every cycle, also after cycle 15.
     s.run_for(20.0 * 60.0);
     assert!((s.f("pump1.rate") - 0.01).abs() < 1e-12);
@@ -799,14 +805,14 @@ fn thermostat_flies_blind_while_the_ir_thermometer_fails() {
 }
 
 /// `pulse` / `pump_run` (SCRIPTING.md §5.1) on the simulated HAL: HAL-timed,
-/// a `done` event when they end, status in `actions.*`, and errors.
+/// a `done` event when they end, a warning if one ended early, and errors.
 #[test]
 fn timed_actions_report_their_end() {
     let s = sim(PhysicsParams::default(), 0.3, 21);
     let src = r#"
         own(["led_d", "uv", "pump3"]);
         export("log", #{ default: "" });
-        on(every(1000.0), "handle_tick");
+        on(after(1.0), "handle_tick");   // after the adapters took the lease
         on(event("t.lit"), "handle_lit");
         on(event("t.dosed"), "handle_dosed");
         on(event("t.bad"), "handle_bad");
@@ -817,22 +823,21 @@ fn timed_actions_report_their_end() {
         }
         fn handle_lit(ev)   { t.log += "lit@" + ev.time + ";"; }
         fn handle_dosed(ev) { t.log += "dosed;"; }
-        fn handle_bad(ev)   { t.log += "bad:" + actions.uv_last_reason + ";"; }
+        fn handle_bad(ev)   { t.log += "bad;"; }
     "#;
     s.host.load(&[("t".to_string(), src.to_string())]).unwrap();
     s.host.start(StartOptions::default()).unwrap();
-    s.run_for(1.0);
+    s.run_for(2.0);
     let lvl = s.sim.output_level(Slot::M0, Output::Led(Led::D)).unwrap();
     assert!((lvl - 0.2).abs() < 1e-3, "{lvl}");
-    assert_eq!(s.store.get("actions.led_d_running").unwrap(), Value::Bool(true));
-    assert_eq!(s.store.get("t.log").unwrap(), Value::String("bad:error;".into()));
+    assert_eq!(s.sim.pump_drive(Slot::M0, PumpId::P3), Some(PumpDrive::Reverse));
+    assert_eq!(s.store.get("t.log").unwrap(), Value::String("bad;".into()));
+    assert!(s.host.status()[0].last_error.is_none(), "a rejected action is not a failed run");
     s.run_for(4.0);
     assert_eq!(s.sim.output_level(Slot::M0, Output::Led(Led::D)), Some(0.0));
     let log = s.store.get("t.log").unwrap().to_string();
-    assert!(log.contains("lit@3") && log.contains("dosed;"), "{log}");
-    assert_eq!(s.store.get("actions.led_d_last_reason").unwrap(), Value::String("completed".into()));
-    assert!((s.f("actions.led_d_last_ran") - 3.0).abs() < 0.1);
-    assert!((s.f("actions.pump3_last_ran") - 2.0).abs() < 0.1);
+    assert!(log.contains("lit@4") && log.contains("dosed;"), "{log}");
+    assert_eq!(s.sim.pump_drive(Slot::M0, PumpId::P3), Some(PumpDrive::Off));
     // led_d.level stayed 0 throughout: the pulse is the HAL's.
     assert_eq!(s.f("led_d.level"), 0.0);
     s.finish();
@@ -860,4 +865,53 @@ fn timed_action_arguments_are_checked() {
         assert!(e.first().is_some_and(|m| m.contains(err)), "{body}: {e:?}");
     }
     drop(h);
+}
+
+/// A timed action that ends early (the HAL reports `fault`) is a warning in
+/// the script's log; its `done` event still comes.
+#[test]
+fn a_timed_action_ending_early_warns() {
+    use crate::adapters::testutil::Call;
+    use chibio_api::hal::{ActionCompletion, CompletionReason, TimedAction};
+    let h = super::harness();
+    h.run(&[(
+        "t",
+        r#"
+        own(["led_d"]);
+        export("n", #{ default: 0 });
+        on(after(1.0), "handle_tick");
+        on(event("t.lit"), "handle_lit");
+        fn handle_tick(ev) { pulse("led_d", 0.2, 10.0, #{ done: "lit" }); }
+        fn handle_lit(ev)  { t.n += 1; }
+    "#,
+    )]);
+    h.adapters.step(); // takes the lease for t's resources
+    h.adv(1.0);
+    let tag = h
+        .reactor
+        .calls()
+        .into_iter()
+        .find_map(|c| match c {
+            Call::Pulse { tag, .. } => tag,
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no tagged pulse: {:?} {:?}", h.reactor.calls(), h.errors("t")));
+    h.reactor.push_completion(ActionCompletion {
+        seq: 0,
+        tag,
+        action: TimedAction::Pulse { output: Output::Led(Led::D), level: 0.2 },
+        requested: Duration::from_secs(10),
+        ran: Duration::from_secs(2),
+        age: Duration::ZERO,
+        reason: CompletionReason::Fault,
+    });
+    // The completion thread polls the mock in real time.
+    let t0 = std::time::Instant::now();
+    while h.store.get("t.n").unwrap() != Value::Int(1) {
+        assert!(t0.elapsed() < Duration::from_secs(5), "no done event");
+        std::thread::sleep(Duration::from_millis(20));
+        h.settle();
+    }
+    let logs = format!("{:?}", h.rec.events("script_log"));
+    assert!(logs.contains("led_d ended early (fault) after 2.0 s of 10.0 s"), "{logs}");
 }

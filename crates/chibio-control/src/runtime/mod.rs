@@ -120,6 +120,8 @@ pub(crate) struct PendingAction {
     pub ns: String,
     /// The event to emit when it ends (`<script>.<done>`).
     pub done: Option<String>,
+    /// Requested duration (s).
+    pub requested: f64,
 }
 
 impl Actions {
@@ -128,11 +130,6 @@ impl Actions {
         let t = self.next_tag;
         self.pending.insert(t, a);
         t
-    }
-
-    /// Whether another action on `ns` is still in flight.
-    pub fn busy(&self, ns: &str) -> bool {
-        self.pending.values().any(|p| p.ns == ns)
     }
 }
 
