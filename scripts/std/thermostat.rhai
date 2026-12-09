@@ -37,6 +37,12 @@
 //     by 0.02 on every such run (≈ 0.04 / min), so a long fault ramps the
 //     heater down instead of holding or running away. The run succeeds; the
 //     fault is logged and counted in thermostat.ir_faults.
+//   * The blind flight is bounded: the MPC term does not decay, so after
+//     `BLIND_MAX_RUNS` (10, = 5 min) consecutive runs without a usable
+//     reading the duty is 0 and stays 0 until a usable reading returns
+//     (nothing else bounds it: the script is healthy, so the lease and the
+//     heater TTL are renewed). Logged on the first blind run and at the
+//     switch-off, not on every run.
 //   * The next usable reading resumes normal control with the lowered I.
 //   * The HAL keeps its over-temperature cut-off (three usable readings in a
 //     row above the cut-off) and the heater TTL.
@@ -73,6 +79,7 @@ const IR_MAX = 80.0;
 const IR_MAX_JUMP = 5.0;     // vs. the last usable reading, plus ...
 const IR_MAX_DRIFT = 2.0 / 60.0;  // ... this per second since it (deg C/s)
 const BLIND_DECAY = 0.02;    // integral decrease per run without a usable reading
+const BLIND_MAX_RUNS = 10;   // consecutive runs without a usable IR reading before the heater goes off
 on(every(PERIOD), "handle_tick");
 
 state.integral = 0.0;
@@ -137,6 +144,15 @@ fn blind_step(i) {
     #{ duty: clamp(integral + mpc, 0.0, 1.0), integral: integral }
 }
 
+// Logged on the first blind run and at the switch-off only, not on every run.
+fn warn_blind(ir) {
+    if state.faults == 1 {
+        log_warn(`thermostat: no usable IR reading (${ir}), flying blind (heater off after ${BLIND_MAX_RUNS} runs)`);
+    } else if state.faults == BLIND_MAX_RUNS + 1 {
+        log_warn(`thermostat: still no usable IR reading after ${BLIND_MAX_RUNS} runs, heater switched off until a usable reading returns`);
+    }
+}
+
 fn handle_tick(ev) {
     if !thermostat.enabled {
         heater.duty = 0.0;
@@ -150,16 +166,15 @@ fn handle_tick(ev) {
     if !ok {
         state.faults += 1;
         thermostat.ir_faults = state.faults;
-        log_warn("thermostat: no usable IR reading (" + t.ir + "), flying blind, run "
-                 + state.faults);
         let duty = 0.0;
         let bi = #{ integral: state.integral, ir: state.last_good_ir,
                     external: temp.external, pumping: pump1.rate };
-        if have_last {
+        if have_last && state.faults <= BLIND_MAX_RUNS {
             let b = blind_step(bi);
             state.integral = b.integral;
             duty = b.duty;
         }
+        warn_blind(t.ir);
         heater.duty = duty;
         thermostat.duty = duty;
         return;
