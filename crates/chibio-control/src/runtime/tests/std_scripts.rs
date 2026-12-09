@@ -915,3 +915,42 @@ fn a_timed_action_ending_early_warns() {
     let logs = format!("{:?}", h.rec.events("script_log"));
     assert!(logs.contains("led_d ended early (fault) after 2.0 s of 10.0 s"), "{logs}");
 }
+
+/// A pump-out longer than the period (chemostat_p1 = 1: pump2 runs 63 s)
+/// delays the next cycle until it has ended and the culture was stirred for
+/// min_mix_s: no measurement and no stirring while pump2 runs.
+#[test]
+fn a_cycle_waits_for_the_previous_pump_out() {
+    let s = sim(PhysicsParams::default(), 0.3, 23);
+    s.start(
+        &["cycle"],
+        &[
+            ("cycle.mode", Value::String("chemostat".into())),
+            ("cycle.chemostat_p1", Value::Float(1.0)),
+        ],
+    );
+    let (mut pumping, mut overlap_laser, mut overlap_stir) = (0usize, 0usize, 0usize);
+    for _ in 0..(8 * 60 * 10) {
+        s.run_for(0.1);
+        if s.sim.pump_drive(Slot::M0, PumpId::P2) == Some(PumpDrive::Forward) {
+            pumping += 1;
+            if s.sim.output_level(Slot::M0, Output::Laser650).unwrap_or(0.0) > 0.0 {
+                overlap_laser += 1;
+            }
+            if s.sim.output_level(Slot::M0, Output::Stir).unwrap_or(0.0) > 0.0 {
+                overlap_stir += 1;
+            }
+        }
+    }
+    assert!(pumping > 3 * 630, "pump2 ran {} s", pumping as f64 / 10.0);
+    assert_eq!(overlap_laser, 0, "measured while pumping out");
+    assert_eq!(overlap_stir, 0, "stirred while pumping out");
+    let logs = format!("{:?}", s.rec.events("script_log"));
+    assert!(logs.contains("delayed: the previous cycle has not ended"), "{logs}");
+    // Cycle 1 flushes (16 s); from cycle 2 on a cycle takes ≈ 5 + measure +
+    // 63.5 + 20 s of mixing ≈ 95 s, rounded up to the 5 s tick: ≈ 6 in 8 min.
+    let n = s.f("cycle.cycles");
+    assert!((5.0..=6.0).contains(&n), "cycles {n}");
+    s.assert_healthy();
+    s.finish();
+}

@@ -491,7 +491,9 @@ fn handle_tick(ev) {
 
 ### 9.2 Measurement / turbidostat cycle (simplified)
 ```rhai
-// cycle.rhai — every 60 s: settle, measure OD, regulate pumps (legacy runExperiment + RegulateOD).
+// cycle.rhai, simplified — every 60 s: settle, measure OD, regulate pumps
+// (legacy runExperiment + RegulateOD). The standard script also waits for the
+// previous cycle's end (a 5 s tick with start conditions, docs/EVENTS.md §6).
 own(["stir", "pump1", "pump2"]);
 option("mode", #{ default: "turbidostat", description: "turbidostat | chemostat | off" });
 option("chemostat_rate", #{ min: 0.0, max: 1.0, default: 0.1 });
@@ -638,7 +640,7 @@ tests call them through the runtime's engine.
 | Script | Owns | Variables (E = export, O = option) |
 |---|---|---|
 | `thermostat` | `heater` | E `target` (writable, `temperature_setpoint`, default 37 → capped), E `enabled`, E `duty`. Every 30 s; reads `temp.external`, `pump1.rate` |
-| `cycle` | `stir`, `pump1`, `pump2` | O `mode` (`turbidostat`/`chemostat`/`off`), E `od_target` (writable), O `chemostat_p1`, O `zigzag`, `zigzag_width`, O `volume_ml`, O `stir_on`, `stir_level`, O `pump1_direction`, `pump2_direction`, O `fp1_*`, `fp2_*`, `fp3_*` (`enabled`, `led`, `base_band`, `emit1_band`, `emit2_band` (`"OFF"` = unused), `gain`), E `od`, `growth_rate`, `fpN_base`/`fpN_emit1`/`fpN_emit2`, E `cycles`. Every 60 s; one `record()` row per cycle. Emits `started`, `measured`, `pumped_out` |
+| `cycle` | `stir`, `pump1`, `pump2` | O `mode` (`turbidostat`/`chemostat`/`off`), E `od_target` (writable), O `chemostat_p1`, O `zigzag`, `zigzag_width`, O `volume_ml`, O `stir_on`, `stir_level`, O `min_mix_s`, O `pump1_direction`, `pump2_direction`, O `fp1_*`, `fp2_*`, `fp3_*` (`enabled`, `led`, `base_band`, `emit1_band`, `emit2_band` (`"OFF"` = unused), `gain`), E `od`, `growth_rate`, `fpN_base`/`fpN_emit1`/`fpN_emit2`, E `cycles`. Every 60 s, later if the previous cycle's pump-out has not ended or the culture has not been stirred for `min_mix_s` since (checked on a 5 s tick); one `record()` row per cycle. Emits `started`, `measured`, `pumped_out` |
 | `light` | `led_a`…`led_g`, `laser` | O `enabled`, `led` (`"LEDA"`…`"LEDG"`, `"LASER650"`), `level`; E `active`. Needs `cycle`: on at `cycle.measured`, off at `cycle.started` (or 60 s after the last `measured`) |
 | `custom/c1` | `led_d`, `led_f` | optogenetic control of `cycle.fp1_emit1`: O `setpoint`, `balance`, `ki`, `kp`, `green_level`, `red_level`. Excludes `light` |
 | `custom/c2`, `c3` | `uv` | UV integral control of `cycle.growth_rate`: O `setpoint`, `kp`, `ki` (c3: `ki2`) |

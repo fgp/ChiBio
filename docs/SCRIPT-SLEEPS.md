@@ -446,10 +446,10 @@ when the script thinks it does.
 
 | # | Question | Options (recommended first) |
 |---|---|---|
-| D1 | What happens when a dose does not fit the cycle | P2 validate + P4 defer on overrun · P1 stretch (legacy) · P3 cap + carry |
+| D1 | What happens when a dose does not fit the cycle | P2 validate + P4 defer on overrun · P1 stretch (legacy) · P3 cap + carry — **decided: defer** (the cycle runs on a 5 s tick and starts only after the previous one has ended; no validation; EVENTS.md §6) |
 | D2 | Chemostat option | keep `chemostat_p1` with a computed maximum (≈ 0.07 at T = 60 s) · dilution rate D (1/h) with per-pump flow calibration |
 | D3 | Outflow rule `4·p1 + 0.07`, flush 0.25 every 5 cycles | keep (costs ≤ 16 s per cycle with realistic doses) · reduce |
-| D4 | Minimum mixing time M per cycle | e.g. 20 s · none (legacy) |
+| D4 | Minimum mixing time M per cycle | e.g. 20 s · none (legacy) — **decided: option `min_mix_s`, default 20 s** |
 | D5 | Short-dose precision | H1 precise pump stops in the HAL · H2 minimum pulse with accumulation |
 | D6 | Event API | E1 variable-change events + `pumpN.running` + `pump_run` · E2 dedicated pump events · interim with computed timers only |
 | D7 | Light window in a deferred cycle | match legacy (on until the next measurement) · nominal period end |

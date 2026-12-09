@@ -144,24 +144,38 @@ pulse("led_d", 0.1, 12.0, #{ done: "green_done" });          // HAL-timed
 
 ## 6. The control loop
 
-The cycle is the measurement and control interval (60 s), in phases:
+The cycle is the measurement and control interval, normally 60 s, in
+phases:
 
 ```
-| settle 5 s      | measure        | pump-out (pump2), stirrer off | mix: stirrer on |
-^ tick                             ^ cycle.measured                 ^ cycle.pumped_out
+| settle 5 s      | measure        | pump-out (pump2), stirrer off | mix: stirrer on (≥ min_mix_s) |
+^ start                            ^ cycle.measured                 ^ cycle.pumped_out
   cycle.started                                                       (0.5 s after pump2's completion)
 ```
 
 `cycle.rhai`:
-- `handle_cycle_start` (every 60 s): stirrer off, `emit("started")`,
-  one-shot `handle_settled` after 5 s (legacy `sleep(5.0)`).
-- `handle_settled`: measure OD, temperatures, FPs; regulate; set
-  `pump1.rate` (slow PWM, continuous, as legacy); export and record;
-  `emit("measured")`; start pump2 as one timed run of `|p2| · pump2.period`
-  with `done: "pumpout_done"` (or, with nothing to pump, a 0.5 s one-shot).
+- `handle_tick` (every 5 s) starts a cycle when the previous one has ended
+  (`state.cycle_ended`), 60 s have passed since the previous start, and the
+  culture has been stirred for `min_mix_s` (default 20 s) since the last
+  pump-out. Otherwise the cycle is delayed (logged once, with the reason).
+  Normally (turbidostat: pump-out ≤ 16 s) it starts every 60 s, as in
+  legacy; a long pump-out (chemostat with a high `chemostat_p1`) delays the
+  next cycle instead of overlapping it, so there is never a measurement or
+  stirring during a pump-out (SCRIPT-SLEEPS.md D1).
+- Start: stirrer off, `emit("started")`, one-shot `handle_settled` after
+  5 s (legacy `sleep(5.0)`).
+- `handle_settled`: measure OD, temperatures, FPs; regulate (dt = time
+  since the previous start); set `pump1.rate` (slow PWM, continuous, as
+  legacy); export and record; `emit("measured")`; start pump2 as one timed
+  run of `|p2| · pump2.period` with `done: "pumpout_done"` (or, with
+  nothing to pump, a 0.5 s one-shot).
 - `handle_pumpout_done`: one-shot `handle_pumped_out` after 0.5 s (legacy).
-- `handle_pumped_out`: `emit("pumped_out")`; stirrer back on, unless a
-  newer cycle has started meanwhile.
+- `handle_pumped_out`: `emit("pumped_out")`; stirrer back on; the cycle
+  has ended.
+- `state.cycle_ended` is the expected end of the running cycle plus 2 s of
+  slack (0 once it has ended). If it passes without the cycle ending (a
+  lost completion, a failed handler), the next cycle starts anyway: the
+  chain needs nothing but the tick to keep going.
 
 The other standard scripts:
 
@@ -192,4 +206,6 @@ handler deadlines are then "wedged" detectors, as intended.
 | E-8 | `cancel_event` | not needed |
 | — | Event chains | start at a timer and are finite (§1, principle 4) |
 | — | Runtime events (`runtime.resumed`, `<script>.failed`, …), variable-change events | not needed now; not planned |
-| + | D1–D7 of SCRIPT-SLEEPS.md §8 (cycle stretch policy, chemostat option, outflow rule, minimum mixing time) | **open** |
+| D1 | A dose that does not fit the cycle | the next cycle waits until the previous one has ended (5 s tick with start conditions, §6); no validation of settings |
+| D4 | Minimum mixing time | `min_mix_s` option, default 20 s |
+| + | D2, D3, D5–D7 of SCRIPT-SLEEPS.md §8 (chemostat option, outflow rule, short-dose precision, light window) | **open** |

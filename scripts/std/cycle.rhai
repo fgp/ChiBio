@@ -1,10 +1,16 @@
 // std/cycle.rhai -- the experiment cycle (legacy `runExperiment` + `RegulateOD`
 // + `Zigzag` + `MeasureOD` / `MeasureFP`) as ONE script (D17).
 //
-// Every 60 s (`PERIOD`), in three handlers (there is no sleep: a handler's
-// writes take effect when it returns, so each wait ends a handler):
-//   `handle_cycle_start`: stir off; emit `started`; continue in
-//              `handle_settled` after 5 s (liquid settles)
+// A cycle every 60 s (`PERIOD`) as a chain of handlers (there is no sleep:
+// a handler's writes take effect when it returns, so each wait ends a
+// handler):
+//   `handle_tick` (every 5 s, `TICK_S`): starts a cycle when
+//              * the previous cycle has ended (`state.cycle_ended`),
+//              * `PERIOD` has passed since the previous cycle's start, and
+//              * the culture has been stirred for `min_mix_s` since the
+//                previous pump-out (if stirring is on).
+//              Start: stir off; emit `started`; `handle_settled` after 5 s
+//              (the liquid settles).
 //   `handle_settled`: 1. OD = mean of 4 laser readings (`measure_od(4)`),
 //                 temperatures, FP1..FP3 for the enabled ones
 //              2. regulation (mode turbidostat / chemostat): pump1 / pump2
@@ -14,9 +20,19 @@
 //                 the HAL); no stirring while pumping out
 //   `handle_pumpout_done` (pump2's completion): continue in
 //              `handle_pumped_out` 0.5 s later (legacy)
-//   `handle_pumped_out`: emit `pumped_out`; stir back on, unless a newer
-//              cycle has started meanwhile (pump2's on-time can exceed the
-//              period; then the new cycle's stir-off stands).
+//   `handle_pumped_out`: emit `pumped_out`; stir back on; the cycle has
+//              ended.
+//
+// `state.cycle_ended` is when the running cycle is expected to have ended
+// (0: it has): at the start, the settle + a bound on the measurement; when
+// pump2 starts, its run time + 0.5 s; plus `END_SLACK_S`. So a long pump-out
+// (chemostat with a high chemostat_p1) delays the next cycle instead of
+// overlapping it: no measurement and no stirring while pumping out. If the
+// expected end passes without the cycle ending (pump2's completion lost in a
+// reactor process restart, a failed handler), the next cycle starts anyway.
+// A delayed cycle is logged once (a warning, with the reason).
+// Normally (turbidostat: pump-out ≤ 16 s) the cycle starts every 60 s, as in
+// legacy.
 //
 // Events (docs/EVENTS.md; others subscribe with on(event("cycle.<name>"), ..)):
 //   cycle.started     the stirrer goes off for settling and measuring
@@ -36,6 +52,8 @@
 //   volume_ml        culture volume (legacy Volume.target; min 1: legacy 0
 //                    crashed with ZeroDivisionError)
 //   stir_on, stir_level   stirring on/off and level (legacy Stir)
+//   min_mix_s        minimum stirring time between a pump-out and the next
+//                    cycle's start (s; 0: none, like legacy)
 //   pump1_direction, pump2_direction   +1 forward (default) / -1 reverse
 //   fp1_enabled, fp1_led, fp1_base_band, fp1_emit1_band, fp1_emit2_band
 //   ("OFF" = unused), fp1_gain (AS7341 gain index 0..10, legacy "x10" = 10);
@@ -47,7 +65,10 @@
 // Records (record()): od, od_target, growth_rate, temp_*, pump1 / pump2
 //   rates, fp values.
 // State: cycles, integral, integral2, last_od, have_last, p1_hist, zz_target,
-//   zz_switch; the running cycle: started (its number), ev_dt, ev_dt_reliable.
+//   zz_switch; the running cycle: started (its number), ev_dt (time since
+//   the previous cycle's start), ev_dt_reliable, start_t, dt_ok (no
+//   unreliable tick since start_t), cycle_ended, mixed_since (when stirring
+//   resumed), delay_warned.
 //
 // Legacy quirks kept (see tests/fixtures/README.md):
 //   * pump1 is 0 in the first 3 cycles;  pump2 = 4 * pump1 + 0.07;
@@ -59,7 +80,7 @@
 //     restores it afterwards.
 //
 // Intended deviations from legacy:
-//   * Time between measurements is `ev.dt` (start to start), like legacy's
+//   * Time between measurements is start to start, like legacy's
 //     time.record difference. When it is unknown (first cycle, clock not
 //     reliable after a resume) or a large gap (> 3 periods, e.g. downtime),
 //     pump1 is 0 for that cycle and the zigzag growth-rate estimator skips
@@ -71,9 +92,15 @@
 //     exists (legacy IndexError); dt == 0 gives growth 0 (legacy caught the
 //     ZeroDivisionError the same way).
 //   * pump2 is clamped to [-1, 1] (chemostat_p1 near 1 would give > 1).
-//   * A failed measurement restores the stirrer, stops the pumps, logs the
+//   * A failed measurement restores the stirrer, stops pump1, logs the
 //     error and skips the cycle's regulation (the run itself succeeds, so
 //     these writes apply; legacy crashed or exited).
+//   * pump2 pumps out as one HAL-timed run per cycle (`pump_run`) instead
+//     of the slow PWM. A cycle starts only after the previous one has ended
+//     and the culture has been mixed for `min_mix_s` (above); legacy slept
+//     through the pump-out and started the next cycle right after.
+//   * Time between measurements is the time between cycle starts (normally
+//     the period; longer after a long pump-out).
 //   * Pump3/4, the `biofilm` spectra and the terminal text are not ported;
 //     `record()` replaces the legacy record lists / CSV.
 //
@@ -84,8 +111,11 @@ own(["stir", "pump1", "pump2"]);
 on(event("cycle.pumpout_done"), "handle_pumpout_done");
 
 const PERIOD = 60.0;
+const TICK_S = 5.0;            // how often the start conditions are checked
 const SETTLE_S = 5.0;
-on(every(PERIOD), "handle_cycle_start");
+const MEASURE_MAX_S = 60.0;    // bound on the measurement, for `cycle_ended`
+const END_SLACK_S = 2.0;       // slack on the expected end of a cycle
+on(every(TICK_S), "handle_tick");
 
 option("mode", #{ default: "turbidostat", description: "turbidostat | chemostat | off" });
 export("od_target", #{ unit: "OD", min: 0.0, max: 10.0, default: 0.5, writable: true,
@@ -97,6 +127,8 @@ option("zigzag_width", #{ min: 0.0, max: 1.0, default: 0.04, description: "zigza
 option("volume_ml", #{ unit: "ml", min: 1.0, max: 50.0, default: 20.0 });
 option("stir_on", #{ default: true });
 option("stir_level", #{ min: 0.0, max: 1.0, default: 0.5 });
+option("min_mix_s", #{ unit: "s", min: 0.0, max: 600.0, default: 20.0,
+                       description: "minimum stirring between a pump-out and the next cycle" });
 option("pump1_direction", #{ min: -1.0, max: 1.0, default: 1.0 });
 option("pump2_direction", #{ min: -1.0, max: 1.0, default: 1.0 });
 
@@ -141,8 +173,13 @@ state.p1_hist = [];            // signed pump1 rates of the last 10 cycles, olde
 state.zz_target = 0.0;
 state.zz_switch = 0;
 state.started = 0;             // number of the cycle in progress
-state.ev_dt = 0.0;             // its event fields, for `handle_settled`
+state.ev_dt = 0.0;             // time since the previous cycle's start (0: unknown)
 state.ev_dt_reliable = false;
+state.start_t = -1.0;          // when the running / last cycle started (-1: none yet)
+state.dt_ok = true;            // no tick with an unreliable dt since start_t
+state.cycle_ended = 0.0;       // expected end of the running cycle (0: ended)
+state.mixed_since = -1.0e9;    // when stirring resumed after the last pump-out
+state.delay_warned = false;    // the due cycle's delay was logged
 
 // ---------------------------------------------------------------------------
 // Pure algorithm functions (legacy Zigzag / RegulateOD)
@@ -350,13 +387,38 @@ fn record_cycle(od, t, p1, p2) {
     record(row);
 }
 
-fn handle_cycle_start(ev) {
+fn handle_tick(ev) {
+    if !ev.dt_reliable { state.dt_ok = false; }   // a resume with an unknown gap
+    let t = ev.scheduled;
+    if state.start_t >= 0.0 && t - state.start_t < PERIOD - TICK_S / 2.0 { return; }   // not due
+    let why = "";
+    if t < state.cycle_ended {
+        why = "the previous cycle has not ended (pump2 still running)";
+    } else if cycle.stir_on && t - state.mixed_since < cycle.min_mix_s {
+        why = "the culture has not been stirred for min_mix_s since the pump-out";
+    }
+    if why != "" {
+        if !state.delay_warned {             // once per cycle
+            log_warn("cycle " + (state.cycles + 1) + " delayed: " + why);
+            state.delay_warned = true;
+        }
+        return;
+    }
+    start_cycle(t);
+}
+
+fn start_cycle(t) {
     stir.level = 0.0;
     state.started = state.cycles + 1;        // this cycle's number (legacy: incremented first)
-    state.ev_dt = ev.dt;
-    state.ev_dt_reliable = ev.dt_reliable;
+    state.ev_dt = 0.0;
+    if state.start_t >= 0.0 { state.ev_dt = t - state.start_t; }
+    state.ev_dt_reliable = state.dt_ok;
+    state.dt_ok = true;
+    state.delay_warned = false;
+    state.start_t = t;
+    state.cycle_ended = t + SETTLE_S + MEASURE_MAX_S + END_SLACK_S;
     emit("started");
-    on(after(SETTLE_S), "handle_settled");          // let the liquid settle
+    on(after(SETTLE_S), "handle_settled");   // let the liquid settle
 }
 
 fn handle_settled(ev) {
@@ -368,10 +430,10 @@ fn handle_settled(ev) {
         t = read_temperatures();
         measure_fps();
     } catch (e) {
-        log_error("cycle " + n + ": measurement failed, pumps stopped: " + e);
+        log_error("cycle " + n + ": measurement failed, pump1 stopped: " + e);
         pump1.rate = 0.0;
-        pump2.rate = 0.0;
         restore_stir();
+        state.cycle_ended = 0.0;
         return;
     }
     cycle.od = od;
@@ -404,8 +466,10 @@ fn handle_settled(ev) {
         let dir = 1;
         if p2 < 0.0 { dir = -1; }
         pump_run("pump2", t2, #{ dir: dir, done: "pumpout_done" });
+        state.cycle_ended = now() + t2 + 0.5 + END_SLACK_S;
     } else {
         on(after(0.5), "handle_pumped_out");
+        state.cycle_ended = now() + 0.5 + END_SLACK_S;
     }
 }
 
@@ -415,5 +479,9 @@ fn handle_pumpout_done(ev) {
 
 fn handle_pumped_out(ev) {
     emit("pumped_out");
-    if state.started == state.cycles { restore_stir(); }
+    if state.started == state.cycles {       // (not a newer cycle's settle)
+        restore_stir();
+        state.mixed_since = now();
+        state.cycle_ended = 0.0;
+    }
 }
