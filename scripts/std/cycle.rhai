@@ -3,16 +3,17 @@
 //
 // Every 60 s (`PERIOD`), in three handlers (there is no sleep: a handler's
 // writes take effect when it returns, so each wait ends a handler):
-//   `cycle`:   stir off; continue in `measure` after 5 s (liquid settles)
-//   `measure`: 1. OD = mean of 4 laser readings (`measure_od(4)`),
+//   `handle_cycle_start`: stir off; continue in `handle_settled` after 5 s
+//              (liquid settles)
+//   `handle_settled`: 1. OD = mean of 4 laser readings (`measure_od(4)`),
 //                 temperatures, FP1..FP3 for the enabled ones
 //              2. regulation (mode turbidostat / chemostat): pump1 / pump2
 //                 rates
 //              3. light window opens (`cycle.light_until`), custom programs
 //                 are triggered (`cycle.cycles`)
-//              4. continue in `stir_on` after pump2's on-time + 0.5 s (no
+//              4. continue in `handle_pumped_out` after pump2's on-time + 0.5 s (no
 //                 stirring while pumping out)
-//   `stir_on`: stir back on, unless a newer cycle has started meanwhile
+//   `handle_pumped_out`: stir back on, unless a newer cycle has started meanwhile
 //              (pump2's on-time can exceed the period; then the new cycle's
 //              stir-off stands).
 //
@@ -77,7 +78,7 @@ own(["stir", "pump1", "pump2"]);
 
 const PERIOD = 60.0;
 const SETTLE_S = 5.0;
-on(every(PERIOD), "cycle");
+on(every(PERIOD), "handle_cycle_start");
 
 option("mode", #{ default: "turbidostat", description: "turbidostat | chemostat | off" });
 export("od_target", #{ unit: "OD", min: 0.0, max: 10.0, default: 0.5, writable: true,
@@ -135,7 +136,7 @@ state.p1_hist = [];            // signed pump1 rates of the last 10 cycles, olde
 state.zz_target = 0.0;
 state.zz_switch = 0;
 state.started = 0;             // number of the cycle in progress
-state.ev_dt = 0.0;             // its event fields, for `measure`
+state.ev_dt = 0.0;             // its event fields, for `handle_settled`
 state.ev_dt_reliable = false;
 state.ev_scheduled = 0.0;
 
@@ -345,16 +346,16 @@ fn record_cycle(od, t, p1, p2) {
     record(row);
 }
 
-fn cycle(ev) {
+fn handle_cycle_start(ev) {
     stir.level = 0.0;
     state.started = state.cycles + 1;        // this cycle's number (legacy: incremented first)
     state.ev_dt = ev.dt;
     state.ev_dt_reliable = ev.dt_reliable;
     state.ev_scheduled = ev.scheduled;
-    on(after(SETTLE_S), "measure");          // let the liquid settle
+    on(after(SETTLE_S), "handle_settled");          // let the liquid settle
 }
 
-fn measure(ev) {
+fn handle_settled(ev) {
     let n = state.started;
     let t = #{};
     let od = 0.0;
@@ -395,9 +396,9 @@ fn measure(ev) {
     state.cycles = n;
 
     // No stirring while pump2 pumps out.
-    on(after(pump2.period * p2.abs() + 0.5), "stir_on");
+    on(after(pump2.period * p2.abs() + 0.5), "handle_pumped_out");
 }
 
-fn stir_on(ev) {
+fn handle_pumped_out(ev) {
     if state.started == state.cycles { restore_stir(); }
 }

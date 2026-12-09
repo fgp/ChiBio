@@ -27,7 +27,7 @@ export("uv_level", #{ default: 0.0, record: true });
 export("integral", #{ default: 0.0, record: true });
 export("integral2", #{ default: 0.0, record: true });
 
-on(every(5.0), "poll");
+on(every(5.0), "handle_tick");
 
 state.integral = 0.0;
 state.integral2 = 0.0;
@@ -50,7 +50,7 @@ fn c3_step(p) {
     #{ uv: (1.0 / m) * ((m * u).exp() - 1.0), integral: integral, integral2: integral2 }
 }
 
-fn poll(ev) {
+fn handle_tick(ev) {
     let n = cycle.cycles;
     if n == state.seen { return; }
     state.seen = n;

@@ -25,7 +25,7 @@ option("ki", #{ min: -1000.0, max: 1000.0, default: 0.00002 });
 export("uv_level", #{ default: 0.0, record: true });
 export("integral", #{ default: 0.0, record: true });
 
-on(every(5.0), "poll");
+on(every(5.0), "handle_tick");
 
 state.integral = 0.0;
 state.seen = 0;
@@ -39,7 +39,7 @@ fn c2_step(p) {
     #{ uv: uv, integral: integral }
 }
 
-fn poll(ev) {
+fn handle_tick(ev) {
     let n = cycle.cycles;
     if n == state.seen { return; }
     state.seen = n;

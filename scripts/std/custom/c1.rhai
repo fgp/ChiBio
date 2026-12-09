@@ -39,7 +39,7 @@ export("green", #{ default: 0.0, record: true });
 export("red", #{ default: 0.0, record: true });
 export("integral", #{ default: 0.0, record: true });
 
-on(every(5.0), "poll");
+on(every(5.0), "handle_tick");
 
 state.integral = 0.0;
 state.seen = 0;
@@ -62,7 +62,7 @@ fn c1_step(p) {
     #{ green: green, red: red, integral: integral }
 }
 
-fn poll(ev) {
+fn handle_tick(ev) {
     let n = cycle.cycles;
     if n == state.seen { return; }
     state.seen = n;
@@ -79,13 +79,13 @@ fn poll(ev) {
     led_f.level = 0.0;
     if g > 0.0 {
         led_d.level = c1.green_level;
-        on(after(g), "green_off");
+        on(after(g), "handle_green_done");
     }
     if rd > 0.0 {
         led_f.level = c1.red_level;
-        on(after(rd), "red_off");
+        on(after(rd), "handle_red_done");
     }
 }
 
-fn green_off(ev) { led_d.level = 0.0; }
-fn red_off(ev) { led_f.level = 0.0; }
+fn handle_green_done(ev) { led_d.level = 0.0; }
+fn handle_red_done(ev) { led_f.level = 0.0; }

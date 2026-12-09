@@ -31,12 +31,12 @@ rhai 1.27 with the `sync` feature.
 export("target", #{ unit: "°C", min: 0.0, max: 50.0, default: 37.0,
                     writable: true, record: true, role: "temperature_setpoint" });
 own(["heater"]);
-on(every(30.0), "control");
+on(every(30.0), "handle_tick");
 
 state.integral = 0.0;          // persistent field, declared by its default
 const GAIN_P = 0.25;
 
-fn control(ev) {
+fn handle_tick(ev) {
     let e = thermostat.target - temp.ir;   // device variables are read directly
     heater.duty = clamp(GAIN_P * e + state.integral, 0.0, 1.0);
 }
@@ -100,9 +100,13 @@ Rules (violations are load errors, shown in the UI and as `ControlError::Script`
 
 ### 3.1 Declaring handlers
 ```rhai
-on(every(60.0), "cycle");      // repeating, period in seconds (≥ 1.0)
-on(after(10.0), "warm_up");    // one-shot, delay in seconds (≥ 0) from the run start
+on(every(60.0), "handle_cycle_start");  // repeating, period in seconds (≥ 1.0)
+on(after(10.0), "handle_warmed_up");    // one-shot, delay in seconds (≥ 0) from the run start
 ```
+**Naming convention:** a handler is named `handle_<event>`, after what has
+happened when it runs (`handle_tick`, `handle_settled`,
+`handle_pumped_out`), so handlers stand out from helper functions. The
+runtime does not enforce it; the standard library follows it.
 v1 has time events only. Later event types (variable changes, thresholds,
 experiment start/stop) will use the same `on(<event>, "<handler>")` form.
 
@@ -130,8 +134,8 @@ the stirrer off while a pump runs) ends the handler and continues in the
 handler of a one-shot; data for the next step goes into `state`
 (continuation style):
 ```rhai
-fn cycle(ev)   { stir.level = 0.0; on(after(5.0), "measure"); }
-fn measure(ev) { cycle.od = measure_od(4); stir.level = 0.5; }
+fn handle_cycle_start(ev) { stir.level = 0.0; on(after(5.0), "handle_settled"); }
+fn handle_settled(ev)     { cycle.od = measure_od(4); stir.level = 0.5; }
 ```
 
 ### 3.4 A run's effects apply when it returns
@@ -358,14 +362,14 @@ export("target", #{ unit: "°C", min: 0.0, max: 50.0, default: 37.0,
                     description: "Culture temperature setpoint" });
 export("enabled", #{ default: true, writable: true, record: true });
 own(["heater"]);
-on(every(30.0), "control");
+on(every(30.0), "handle_tick");
 
 state.integral = 0.0;
 state.last_target = -1.0;
 
 const MPC_GAIN = 2.5;
 
-fn control(ev) {
+fn handle_tick(ev) {
     if !thermostat.enabled {
         heater.duty = 0.0;
         return;
@@ -413,7 +417,7 @@ option("stir_level", #{ min: 0.0, max: 1.0, default: 0.5 });
 option("volume_ml", #{ unit: "ml", min: 1.0, max: 50.0, default: 20.0 });
 export("od_target", #{ min: 0.0, max: 10.0, default: 0.5, writable: true, record: true });
 export("od", #{ default: 0.0, record: true });
-on(every(60.0), "cycle");
+on(every(60.0), "handle_cycle_start");
 
 state.cycles = 0;
 state.integral = 0.0;
@@ -425,14 +429,14 @@ state.dt_reliable = false;
 
 // A handler's writes take effect when it returns, so every wait ends a
 // handler and the next step continues in another one (state carries data).
-fn cycle(ev) {
+fn handle_cycle_start(ev) {
     stir.level = 0.0;
     state.dt = ev.dt;
     state.dt_reliable = ev.dt_reliable;
-    on(after(5.0), "measure");                     // let the liquid settle
+    on(after(5.0), "handle_settled");              // let the liquid settle
 }
 
-fn measure(ev) {
+fn handle_settled(ev) {
     let od = measure_od(4);
     cycle.od = od;
 
@@ -449,10 +453,10 @@ fn measure(ev) {
     state.last_od = od;
     state.cycles += 1;
     // No stirring while pumping out (pump2.rate reads this run's write).
-    on(after(pump2.period * pump2.rate.abs() + 0.5), "stir_on");
+    on(after(pump2.period * pump2.rate.abs() + 0.5), "handle_pumped_out");
 }
 
-fn stir_on(ev) {
+fn handle_pumped_out(ev) {
     stir.level = cycle.stir_level;
 }
 

@@ -80,8 +80,8 @@ later supervisor-level relay can add them).
 
 ```rhai
 // top level
-on(event("cycle.measured"), "on_measured");   // any script's event, by full name
-on(event("runtime.resumed"), "on_resume");
+on(event("cycle.measured"), "handle_measured");   // any script's event, by full name
+on(event("runtime.resumed"), "handle_resumed");
 
 // in a handler
 emit("measured");                    // → event "cycle.measured" if this script is `cycle`
@@ -303,15 +303,15 @@ ends (P4). That is the only case in which a cycle stretches. It is logged.
 ### 8.2 `cycle.rhai` (sketch)
 
 ```rhai
-on(every(PERIOD), "tick");
-on(event("cycle.settled"), "settled");
-on(event("cycle.pumpout_done"), "pumpout_done");
+on(every(PERIOD), "handle_tick");
+on(event("cycle.settled"), "handle_settled");
+on(event("cycle.pumpout_done"), "handle_pumpout_done");
 state.phase = "idle";                       // idle | settling | measuring | dosing
 state.tick_pending = false;
 state.n = 0;
 state.settle_id = -1;
 
-fn tick(ev) {
+fn handle_tick(ev) {
     if state.phase != "idle" { state.tick_pending = true; log_warn("cycle overrun"); return; }
     start_cycle();
 }
@@ -328,7 +328,7 @@ fn start_cycle() {
 }
 
 // Part 2: the liquid has settled; measure, regulate, start the doses.
-fn settled(ev) {
+fn handle_settled(ev) {
     if state.phase != "settling" { return; }
     state.phase = "measuring";
     let od = measure_od(4);
@@ -346,12 +346,12 @@ fn settled(ev) {
     }
 }
 
-fn pumpout_done(ev) {
+fn handle_pumpout_done(ev) {
     if state.phase != "dosing" { return; }
-    on(after(0.5), "after_pumpout");        // legacy +0.5 s before stirring again
+    on(after(0.5), "handle_pumpout_settled");        // legacy +0.5 s before stirring again
 }
 
-fn after_pumpout(ev) { end_dosing(); }
+fn handle_pumpout_settled(ev) { end_dosing(); }
 
 // sign(x): +1 / -1 helper (not shown)
 fn end_dosing() {

@@ -73,7 +73,7 @@ const IR_MAX = 80.0;
 const IR_MAX_JUMP = 5.0;     // vs. the last usable reading, plus ...
 const IR_MAX_DRIFT = 2.0 / 60.0;  // ... this per second since it (deg C/s)
 const BLIND_DECAY = 0.02;    // integral decrease per run without a usable reading
-on(every(PERIOD), "control");
+on(every(PERIOD), "handle_tick");
 
 state.integral = 0.0;
 state.last_target = -1.0;
@@ -137,7 +137,7 @@ fn blind_step(i) {
     #{ duty: clamp(integral + mpc, 0.0, 1.0), integral: integral }
 }
 
-fn control(ev) {
+fn handle_tick(ev) {
     if !thermostat.enabled {
         heater.duty = 0.0;
         thermostat.duty = 0.0;

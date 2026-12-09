@@ -34,7 +34,7 @@ option("level", #{ min: 0.0, max: 1.0, default: 0.1 });
 export("active", #{ default: false, record: true });
 
 const FOLLOW_S = 2.0;
-on(every(FOLLOW_S), "follow");
+on(every(FOLLOW_S), "handle_tick");
 
 state.current = "";     // the namespace currently on ("" = none)
 
@@ -66,7 +66,7 @@ fn set_level(ns, v) {
     }
 }
 
-fn follow(ev) {
+fn handle_tick(ev) {
     let want = "";
     if light.enabled && now() < cycle.light_until {
         want = ns_of(light.led);

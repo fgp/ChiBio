@@ -19,7 +19,7 @@ option("start", #{ min: 0.0, max: 100000.0, default: 0.0 });
 export("uv_level", #{ default: 0.0, record: true });
 export("timept", #{ default: 0.0, record: true });
 
-on(every(5.0), "poll");
+on(every(5.0), "handle_tick");
 
 state.n = 0;
 state.seen = 0;
@@ -31,7 +31,7 @@ fn c4_step(p) {
     #{ uv: 0.001 * x.exp() }
 }
 
-fn poll(ev) {
+fn handle_tick(ev) {
     let n = cycle.cycles;
     if n == state.seen { return; }
     state.seen = n;

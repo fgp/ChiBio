@@ -24,7 +24,7 @@ export("dose_s", #{ default: 0.0, unit: "s" });
 
 const TIMELENGTH = 300;     // minutes between doses
 const MAX_ITERS = 3;
-on(every(5.0), "poll");
+on(every(5.0), "handle_tick");
 
 state.n = 0;
 state.seen = 0;
@@ -45,17 +45,17 @@ fn dose_step(p) {
     #{ iters: iters, dose: dose, level: level, duration: dose }
 }
 
-fn poll(ev) {
+fn handle_tick(ev) {
     let n = cycle.cycles;
     if n == state.seen { return; }
     state.seen = n;
     state.timept = (c6.start + state.n).to_int();
     state.n += 1;
     c6.timept = state.timept.to_float();
-    on(after(pump2.period * pump2.rate.abs() + 0.5), "dose");   // not during output pumping
+    on(after(pump2.period * pump2.rate.abs() + 0.5), "handle_pumped_out");   // not during output pumping
 }
 
-fn dose(ev) {
+fn handle_pumped_out(ev) {
     let r = dose_step(#{ timept: state.timept, dose0: c6.dose0, max_iters: MAX_ITERS });
     if r == () { return; }
     let d = r.duration;
@@ -64,10 +64,10 @@ fn dose(ev) {
     uv.level = r.level;
     c6.uv_level = r.level;
     c6.dose_s = d;
-    on(after(d), "uv_off");
+    on(after(d), "handle_dose_done");
 }
 
-fn uv_off(ev) {
+fn handle_dose_done(ev) {
     uv.level = 0.0;
     c6.uv_level = 0.0;
 }
