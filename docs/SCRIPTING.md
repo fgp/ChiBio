@@ -249,7 +249,7 @@ inside its scope.
 
 | Namespace | Kind | Owner |
 |---|---|---|
-| `heater`, `stir`, `uv`, `laser`, `led_a` … `led_i`, `led_v`, `pump1` … `pump4` | raw actuator resources | the owning script, `manual`, or nobody |
+| `heater`, `stir`, `uv`, `laser`, `led_a` … `led_i`, `led_v`, `pump1` … `pump4` | raw actuator resources | the owning script, a manual session (`manual:<id>`), or nobody |
 | `temp` | sensors (read-only) | runtime |
 | `od` | OD calibration | API / calibration action |
 | `device` | device info (read-only) | runtime |
@@ -283,11 +283,11 @@ re-applied on resume and after a HAL `boot_epoch` change. They are
   whole run. Owning a namespace means owning all its variables.
 * Ownership is held only while a script is **active**, and is exclusive
   across active scripts. A conflict is rejected at the **activation**
-  (`ControlError::ResourceBusy`, naming the owner). The `manual` owner
-  yields resources to a script that is activated. Deactivation releases the
+  (`ControlError::ResourceBusy`, naming the owner). A manual session
+  (B8) yields resources to a script that is activated. Deactivation releases the
   resources (outputs go to their safe values).
 * Writing a raw variable you do not own is an error: *"'heater.duty' is not
-  owned by this script (owner: manual)"*.
+  owned by this script (owner: manual:<session>)"*.
 * The runtime holds a HAL lease per script for its resources and keeps the
   hardware at the desired values only while the script is healthy (§7). When
   a script fails, its resources go to their safe values (0).
@@ -456,8 +456,8 @@ duration does not depend on the script, the runtime or the RPC latency.
    read-only: no hardware, no writes, no `emit`, no `state`/`persist`
    changes (an attempt is an error); reading variables and `now()` is fine.
    A throw refuses the activation (`ControlError::Script` with the message).
-   Then the ownership is taken (`ResourceBusy` names the owner; `manual`
-   yields) and the script runs: every `every` handler at once, with
+   Then the ownership is taken (`ResourceBusy` names the owner; a manual
+   session yields) and the script runs: every `every` handler at once, with
    `ev.first = true` only if it never ran in this experiment.
 3. **Deactivation** (`deactivate_script`, `deactivate_all`, `deactivate()`
    in a script, a failure, the end of the experiment): the stop flag ends a

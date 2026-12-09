@@ -315,7 +315,9 @@ async_client! {
     status() -> ReactorStatus = DEFAULT;
     variables() -> VarSnapshot = DEFAULT;
     set_variable(name: VarName, value: Value) -> Value = DEFAULT;
-    release_manual(resource: String) -> () = DEFAULT;
+    manual_set(session: ManualSession, name: VarName, value: Value) -> Value = DEFAULT;
+    release_manual(session: ManualSession, resource: String) -> () = DEFAULT;
+    manual_keepalive(session: ManualSession) -> Vec<String> = DEFAULT;
     script_state(script: String) -> serde_json::Map<String, serde_json::Value> = DEFAULT;
     join(config: RunConfig) -> () = DEFAULT;
     activate_script(name: String) -> () = DEFAULT;
@@ -593,9 +595,17 @@ impl ReactorControl for ReactorClient {
         let name = name.clone();
         self.run(|c| async move { c.set_variable(name, value).await })
     }
-    fn release_manual(&self, resource: &str) -> ControlResult<()> {
-        let resource = resource.to_string();
-        self.run(|c| async move { c.release_manual(resource).await })
+    fn manual_set(&self, session: &ManualSession, name: &VarName, value: Value) -> ControlResult<Value> {
+        let (session, name) = (session.clone(), name.clone());
+        self.run(|c| async move { c.manual_set(session, name, value).await })
+    }
+    fn release_manual(&self, session: &ManualSession, resource: &str) -> ControlResult<()> {
+        let (session, resource) = (session.clone(), resource.to_string());
+        self.run(|c| async move { c.release_manual(session, resource).await })
+    }
+    fn manual_keepalive(&self, session: &ManualSession) -> ControlResult<Vec<String>> {
+        let session = session.clone();
+        self.run(|c| async move { c.manual_keepalive(session).await })
     }
     fn script_state(&self, script: &str) -> ControlResult<serde_json::Map<String, serde_json::Value>> {
         let script = script.to_string();

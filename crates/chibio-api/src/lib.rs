@@ -54,7 +54,7 @@ pub use chibio_clock as clock;
 pub use chibio_clock::EpochMs;
 
 pub use error::ParseError;
-pub use ids::{Band, DeviceId, Direction, LeaseId, Led, Output, PumpId, Resource, Slot};
+pub use ids::{Band, DeviceId, Direction, LeaseId, Led, ManualSession, Output, PumpId, Resource, Slot};
 
 /// Namespaces defined by the runtime (raw resources, sensors, info, the
 /// script's own `state`). A script may not use one of these as its name

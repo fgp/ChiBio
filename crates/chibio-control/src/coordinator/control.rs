@@ -13,7 +13,8 @@ use chibio_api::control::{
     RunConfig,
 };
 use chibio_api::data::events;
-use chibio_api::vars::{Owner, Value, VarName, VarSnapshot};
+use chibio_api::ids::ManualSession;
+use chibio_api::vars::{Value, VarName, VarSnapshot};
 use serde_json::json;
 
 use super::Coordinator;
@@ -81,6 +82,14 @@ impl ReactorControl for Coordinator {
         Ok(self.inner.store.snapshot())
     }
 
+    fn manual_set(&self, session: &ManualSession, name: &VarName, value: Value) -> ControlResult<Value> {
+        self.inner.manual_set(session, name, value)
+    }
+
+    fn manual_keepalive(&self, session: &ManualSession) -> ControlResult<Vec<String>> {
+        self.inner.manual_keepalive(session)
+    }
+
     fn set_variable(&self, name: &VarName, value: Value) -> ControlResult<Value> {
         let i = &self.inner;
         let old = i.store.get(name.as_str()).ok();
@@ -94,19 +103,8 @@ impl ReactorControl for Coordinator {
         Ok(stored)
     }
 
-    fn release_manual(&self, resource: &str) -> ControlResult<()> {
-        if !chibio_api::RAW_RESOURCES
-            .iter()
-            .any(|(n, _)| *n == resource)
-        {
-            return Err(ControlError::InvalidArgument {
-                message: format!("{resource:?} is not a raw resource"),
-            });
-        }
-        if self.inner.store.release(resource, &Owner::Manual) {
-            self.inner.sink.mark_dirty();
-        }
-        Ok(())
+    fn release_manual(&self, session: &ManualSession, resource: &str) -> ControlResult<()> {
+        self.inner.release_manual(session, resource)
     }
 
     fn script_state(

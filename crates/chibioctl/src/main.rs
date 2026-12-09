@@ -10,6 +10,7 @@
 
 mod fmt;
 mod limits;
+mod manual;
 mod scripttest;
 
 use std::collections::BTreeMap;
@@ -22,7 +23,7 @@ use chibio_api::control::{
     RecordFilter, RecordQuery, RunConfig, ScriptSource, ScriptSpec,
 };
 use chibio_api::hal::{Controller, HalAdmin, Reactor};
-use chibio_api::ids::{DeviceId, Slot};
+use chibio_api::ids::{DeviceId, ManualSession, Slot};
 use chibio_api::safety::SafetyProfile;
 use chibio_api::vars::{Value, VarName};
 use chibio_rpc::client::{HalClient, ReactorClient, SupervisorClient};
@@ -172,10 +173,22 @@ enum ReactorCmd {
         #[arg(long)]
         prefix: Option<String>,
     },
-    /// Write a variable (test limits apply).
-    Set { name: String, value: String },
-    /// Give a raw resource back from manual control.
-    Release { resource: String },
+    /// Write a variable (test limits apply). A raw variable (`heater.duty`,
+    /// `pump1.rate`, ...) is manual control in a manual session: it ends
+    /// when the session is not renewed for 10 s (the output then goes
+    /// safe), i.e. shortly after this command ends unless `--hold`.
+    Set {
+        name: String,
+        value: String,
+        /// Raw variables: keep the session alive until Ctrl-C, then release.
+        #[arg(long)]
+        hold: bool,
+        /// Raw variables: use this manual session id (default: a new one).
+        #[arg(long)]
+        session: Option<String>,
+    },
+    /// Give a raw resource back from a manual session.
+    Release { session: String, resource: String },
     /// Add the reactor to the current experiment with its scripts (all
     /// inactive afterwards).
     Join {
@@ -856,22 +869,56 @@ fn reactor(ctx: &Ctx, device: &str, cmd: ReactorCmd) -> Result<bool> {
                 }
             })?;
         }
-        ReactorCmd::Set { name, value } => {
+        ReactorCmd::Set {
+            name,
+            value,
+            hold,
+            session,
+        } => {
             let name = VarName::new(&name).map_err(|e| anyhow!("{name:?}: {e}"))?;
             let value = fmt::parse_value(&value);
+            let snap = rc.variables()?;
+            let entry = snap
+                .vars
+                .iter()
+                .find(|v| v.meta.name == name)
+                .ok_or_else(|| anyhow!("unknown variable {name}"))?;
             if ctx.limits {
-                let snap = rc.variables()?;
-                let entry = snap
-                    .vars
-                    .iter()
-                    .find(|v| v.meta.name == name)
-                    .ok_or_else(|| anyhow!("unknown variable {name}"))?;
                 limits::check_set(entry, &value, ctx.profile())?;
             }
-            let stored = rc.set_variable(&name, value)?;
-            ctx.print(&stored, || println!("{name} = {}", fmt::value(&stored)))?;
+            if manual::is_manual(entry.meta.kind) {
+                let session = match session {
+                    Some(s) => ManualSession::new(&s).map_err(|e| anyhow!("--session: {e}"))?,
+                    None => manual::new_session(),
+                };
+                let stop = hold.then(manual::interrupt_flag);
+                let stored = rc.manual_set(&session, &name, value)?;
+                ctx.print(&stored, || println!("{name} = {}", fmt::value(&stored)))?;
+                match stop {
+                    Some(stop) => {
+                        eprintln!("holding manual session {session} (Ctrl-C releases)");
+                        let held = manual::hold(&rc, &session, manual::KEEPALIVE_INTERVAL, stop, &|m| {
+                            eprintln!("warning: {m}");
+                        })?;
+                        eprintln!("released {}", held.join(", "));
+                    }
+                    None => eprintln!(
+                        "manual session {session}: the output goes safe about 10 s after \
+                         the last renewal; use --hold to keep it"
+                    ),
+                }
+            } else {
+                if hold || session.is_some() {
+                    bail!("--hold and --session only apply to raw (manual) variables");
+                }
+                let stored = rc.set_variable(&name, value)?;
+                ctx.print(&stored, || println!("{name} = {}", fmt::value(&stored)))?;
+            }
         }
-        ReactorCmd::Release { resource } => rc.release_manual(&resource)?,
+        ReactorCmd::Release { session, resource } => {
+            let session = ManualSession::new(&session).map_err(|e| anyhow!("session: {e}"))?;
+            rc.release_manual(&session, &resource)?
+        }
         ReactorCmd::Join {
             std,
             script,

@@ -1,5 +1,6 @@
 //! Load phase, device variables, `state`, events.
 
+use crate::adapters::testutil::sess;
 use super::*;
 
 const COUNTER: &str = r#"
@@ -115,7 +116,7 @@ fn write_checks_become_script_errors() {
         ("temp.irr", "unknown variable 'temp.irr'"),
         (
             "stir.level = 0.2;",
-            "'stir.level' is not owned by this script (owner: manual)",
+            "'stir.level' is not owned by this script (owner: manual:t1)",
         ),
         ("w.mode = \"x\";", "'w.mode' is an option and read-only for the script"),
         ("temp.ir = 3.0;", "'temp.ir' is a sensor"),
@@ -250,7 +251,7 @@ fn ownership_conflicts_are_rejected_at_activation() {
 fn manual_yields_at_start() {
     let h = harness();
     h.set_api("heater.duty", 0.3);
-    assert_eq!(h.store.owner_of("heater"), Some(Owner::Manual));
+    assert_eq!(h.store.owner_of("heater"), Some(Owner::Manual(sess())));
     h.run(&[("a", "own([\"heater\"]);")]);
     assert_eq!(h.store.owner_of("heater"), Some(Owner::Script("a".into())));
     assert_eq!(h.f("heater.duty"), 0.0);

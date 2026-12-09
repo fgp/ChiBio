@@ -551,7 +551,7 @@ impl Sim {
         }
         // Options are set while the scripts are inactive.
         for (k, v) in iv {
-            self.store.write(k.as_str(), v, Writer::Api).unwrap();
+            crate::adapters::testutil::api_write(&self.store, k.as_str(), v).unwrap();
         }
         for n in scripts {
             self.host.activate(n).unwrap();

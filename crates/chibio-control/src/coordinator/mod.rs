@@ -117,6 +117,7 @@
 //! (records not yet flushed are lost). Tests use that to simulate crashes.
 
 mod control;
+mod manual;
 mod served;
 pub use served::Served;
 pub mod history;
@@ -193,6 +194,9 @@ pub struct CoordinatorConfig {
     pub limits: Limits,
     /// HAL `info` poll and clock-trust poll interval (default 2 s, RPC.md §5).
     pub poll_interval: Duration,
+    /// A manual-control session that is not renewed for this long is released
+    /// and its outputs go safe (docs/UI-BACKEND.md B8; default 10 s).
+    pub manual_session_ttl: Duration,
 }
 
 impl CoordinatorConfig {
@@ -205,6 +209,7 @@ impl CoordinatorConfig {
             storage: StorageConfig::default(),
             limits: Limits::default(),
             poll_interval: Duration::from_secs(2),
+            manual_session_ttl: Duration::from_secs(10),
         }
     }
 }
@@ -305,6 +310,9 @@ pub(crate) struct Inner {
     life: Mutex<Life>,
     status: RwLock<StatusCell>,
     wake: Signal,
+    /// Live manual sessions: id -> the time by which it must be renewed
+    /// (`manual.rs`). Not persisted.
+    manual: Mutex<BTreeMap<chibio_api::ids::ManualSession, MonoTime>>,
     stop: AtomicBool,
     /// Set first thing in [`Coordinator::shutdown`]: from then on no
     /// lifecycle operation (start, stop, join, leave, configure, resume) acts,
@@ -415,6 +423,7 @@ impl Coordinator {
                 last_checkpoint: None,
             }),
             wake: Signal::new(),
+            manual: Mutex::new(BTreeMap::new()),
             stop: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             started: clock.now(),
@@ -576,6 +585,9 @@ fn maintenance(inner: Arc<Inner>, registered: std::sync::mpsc::Sender<()>) {
             next_poll = now + inner.cfg.poll_interval;
         }
         let mut deadline = next_poll;
+        if let Some(d) = inner.expire_manual(now) {
+            deadline = deadline.min(d);
+        }
         match inner.housekeeping() {
             None => deadline = deadline.min(now + Duration::from_millis(50)),
             Some(Some(d)) => deadline = deadline.min(d),
@@ -1283,14 +1295,6 @@ impl Inner {
         }
     }
 
-    fn reclaim_manual(&self, cp: &LoadedCheckpoint) {
-        for ns in &cp.data.run.manual_owned {
-            if let Err(e) = self.store.claim(&[ns.as_str()], &Owner::Manual) {
-                tracing::warn!("re-claiming {ns} for manual control: {e}");
-            }
-        }
-    }
-
     /// Resumes a joined reactor after a process restart (maintenance thread,
     /// device Ready): the scripts that were active are re-activated, without
     /// their activation check.
@@ -1312,9 +1316,6 @@ impl Inner {
             events::RESUME,
             json!({"checkpoint_seq": cp_seq, "data_seq": data_seq, "gap_s": gap}),
         );
-        if let Some(cp) = &cp {
-            self.reclaim_manual(cp);
-        }
         self.sink.set_samples(true);
         let t_exp = self.sink.t_exp().unwrap_or(0.0);
         let res = self.host.start(StartOptions {
@@ -1570,14 +1571,13 @@ impl Inner {
             std::thread::sleep(Duration::from_millis(20));
         };
         if life.host_started {
-            // Keep the desired outputs and the manual ownership for the
-            // resume. The host reports the active set as it was when it was
+            // Keep the desired outputs for the resume (manual sessions end
+            // with the process: B8). The host reports the active set as it was when it was
             // stopped, so the resume re-activates exactly these scripts.
             let values = self.store.persisted_values();
-            let manual = manual_owned(&self.store);
             self.host.stop();
             self.sink.set_samples(false);
-            let _ = self.persist(&mut life, true, Some((values, manual)));
+            let _ = self.persist(&mut life, true, Some(values));
         } else if life.run.is_some() && (self.sink.stream().is_some() || self.sink.is_dirty()) {
             let _ = self.persist(&mut life, true, None);
         }
@@ -1599,7 +1599,7 @@ impl Inner {
         &self,
         life: &mut Life,
         force: bool,
-        over: Option<(BTreeMap<VarName, Value>, Vec<String>)>,
+        over: Option<BTreeMap<VarName, Value>>,
     ) -> Result<(), DbError> {
         let host_started = life.host_started;
         let Some(run) = life.run.as_mut() else {
@@ -1649,14 +1649,10 @@ impl Inner {
         &self,
         run: &Run,
         host_started: bool,
-        over: Option<(BTreeMap<VarName, Value>, Vec<String>)>,
+        over: Option<BTreeMap<VarName, Value>>,
     ) -> Option<CheckpointData> {
         let names: Vec<String> = run.config.as_ref()?.scripts.iter().map(|s| s.name.clone()).collect();
-        let (over_values, over_manual) = match over {
-            Some((v, m)) => (Some(v), Some(m)),
-            None => (None, None),
-        };
-        let manual = over_manual.unwrap_or_else(|| manual_owned(&self.store));
+        let over_values = over;
         let state_files =
             |states: &BTreeMap<String, serde_json::Map<String, serde_json::Value>>| {
                 states
@@ -1691,7 +1687,6 @@ impl Inner {
                         timers: snap.timers.clone(),
                         last_runs: snap.last_runs.clone(),
                         scripts: snap.persisted_scripts(&names),
-                        manual_owned: manual,
                     },
                     vars: VarsFile {
                         schema: SCHEMA_VERSION,
@@ -1736,10 +1731,4 @@ fn lock_try<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
     }
 }
 
-fn manual_owned(store: &Store) -> Vec<String> {
-    RAW_RESOURCES
-        .iter()
-        .map(|(n, _)| n.to_string())
-        .filter(|n| store.owner_of(n) == Some(Owner::Manual))
-        .collect()
-}
+

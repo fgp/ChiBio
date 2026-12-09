@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::data::{ExperimentFile, HistoryPoint, Record};
 use crate::hal::{HalError, HalHealth, LedVersion, ReactorState, ScanResult, Spectrum, SpectrumRequest, Temperatures};
-use crate::ids::{Band, DeviceId, Output, Slot};
+use crate::ids::{Band, DeviceId, ManualSession, Output, Slot};
 use crate::safety::HeaterLock;
 use crate::time::TimeStatus;
 use crate::vars::{VarName, VarSnapshot, Value, VarType};
@@ -434,9 +434,10 @@ pub trait ReactorControl: Send + Sync {
     ///
     /// * Exported variables: only if `writable`. Options: always.
     ///   Calibration: always.
-    /// * Raw variables (`heater.duty`, …): manual control. If no script owns
-    ///   the resource, the `manual` owner takes it (and keeps it applied); if a
-    ///   script owns it → `ResourceBusy`.
+    /// * Raw variables (`heater.duty`, `pump1.rate`, `pump1.period`, …) are
+    ///   **not** written here: manual control goes through
+    ///   [`manual_set`](Self::manual_set) (B8) and this call rejects them
+    ///   (`ReadOnly`, the reason points to `manual_set`).
     /// * Validates type and range (`TypeMismatch`, `OutOfRange`; setpoints are
     ///   capped by the safety config). Sensors / info → `ReadOnly`.
     ///
@@ -444,9 +445,38 @@ pub trait ReactorControl: Send + Sync {
     /// next read; hardware is applied asynchronously by the adapters.
     fn set_variable(&self, name: &VarName, value: Value) -> ControlResult<Value>;
 
-    /// Gives a raw resource namespace (e.g. `"heater"`) back from `manual`:
-    /// its outputs go to their safe value. No-op if `manual` does not own it.
-    fn release_manual(&self, resource: &str) -> ControlResult<()>;
+    /// Manual control of a raw variable (`heater.duty`, `pump1.rate`,
+    /// `pump1.period`, …; docs/UI-BACKEND.md B8), on behalf of a manual
+    /// `session` (an id the client chooses; the first call creates it).
+    /// Plain on/off/value: there is no duration.
+    ///
+    /// * Unowned resource: the session takes it (and the reactor keeps the
+    ///   output applied while the session is alive). `led_v` takes `led_b`
+    ///   and `led_i` too.
+    /// * Owned by a script, or by another manual session: `ResourceBusy`
+    ///   naming the holder (`script:<name>` / `manual:<session>`).
+    /// * Not a raw variable: `InvalidArgument` (use `set_variable`).
+    /// * Validates like `set_variable`. Renews the session.
+    ///
+    /// The session lives while it is renewed (this call, `manual_keepalive`);
+    /// after `manual_session_ttl` (default 10 s) without renewal the reactor
+    /// releases all its resources and the outputs go safe. Records
+    /// `variable_set` (with the session), and `manual_released` on release.
+    fn manual_set(&self, session: &ManualSession, name: &VarName, value: Value) -> ControlResult<Value>;
+
+    /// Gives a raw resource namespace (e.g. `"heater"`) back from the
+    /// session: its outputs go to their safe value. No-op if `session` does
+    /// not own it (another session's or a script's resource is not touched).
+    /// Urgent: never dropped for a passed deadline.
+    fn release_manual(&self, session: &ManualSession, resource: &str) -> ControlResult<()>;
+
+    /// Renews `session` (every resource it holds) and returns the raw
+    /// resource namespaces it holds now. An unknown or expired session (also
+    /// after a reactor restart) is not an error: it holds nothing, the list
+    /// is empty, and nothing is created. A client that expects resources and
+    /// gets fewer knows it lost them. Urgent: not dropped for a passed
+    /// deadline.
+    fn manual_keepalive(&self, session: &ManualSession) -> ControlResult<Vec<String>>;
 
     /// Committed `state` map of a script (read-only, for debugging).
     fn script_state(&self, script: &str) -> ControlResult<serde_json::Map<String, serde_json::Value>>;

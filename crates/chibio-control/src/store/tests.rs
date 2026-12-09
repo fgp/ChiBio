@@ -1,3 +1,4 @@
+use crate::adapters::testutil::sess;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chibio_api::control::ControlError;
@@ -207,7 +208,7 @@ fn ownership_rules() {
     assert!(e.to_string().contains("script:thermostat"));
     // API write to a script-owned resource: busy.
     assert!(matches!(
-        s.write("heater.duty", Value::Float(0.1), Writer::Api),
+        s.write("heater.duty", Value::Float(0.1), Writer::Manual(&sess())),
         Err(ControlError::ResourceBusy { ref resource, .. }) if resource == "heater"
     ));
     // The other script's claim is all-or-nothing.
@@ -240,12 +241,12 @@ fn ownership_rules() {
 #[test]
 fn manual_takes_and_yields() {
     let s = std_store();
-    s.write("heater.duty", Value::Float(0.2), Writer::Api)
+    s.write("heater.duty", Value::Float(0.2), Writer::Manual(&sess()))
         .unwrap();
-    assert_eq!(s.owner_of("heater"), Some(Owner::Manual));
+    assert_eq!(s.owner_of("heater"), Some(Owner::Manual(sess())));
     // Failed validation must not claim.
     assert!(
-        s.write("stir.level", Value::Float(7.0), Writer::Api)
+        s.write("stir.level", Value::Float(7.0), Writer::Manual(&sess()))
             .is_err()
     );
     assert_eq!(s.owner_of("stir"), Some(Owner::None));
@@ -254,10 +255,10 @@ fn manual_takes_and_yields() {
     assert_eq!(s.owner_of("heater"), Some(script("thermostat")));
     assert_eq!(s.get("heater.duty").unwrap(), Value::Float(0.0));
     // Manual release.
-    s.write("stir.level", Value::Float(0.5), Writer::Api)
+    s.write("stir.level", Value::Float(0.5), Writer::Manual(&sess()))
         .unwrap();
-    assert!(s.release("stir", &Owner::Manual));
-    assert!(!s.release("stir", &Owner::Manual));
+    assert!(s.release("stir", &Owner::Manual(sess())));
+    assert!(!s.release("stir", &Owner::Manual(sess())));
     assert_eq!(s.get("stir.level").unwrap(), Value::Float(0.0));
 }
 
@@ -268,21 +269,21 @@ fn led_v_requires_blue_and_lime() {
     assert!(s.claim(&["led_v", "led_b"], &script("a")).is_err());
     s.claim(&["led_v", "led_b", "led_i"], &script("a")).unwrap();
     assert!(matches!(
-        s.write("led_v.level", Value::Float(0.3), Writer::Api),
+        s.write("led_v.level", Value::Float(0.3), Writer::Manual(&sess())),
         Err(ControlError::ResourceBusy { .. })
     ));
     // Manual writing led_v takes the companions along.
     let s2 = std_store();
-    s2.write("led_v.level", Value::Float(0.3), Writer::Api)
+    s2.write("led_v.level", Value::Float(0.3), Writer::Manual(&sess()))
         .unwrap();
     for ns in ["led_v", "led_b", "led_i"] {
-        assert_eq!(s2.owner_of(ns), Some(Owner::Manual), "{ns}");
+        assert_eq!(s2.owner_of(ns), Some(Owner::Manual(sess())), "{ns}");
     }
     // ... unless a script holds one of them (and then nothing is taken).
     let s3 = std_store();
     s3.claim(&["led_i"], &script("a")).unwrap();
     assert!(matches!(
-        s3.write("led_v.level", Value::Float(0.3), Writer::Api),
+        s3.write("led_v.level", Value::Float(0.3), Writer::Manual(&sess())),
         Err(ControlError::ResourceBusy { .. })
     ));
     assert_eq!(s3.owner_of("led_v"), Some(Owner::None));
@@ -411,7 +412,7 @@ fn declare_validation() {
 fn snapshots_are_consistent_and_versioned() {
     let s = std_store();
     let v0 = s.snapshot();
-    s.write("heater.duty", Value::Float(0.5), Writer::Api)
+    s.write("heater.duty", Value::Float(0.5), Writer::Manual(&sess()))
         .unwrap();
     let v1 = s.snapshot();
     assert!(v1.version > v0.version);
@@ -430,7 +431,7 @@ fn snapshots_are_consistent_and_versioned() {
         .iter()
         .find(|e| e.meta.name.as_str() == "heater.duty")
         .unwrap();
-    assert_eq!(e.meta.owner, Owner::Manual);
+    assert_eq!(e.meta.owner, Owner::Manual(sess()));
     assert!(e.updated.is_some());
     assert!(
         v0.vars
@@ -472,7 +473,7 @@ fn concurrent_readers_and_writers() {
         std::thread::spawn(move || {
             for i in 0..2000 {
                 s.write("t.a", Value::Int(i), Writer::Script("t")).unwrap();
-                s.write("heater.duty", Value::Float((i % 2) as f64), Writer::Api)
+                s.write("heater.duty", Value::Float((i % 2) as f64), Writer::Manual(&sess()))
                     .ok();
             }
         })
@@ -501,24 +502,24 @@ fn change_hooks() {
         // Hooks run outside the lock, so they may read the store.
         let _ = s2.snapshot();
     }));
-    s.write("heater.duty", Value::Float(0.5), Writer::Api)
+    s.write("heater.duty", Value::Float(0.5), Writer::Manual(&sess()))
         .unwrap(); // owner + value
     assert_eq!(
         (values.load(Ordering::SeqCst), owners.load(Ordering::SeqCst)),
         (1, 1)
     );
     assert!(
-        s.write("heater.duty", Value::Float(5.0), Writer::Api)
+        s.write("heater.duty", Value::Float(5.0), Writer::Manual(&sess()))
             .is_err()
     ); // rejected: no event
     assert_eq!(values.load(Ordering::SeqCst), 1);
-    s.release("heater", &Owner::Manual); // value reset + owner
+    s.release("heater", &Owner::Manual(sess())); // value reset + owner
     assert_eq!(
         (values.load(Ordering::SeqCst), owners.load(Ordering::SeqCst)),
         (2, 2)
     );
     s.unsubscribe(id);
-    s.write("heater.duty", Value::Float(0.1), Writer::Api)
+    s.write("heater.duty", Value::Float(0.1), Writer::Manual(&sess()))
         .unwrap();
     assert_eq!(values.load(Ordering::SeqCst), 2);
 }
@@ -528,7 +529,7 @@ fn persist_and_restore() {
     let s = std_store();
     s.write("od.cal_b", Value::Float(50000.0), Writer::Api)
         .unwrap();
-    s.write("pump2.period", Value::Float(120.0), Writer::Api)
+    s.write("pump2.period", Value::Float(120.0), Writer::Manual(&sess()))
         .unwrap();
     let p = s.persisted_values();
     assert_eq!(p[&VarName::new("od.cal_b").unwrap()], Value::Float(50000.0));

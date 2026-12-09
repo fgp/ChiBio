@@ -149,7 +149,10 @@ fn reactor_control_every_method() {
     for v in [Value::Float(0.1 + 0.2), Value::Float(3.0), Value::Int(-7), Value::Bool(true), Value::String("sträng \"q\"".into())] {
         assert_eq!(client.set_variable(&vn("thermostat.target"), v.clone()).unwrap(), v);
     }
-    client.release_manual("heater").unwrap();
+    let sess = ManualSession::new("sess-1").unwrap();
+    assert_eq!(client.manual_set(&sess, &vn("heater.duty"), Value::Float(0.2)).unwrap(), Value::Float(0.2));
+    assert_eq!(client.manual_keepalive(&sess).unwrap(), vec!["heater".to_string()]);
+    client.release_manual(&sess, "heater").unwrap();
     assert_eq!(client.script_state("thermostat").unwrap(), script_state_map());
     client.join(run_config()).unwrap();
     client.activate_script("thermostat").unwrap();
