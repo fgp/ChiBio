@@ -1,10 +1,8 @@
 //! The controller checkpoint as stored (docs/STATE.md §5).
 //!
-//! Schema 3: one row per device in `checkpoints`, overwritten in place; the
-//! `data` column is the zlib (deflate) compression of the JSON of one
+//! One row per device in `checkpoints`, overwritten in place; the `data`
+//! column is the zlib (deflate) compression of the JSON of one
 //! [`CheckpointData`] object `{"run": …, "vars": …, "script_state": …}`.
-//! Schemas 1 and 2: a table with the newest two checkpoints per device and
-//! three plain-JSON text columns; [`read_checkpoint`] reads both.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -98,71 +96,19 @@ pub fn decode_checkpoint(blob: &[u8]) -> Result<CheckpointData> {
     Ok(data)
 }
 
-/// A schema-1/2 checkpoint row: `(seq, written_at, last_record_seq, run, vars, script_state)`.
-pub type LegacyRow = (i64, i64, i64, String, String, String);
-
-/// The schema-1/2 rows of a device, newest first.
-pub fn legacy_checkpoint_rows(conn: &Connection, dev: i64) -> Result<Vec<LegacyRow>> {
-    let mut st = conn.prepare_cached(
-        "SELECT seq, written_at, last_record_seq, run, vars, script_state FROM checkpoints
-         WHERE dev = ?1 ORDER BY seq DESC",
-    )?;
-    let rows = st
-        .query_map([dev], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
-        .collect::<std::result::Result<_, _>>()?;
-    Ok(rows)
-}
-
-/// Parses the three text columns of a schema-1/2 row.
-pub fn parse_legacy_checkpoint(run: &str, vars: &str, ss: &str) -> Result<CheckpointData> {
-    let bad = |what: &str, e: serde_json::Error| DbError::BadCheckpoint(format!("{what}: {e}"));
-    let data = CheckpointData {
-        run: serde_json::from_str(run).map_err(|e| bad("run", e))?,
-        vars: serde_json::from_str(vars).map_err(|e| bad("vars", e))?,
-        script_state: serde_json::from_str(ss).map_err(|e| bad("script_state", e))?,
-    };
-    check_schemas(&data)?;
-    Ok(data)
-}
-
-/// The stored checkpoint of device `dev`; `version` is the database's
-/// `user_version`. `None` if the device has none. Schema 3: a row that does
-/// not decode is [`DbError::BadCheckpoint`] (there is no older one to fall
-/// back to). Schemas 1/2: the newest of the rows that parse, as the old
-/// writer's recovery did; [`DbError::BadCheckpoint`] if rows exist but none
-/// parses.
-pub fn read_checkpoint(conn: &Connection, version: i32, dev: i64) -> Result<Option<StoredCheckpoint>> {
-    if version >= 3 {
-        let row: Option<(i64, i64, Vec<u8>)> = conn
-            .query_row("SELECT written_at, last_record_seq, data FROM checkpoints WHERE dev = ?1", [dev], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })
-            .optional()?;
-        return row
-            .map(|(written_at, last, blob)| {
-                Ok(StoredCheckpoint {
-                    written_at: EpochMs(written_at),
-                    last_record_seq: last as u64,
-                    data: decode_checkpoint(&blob)?,
-                })
-            })
-            .transpose();
-    }
-    let rows = legacy_checkpoint_rows(conn, dev)?;
-    let mut errors = Vec::new();
-    for (seq, written_at, last, run, vars, ss) in &rows {
-        match parse_legacy_checkpoint(run, vars, ss) {
-            Ok(data) => {
-                return Ok(Some(StoredCheckpoint {
-                    written_at: EpochMs(*written_at),
-                    last_record_seq: *last as u64,
-                    data,
-                }));
-            }
-            Err(e) => errors.push(format!("#{seq}: {e}")),
-        }
-    }
-    if errors.is_empty() { Ok(None) } else { Err(DbError::BadCheckpoint(errors.join("; "))) }
+/// The stored checkpoint of device `dev`; `None` if the device has none. A
+/// row that does not decode is [`DbError::BadCheckpoint`] (there is no older
+/// one to fall back to).
+pub fn read_checkpoint(conn: &Connection, dev: i64) -> Result<Option<StoredCheckpoint>> {
+    let row: Option<(i64, i64, Vec<u8>)> = conn
+        .query_row("SELECT written_at, last_record_seq, data FROM checkpoints WHERE dev = ?1", [dev], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .optional()?;
+    row.map(|(written_at, last, blob)| {
+        Ok(StoredCheckpoint { written_at: EpochMs(written_at), last_record_seq: last as u64, data: decode_checkpoint(&blob)? })
+    })
+    .transpose()
 }
 
 #[derive(Deserialize)]
@@ -177,12 +123,7 @@ struct Peek {
 /// Newest `last_commit_wall` over all checkpoints (clock-trust check).
 /// Checkpoints that do not decode are skipped (the clock check is
 /// best-effort; a resume reports them).
-pub fn newest_commit_wall(conn: &Connection, version: i32) -> Result<Option<EpochMs>> {
-    if version < 3 {
-        let v: Option<i64> =
-            conn.query_row("SELECT max(json_extract(run, '$.last_commit_wall')) FROM checkpoints WHERE json_valid(run)", [], |r| r.get(0))?;
-        return Ok(v.map(EpochMs));
-    }
+pub fn newest_commit_wall(conn: &Connection) -> Result<Option<EpochMs>> {
     let blobs: Vec<Vec<u8>> = conn
         .prepare_cached("SELECT data FROM checkpoints")?
         .query_map([], |r| r.get(0))?

@@ -117,18 +117,17 @@ fn arguments_are_checked() {
 }
 
 #[test]
-fn a_newer_schema_is_refused_and_an_older_one_is_read() {
+fn another_schema_version_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let (p, sup) = new_db(tmp.path());
     write(&p, DEV_A, &[s(1, 1.0, 1.0, 0, false)]);
     let n = names(&["cycle.od"]);
     let a = dev(DEV_A);
-    // Schema 1 (no index): the same answer, just a slower plan.
-    sup.connection().execute_batch("DROP INDEX records_t_exp").unwrap();
-    sup.connection().pragma_update(None, "user_version", 1).unwrap();
     assert_eq!(history_range(&p, &a, &n, 0.0, 2.0, 1).unwrap().series[0].points[0].n, 1);
-    sup.connection().pragma_update(None, "user_version", schema::SCHEMA_VERSION + 1).unwrap();
-    assert!(matches!(history_range(&p, &a, &n, 0.0, 2.0, 1), Err(DbError::UnsupportedVersion { .. })));
+    for v in [0, schema::SCHEMA_VERSION + 1] {
+        sup.connection().pragma_update(None, "user_version", v).unwrap();
+        assert!(matches!(history_range(&p, &a, &n, 0.0, 2.0, 1), Err(DbError::UnsupportedVersion { .. })));
+    }
 }
 
 #[test]

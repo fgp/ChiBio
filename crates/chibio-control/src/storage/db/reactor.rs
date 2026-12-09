@@ -15,7 +15,7 @@ use chibio_store_read::{
     CheckpointData, RunConfig, SegmentInfo, dev_of, encode_checkpoint, last_seq, load_run_config, read_checkpoint,
     read_records, read_segments,
 };
-use super::{DbError, Result, TickReport, VType, json_err, open_rw, schema, wal_bytes, wal_checkpoint};
+use super::{DbError, Result, TickReport, VType, open_rw, wal_bytes, wal_checkpoint};
 
 /// A checkpoint as loaded.
 #[derive(Clone, Debug, PartialEq)]
@@ -86,21 +86,11 @@ pub struct ReactorDb {
     vars: HashMap<(String, VType), i64>,
 }
 
-fn to_json<T: serde::Serialize>(v: &T, what: &str) -> Result<String> {
-    serde_json::to_string(v).map_err(json_err(what))
-}
-
 impl ReactorDb {
     /// Opens the experiment database for `device`. Never creates the file
-    /// (the supervisor does) and refuses unknown schema versions.
+    /// (the supervisor does) and refuses other schema versions.
     pub fn open(path: &Path, device: &DeviceId) -> Result<ReactorDb> {
-        let (conn, version) = open_rw(path)?;
-        if version < schema::SCHEMA_VERSION {
-            return Err(DbError::Invalid(format!(
-                "{}: schema version {version} is not migrated yet (the supervisor does that when it opens the experiment)",
-                path.display()
-            )));
-        }
+        let conn = open_rw(path)?;
         let mut db = ReactorDb {
             conn,
             path: path.to_path_buf(),
@@ -169,7 +159,7 @@ impl ReactorDb {
         let run_config = load_run_config(&tx, dev)?;
         // One row per device; an undecodable one is an error (no older one
         // to fall back to): the run must not resume from guesses.
-        let checkpoint = read_checkpoint(&tx, schema::SCHEMA_VERSION, dev)?.map(|c| LoadedCheckpoint {
+        let checkpoint = read_checkpoint(&tx, dev)?.map(|c| LoadedCheckpoint {
             written_at: c.written_at,
             last_record_seq: c.last_record_seq,
             data: c.data,
@@ -228,7 +218,7 @@ impl ReactorDb {
                         return Err(DbError::Invalid(format!("script {}: sha256 does not match its source", s.name)));
                     }
                 }
-                Some((rc, to_json(&rc.initial_values, "initial_values")?))
+                Some(rc)
             }
             None => None,
         };
@@ -256,11 +246,8 @@ impl ReactorDb {
                 |r| r.get(0),
             )?,
         };
-        if let Some((rc, initial)) = &run_config {
-            tx.execute(
-                "INSERT INTO run_config (dev, first_start, initial_values) VALUES (?1, ?2, ?3)",
-                params![dev, rc.first_start.0, initial],
-            )?;
+        if let Some(rc) = &run_config {
+            tx.execute("INSERT INTO run_config (dev, first_start) VALUES (?1, ?2)", params![dev, rc.first_start.0])?;
             let mut st = tx.prepare_cached(
                 "INSERT INTO scripts (dev, name, origin, sha256, source) VALUES (?1, ?2, ?3, ?4, ?5)",
             )?;

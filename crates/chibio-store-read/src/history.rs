@@ -179,7 +179,7 @@ pub fn history_range_with(
     if names.len() > MAX_NAMES {
         return invalid(format!("{} names; at most {MAX_NAMES}", names.len()));
     }
-    let (conn, _version) = open_ro(db_path)?;
+    let conn = open_ro(db_path)?;
     conn.busy_timeout(limits.busy_timeout)?;
     let lim = limits.statement_timeout;
     let bucket_s = (to_t_exp - from_t_exp) / max_points as f64;

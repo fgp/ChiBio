@@ -1477,7 +1477,6 @@ impl Inner {
         // first checkpoint, in one transaction.
         run.config = Some(DbRunConfig {
             first_start: self.clock.wall(),
-            initial_values: BTreeMap::new(),
             scripts: sources,
         });
         run.config_pending = true;

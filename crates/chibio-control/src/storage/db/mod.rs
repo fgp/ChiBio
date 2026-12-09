@@ -77,9 +77,9 @@ pub fn db_path(experiment_dir: &Path) -> PathBuf {
 }
 
 /// Opens an existing database read-write (never creates it) and sets the
-/// connection pragmas. Checks `application_id` and that the version is at
-/// most [`schema::SCHEMA_VERSION`]; returns the version.
-pub(crate) fn open_rw(path: &Path) -> Result<(Connection, i32)> {
+/// connection pragmas. Checks `application_id` and that the version is
+/// [`schema::SCHEMA_VERSION`].
+pub(crate) fn open_rw(path: &Path) -> Result<Connection> {
     if !path.exists() {
         return Err(DbError::NotFound(path.to_path_buf()));
     }
@@ -88,7 +88,7 @@ pub(crate) fn open_rw(path: &Path) -> Result<(Connection, i32)> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI,
     )?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
-    let version = check_header(&conn, path)?;
+    check_header(&conn, path)?;
     let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
     if !mode.eq_ignore_ascii_case("wal") {
         return Err(DbError::Invalid(format!("{}: cannot switch to WAL (journal_mode {mode})", path.display())));
@@ -96,7 +96,7 @@ pub(crate) fn open_rw(path: &Path) -> Result<(Connection, i32)> {
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "wal_autocheckpoint", 0)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
-    Ok((conn, version))
+    Ok(conn)
 }
 
 /// `PRAGMA wal_checkpoint(<mode>)`.

@@ -1,24 +1,8 @@
 //! The schema of `experiment.sqlite` (docs/SQLITE-STORAGE-PLAN.md §3).
 //!
-//! Version history (`PRAGMA user_version`):
-//! * 1 — initial schema.
-//! * 2 — `experiment.notes` (B7, free text, at most [`MAX_NOTES_BYTES`]) and
-//!   the index `records_t_exp (dev, t_exp)` for range queries (B4).
-//! * 3 — `checkpoints` is one row per device, overwritten in place, with the
-//!   deflate-compressed JSON of the whole checkpoint in one BLOB column
-//!   (SQLITE-STORAGE-PLAN.md §16; the old table had the newest two
-//!   checkpoints per device as three JSON text columns).
-//!
-//! A migration from version `n` to `n + 1` is `MIGRATIONS[n - 1]`; the
-//! supervisor applies them when it opens an experiment. Reactors refuse a
-//! version they do not know (newer than [`SCHEMA_VERSION`]).
-
-use rusqlite::Connection;
-
-use chibio_store_read::checkpoint::{
-    checkpoint_json, compress_checkpoint_json, legacy_checkpoint_rows, parse_legacy_checkpoint,
-};
-use chibio_store_read::{Result, json_err};
+//! There is one schema, created fresh with the database ([`SCHEMA`]).
+//! `PRAGMA user_version` is [`SCHEMA_VERSION`] and is checked for equality
+//! only: a database of any other version is refused. There are no migrations.
 
 // Defined with the readers (`chibio-store-read`).
 pub use chibio_store_read::{APPLICATION_ID, SCHEMA_VERSION};
@@ -30,10 +14,8 @@ pub const MAX_NOTES_BYTES: usize = 64 * 1024;
 /// measured the flash writes of 4096 vs 1024 (SQLITE-STORAGE-PLAN.md §12).
 pub const PAGE_SIZE: u32 = 4096;
 
-/// Creates schema version 1 in an empty database (inside a transaction). A
-/// new database then gets [`MIGRATIONS`] applied, so there is one definition
-/// of each later change.
-pub const SCHEMA_V1: &str = r#"
+/// Creates the schema in an empty database (inside a transaction).
+pub const SCHEMA: &str = r#"
 -- Experiment metadata (replaces experiment.json); supervisor-owned.
 CREATE TABLE experiment (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -41,7 +23,9 @@ CREATE TABLE experiment (
   name TEXT NOT NULL,
   created INTEGER NOT NULL,
   created_clock TEXT NOT NULL,
-  ended INTEGER
+  ended INTEGER,
+  -- Free text (docs/UI-BACKEND.md B7), at most MAX_NOTES_BYTES.
+  notes TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
 -- Devices. The reactor inserts its own row at its first start (joined_at);
@@ -57,8 +41,7 @@ CREATE TABLE devices (
 -- Run configuration, written once at the first start of the device.
 CREATE TABLE run_config (
   dev INTEGER PRIMARY KEY REFERENCES devices,
-  first_start INTEGER NOT NULL,
-  initial_values TEXT NOT NULL
+  first_start INTEGER NOT NULL
 ) STRICT;
 
 CREATE TABLE scripts (
@@ -97,6 +80,7 @@ CREATE TABLE records (
   PRIMARY KEY (dev, seq)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX records_event ON records(dev, event) WHERE event IS NOT NULL;
+CREATE INDEX records_t_exp ON records(dev, t_exp);
 
 CREATE TABLE variables (
   var INTEGER PRIMARY KEY,
@@ -114,17 +98,13 @@ CREATE TABLE sample_values (
   FOREIGN KEY (dev, seq) REFERENCES records
 ) STRICT, WITHOUT ROWID;
 
--- Controller checkpoints (schema 1; replaced by one row per device in
--- version 3, see `checkpoints_v3`): the newest two per device are kept.
+-- Controller checkpoint: one row per device, overwritten in place; `data` is
+-- the zlib-compressed JSON of the whole checkpoint (chibio_store_read::checkpoint).
 CREATE TABLE checkpoints (
-  dev INTEGER NOT NULL REFERENCES devices,
-  seq INTEGER NOT NULL,
+  dev INTEGER PRIMARY KEY REFERENCES devices,
   written_at INTEGER NOT NULL,
   last_record_seq INTEGER NOT NULL,
-  run TEXT NOT NULL,
-  vars TEXT NOT NULL,
-  script_state TEXT NOT NULL,
-  PRIMARY KEY (dev, seq)
+  data BLOB NOT NULL
 ) STRICT;
 
 -- Sample values with the clock corrections applied; unresolved (and never
@@ -151,81 +131,3 @@ LEFT JOIN segments s ON s.dev = r.dev AND s.segment = r.segment
 WHERE NOT (coalesce(s.unresolved, 0) AND s.gap_s IS NULL);
 "#;
 
-/// One migration step.
-pub enum Migration {
-    Sql(&'static str),
-    /// Needs code (here: compressing the checkpoints).
-    Rust(fn(&Connection) -> Result<()>),
-}
-
-impl Migration {
-    /// Applies the step; the caller wraps it in a transaction.
-    pub fn apply(&self, conn: &Connection) -> Result<()> {
-        match self {
-            Migration::Sql(sql) => Ok(conn.execute_batch(sql)?),
-            Migration::Rust(f) => f(conn),
-        }
-    }
-}
-
-/// Migrations: `MIGRATIONS[n - 1]` takes version `n` to `n + 1`.
-pub const MIGRATIONS: &[Migration] = &[
-    // 1 -> 2
-    Migration::Sql(
-        r#"
-ALTER TABLE experiment ADD COLUMN notes TEXT NOT NULL DEFAULT '';
-CREATE INDEX records_t_exp ON records(dev, t_exp);
-"#,
-    ),
-    // 2 -> 3
-    Migration::Rust(checkpoints_v3),
-];
-
-/// Schema 3 `checkpoints`: one row per device, `INSERT … ON CONFLICT(dev) DO
-/// UPDATE` overwrites it in place; `data` is the zlib-compressed JSON of the
-/// checkpoint (`chibio_store_read::checkpoint`).
-const CHECKPOINTS_V3: &str = r#"
-CREATE TABLE checkpoints_v3 (
-  dev INTEGER PRIMARY KEY REFERENCES devices,
-  written_at INTEGER NOT NULL,
-  last_record_seq INTEGER NOT NULL,
-  data BLOB NOT NULL
-) STRICT;
-"#;
-
-/// 2 -> 3: converts the newest checkpoint of each device (the newest that
-/// parses; if none does, the newest one's texts as they are, so that a
-/// resume reports it as it did before) and drops the old table.
-fn checkpoints_v3(conn: &Connection) -> Result<()> {
-    conn.execute_batch(CHECKPOINTS_V3)?;
-    let devs: Vec<i64> = conn
-        .prepare("SELECT DISTINCT dev FROM checkpoints ORDER BY dev")?
-        .query_map([], |r| r.get(0))?
-        .collect::<std::result::Result<_, _>>()?;
-    for dev in devs {
-        let rows = legacy_checkpoint_rows(conn, dev)?;
-        let mut chosen = None;
-        for row in &rows {
-            if let Ok(data) = parse_legacy_checkpoint(&row.3, &row.4, &row.5) {
-                chosen = Some((row, checkpoint_json(&data)?));
-                break;
-            }
-        }
-        let (row, json) = match (chosen, rows.first()) {
-            (Some(c), _) => c,
-            (None, Some(newest)) => {
-                // Keep what is there, in the new container.
-                let text = |s: &str| serde_json::from_str(s).unwrap_or_else(|_| serde_json::Value::String(s.into()));
-                let v = serde_json::json!({"run": text(&newest.3), "vars": text(&newest.4), "script_state": text(&newest.5)});
-                (newest, serde_json::to_vec(&v).map_err(json_err("checkpoint"))?)
-            }
-            (None, None) => continue,
-        };
-        conn.execute(
-            "INSERT INTO checkpoints_v3 (dev, written_at, last_record_seq, data) VALUES (?1, ?2, ?3, ?4)",
-            rusqlite::params![dev, row.1, row.2, compress_checkpoint_json(&json)?],
-        )?;
-    }
-    conn.execute_batch("DROP TABLE checkpoints; ALTER TABLE checkpoints_v3 RENAME TO checkpoints;")?;
-    Ok(())
-}

@@ -4,7 +4,7 @@
 //! The read code that the CSV export and the reactor's record queries use,
 //! in a crate of its own so that `chibio-web` can open experiment databases
 //! without linking the control runtime (docs/UI-BACKEND.md B4). The write side
-//! (`SupervisorDb`, `ReactorDb`, migrations) stays in `chibio-control`.
+//! (`SupervisorDb`, `ReactorDb`, the schema) stays in `chibio-control`.
 //!
 //! | Item | Content |
 //! |---|---|
@@ -18,7 +18,7 @@
 //! is materialised before the next starts (no transaction stays open between
 //! statements, nothing is streamed from a cursor), long queries run in bounded
 //! chunks, each statement has a time limit ([`history::ReadLimits`]), and the
-//! `user_version` is checked at open (a newer schema is refused:
+//! `user_version` is checked at open (any other version is refused:
 //! [`DbError::UnsupportedVersion`]). The `-shm` file of a WAL database
 //! must be writable: the reader needs write access to the experiment folder.
 
@@ -48,9 +48,9 @@ pub use read::{
 /// `PRAGMA application_id` of an experiment database: `'CHIB'`.
 pub const APPLICATION_ID: i32 = 0x4348_4942;
 
-/// The schema version this build writes and reads (history in
-/// `chibio_control::storage::db::schema`).
-pub const SCHEMA_VERSION: i32 = 3;
+/// The schema version (`PRAGMA user_version`) this build writes and reads; any
+/// other version is refused.
+pub const SCHEMA_VERSION: i32 = 1;
 
 /// How long a connection waits for a lock before the call fails with a busy
 /// error (writers retry at the next flush, readers report it).
@@ -67,7 +67,7 @@ pub enum DbError {
     Io { path: PathBuf, source: std::io::Error },
     #[error("{}: not an experiment database (application_id {found:#x})", path.display())]
     NotExperimentDb { path: PathBuf, found: i32 },
-    #[error("{}: schema version {found} is not supported by this build (knows 1..={})", path.display(), SCHEMA_VERSION)]
+    #[error("{}: schema version {found} is not supported by this build (this build uses {})", path.display(), SCHEMA_VERSION)]
     UnsupportedVersion { path: PathBuf, found: i32 },
     #[error("{}: integrity check failed: {detail}", path.display())]
     Corrupt { path: PathBuf, detail: String },
@@ -107,8 +107,8 @@ pub fn json_err(what: impl Into<String>) -> impl FnOnce(serde_json::Error) -> Db
 }
 
 /// Opens an existing database read-only. Checks `application_id` and that
-/// the version is in `1..=`[`SCHEMA_VERSION`]; returns the version.
-pub fn open_ro(path: &Path) -> Result<(Connection, i32)> {
+/// the version is [`SCHEMA_VERSION`].
+pub fn open_ro(path: &Path) -> Result<Connection> {
     if !path.exists() {
         return Err(DbError::NotFound(path.to_path_buf()));
     }
@@ -117,21 +117,22 @@ pub fn open_ro(path: &Path) -> Result<(Connection, i32)> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI,
     )?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
-    let version = check_header(&conn, path)?;
-    Ok((conn, version))
+    check_header(&conn, path)?;
+    Ok(conn)
 }
 
-/// `application_id` and `user_version` of an open connection; the version.
-pub fn check_header(conn: &Connection, path: &Path) -> Result<i32> {
+/// Checks `application_id` and `user_version` (equal to [`SCHEMA_VERSION`])
+/// of an open connection.
+pub fn check_header(conn: &Connection, path: &Path) -> Result<()> {
     let app: i32 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
     if app != APPLICATION_ID {
         return Err(DbError::NotExperimentDb { path: path.to_path_buf(), found: app });
     }
     let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if !(1..=SCHEMA_VERSION).contains(&version) {
+    if version != SCHEMA_VERSION {
         return Err(DbError::UnsupportedVersion { path: path.to_path_buf(), found: version });
     }
-    Ok(version)
+    Ok(())
 }
 
 /// Size of the WAL file (0 if absent).

@@ -34,7 +34,6 @@ fn write_dev(s: &ExperimentStore, folder: &str, device: &DeviceId, records: Vec<
     let mut db = ReactorDb::open(&s.db_path(folder), device).unwrap();
     let rc = DbRunConfig {
         first_start: T0,
-        initial_values: BTreeMap::new(),
         scripts: vec![ScriptRow::new("cycle", "inline", "fn x() {}")],
     };
     let records: Vec<Record> =

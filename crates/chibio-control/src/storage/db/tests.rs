@@ -87,7 +87,6 @@ pub(crate) fn ckpt(last_commit_wall: i64, marker: i64) -> CheckpointData {
 pub(crate) fn run_config() -> RunConfig {
     RunConfig {
         first_start: EpochMs(1_796_800_001_000),
-        initial_values: [("thermostat.target".parse().unwrap(), Value::Float(30.0))].into(),
         scripts: vec![ScriptRow::new("cycle", "scripts/std/cycle.rhai", "fn cycle() {}")],
     }
 }
@@ -476,50 +475,6 @@ fn reader_sees_committed_state_while_writer_works() {
     assert_eq!(before, during);
     c.execute_batch("COMMIT").unwrap();
     assert_eq!(reader.last_seq(&dev(DEV_A)).unwrap(), 11);
-}
-
-/// Builds a schema-1 database as the first release wrote it.
-fn make_v1(path: &Path) {
-    let conn = Connection::open(path).unwrap();
-    conn.pragma_update(None, "page_size", schema::PAGE_SIZE).unwrap();
-    conn.execute_batch(schema::SCHEMA_V1).unwrap();
-    conn.execute(
-        "INSERT INTO experiment (id, folder, name, created, created_clock, ended) VALUES (1, 'f', 'old', 1, 'user_confirmed', 5)",
-        [],
-    )
-    .unwrap();
-    conn.pragma_update(None, "application_id", schema::APPLICATION_ID).unwrap();
-    conn.pragma_update(None, "user_version", 1).unwrap();
-}
-
-#[test]
-fn schema_v1_is_read_as_it_is_and_migrated_by_the_supervisor() {
-    let tmp = tempfile::tempdir().unwrap();
-    let p = tmp.path().join("experiment.sqlite");
-    make_v1(&p);
-    // A read-only reader accepts version 1: no notes, nothing changes.
-    let r = DbReader::open(&p).unwrap();
-    assert_eq!(r.experiment().unwrap().notes, "");
-    assert_eq!(r.experiment().unwrap().ended, Some(EpochMs(5)));
-    let v: i32 = r.connection().query_row("PRAGMA user_version", [], |x| x.get(0)).unwrap();
-    assert_eq!(v, 1);
-    drop(r);
-    // The supervisor migrates on open: column and index exist, data is kept.
-    let s = SupervisorDb::open(&p).unwrap();
-    let v: i32 = s.connection().query_row("PRAGMA user_version", [], |x| x.get(0)).unwrap();
-    assert_eq!(v, schema::SCHEMA_VERSION);
-    let idx: i64 = s
-        .connection()
-        .query_row("SELECT count(*) FROM sqlite_master WHERE name = 'records_t_exp'", [], |x| x.get(0))
-        .unwrap();
-    assert_eq!(idx, 1);
-    let m = s.experiment().unwrap();
-    assert_eq!((m.name.as_str(), m.notes.as_str()), ("old", ""));
-    s.set_notes("migrated").unwrap();
-    assert_eq!(DbReader::open(&p).unwrap().experiment().unwrap().notes, "migrated");
-    // A reactor can open a migrated database and write records.
-    let rd = ReactorDb::open(&p, &dev(DEV_A)).unwrap();
-    drop(rd);
 }
 
 #[test]

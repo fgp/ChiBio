@@ -84,7 +84,6 @@ fn child_writer(db: &Path, device: &DeviceId, seed: u64) {
     assert_eq!(loaded.joined_at.is_some(), loaded.run_config.is_some());
     let rc = RunConfig {
         first_start: EpochMs(1),
-        initial_values: BTreeMap::new(),
         scripts: vec![ScriptRow::new("w", "test", format!("// {device}"))],
     };
     let mut out = std::io::stdout();
@@ -223,7 +222,7 @@ fn check(db: &Path, procs: &[Proc], full: bool, checked: &mut BTreeMap<String, u
         assert!(rows <= 1, "{}: {rows} checkpoint rows", p.role);
         if rows == 1 {
             let devno: i64 = c.query_row("SELECT dev FROM devices WHERE device_id = ?1", [d.as_str()], |r| r.get(0)).unwrap();
-            let ck = chibio_store_read::read_checkpoint(&c, schema::SCHEMA_VERSION, devno)
+            let ck = chibio_store_read::read_checkpoint(&c, devno)
                 .unwrap_or_else(|e| panic!("{}: {e}", p.role))
                 .unwrap();
             assert_eq!(ck.data.run.last_flushed_seq, ck.last_record_seq);

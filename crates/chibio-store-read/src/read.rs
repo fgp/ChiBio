@@ -7,7 +7,7 @@ use chibio_api::control::RecordFilter;
 use chibio_api::data::Record;
 use chibio_api::ids::DeviceId;
 use chibio_api::time::ClockTrust;
-use chibio_api::vars::{Value, VarName};
+use chibio_api::vars::Value;
 use chibio_clock::EpochMs;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -63,7 +63,6 @@ impl ScriptRow {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunConfig {
     pub first_start: EpochMs,
-    pub initial_values: BTreeMap<VarName, Value>,
     pub scripts: Vec<ScriptRow>,
 }
 
@@ -217,13 +216,12 @@ pub fn read_segments(conn: &Connection, dev: i64) -> Result<Vec<SegmentInfo>> {
 pub struct DbReader {
     conn: Connection,
     path: PathBuf,
-    version: i32,
 }
 
 impl DbReader {
     pub fn open(path: &Path) -> Result<DbReader> {
-        let (conn, version) = open_ro(path)?;
-        Ok(DbReader { conn, path: path.to_path_buf(), version })
+        let conn = open_ro(path)?;
+        Ok(DbReader { conn, path: path.to_path_buf() })
     }
 
     pub fn path(&self) -> &Path {
@@ -231,7 +229,7 @@ impl DbReader {
     }
 
     pub fn experiment(&self) -> Result<ExperimentMeta> {
-        read_experiment(&self.conn, self.version)
+        read_experiment(&self.conn)
     }
 
     pub fn devices(&self) -> Result<Vec<DeviceInfo>> {
@@ -298,21 +296,16 @@ impl DbReader {
 
     /// Newest `last_commit_wall` over every device's checkpoints.
     pub fn newest_commit_wall(&self) -> Result<Option<EpochMs>> {
-        crate::checkpoint::newest_commit_wall(&self.conn, self.version)
+        crate::checkpoint::newest_commit_wall(&self.conn)
     }
 
     /// The controller checkpoint of `device` (decoded; `None` if it has
     /// none). [`DbError::BadCheckpoint`] if it does not decode.
     pub fn checkpoint(&self, device: &DeviceId) -> Result<Option<crate::StoredCheckpoint>> {
         match dev_of(&self.conn, device)? {
-            Some(dev) => crate::checkpoint::read_checkpoint(&self.conn, self.version, dev),
+            Some(dev) => crate::checkpoint::read_checkpoint(&self.conn, dev),
             None => Ok(None),
         }
-    }
-
-    /// `user_version` of the database.
-    pub fn version(&self) -> i32 {
-        self.version
     }
 
     /// The connection, for ad-hoc queries (export, tests).
@@ -321,13 +314,11 @@ impl DbReader {
     }
 }
 
-/// Reads the `experiment` row; `version` is the database's `user_version`
-/// (the `notes` column exists from version 2).
-pub fn read_experiment(conn: &Connection, version: i32) -> Result<ExperimentMeta> {
-    let notes_col = if version >= 2 { "notes" } else { "''" };
+/// Reads the `experiment` row.
+pub fn read_experiment(conn: &Connection) -> Result<ExperimentMeta> {
     let row = conn
         .query_row(
-            &format!("SELECT folder, name, created, created_clock, ended, {notes_col} FROM experiment WHERE id = 1"),
+            "SELECT folder, name, created, created_clock, ended, notes FROM experiment WHERE id = 1",
             [],
             |r| {
                 Ok((
@@ -365,15 +356,11 @@ pub fn read_devices(conn: &Connection) -> Result<Vec<DeviceInfo>> {
 }
 
 pub fn load_run_config(conn: &Connection, dev: i64) -> Result<Option<RunConfig>> {
-    let Some((first_start, initial)): Option<(i64, String)> = conn
-        .query_row("SELECT first_start, initial_values FROM run_config WHERE dev = ?1", [dev], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
-        .optional()?
+    let Some(first_start): Option<i64> =
+        conn.query_row("SELECT first_start FROM run_config WHERE dev = ?1", [dev], |r| r.get(0)).optional()?
     else {
         return Ok(None);
     };
-    let initial_values = serde_json::from_str(&initial).map_err(json_err("initial_values"))?;
     let mut st = conn.prepare_cached("SELECT name, origin, sha256, source FROM scripts WHERE dev = ?1 ORDER BY name")?;
     let scripts: Vec<ScriptRow> = st
         .query_map([dev], |r| Ok(ScriptRow { name: r.get(0)?, origin: r.get(1)?, sha256: r.get(2)?, source: r.get(3)? }))?
@@ -383,5 +370,5 @@ pub fn load_run_config(conn: &Connection, dev: i64) -> Result<Option<RunConfig>>
             return Err(DbError::Invalid(format!("script {}: stored source does not match its sha256", s.name)));
         }
     }
-    Ok(Some(RunConfig { first_start: EpochMs(first_start), initial_values, scripts }))
+    Ok(Some(RunConfig { first_start: EpochMs(first_start), scripts }))
 }

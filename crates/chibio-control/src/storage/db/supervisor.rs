@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use chibio_api::ids::DeviceId;
 use chibio_api::time::ClockTrust;
 use chibio_clock::EpochMs;
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 
 use chibio_store_read::checkpoint::newest_commit_wall;
 use chibio_store_read::{read_devices, read_experiment};
@@ -81,10 +81,7 @@ impl SupervisorDb {
             conn.pragma_update(None, "page_size", schema::PAGE_SIZE)?;
             conn.pragma_update(None, "synchronous", "FULL")?;
             let tx = conn.transaction()?;
-            tx.execute_batch(schema::SCHEMA_V1)?;
-            for m in schema::MIGRATIONS {
-                m.apply(&tx)?;
-            }
+            tx.execute_batch(schema::SCHEMA)?;
             tx.execute(
                 "INSERT INTO experiment (id, folder, name, created, created_clock, ended) VALUES (1, ?1, ?2, ?3, ?4, ?5)",
                 params![meta.folder, meta.name, meta.created.0, clock_str(meta.created_clock)?, meta.ended.map(|e| e.0)],
@@ -101,19 +98,10 @@ impl SupervisorDb {
         SupervisorDb::open(path)
     }
 
-    /// Opens an existing database: migrates it to [`schema::SCHEMA_VERSION`]
-    /// and runs `PRAGMA quick_check` (a failure means no reactor may resume
-    /// from it; the file is left as it is).
+    /// Opens an existing database and runs `PRAGMA quick_check` (a failure
+    /// means no reactor may resume from it; the file is left as it is).
     pub fn open(path: &Path) -> Result<SupervisorDb> {
-        let (mut conn, version) = open_rw(path)?;
-        if version < schema::SCHEMA_VERSION {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            for m in &schema::MIGRATIONS[(version - 1) as usize..] {
-                m.apply(&tx)?;
-            }
-            tx.pragma_update(None, "user_version", schema::SCHEMA_VERSION)?;
-            tx.commit()?;
-        }
+        let conn = open_rw(path)?;
         let problems: Vec<String> = {
             let mut st = conn.prepare("PRAGMA quick_check")?;
             st.query_map([], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?
@@ -129,7 +117,7 @@ impl SupervisorDb {
     }
 
     pub fn experiment(&self) -> Result<ExperimentMeta> {
-        read_experiment(&self.conn, schema::SCHEMA_VERSION)
+        read_experiment(&self.conn)
     }
 
     /// Sets the experiment's free-text notes (replacing them; at most
@@ -216,7 +204,7 @@ impl SupervisorDb {
     /// Newest `last_commit_wall` over every device's checkpoints (clock
     /// trust check, REFACTORING.md §5.5).
     pub fn newest_commit_wall(&self) -> Result<Option<EpochMs>> {
-        newest_commit_wall(&self.conn, schema::SCHEMA_VERSION)
+        newest_commit_wall(&self.conn)
     }
 
     /// The connection, for ad-hoc queries (export, tests).

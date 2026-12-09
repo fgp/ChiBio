@@ -658,7 +658,6 @@ fn checkpoint(
     let out = serde_json::json!({
         "experiment": folder,
         "device_id": id.as_str(),
-        "schema_version": reader.version(),
         "written_at": ck.written_at.0,
         "last_record_seq": ck.last_record_seq,
         "data": ck.data,
