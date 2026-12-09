@@ -108,9 +108,6 @@ struct ReactorInner {
     failures: u32,
     last_poll: Option<Instant>,
     last_status: Option<ReactorStatus>,
-    /// Whether a running process may be adopted at the next spawn (only the
-    /// first time).
-    may_adopt: bool,
     version_checked: bool,
 }
 
@@ -499,7 +496,6 @@ impl Supervisor {
                     failures: 0,
                     last_poll: None,
                     last_status: None,
-                    may_adopt: true,
                     version_checked: false,
                 }),
             });
@@ -544,17 +540,16 @@ impl Supervisor {
         }
     }
 
-    fn spawn_reactor(&self, r: &ReactorChild, allow_adopt: bool) -> std::io::Result<Proc> {
-        if allow_adopt {
-            let quick = r.client.with_deadline(Duration::from_secs(1));
-            if let Ok(p) = quick.ping() {
-                if p.device_id.as_ref() == Some(&r.device)
-                    && proc_cmdline(p.pid).is_some_and(|c| c.contains("chibio-reactor"))
-                {
-                    tracing::info!(device = %r.device, pid = p.pid, "adopting the running reactor process");
-                    return Ok(Proc::adopt(p.pid));
-                }
-            }
+    /// Adopts the process holding the device's reactor lock (alive even if
+    /// it does not answer yet, e.g. while joining a long experiment), else
+    /// spawns a new one. Never two processes for one device.
+    fn spawn_reactor(&self, r: &ReactorChild) -> std::io::Result<Proc> {
+        let lock = chibio_rpc::reactor_lock(&self.cfg.socket_dir, &r.device);
+        if let Some(pid) = chibio_rpc::pidlock::holder(&lock)
+            .filter(|pid| proc_cmdline(*pid).is_some_and(|c| c.contains("chibio-reactor")))
+        {
+            tracing::info!(device = %r.device, pid, "adopting the running reactor process");
+            return Ok(Proc::adopt(pid));
         }
         self.force_release(&r.device);
         let bin = self.cfg.bin_dir.join("chibio-reactor");
@@ -592,9 +587,8 @@ impl Supervisor {
                 };
             }
             if i.proc.is_none() && now >= i.next_spawn {
-                let adopt = std::mem::replace(&mut i.may_adopt, false);
                 drop(i);
-                let res = self.spawn_reactor(r, adopt);
+                let res = self.spawn_reactor(r);
                 i = lock(&r.inner);
                 match res {
                     Ok(p) => {
@@ -999,8 +993,10 @@ impl ControlService for Served {
 
     fn health(&self) -> ControlResult<SystemHealth> {
         let s = &self.0;
+        // Well inside the caller's FAST deadline (2 s), so a hung HAL shows
+        // up as "HAL not reachable" instead of a timeout of this call.
         let hal = if s.hal_ready() {
-            s.hal.health().ok()
+            s.hal.with_deadline(Duration::from_millis(800)).health().ok()
         } else {
             None
         };
@@ -1036,7 +1032,7 @@ impl ControlService for Served {
             let d = p.terminate(Duration::from_secs(8));
             tracing::info!(device = %device, "reactor process stopped ({d})");
         }
-        let res = s.spawn_reactor(&r, false);
+        let res = s.spawn_reactor(&r);
         let mut i = lock(&r.inner);
         i.backoff.reset();
         match res {
@@ -1113,7 +1109,9 @@ impl ControlService for Served {
             for rc in &reactors {
                 let r = r.clone();
                 sc.spawn(move || {
-                    if let Err(e) = rc.client.join_experiment(r) {
+                    // Inside the caller's LIFECYCLE deadline (15 s); a
+                    // slower join is finished by the reconciliation poll.
+                    if let Err(e) = rc.client.with_deadline(Duration::from_secs(10)).join_experiment(r) {
                         tracing::warn!(device = %rc.device, "join_experiment failed: {e} (will retry)");
                     }
                 });

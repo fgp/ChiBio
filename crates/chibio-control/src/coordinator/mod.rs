@@ -334,7 +334,9 @@ impl Coordinator {
         let host = ScriptHost::new(env);
         subscribe_ownership(&store, &sink);
         let exps = ExperimentStore::new(Layout::new(&cfg.data_dir), Io::new(), clock.clone());
-        let hal_ok = info.is_some();
+        // Not ok until `health()` succeeded too: the first poll retries it
+        // and applies the real safety config (CONCURRENCY-REVIEW.md C6).
+        let hal_ok = info.is_some() && hal_started.is_some();
         let trust0 = trust_src.trust();
         let inner = Arc::new(Inner {
             device,
@@ -582,8 +584,12 @@ impl Inner {
         match res {
             Ok(info) => {
                 let mut hal_restarted = false;
+                // `hal_ok` only once `health()` succeeded, so a failed call is
+                // retried at the next poll (CONCURRENCY-REVIEW.md C6).
+                let mut health_ok = prev_ok;
                 if !prev_ok {
                     if let Ok(h) = self.hal.health() {
+                        health_ok = true;
                         self.store.set_safety(&h.safety);
                         let mut st = self.status.write().unwrap_or_else(|e| e.into_inner());
                         hal_restarted = st.hal_started.is_some_and(|t| t != h.started_at);
@@ -635,7 +641,7 @@ impl Inner {
                 }
                 let mut st = self.status.write().unwrap_or_else(|e| e.into_inner());
                 st.info = Some(info);
-                st.hal_ok = true;
+                st.hal_ok = health_ok;
             }
             Err(e) => {
                 let absent = matches!(e, chibio_api::hal::HalError::Absent { .. });

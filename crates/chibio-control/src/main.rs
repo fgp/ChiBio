@@ -78,6 +78,18 @@ fn main() -> anyhow::Result<()> {
         "chibio-reactor starting"
     );
 
+    // One process per device: held for our whole life, before any file of
+    // the device is touched. The supervisor adopts the holder.
+    let lock_path = chibio_rpc::reactor_lock(&socket_dir, &device);
+    std::fs::create_dir_all(&socket_dir).with_context(|| format!("creating {}", socket_dir.display()))?;
+    let _lock = chibio_rpc::pidlock::PidLock::try_acquire(&lock_path).map_err(|e| {
+        let holder = chibio_rpc::pidlock::holder(&lock_path);
+        anyhow::anyhow!(
+            "another chibio-reactor serves {device} ({}): {e}",
+            holder.map_or("pid unknown".to_string(), |p| format!("pid {p}"))
+        )
+    })?;
+
     let rt = RpcRuntime::new().context("RPC runtime")?;
     let hal: Arc<dyn Controller> = Arc::new(HalClient::with_runtime(&hal_socket, rt.handle()));
     let fallback = Box::new(TimesyncFile::default());

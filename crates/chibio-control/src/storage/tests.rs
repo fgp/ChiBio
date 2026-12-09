@@ -485,6 +485,37 @@ fn packets_crash_at_every_step() {
 }
 
 #[test]
+fn append_after_fallback_with_a_seq_gap_starts_a_new_packet() {
+    // REVIEW.md B9: the checkpoint says seq 9 was flushed, but the newest
+    // usable packet version ends at 6. Appending seq 10 to that packet would
+    // make it non-contiguous (and unreadable at the next open).
+    let t = tempfile::tempdir().unwrap();
+    let clock = vclock();
+    let (mut w, _) = open_writer(Io::new(), t.path(), 65536, &clock, 0);
+    push_flush(&mut w, 3).unwrap();
+    push_flush(&mut w, 3).unwrap();
+    push_flush(&mut w, 3).unwrap();
+    drop(w);
+    let p = t.path().join("packet-000001.v000003.json");
+    let b = fs::read(&p).unwrap();
+    fs::write(&p, &b[..b.len() / 2]).unwrap();
+    let (mut w, rep) = open_writer(Io::new(), t.path(), 65536, &clock, 9);
+    assert_eq!(rep.last_seq_in_packets, 6);
+    assert_eq!(w.next_seq(), 10);
+    push_flush(&mut w, 2).unwrap();
+    drop(w);
+    let r = reader(t.path()).read_all();
+    let seqs: Vec<u64> = r.records.iter().map(|x| x.seq).collect();
+    assert_eq!(seqs, [1, 2, 3, 4, 5, 6, 10, 11], "{:?}", r.problems);
+    // Re-opening finds every packet valid; the gap between packets (the
+    // records lost by the fallback) is only reported.
+    let (_, rep) = open_writer(Io::new(), t.path(), 65536, &clock, 11);
+    assert!(rep.fallbacks.is_empty(), "{:?}", rep.fallbacks);
+    assert!(rep.problems.iter().all(|p| p.error == "seq 10 follows 6"), "{:?}", rep.problems);
+    assert_eq!(rep.last_seq_in_packets, 11);
+}
+
+#[test]
 fn truncated_newest_version_falls_back() {
     let t = tempfile::tempdir().unwrap();
     let clock = vclock();

@@ -457,8 +457,13 @@ impl RecordWriter {
             return Ok(self.last_flushed_seq);
         }
         let last_seq = self.buffer.last().unwrap().seq;
+        let first_seq = self.buffer[0].seq;
         let fits = self.newest.as_ref().is_some_and(|n| {
-            n.bytes + self.buffer_bytes + SIZE_SLACK <= self.config.packet_limit_bytes
+            // A packet must stay contiguous: after a fallback to an older
+            // version, `seq` continues from the checkpoint, so the newest
+            // packet may end before the buffer starts (REVIEW.md B9).
+            let contiguous = n.records.last().map_or(n.first_seq, |r| r.seq + 1) == first_seq;
+            contiguous && n.bytes + self.buffer_bytes + SIZE_SLACK <= self.config.packet_limit_bytes
         });
         if fits {
             self.rewrite_newest(last_seq)?;

@@ -99,6 +99,44 @@ struct Slot {
     /// reverse (an AB-BA deadlock froze the reactor process otherwise).
     timers: Mutex<Timers>,
     status: Mutex<SlotStatus>,
+    /// What the script thread is doing, for the monitor's liveness check
+    /// (REVIEW.md D3). Taken alone, never with another lock held.
+    phase: Mutex<Phase>,
+}
+
+/// The script thread's phase, with the monotonic time it began.
+#[derive(Clone, Copy, Debug)]
+enum Phase {
+    /// Between handlers: must not last longer than [`STALL`].
+    Busy(chibio_clock::MonoTime),
+    /// In a handler: the handler deadline applies.
+    Handler,
+    /// Waiting for a timer due at this time (`None`: for an event, a resume
+    /// or a stop): must wake within [`STALL`] after it.
+    Waiting(Option<chibio_clock::MonoTime>),
+    /// The thread ended.
+    Ended,
+}
+
+/// How long a script thread may be busy outside a handler, or late for a
+/// timer, before the monitor fails the script: its outputs would otherwise
+/// stay renewed by the adapters with nobody controlling them.
+const STALL: Duration = Duration::from_secs(30);
+
+impl Slot {
+    fn set_phase(&self, p: Phase, monitor: &Monitor) {
+        *lock(&self.phase) = p;
+        monitor.sig.raise();
+    }
+}
+
+/// Marks the phase `Ended` when the script thread exits, also on a panic.
+struct EndGuard<'a>(&'a Slot, &'a Monitor);
+
+impl Drop for EndGuard<'_> {
+    fn drop(&mut self) {
+        self.0.set_phase(Phase::Ended, self.1);
+    }
 }
 
 impl Slot {
@@ -327,6 +365,7 @@ impl ScriptHost {
                 info,
                 ctx: c.ctx.clone(),
                 timers: Mutex::new(timers),
+                phase: Mutex::new(Phase::Waiting(None)),
                 status: Mutex::new(SlotStatus {
                     state: match &failed {
                         Some(e) => ScriptState::Failed { error: e.clone() },
@@ -661,8 +700,10 @@ fn script_thread(
     registered: std::sync::mpsc::Sender<()>,
 ) {
     let _p = env.clock.participant(&format!("script:{}", slot.info.name));
+    let _end = EndGuard(&slot, &monitor);
     let _ = registered.send(());
     loop {
+        slot.set_phase(Phase::Busy(env.clock.now()), &monitor);
         slot.ctx.wake.clear();
         if slot.ctx.stopped() || slot.failed() {
             break;
@@ -681,6 +722,7 @@ fn script_thread(
             Next::Run(f) => run_handler(&env, &slot, &mut c, f, &monitor),
             Next::Wait(due) => {
                 let at = due.map(|d| env.timeline.mono_of(d));
+                slot.set_phase(Phase::Waiting(at), &monitor);
                 env.clock.wait_until(at, Some(&slot.ctx.wake));
             }
         }
@@ -716,7 +758,9 @@ fn run_handler(env: &Env, slot: &Slot, c: &mut Compiled, f: Fire, monitor: &Moni
     monitor.sig.raise();
 
     let paused_before = env.paused.load(Ordering::SeqCst);
+    slot.set_phase(Phase::Handler, monitor);
     let res = c.call(&f.handler, ev_map(&f));
+    slot.set_phase(Phase::Busy(env.clock.now()), monitor);
     let afters = ctx.end_run();
     let res = res.and_then(|()| {
         lock(&ctx.state)
@@ -835,6 +879,34 @@ fn monitor_thread(
         }
         for (s, msg) in overdue {
             s.ctx.deadline_hit.store(true, Ordering::SeqCst);
+            fail(&env, &s, msg);
+        }
+        // Liveness of the script threads themselves.
+        let mut stalled = Vec::new();
+        for s in &slots {
+            let phase = *lock(&s.phase);
+            if s.failed() || s.ctx.stopped() {
+                continue;
+            }
+            let limit = match phase {
+                Phase::Ended => {
+                    stalled.push((s.clone(), "the script thread ended unexpectedly".to_string()));
+                    continue;
+                }
+                Phase::Busy(since) => since + STALL,
+                Phase::Waiting(Some(due)) => due + STALL,
+                Phase::Waiting(None) | Phase::Handler => continue,
+            };
+            if now >= limit {
+                stalled.push((
+                    s.clone(),
+                    format!("the script thread made no progress for {} s ({phase:?})", STALL.as_secs()),
+                ));
+            } else if earliest.is_none_or(|e| limit < e) {
+                earliest = Some(limit);
+            }
+        }
+        for (s, msg) in stalled {
             fail(&env, &s, msg);
         }
         env.clock.wait_until(earliest, Some(&m.sig));

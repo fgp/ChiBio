@@ -179,3 +179,40 @@ fn interlock_trip_during_a_heater_write_is_not_undone() {
     std::thread::sleep(ms(300));
     assert_eq!(r.w().r(Slot::M0).out(Output::Heat), 0.0);
 }
+
+#[test]
+fn reprobe_that_identifies_a_hot_jammed_slot_whose_init_fails_keeps_the_power_cycle() {
+    // CONCURRENCY-REVIEW.md C2: the re-probe reads the ID, but the init
+    // fails; the pending power cycle must not be dropped.
+    let r = two();
+    heat_on(&r, ms(500));
+    r.w().r(Slot::M0).jam = true;
+    let _ = r.hal.reactor(&id(ID0)).read_temperatures();
+    {
+        let mut w = r.w();
+        let m = w.r(Slot::M0);
+        m.jam = false;
+        m.init_fail = Some(BackendError::Bus {
+            detail: "NACK".into(),
+        });
+        m.fail_next = 1000; // the all-off after the failed init fails too
+    }
+    let _ = r.hal.reprobe_slot(Slot::M0);
+    assert!(
+        eventually(ms(3000), || power_cycles(&r) == 1),
+        "the pending power cycle must still happen"
+    );
+}
+
+#[test]
+fn reprobe_that_reinitialises_a_hot_jammed_slot_cancels_the_power_cycle() {
+    let r = two();
+    heat_on(&r, ms(500));
+    r.w().r(Slot::M0).jam = true;
+    let _ = r.hal.reactor(&id(ID0)).read_temperatures();
+    r.w().r(Slot::M0).jam = false;
+    let _ = r.hal.reprobe_slot(Slot::M0);
+    assert_eq!(r.w().r(Slot::M0).out(Output::Heat), 0.0);
+    std::thread::sleep(ms(1200));
+    assert_eq!(power_cycles(&r), 0);
+}

@@ -19,6 +19,7 @@
 
 pub mod client;
 pub mod error;
+pub mod pidlock;
 pub mod runtime;
 pub mod server;
 pub mod service;
@@ -70,6 +71,14 @@ pub fn control_socket(dir: &Path) -> PathBuf {
 /// `<dir>/reactor-<device-id>.sock` — served by `chibio-reactor --device <id>`.
 pub fn reactor_socket(dir: &Path, device: &DeviceId) -> PathBuf {
     dir.join(format!("reactor-{device}.sock"))
+}
+
+/// The lock file a `chibio-reactor` holds for its whole life (with its pid
+/// inside): at most one process per device touches its files, and the
+/// supervisor adopts the holder instead of spawning a second process
+/// ([`pidlock`]).
+pub fn reactor_lock(dir: &Path, device: &DeviceId) -> PathBuf {
+    dir.join(format!("reactor-{device}.lock"))
 }
 
 // ---------------------------------------------------------------------------

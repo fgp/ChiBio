@@ -83,6 +83,10 @@ struct Args {
     /// Seconds a new HAL gets to become ready.
     #[arg(long, default_value_t = 120.0)]
     hal_ready_timeout: f64,
+    /// Seconds a new reactor process gets to answer (joining a long
+    /// experiment reads its records first).
+    #[arg(long, default_value_t = 600.0)]
+    reactor_ready_timeout: f64,
     /// Upper bound of the respawn back-off, seconds.
     #[arg(long, default_value_t = 60.0)]
     max_backoff: f64,
@@ -157,7 +161,7 @@ fn main() -> anyhow::Result<()> {
         ping_interval: secs(args.ping_interval),
         max_poll_failures: args.max_poll_failures.max(1),
         hal_ready_timeout: secs(args.hal_ready_timeout),
-        reactor_ready_timeout: secs(60.0),
+        reactor_ready_timeout: secs(args.reactor_ready_timeout),
         max_backoff: secs(args.max_backoff),
     };
     tracing::info!(

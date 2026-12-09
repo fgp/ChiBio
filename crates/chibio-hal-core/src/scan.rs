@@ -166,7 +166,13 @@ impl<B: Backend> Inner<B> {
                         st.keep_hot_unconfirmed(s, now);
                         st.slots.insert(s, SlotKind::Empty);
                     }
-                    Probe::Id(id) => found.entry(id).or_default().push(s),
+                    Probe::Id(id) => {
+                        // Identified again, but its init may still fail
+                        // (jam again): only a successful init confirms the
+                        // off (CONCURRENCY-REVIEW.md C2).
+                        st.keep_hot_unconfirmed(s, now);
+                        found.entry(id).or_default().push(s)
+                    }
                     Probe::Unidentified(detail) => {
                         tracing::warn!(slot = %s, detail, "unidentified reactor");
                         st.keep_hot_unconfirmed(s, now);
