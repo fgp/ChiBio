@@ -1,14 +1,15 @@
 # Chi.Bio OS — backend changes for the new UI
 
-Status: **draft for discussion.** These are the changes below the web layer
+Status: **agreed** (user, 2026-12-09): the design decisions below and the
+contract changes of B1–B7 are signed off. These are the changes below the web layer
 (runtime, scripting, standard scripts, contracts, RPCs) that the UI
 redesign ([UI-REDESIGN.md](UI-REDESIGN.md)) needs. The HTTP layer itself
 (`/api/v2`, the live stream) is described there; it only calls the RPCs
 listed here.
 
 Most items change shared contracts (`chibio-api`, docs/SCRIPTING.md,
-docs/STATE.md, docs/RPC.md) and need the user's sign-off (CLAUDE.md).
-"Decided" marks what the user already settled.
+docs/STATE.md, docs/RPC.md); the user signed them off on 2026-12-09
+(CLAUDE.md). "Decided" marks individual decisions.
 
 | ID | Change | Needed for (UI-REDESIGN.md) | Contract change |
 |---|---|---|---|
