@@ -1,0 +1,255 @@
+# Chi.Bio OS — backend changes for the new UI
+
+Status: **draft for discussion.** These are the changes below the web layer
+(runtime, scripting, standard scripts, contracts, RPCs) that the UI
+redesign ([UI-REDESIGN.md](UI-REDESIGN.md)) needs. The HTTP layer itself
+(`/api/v2`, the live stream) is described there; it only calls the RPCs
+listed here.
+
+Most items change shared contracts (`chibio-api`, docs/SCRIPTING.md,
+docs/STATE.md, docs/RPC.md) and need the user's sign-off (CLAUDE.md).
+"Decided" marks what the user already settled.
+
+| ID | Change | Needed for (UI-REDESIGN.md) | Contract change |
+|---|---|---|---|
+| B1 | Reactors join experiments; controllers switched individually (no run start/stop) | phases, calibration, Start cycle (§3.4, §3.7a, §4) | yes |
+| B2 | OD calibration as a script | §3.7a | yes |
+| B3 | Variable metadata additions | generated controls (§3.5 C8) | yes |
+| B4 | Long-range history | charts with time ranges (§3.8 D2) | yes (RPC) |
+| B5 | Script library and dry-run validation | reactor setup (§3.4 R2, R3) | yes (RPC) |
+| B6 | Event queries | Events page (§3.9 E2) | yes (RPC) |
+| B7 | Experiment notes | §3.2 X6 | yes (RPC, schema) |
+
+Related work in progress: script events (docs/EVENTS.md). B1 and B2 build
+on it.
+
+---
+
+## B1. Reactors join experiments; controllers are switched individually (decided, user 2026-12-09)
+
+**There is no run start/stop any more.** A reactor is **added** to the
+current experiment, once; from then on its scripts (the *controllers*) are
+switched on and off one by one. Only active scripts run handlers and own
+resources.
+
+### B1.1 Adding a reactor to the experiment
+
+* `ReactorControl::join(RunConfig)` (forwarded by the API as "add reactor
+  to experiment") replaces `configure` + the first `start`: it validates and
+  snapshots the scripts (D18), writes the `devices` row (join), the run
+  configuration, a `joined` event and the first checkpoint in one
+  transaction, as the first start does today. Needs a current experiment
+  (`NoExperiment`), the device Ready, and a trusted clock
+  (`ClockUnconfirmed`, as for the first start today). A reactor joins at
+  most once per experiment; the scripts are fixed from then on.
+* All scripts are **inactive** after the join. `t_exp` starts at the join
+  and runs continuously until the experiment ends.
+* There is **no leaving** before the experiment ends; `end_experiment`
+  deactivates every controller, writes the final checkpoint and releases the
+  reactor (as `leave_experiment` today).
+* Not joined: manual control only (as `Idle` outside an experiment today).
+* **No initial values** (decided, user 2026-12-09):
+  `RunConfig.initial_values` is removed. Options and writable exports are
+  set while a script is inactive, before switching the controller on; the
+  run configuration is only the list of scripts.
+
+### B1.2 Active and inactive scripts
+
+* **Ownership** is declared statically with `own([...])` as today, but held
+  only while active. An **activation** is checked against the currently
+  active scripts (`ResourceBusy` naming the owner); `manual` yields to an
+  activating script, as at the start today. While no controller owns a
+  resource, manual control works (filling, cleaning; UI-REDESIGN.md H1a).
+* **Activation** (`ReactorControl::activate_script(name)`; only while
+  joined and not paused): take ownership, then schedule the script's timers
+  as a start does today: `every` handlers are due at once, `ev.first` is
+  true on the first activation in the experiment. Its `state` and exports
+  carry over from the last time it was active.
+* **Activation check:** a script may declare `on(activate, "handler")`. The
+  handler runs at each activation, before ownership is taken, with the
+  script's and other scripts' variables readable and no hardware or
+  measurement calls. If it throws, the activation is refused with
+  `ControlError::Script` carrying the script's message, and nothing
+  changes. The cycle uses it to refuse to run uncalibrated (B2).
+* **Deactivation** (`ReactorControl::deactivate_script(name)`, or the script
+  itself with a native `deactivate()`): the stop flag ends a running handler
+  (as `stop` does today), pending one-shots are dropped, its resources are
+  released and go safe, its `state` (last committed) and exports are kept.
+  A self-deactivation takes effect when the current handler run completes
+  (its `state` is committed first).
+* **All off:** `ReactorControl::deactivate_all()` on the urgent lane (the
+  "stop" button of the UI for one reactor: every controller off, outputs
+  safe). Not a lifecycle change: the reactor stays in the experiment.
+* **Status:** `ScriptState` gains `Inactive`; `ScriptStatus` reports it. A
+  failed script is inactive and failed; activating it again clears the
+  failure.
+* **Records:** events `script_activated` / `script_deactivated`
+  `{script, by: "user" | "self" | "failure" | "experiment_end"}`.
+* **Persistence:** the active set is part of the checkpoint and is restored
+  on resume (a resume re-activates exactly the scripts that were active,
+  without running the activation check again).
+* Variables of inactive scripts exist (declared at the join); options and
+  writable exports remain writable.
+* Later, scripts might activate others (`activate("cycle")`); not needed
+  now.
+* Relation to script events (docs/EVENTS.md, being implemented): the
+  activation check must be synchronous and able to refuse, so it is a
+  handler kind of its own, not an event. Activation and deactivation could
+  additionally be published as runtime events for other scripts to react
+  to; events for an inactive script are not delivered (⚠ dropped or kept
+  until activation? Proposal: dropped).
+
+### B1.3 What changes in the lifecycle
+
+| Today | New |
+|---|---|
+| `RunState::Idle` / `Running` / `Stopping` | **not joined** / **joined** (no stopping: deactivation is per script and quick) |
+| `Paused { reason }` (device faulted / absent, HAL down) | unchanged, for a joined reactor: active scripts are paused, resume by themselves |
+| `WaitingForReactor { resume_pending }` | unchanged |
+| `configure`, `start`, `stop` | `join(RunConfig)`, `activate_script`, `deactivate_script`, `deactivate_all` |
+| segments at every start/stop and resume | segments only at resumes (process / device restarts) |
+| checkpoint `lifecycle: running/idle` | joined + the active set |
+| `start` / `stop {reason}` events | `joined`; `script_activated` / `script_deactivated` |
+| samples "while a run is active" | samples after every handler run of an active script (and manual measurements of a joined reactor) |
+| `ev.first` = first run in the experiment | unchanged (first activation in the experiment) |
+
+Side effects: the light script and the custom programs are attached at the
+join and switched on during the experiment as needed (as the legacy UI
+could).
+
+**Recording without controllers** (decided, user 2026-12-09): nothing
+extra. Samples are written after handler runs of active scripts (and for
+manual measurements), so a joined reactor with no controller on records
+only manual measurements; the runtime does not log the sensors on its own.
+
+Touches: `chibio-api` (`ReactorControl`, `RunState`, `RunConfig`,
+`ScriptState`, events), the runtime (engine, timers, ownership),
+coordinator (lifecycle, checkpoints, segments, resume), storage (events,
+checkpoint `run`), RPC, `chibioctl` (`start`/`stop` → `join`,
+`activate`/`deactivate`), the full-stack and soak tools, docs/SCRIPTING.md
+§3/§4.3/§8, docs/STATE.md §4–§9, §12.
+
+## B2. OD calibration as a script (decided, user 2026-12-09)
+
+Workflow: UI-REDESIGN.md §3.7a. Backend parts:
+
+* **`scripts/std/od_calibration.rhai`** (new). Owns `stir`. Options:
+  `true_od` (default 0), the settling parameters (EW factor, relative
+  tolerance, `n_min`, interval, temperature tolerance and hold time),
+  `stir_level`. Exports: `zero` (persisted), `calibrated` (bool,
+  persisted), `status` (`waiting_temperature` / `measuring` / `settled`),
+  progress values (readings, mean, standard error,
+  slope, temperature deviation), `message`. The script alone decides when
+  the readings have settled; it then stores the zero in its `state`,
+  publishes it, records the result and deactivates itself (B1). There is
+  no timeout and no giving up (decided, user 2026-12-09): it runs until it
+  has settled or the user cancels it. A result at the `od.zero` clamp is
+  not accepted; the script keeps measuring and says so in `message`
+  (`log_warn` → alert).
+  Algorithm as pure functions (EW mean/variance/slope, settling test,
+  inverse OD formula), tested like the other std scripts.
+* **Native `measure_od_raw(n)`**: the `measure_od` protocol, returning the
+  mean raw laser reading (and setting `od.raw`), without applying
+  `od.zero`. Used by `od_calibration` and `cycle`.
+* **`cycle` changes:** converts its raw readings to OD with
+  `od_calibration.zero` and `od.cal_a`/`od.cal_b` (legacy formula); an
+  activation check that refuses activation unless
+  `od_calibration.calibrated` (message: "OD not calibrated in this
+  experiment: run the calibration first"); no `enabled` option (activation
+  replaces it).
+* **Recording the calibration** uses script events (docs/EVENTS.md, being
+  implemented): the script `emit`s `od_calibration.settled`. A cancel is
+  the user deactivating the script, so the script cannot report it itself;
+  it shows as the runtime's `script_deactivated {by: "user"}` record (B1),
+  and the previous zero and `calibrated` stay unchanged. Events carry no data (EVENTS.md E-7), so the
+  values travel as usual: the exports (`zero`, `true_od`, the settled raw
+  mean, `status`, `message`) and one `record(#{zero, raw, true_od})` sample
+  at the end, so the values are in the data and the CSV. Assumption ⚠:
+  emitted events are also written to the record stream (so the UI's event
+  log and the calibration history, K5, can show them); EVENTS.md does not
+  say so yet.
+* **Persistence (decided):** within the experiment only. `zero` and
+  `calibrated` are persisted exports and the script's `state` is
+  checkpointed, so the calibration survives restarts and stop/start within
+  the experiment. A new experiment starts uncalibrated.
+* **Legacy:** the runtime's `od.zero`, `measure_od` and the API's one-shot
+  `calibrate_od` were kept for the legacy adapter, which is removed
+  (UI-REDESIGN.md U0). ⚠ Proposal: remove them with B2.
+* ⚠ The legacy LEDF OD path (`LEDFa` = 0.673) is not implemented; drop it?
+
+Touches: `scripts/std/`, the runtime's natives (`measure`), the std-script
+tests and vectors, docs/SCRIPTING.md §5/§11.
+
+## B3. Variable metadata additions
+
+`VarMeta` and the Rhai `export`/`option` meta map gain optional fields so the
+UI can generate controls:
+
+* `label` — short display name ("OD target"); falls back to the name.
+* `choices` — allowed values for strings/ints (`cycle.mode`:
+  `turbidostat | chemostat | off`; `fpN_led`; bands). **Validated** by the
+  store (an invalid value is rejected at write time).
+* `group` — grouping within a script's panel ("Pumps", "FP 1").
+* `step` / `precision` — numeric input step and display precision.
+* `advanced` — kept out of the main controls (e.g. `cycle.light_until`).
+
+The std scripts are annotated. Touches: `chibio-api::vars`, the store,
+the script host's declaration parsing, docs/SCRIPTING.md §2.1.
+
+## B4. Long-range history
+
+The UI history (`ReactorControl::history`) holds ≤ 200 points in memory,
+downsampled over the whole run. Charts with a time range (last hour, last
+day, zoom) need:
+
+* `history_range {names, from_t_exp, to_t_exp, max_points}`: downsampled
+  points (min/max or mean per bucket) from the experiment database
+  (`sample_values`), with clock corrections applied (STATE.md §6.3).
+* ⚠ Where: the **reactor process** (it already has the database open and
+  knows the segments) or a read-only reader in the supervisor / web service.
+  Long read transactions must be avoided (WAL growth, STATE.md §2): read in
+  bounded chunks.
+
+## B5. Script library and dry-run validation
+
+The setup of a reactor (which scripts to attach when it joins) offers the
+library's scripts before anything is attached:
+
+* `ControlService::library()` (or per reactor): the scripts under
+  `scripts/` with path, header description, and their declarations
+  (exports/options with metadata, `own` list) — loaded with the script host
+  without attaching them.
+* `ReactorControl::validate_config(RunConfig)`: the checks of `join` (load,
+  declarations, script names) without joining. Ownership conflicts are no
+  longer a configuration error: they are checked at each activation (B1).
+
+## B6. Event queries
+
+`records` pages through everything; an events page needs only events:
+`records` gains an optional filter (`kinds`, `events`, `sources`) and a
+backward direction (`before_seq`) for "the newest N events".
+
+## B7. Experiment notes (first version, user 2026-12-09)
+
+* A free-text `notes` column in the `experiment` table (schema migration;
+  the supervisor owns that row, STATE.md §2), limited to e.g. 64 KiB.
+* `ControlService::set_experiment_notes(folder | current, text)`; the notes
+  are part of `ExperimentInfo`. Editable while the experiment is current and
+  after it ended.
+* The CSV export writes them next to the data files (`export/notes.txt`), so
+  they travel with the data.
+
+---
+
+## Order
+
+1. B1 (everything in the calibration workflow depends on it; the largest
+   change: the coordinator's lifecycle).
+2. B2 (with B1; the std run changes shape).
+3. B3, B5 (reactor setup and generated controls).
+
+B7 is small and needed in the UI's phase 1 (U4); it can be done at any time.
+4. B4, B6 (charts with ranges, events page).
+
+The UI's first work packages (`/api/v2` stream, overview, system page) do
+not wait for any of these.
