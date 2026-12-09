@@ -183,7 +183,9 @@ Workflow: UI-REDESIGN.md §3.7a. Backend parts:
   or when the temperature leaves the tolerance. Declared with
   `persist: false`, so it is false while the thermostat is inactive.
 * `od_calibration` exports: `zero` (persisted), `calibrated` (bool,
-  persisted), `status` (`waiting_temperature` / `measuring` / `settled`),
+  persisted), `status` (`idle` / `waiting_temperature` / `measuring`; it is
+  `persist: false`, so it is `idle` again once the script has deactivated
+  itself: a finished calibration shows in `calibrated` / `calibrated_at`),
   progress values (readings, mean, standard error,
   slope), `message`. The script alone decides when
   the readings have settled; it then stores the zero in its `state`,

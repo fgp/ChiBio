@@ -23,7 +23,8 @@
 //          calibrated    true once a zero has been accepted in this experiment
 //          calibrated_at experiment time (s, `now()`, like the other time values) of the
 //                        last accepted calibration; -1 while not calibrated
-//          status        "waiting_temperature" | "measuring" | "settled"  (not persisted)
+//          status        "idle" | "waiting_temperature" | "measuring"  (not persisted; idle again once the
+//                        script has settled and deactivated: the result is `calibrated`)
 //          readings      readings taken since the temperature settled (not persisted)
 //          mean          mean raw reading of the window (not persisted)
 //          std_error     standard error of that mean (not persisted)
@@ -71,8 +72,8 @@ export("calibrated", #{ default: false, label: "Calibrated", group: "Result",
 export("calibrated_at", #{ unit: "s", default: -1.0, label: "Calibrated at", group: "Result", precision: 0,
                            description: "experiment time (s) of the last accepted calibration; -1: not calibrated" });
 export("status", #{ default: "idle", persist: false, label: "Status", group: "Progress",
-                    choices: ["idle", "waiting_temperature", "measuring", "settled"],
-                    description: "idle | waiting_temperature | measuring | settled" });
+                    choices: ["idle", "waiting_temperature", "measuring"],
+                    description: "idle | waiting_temperature | measuring (a finished calibration shows in calibrated and calibrated_at)" });
 export("readings", #{ default: 0, persist: false, label: "Readings", group: "Progress",
                       description: "readings taken since the temperature settled" });
 export("mean", #{ default: 0.0, persist: false, label: "Mean reading", group: "Progress", precision: 0,
@@ -283,8 +284,6 @@ fn handle_sample(ev) {
     od_calibration.zero = zero;
     od_calibration.calibrated = true;
     od_calibration.calibrated_at = now();
-    od_calibration.status = "settled";
-    od_calibration.message = "zero " + zero + " (raw " + st.mean + " is OD " + true_od + ")";
     record(#{ zero: zero, raw: st.mean, true_od: true_od });
     emit("settled");
     deactivate();
