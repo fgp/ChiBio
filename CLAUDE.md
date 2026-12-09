@@ -42,6 +42,13 @@ and follow it. The non-negotiable core, in case you read nothing else:
   only between experiments, so in-flight state (checkpoints, timers, script
   state) never needs to survive a version change, even later.
 
+- **The web UI holds no business logic.** It shows exported variables
+  (current values, and their history for plotting) and acts only through
+  the same control API that scripts and `chibioctl` use. It does not read
+  event logs or records to derive state. Anything it wants to show must be
+  exported by a script or the backend; a feature that needs more is
+  proposed as a backend extension (a todo), not worked around in the UI.
+
 ## Branching
 - `rust` is the integration branch. Do each work package on its own branch
   created from `rust` (e.g. `rust-wp-2.1-rpc`), in its own worktree.
