@@ -74,6 +74,10 @@ struct Args {
     /// Seconds between periodic rescans.
     #[arg(long, default_value_t = 60.0)]
     rescan_interval: f64,
+    /// Seconds between durability ticks (`wal_checkpoint(PASSIVE)` of the
+    /// experiment database: the one fsync that makes the commits durable).
+    #[arg(long, default_value_t = 900.0)]
+    wal_checkpoint_interval: f64,
     /// Seconds between liveness polls of each child.
     #[arg(long, default_value_t = 5.0)]
     ping_interval: f64,
@@ -158,6 +162,7 @@ fn main() -> anyhow::Result<()> {
         timedatectl: !args.no_timedatectl,
         set_system_clock: !args.no_set_system_clock,
         rescan_interval: secs(args.rescan_interval),
+        wal_checkpoint_interval: secs(args.wal_checkpoint_interval),
         ping_interval: secs(args.ping_interval),
         max_poll_failures: args.max_poll_failures.max(1),
         hal_ready_timeout: secs(args.hal_ready_timeout),

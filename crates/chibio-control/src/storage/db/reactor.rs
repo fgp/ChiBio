@@ -2,45 +2,28 @@
 //! configuration, records (with sample values and segments) and checkpoints,
 //! committed together; loading for resume.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use chibio_api::data::{Record, RecordBody, RunCheckpoint, SCHEMA_VERSION, ScriptStateFile, VarsFile};
+use chibio_api::data::{Record, RecordBody};
 use chibio_api::ids::DeviceId;
 use chibio_clock::EpochMs;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 use super::convert::{event_data, kind_code, validate_record, value_sql};
-use chibio_store_read::{RunConfig, SegmentInfo, dev_of, last_seq, load_run_config, read_records, read_segments};
-use super::{CHECKPOINTS_KEPT, DbError, Result, TickReport, VType, json_err, open_rw, wal_bytes, wal_checkpoint};
-
-/// What a checkpoint stores (the UI history is not stored: it is rebuilt
-/// from the sample records).
-#[derive(Clone, Debug, PartialEq)]
-pub struct CheckpointData {
-    pub run: RunCheckpoint,
-    pub vars: VarsFile,
-    /// Committed `state` of each script, keyed by script name.
-    pub script_state: BTreeMap<String, ScriptStateFile>,
-}
+use chibio_store_read::{
+    CheckpointData, RunConfig, SegmentInfo, dev_of, encode_checkpoint, last_seq, load_run_config, read_checkpoint,
+    read_records, read_segments,
+};
+use super::{DbError, Result, TickReport, VType, json_err, open_rw, schema, wal_bytes, wal_checkpoint};
 
 /// A checkpoint as loaded.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoadedCheckpoint {
-    pub seq: u64,
     pub written_at: EpochMs,
     /// Every record with `seq ≤ last_record_seq` was committed with it.
     pub last_record_seq: u64,
     pub data: CheckpointData,
-}
-
-/// The newest checkpoint did not deserialise and an older one was used;
-/// becomes the `checkpoint_fallback` event `{bad_seq, used_seq, error}`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CheckpointFallback {
-    pub bad_seq: u64,
-    pub used_seq: u64,
-    pub error: String,
 }
 
 /// Everything a reactor needs to resume.
@@ -52,7 +35,6 @@ pub struct Loaded {
     /// `None`: no checkpoint (fresh, or a crash before the first one; then
     /// the last record is the time base, STATE.md §12).
     pub checkpoint: Option<LoadedCheckpoint>,
-    pub fallbacks: Vec<CheckpointFallback>,
     /// Highest record `seq` (0 = none); the next record gets `last_seq + 1`.
     pub last_seq: u64,
     pub segments: Vec<SegmentInfo>,
@@ -85,6 +67,8 @@ impl<'a> Commit<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CommitReport {
     pub last_seq: u64,
+    /// `Some(last_record_seq)` of the checkpoint if this commit wrote one
+    /// (there is one row per device, overwritten: no sequence of its own).
     pub checkpoint_seq: Option<u64>,
 }
 
@@ -99,7 +83,6 @@ pub struct ReactorDb {
     joined: bool,
     has_run_config: bool,
     last_seq: u64,
-    last_checkpoint_seq: u64,
     vars: HashMap<(String, VType), i64>,
 }
 
@@ -111,7 +94,13 @@ impl ReactorDb {
     /// Opens the experiment database for `device`. Never creates the file
     /// (the supervisor does) and refuses unknown schema versions.
     pub fn open(path: &Path, device: &DeviceId) -> Result<ReactorDb> {
-        let (conn, _) = open_rw(path)?;
+        let (conn, version) = open_rw(path)?;
+        if version < schema::SCHEMA_VERSION {
+            return Err(DbError::Invalid(format!(
+                "{}: schema version {version} is not migrated yet (the supervisor does that when it opens the experiment)",
+                path.display()
+            )));
+        }
         let mut db = ReactorDb {
             conn,
             path: path.to_path_buf(),
@@ -120,7 +109,6 @@ impl ReactorDb {
             joined: false,
             has_run_config: false,
             last_seq: 0,
-            last_checkpoint_seq: 0,
             vars: HashMap::new(),
         };
         db.refresh()?;
@@ -137,9 +125,6 @@ impl ReactorDb {
             self.has_run_config =
                 tx.query_row("SELECT count(*) FROM run_config WHERE dev = ?1", [dev], |r| r.get::<_, i64>(0))? > 0;
             self.last_seq = last_seq(&tx, dev)?;
-            self.last_checkpoint_seq = tx
-                .query_row("SELECT max(seq) FROM checkpoints WHERE dev = ?1", [dev], |r| r.get::<_, Option<i64>>(0))?
-                .unwrap_or(0) as u64;
         }
         tx.commit()?;
         Ok(())
@@ -166,9 +151,8 @@ impl ReactorDb {
         self.last_seq + 1
     }
 
-    /// Loads the state for a resume, in one read snapshot. Falls back to the
-    /// previous checkpoint if the newest does not deserialise; if checkpoints
-    /// exist but none does, [`DbError::NoValidCheckpoint`] (do not resume).
+    /// Loads the state for a resume, in one read snapshot. A checkpoint that
+    /// does not decode is [`DbError::BadCheckpoint`] (do not resume).
     pub fn load(&self) -> Result<Loaded> {
         let tx = self.conn.unchecked_transaction()?;
         let Some(dev) = dev_of(&tx, &self.device)? else {
@@ -176,7 +160,6 @@ impl ReactorDb {
                 joined_at: None,
                 run_config: None,
                 checkpoint: None,
-                fallbacks: Vec::new(),
                 last_seq: 0,
                 segments: Vec::new(),
             });
@@ -184,43 +167,17 @@ impl ReactorDb {
         let joined_at: Option<i64> =
             tx.query_row("SELECT joined_at FROM devices WHERE dev = ?1", [dev], |r| r.get(0))?;
         let run_config = load_run_config(&tx, dev)?;
-        let mut st = tx.prepare(
-            "SELECT seq, written_at, last_record_seq, run, vars, script_state FROM checkpoints
-             WHERE dev = ?1 ORDER BY seq DESC",
-        )?;
-        let rows: Vec<(i64, i64, i64, String, String, String)> = st
-            .query_map([dev], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
-            .collect::<std::result::Result<_, _>>()?;
-        drop(st);
-        let mut errors: Vec<(u64, String)> = Vec::new();
-        let mut checkpoint = None;
-        for (seq, written_at, last_record_seq, run, vars, ss) in rows {
-            match parse_checkpoint(&run, &vars, &ss) {
-                Ok(data) => {
-                    checkpoint = Some(LoadedCheckpoint {
-                        seq: seq as u64,
-                        written_at: EpochMs(written_at),
-                        last_record_seq: last_record_seq as u64,
-                        data,
-                    });
-                    break;
-                }
-                Err(e) => errors.push((seq as u64, e)),
-            }
-        }
-        let fallbacks = match &checkpoint {
-            Some(c) => errors
-                .iter()
-                .map(|(bad, e)| CheckpointFallback { bad_seq: *bad, used_seq: c.seq, error: e.clone() })
-                .collect(),
-            None if !errors.is_empty() => return Err(DbError::NoValidCheckpoint { errors }),
-            None => Vec::new(),
-        };
+        // One row per device; an undecodable one is an error (no older one
+        // to fall back to): the run must not resume from guesses.
+        let checkpoint = read_checkpoint(&tx, schema::SCHEMA_VERSION, dev)?.map(|c| LoadedCheckpoint {
+            written_at: c.written_at,
+            last_record_seq: c.last_record_seq,
+            data: c.data,
+        });
         let loaded = Loaded {
             joined_at: joined_at.map(EpochMs),
             run_config,
             checkpoint,
-            fallbacks,
             last_seq: last_seq(&tx, dev)?,
             segments: read_segments(&tx, dev)?,
         };
@@ -276,11 +233,7 @@ impl ReactorDb {
             None => None,
         };
         let checkpoint = match c.checkpoint {
-            Some(ck) => Some((
-                to_json(&ck.run, "run checkpoint")?,
-                to_json(&ck.vars, "vars")?,
-                to_json(&ck.script_state, "script_state")?,
-            )),
+            Some(ck) => Some(encode_checkpoint(ck)?),
             None => None,
         };
         let mut events = Vec::with_capacity(c.records.len());
@@ -317,18 +270,15 @@ impl ReactorDb {
         }
         insert_records(&tx, dev, c.records, &events, &self.vars, &mut new_vars)?;
         let mut checkpoint_seq = None;
-        if let Some((run, vars, ss)) = &checkpoint {
-            let seq = self.last_checkpoint_seq + 1;
+        if let Some(blob) = &checkpoint {
+            // One row per device, overwritten in place.
             tx.execute(
-                "INSERT INTO checkpoints (dev, seq, written_at, last_record_seq, run, vars, script_state)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![dev, seq as i64, c.now.0, new_last_seq as i64, run, vars, ss],
+                "INSERT INTO checkpoints (dev, written_at, last_record_seq, data) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (dev) DO UPDATE SET written_at = excluded.written_at,
+                   last_record_seq = excluded.last_record_seq, data = excluded.data",
+                params![dev, c.now.0, new_last_seq as i64, blob],
             )?;
-            tx.execute(
-                "DELETE FROM checkpoints WHERE dev = ?1 AND seq <= ?2",
-                params![dev, seq as i64 - CHECKPOINTS_KEPT as i64],
-            )?;
-            checkpoint_seq = Some(seq);
+            checkpoint_seq = Some(new_last_seq);
         }
         tx.commit()?;
         // Committed: update the in-memory state.
@@ -336,9 +286,6 @@ impl ReactorDb {
         self.joined = true;
         self.has_run_config |= run_config.is_some();
         self.last_seq = new_last_seq;
-        if let Some(s) = checkpoint_seq {
-            self.last_checkpoint_seq = s;
-        }
         self.vars.extend(new_vars);
         Ok(CommitReport { last_seq: new_last_seq, checkpoint_seq })
     }
@@ -454,20 +401,4 @@ fn var_id(
     })?;
     new_vars.push((key, v));
     Ok(v)
-}
-
-fn parse_checkpoint(run: &str, vars: &str, ss: &str) -> std::result::Result<CheckpointData, String> {
-    let run: RunCheckpoint = serde_json::from_str(run).map_err(|e| format!("run: {e}"))?;
-    let vars: VarsFile = serde_json::from_str(vars).map_err(|e| format!("vars: {e}"))?;
-    let script_state: BTreeMap<String, ScriptStateFile> =
-        serde_json::from_str(ss).map_err(|e| format!("script_state: {e}"))?;
-    if run.schema != SCHEMA_VERSION || vars.schema != SCHEMA_VERSION {
-        return Err(format!("unsupported schema (run {}, vars {})", run.schema, vars.schema));
-    }
-    for (name, s) in &script_state {
-        if s.schema != SCHEMA_VERSION || &s.script != name {
-            return Err(format!("script_state {name}: wrong schema or script name"));
-        }
-    }
-    Ok(CheckpointData { run, vars, script_state })
 }

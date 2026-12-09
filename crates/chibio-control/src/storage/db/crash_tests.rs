@@ -5,8 +5,8 @@
 //! * per device, `seq` is contiguous from 1 and every record the child
 //!   reported as committed is present, with exactly the content it wrote;
 //! * the newest checkpoint is consistent with its commit
-//!   (`last_record_seq` = the `last_flushed_seq` stored inside it), and at
-//!   most [`CHECKPOINTS_KEPT`] are kept;
+//!   (`last_record_seq` = the `last_flushed_seq` stored inside it), there is
+//!   at most one row per device, and its blob decodes;
 //! * a device that joined has its run configuration.
 //!
 //! The children are this test binary itself, started with
@@ -211,20 +211,23 @@ fn check(db: &Path, procs: &[Proc], full: bool, checked: &mut BTreeMap<String, u
         }
         checked.insert(p.role.clone(), max);
         total += max;
-        let ck: Vec<(i64, i64, String)> = {
-            let mut st = c
-                .prepare(
-                    "SELECT k.seq, k.last_record_seq, k.run FROM checkpoints k JOIN devices d USING (dev)
-                     WHERE d.device_id = ?1 ORDER BY k.seq DESC",
-                )
+        // One checkpoint row per device (all or nothing in its transaction),
+        // consistent with its commit, and it decodes.
+        let rows: i64 = c
+            .query_row(
+                "SELECT count(*) FROM checkpoints k JOIN devices d USING (dev) WHERE d.device_id = ?1",
+                [d.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(rows <= 1, "{}: {rows} checkpoint rows", p.role);
+        if rows == 1 {
+            let devno: i64 = c.query_row("SELECT dev FROM devices WHERE device_id = ?1", [d.as_str()], |r| r.get(0)).unwrap();
+            let ck = chibio_store_read::read_checkpoint(&c, schema::SCHEMA_VERSION, devno)
+                .unwrap_or_else(|e| panic!("{}: {e}", p.role))
                 .unwrap();
-            st.query_map([d.as_str()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(|x| x.unwrap()).collect()
-        };
-        assert!(ck.len() as u64 <= CHECKPOINTS_KEPT, "{}: {} checkpoints", p.role, ck.len());
-        for (_, last_record_seq, run) in &ck {
-            let run: chibio_api::data::RunCheckpoint = serde_json::from_str(run).unwrap();
-            assert_eq!(run.last_flushed_seq, *last_record_seq as u64);
-            assert!(*last_record_seq as u64 <= max);
+            assert_eq!(ck.data.run.last_flushed_seq, ck.last_record_seq);
+            assert!(ck.last_record_seq <= max);
         }
         let (joined, rc): (bool, i64) = c
             .query_row(

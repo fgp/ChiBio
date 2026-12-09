@@ -212,13 +212,6 @@ pub fn read_segments(conn: &Connection, dev: i64) -> Result<Vec<SegmentInfo>> {
     Ok(v)
 }
 
-/// Newest `last_commit_wall` over all checkpoints (clock-trust check).
-pub fn newest_commit_wall(conn: &Connection) -> Result<Option<EpochMs>> {
-    let v: Option<i64> =
-        conn.query_row("SELECT max(json_extract(run, '$.last_commit_wall')) FROM checkpoints", [], |r| r.get(0))?;
-    Ok(v.map(EpochMs))
-}
-
 /// A read-only connection to an experiment database. Safe to use while
 /// writers run, from any process; each call sees a committed snapshot.
 pub struct DbReader {
@@ -305,7 +298,21 @@ impl DbReader {
 
     /// Newest `last_commit_wall` over every device's checkpoints.
     pub fn newest_commit_wall(&self) -> Result<Option<EpochMs>> {
-        newest_commit_wall(&self.conn)
+        crate::checkpoint::newest_commit_wall(&self.conn, self.version)
+    }
+
+    /// The controller checkpoint of `device` (decoded; `None` if it has
+    /// none). [`DbError::BadCheckpoint`] if it does not decode.
+    pub fn checkpoint(&self, device: &DeviceId) -> Result<Option<crate::StoredCheckpoint>> {
+        match dev_of(&self.conn, device)? {
+            Some(dev) => crate::checkpoint::read_checkpoint(&self.conn, self.version, dev),
+            None => Ok(None),
+        }
+    }
+
+    /// `user_version` of the database.
+    pub fn version(&self) -> i32 {
+        self.version
     }
 
     /// The connection, for ad-hoc queries (export, tests).

@@ -10,15 +10,13 @@ use crate::storage::export_csv;
 #[test]
 fn standard_experiment_48h() {
     let hours = 48.0;
-    let mut rig = Rig::with_poll(Duration::from_secs(10));
-    rig.checkpoint_interval_s = crate::storage::StorageConfig::default().checkpoint_interval_s;
-    assert_eq!(rig.checkpoint_interval_s, 900);
+    let rig = Rig::with_poll(Duration::from_secs(10));
     let c = rig.coordinator();
     assert!(matches!(
         c.status().unwrap().run_state,
         RunState::Idle { .. }
     ));
-    rig.start(&c, &[("thermostat", THERMOSTAT), ("cycle", CYCLE)]);
+    rig.start(&c, &[("thermostat", THERMOSTAT), ("od_calibration", "own([]);"), ("cycle", CYCLE)]); // stub: the inline cycle does not read it
     assert!(running(&c));
     let st = c.status().unwrap();
     assert!(st.joined);
@@ -36,25 +34,21 @@ fn standard_experiment_48h() {
     rig.run_for(10.0); // past the cycle's settling pause
     assert!(rig.sim.output_level(Slot::M0, Output::Stir).unwrap() > 0.0);
 
-    // Checkpoints: at most one per 15 min (plus the forced first one).
+    // The checkpoint rides in the records' commit (every minute while
+    // dirty) and is one row, overwritten: the stored one is the latest.
     let st = c.status().unwrap();
-    let ckpts = st.last_checkpoint.as_ref().unwrap().seq;
-    let quarters = (hours * 4.0) as u64;
-    assert!(ckpts <= quarters + 2, "{ckpts} checkpoints in {quarters} × 15 min");
-    assert!(
-        ckpts >= quarters - 2,
-        "only {ckpts} checkpoints in {quarters} × 15 min (dirty every minute)"
-    );
-    // Only the two newest are kept.
+    let last = st.last_checkpoint.as_ref().unwrap();
     let kept = db_checkpoints(&rig);
-    assert_eq!(kept.len(), 2, "{kept:?}");
-    assert_eq!(kept[1].0, ckpts);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].0, last.seq);
+    let newest = db_records(&rig).last().unwrap().seq;
+    assert!(newest - kept[0].0 < 40, "the checkpoint is at most a flush old: {} vs {newest}", kept[0].0);
     let rc = crate::storage::db::DbReader::open(&rig.exps.db_path(&rig.exp.folder))
         .unwrap()
         .run_config(&rig.id)
         .unwrap()
         .unwrap();
-    assert_eq!(rc.scripts.len(), 2);
+    assert_eq!(rc.scripts.len(), 3);
 
     rig.stop(&c);
     assert_eq!(c.status().unwrap().run_state, RunState::Joined);
@@ -83,8 +77,8 @@ fn standard_experiment_48h() {
     );
     assert!(f(cycle.last().unwrap(), "cycle.od") > 0.0);
     assert_eq!(events(&recs, "joined").len(), 1);
-    assert_eq!(events(&recs, "script_activated").len(), 2);
-    assert_eq!(events(&recs, "script_deactivated").len(), 2);
+    assert_eq!(events(&recs, "script_activated").len(), 3);
+    assert_eq!(events(&recs, "script_deactivated").len(), 3);
     // t_exp of the last sample ≈ 48 h.
     let t_last = cycle.last().unwrap().t_exp;
     assert!((t_last - hours * 3600.0).abs() < 120.0, "t_exp {t_last}");

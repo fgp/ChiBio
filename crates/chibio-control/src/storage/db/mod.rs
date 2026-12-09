@@ -41,6 +41,8 @@ mod tests;
 mod read_tests;
 #[cfg(test)]
 mod history_tests;
+#[cfg(test)]
+mod checkpoint_tests;
 
 use std::path::{Path, PathBuf};
 
@@ -52,16 +54,13 @@ pub use chibio_store_read::{
     BUSY_TIMEOUT, DbError, DbReader, DeviceInfo, ExperimentMeta, Result, RunConfig, ScriptRow, SegmentInfo, VType,
     json_err,
 };
-pub use reactor::{CheckpointData, CheckpointFallback, Commit, CommitReport, Loaded, LoadedCheckpoint, ReactorDb};
+pub use chibio_store_read::{CheckpointData, StoredCheckpoint, decode_checkpoint, encode_checkpoint};
+pub use reactor::{Commit, CommitReport, Loaded, LoadedCheckpoint, ReactorDb};
 pub use supervisor::{SupervisorDb, TRUNCATE_ATTEMPTS, TRUNCATE_PAUSE, TickReport};
 use chibio_store_read::{check_header, wal_bytes};
 
 /// File name of the experiment database inside the experiment folder.
 pub const DB_FILE: &str = "experiment.sqlite";
-
-/// Checkpoints kept per device (the newest is used, the one before is the
-/// fallback).
-pub const CHECKPOINTS_KEPT: u64 = 2;
 
 /// Live WAL size ([`TickReport::wal_live_bytes`]) above which the supervisor's
 /// durability tick raises an alert: something (a reader that never ended its

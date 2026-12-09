@@ -336,3 +336,22 @@ fn join_needs_a_ready_device() {
     rig.run_for(5.0);
     c.join(inline(&[("probe", PROBE)])).unwrap();
 }
+
+/// `cycle` without `od_calibration` is refused at the join (no obscure
+/// "variable not found" at the activation), and nothing is left behind.
+#[test]
+fn cycle_without_od_calibration_is_refused_at_join() {
+    let rig = Rig::new();
+    let c = rig.coordinator();
+    let mut cfg = inline(&[("cycle", "own([\"stir\"]);")]);
+    match c.join(cfg.clone()) {
+        Err(ControlError::InvalidArgument { message }) => {
+            assert!(message.contains("od_calibration"), "{message}")
+        }
+        r => panic!("{r:?}"),
+    }
+    assert!(!c.status().unwrap().joined);
+    // With it, the join works (the activation check of the real cycle is the script's).
+    cfg = inline(&[("cycle", "own([\"stir\"]);"), ("od_calibration", "own([]);")]);
+    c.join(cfg).unwrap();
+}
