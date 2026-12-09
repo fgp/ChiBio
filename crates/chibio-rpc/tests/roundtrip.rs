@@ -154,6 +154,8 @@ fn reactor_control_every_method() {
     assert_eq!(client.manual_keepalive(&sess).unwrap(), vec!["heater".to_string()]);
     client.release_manual(&sess, "heater").unwrap();
     assert_eq!(client.script_state("thermostat").unwrap(), script_state_map());
+    assert_eq!(client.library().unwrap(), vec![library_script()]);
+    assert_eq!(client.validate_config(run_config()).unwrap(), config_check());
     client.join(run_config()).unwrap();
     client.activate_script("thermostat").unwrap();
     client.deactivate_script("thermostat").unwrap();

@@ -302,6 +302,21 @@ impl ScriptHost {
             .collect())
     }
 
+    /// Loads one script's top level alone, without side effects, to read its
+    /// declarations (the script library, docs/UI-BACKEND.md B5). `others`:
+    /// the names of the other scripts it may refer to.
+    pub fn inspect(&self, name: &str, src: &str, others: &[String]) -> ControlResult<ScriptInfo> {
+        let mut names: Vec<String> = others.to_vec();
+        names.push(name.to_string());
+        let ns = namespaces(&names);
+        let c = load(name, src, &self.env, &ns).map_err(|e| script_err(name, e))?;
+        Ok(ScriptInfo {
+            name: name.to_string(),
+            sha256: sha256_hex(src),
+            decl: c.decl.clone(),
+        })
+    }
+
     /// Validates and keeps the scripts for the next [`start`](Self::start).
     /// Not while running (`InvalidState`). Replaces scripts loaded earlier.
     pub fn load(&self, scripts: &[(String, String)]) -> ControlResult<Vec<ScriptInfo>> {

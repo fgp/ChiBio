@@ -15,9 +15,9 @@ docs/STATE.md, docs/RPC.md); the user signed them off on 2026-12-09
 |---|---|---|---|
 | B1 | Reactors join experiments; controllers switched individually (no run start/stop) | phases, calibration, Start cycle (§3.4, §3.7a, §4) | yes |
 | B2 | OD calibration as a script | §3.7a | yes |
-| B3 | Variable metadata additions | generated controls (§3.5 C8) | yes |
+| B3 | Variable metadata additions (**done**) | generated controls (§3.5 C8) | yes |
 | B4 | Long-range history | charts with time ranges (§3.8 D2) | yes (shared read code, `ExperimentInfo` path; no RPC) |
-| B5 | Script library and dry-run validation | reactor setup (§3.4 R2, R3) | yes (RPC) |
+| B5 | Script library and dry-run validation (**done**) | reactor setup (§3.4 R2, R3) | yes (RPC) |
 | B6 | Event queries | Events page (§3.9 E2) | yes (RPC) |
 | B7 | Experiment notes | §3.2 X6 | yes (RPC, schema) |
 | B8 | Manual control lives only while a client is connected | manual control (§3.6), safety | yes (RPC) |
@@ -244,6 +244,16 @@ UI can generate controls:
 The std scripts are annotated. Touches: `chibio-api::vars`, the store,
 the script host's declaration parsing, docs/SCRIPTING.md §2.1.
 
+*Implemented* (all of the above, `step`/`precision` included): `VarMeta` has
+`label`, `group`, `advanced`, `choices`, `step`, `precision`; `choices` (strings
+and ints) are enforced on every write and on the declared default; every
+option and export of the std scripts has a `label` and `group`, and every
+string option has `choices` (`cycle.mode`, `fpN_led`, `fpN_*_band`,
+`light.led`, `od_calibration.status`). Validation errors read as sentences
+(`OutOfRange` has a `unit`; "must be between 6 and 3600 s"). Scripts also
+declare `describe(#{title, description, standard})` and `needs([...])` for B5.
+RPC.md §8c, SCRIPTING.md §2.1–§2.2.
+
 ## B4. Long-range history
 
 The UI history (`ReactorControl::history`) holds ≤ 200 points in memory,
@@ -303,6 +313,17 @@ library's scripts before anything is attached:
 * `ReactorControl::validate_config(RunConfig)`: the checks of `join` (load,
   declarations, script names) without joining. Ownership conflicts are no
   longer a configuration error: they are checked at each activation (B1).
+
+*Implemented* as `ReactorControl::library()` and `validate_config` on the
+reactor service (the reactor owns the script directory and the script host):
+`LibraryScript {name, path, title, description, standard, needs, owns,
+options, exports, error}` and `ConfigCheck {errors, warnings}` of
+`ConfigIssue {script, message}`. `join` runs the same checks and refuses
+errors. Beyond "load, declarations, names" it checks `needs([...])`
+(declared by the scripts; replaces the hard-coded "cycle needs od_calibration"
+of `join`) as errors, and resources owned by two scripts as warnings (the web
+setup page's `light`/`c1` and UV checks, generically). docs/SCRIPTING.md §2.2,
+RPC.md §8c.
 
 ## B6. Event queries
 
@@ -391,7 +412,7 @@ per stream connection, keep-alive) is the web session's.
 
 **Status: implemented** on `rust-wp-ui-history` (backend, RPC, `chibioctl`;
 route, stream consumer and charts in `chibio-web` are the web session's).
-Shapes: RPC.md §8c. The ended-experiment case lives in the supervisor
+Shapes: RPC.md §8d. The ended-experiment case lives in the supervisor
 (`ControlService::experiment_history`, which also forwards to a running
 reactor), so the web service makes one call. Live updates are
 `ReactorControl::variable_updates` (polled, since the reactor has no push

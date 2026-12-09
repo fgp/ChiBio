@@ -346,6 +346,12 @@ impl ReactorService for ReactorServer {
     async fn records(self, ctx: Context, query: RecordQuery) -> ControlResult<RecordPage> {
         blocking(&ctx, Run::Read, move || self.inner.records(query)).await
     }
+    async fn library(self, ctx: Context) -> ControlResult<Vec<LibraryScript>> {
+        blocking(&ctx, Run::Read, move || self.inner.library()).await
+    }
+    async fn validate_config(self, ctx: Context, config: RunConfig) -> ControlResult<ConfigCheck> {
+        blocking(&ctx, Run::Read, move || self.inner.validate_config(config)).await
+    }
     async fn measure(self, ctx: Context, request: MeasureRequest) -> ControlResult<MeasureResult> {
         blocking(&ctx, Run::Always, move || self.inner.measure(request)).await
     }

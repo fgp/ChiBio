@@ -1148,7 +1148,7 @@ fn reactor(ctx: &Ctx, device: &str, cmd: ReactorCmd) -> Result<bool> {
             let req = match what.as_str() {
                 "temps" | "temperatures" => MeasureRequest::Temperatures,
                 "od" => MeasureRequest::Od {
-                    n: n.unwrap_or(1).clamp(1, 10),
+                    n: n.unwrap_or(chibio_api::control::OD_READINGS).clamp(1, 10),
                 },
                 other => bail!("measure {other:?}: expected temps | od [N]"),
             };

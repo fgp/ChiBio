@@ -64,6 +64,8 @@ pub trait ReactorService {
     async fn history(query: HistoryQuery) -> ControlResult<HistoryRange>;
     async fn variable_updates(after_seq: u64, names: Vec<String>, limit: u32) -> ControlResult<VariableUpdates>;
     async fn records(query: RecordQuery) -> ControlResult<RecordPage>;
+    async fn library() -> ControlResult<Vec<LibraryScript>>;
+    async fn validate_config(config: RunConfig) -> ControlResult<ConfigCheck>;
     async fn measure(request: MeasureRequest) -> ControlResult<MeasureResult>;
     async fn join_experiment(experiment: ExperimentRef) -> ControlResult<()>;
     async fn leave_experiment() -> ControlResult<()>;

@@ -334,19 +334,16 @@ from the database.
   `sample_values` (§14) up to its highest `seq`, plus the sample records of
   the in-memory tail (`TAIL_LEN` = 1000 records) above that `seq`, in one set
   of buckets (min/max/mean per bucket, `HistoryQuery`/`HistoryRange`, RPC.md
-  §8c). The memory snapshot is taken before the database is read, so a flush
+  §8d). The memory snapshot is taken before the database is read, so a flush
   in between loses and doubles nothing.
 * Clock corrections come from the `segments` table plus the
   `clock_confirmed` / `clock_unresolved` records still in memory.
-* The older in-memory ≤ 200-point history (`HistoryPoint`, `DataSink::history`)
-  is no longer served by any call; it is kept internally only and can be
-  removed.
 
 ## 9. Resume (reactor process start-up)
 1. The supervisor passes the current experiment (`join_experiment`), or none.
 2. Load the run configuration and the checkpoint (§5.4); load the
    snapshotted scripts; restore calibration and raw configuration values;
-   rebuild the history and the recent-record tail from the records.
+   rebuild the recent-record tail from the records.
 3. Wait in `WaitingForReactor` until the HAL reports the device Ready (any
    slot). Never wait for the clock.
 4. A device that has joined the experiment (it has a run configuration)
@@ -400,7 +397,9 @@ the details):
   zero-gap rule cannot express "t_wall wrong but t_exp right" for a run that
   has no earlier commit, and a user is present (as for `create_experiment`).
   Resumes never wait for the clock.
-* **Order of the join:** load and validate the scripts, open the stream,
+* **Order of the join:** run the `validate_config` checks (docs/SCRIPTING.md
+  §2.2: needed scripts, names, loading; errors refuse the join, warnings do
+  not) and load the scripts, open the stream,
   write the `joined` record, start the host (every script inactive), *then*
   commit the run configuration, the records and the first checkpoint in one
   transaction. A join that fails leaves nothing behind (the buffered records

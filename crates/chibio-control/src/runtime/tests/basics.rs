@@ -112,7 +112,7 @@ fn write_checks_become_script_errors() {
     let h = harness();
     h.set_api("stir.level", 0.5); // manual takes stir
     let cases = [
-        ("heater.duty = 3;", "'heater.duty' = 3 out of range [0, 1]"),
+        ("heater.duty = 3;", "'heater.duty' = 3: must be between 0 and 1"),
         ("temp.irr", "unknown variable 'temp.irr'"),
         (
             "stir.level = 0.2;",
@@ -120,7 +120,7 @@ fn write_checks_become_script_errors() {
         ),
         ("w.mode = \"x\";", "'w.mode' is an option and read-only for the script"),
         ("temp.ir = 3.0;", "'temp.ir' is a sensor"),
-        ("heater.duty = \"a\";", "'heater.duty' is a float; cannot assign a string"),
+        ("heater.duty = \"a\";", "heater.duty must be a number, not text"),
         ("heater.duty = 1; heater.duty = 0.0/0.0;", "non-finite"),
         ("state.n = \"s\";", "state.n is an int; cannot assign a string"),
         ("state.n = 1.5;", "state.n is an int"),
@@ -462,4 +462,75 @@ fn sleep_is_not_available_and_writes_before_a_measurement_warn() {
         .filter(|(s, d)| s == "m" && d["message"].as_str().unwrap().contains("measure_od_raw() after stir.level"))
         .collect();
     assert_eq!(warns.len(), 1, "{:?}", h.rec.events(chibio_api::data::events::SCRIPT_LOG));
+}
+
+/// B3: presentation metadata and choices in `export` / `option`, and
+/// `describe` / `needs`.
+#[test]
+fn declarations_carry_presentation_metadata() {
+    let h = harness();
+    let infos = h
+        .load(&[(
+            "w",
+            r##"
+describe(#{ title: "W", description: "does w", standard: true });
+needs(["other"]);
+needs(["other", "third"]);
+own(["stir"]);
+option("mode", #{ default: "a", choices: ["a", "b"], label: "Mode", group: "Main" });
+option("gain", #{ default: 3, choices: [1, 3, 5], advanced: true });
+option("x", #{ default: 0.5, min: 0.0, max: 1.0, step: 0.05, precision: 2, unit: "OD" });
+export("n", #{ default: 0, label: "Count", group: "Status", advanced: true });
+"##,
+        )])
+        .unwrap();
+    let d = &infos[0].decl;
+    assert_eq!((d.title.as_deref(), d.description.as_deref(), d.standard), (Some("W"), Some("does w"), true));
+    assert_eq!(d.needs, ["other", "third"]);
+    let v = |n: &str| d.vars.iter().find(|m| m.name.as_str() == format!("w.{n}")).unwrap();
+    assert_eq!(v("mode").choices, [Value::from("a"), Value::from("b")]);
+    assert_eq!(
+        (v("mode").label.as_deref(), v("mode").group.as_deref(), v("mode").advanced),
+        (Some("Mode"), Some("Main"), false)
+    );
+    assert_eq!(v("gain").choices, [Value::Int(1), Value::Int(3), Value::Int(5)]);
+    assert!(v("gain").advanced && v("gain").label.is_none());
+    assert_eq!((v("x").step, v("x").precision), (Some(0.05), Some(2)));
+    assert!(v("n").advanced);
+    h.host.start(StartOptions::default()).unwrap();
+    // The store enforces the choices.
+    let w = |n: &str, v: Value| h.store.write(n, v, Writer::Api);
+    assert!(w("w.mode", Value::from("c")).is_err());
+    assert!(w("w.mode", Value::from("b")).is_ok());
+    assert!(w("w.gain", Value::Int(4)).is_err());
+    assert!(w("w.gain", Value::Int(5)).is_ok());
+}
+
+#[test]
+fn bad_presentation_metadata_is_a_load_error() {
+    let h = harness();
+    for (decl, want) in [
+        (r#"option("a", #{ default: "x", choices: [] });"#, "must not be empty"),
+        (r#"option("a", #{ default: "x", choices: ["y"] });"#, "invalid default"),
+        (r#"option("a", #{ default: "x", choices: [1] });"#, "variable's type"),
+        (r#"option("a", #{ default: true, choices: [true] });"#, "variable's type"),
+        (r#"option("a", #{ default: "x", choices: "x" });"#, "must be an array"),
+        (r#"option("a", #{ default: "x", step: 1.0 });"#, "only allowed for numbers"),
+        (r#"option("a", #{ default: 1.0, step: 0.0 });"#, "must be positive"),
+        (r#"option("a", #{ default: 1.0, precision: 12 });"#, "0..9"),
+        (r#"option("a", #{ default: 1.0, label: 3 });"#, "must be a string"),
+        (r#"option("a", #{ default: 1.0, advanced: 1 });"#, "must be a bool"),
+        (r#"needs(["w"]);"#, "cannot need itself"),
+        (r#"needs(["Bad"]);"#, "not a script name"),
+        (r#"describe(#{ colour: "x" });"#, "unknown key"),
+        (r#"describe(#{ title: 1 });"#, "must be a string"),
+    ] {
+        let mut err = h.load(&[("w", decl)]).err().map(|e| e.to_string()).unwrap_or_default();
+        if err.is_empty() {
+            // A default that is not a choice fails when the variables are declared.
+            err = h.host.start(StartOptions::default()).err().map(|e| e.to_string()).unwrap_or_default();
+            h.host.stop();
+        }
+        assert!(err.contains(want), "{decl}: want {want:?}, got {err:?}");
+    }
 }

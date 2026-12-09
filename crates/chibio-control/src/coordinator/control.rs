@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use chibio_api::control::{
-    ControlError, ControlResult, ExperimentRef, HistoryQuery, HistoryRange, MeasureRequest,
+    ConfigCheck, ControlError, ControlResult, LibraryScript, ExperimentRef, HistoryQuery, HistoryRange, MeasureRequest,
     MeasureResult, PingInfo, ReactorControl, ReactorStatus, RecordPage, RecordQuery,
     RunConfig, VariableUpdate, VariableUpdates,
 };
@@ -114,6 +114,14 @@ impl ReactorControl for Coordinator {
         script: &str,
     ) -> ControlResult<serde_json::Map<String, serde_json::Value>> {
         self.inner.host.script_state(script)
+    }
+
+    fn library(&self) -> ControlResult<Vec<LibraryScript>> {
+        self.inner.library_scripts()
+    }
+
+    fn validate_config(&self, config: RunConfig) -> ControlResult<ConfigCheck> {
+        Ok(self.inner.check_config(&config).check)
     }
 
     fn join(&self, config: RunConfig) -> ControlResult<()> {

@@ -117,10 +117,10 @@
 //! (records not yet flushed are lost). Tests use that to simulate crashes.
 
 mod control;
+mod library;
 mod manual;
 mod served;
 pub use served::Served;
-pub mod history;
 pub mod sink;
 pub mod trust;
 
@@ -1056,8 +1056,7 @@ impl Inner {
 
         let corrections = ClockCorrections::from_segments(&loaded.segments);
         let max_segment = loaded.segments.iter().map(|s| s.segment).max();
-        // History (downsampled) and tail, rebuilt from the records page by page.
-        let mut history = Vec::new();
+        // The tail, rebuilt from the records page by page.
         let mut tail: std::collections::VecDeque<Record> = Default::default();
         let mut after = 0;
         loop {
@@ -1068,9 +1067,6 @@ impl Inner {
             after = last.seq;
             let n = page.len();
             for r in page {
-                if let Some(p) = history::point_of(&r, Some(&corrections)) {
-                    history::push(&mut history, p);
-                }
                 if tail.len() == sink::TAIL_LEN {
                     tail.pop_front();
                 }
@@ -1093,8 +1089,7 @@ impl Inner {
             tentative: cp.data.run.segment_tentative,
         };
         let unresolved = cp.data.run.unresolved_segments.clone();
-        self.sink
-            .attach(db, history, tail.into_iter().collect(), corrections);
+        self.sink.attach(db, tail.into_iter().collect(), corrections);
 
         // Calibration and pump/LED configuration survive while idle.
         for (n, v) in &cp.data.vars.values {
@@ -1128,7 +1123,7 @@ impl Inner {
         }
         let max_segment = loaded.segments.iter().map(|s| s.segment).max();
         self.sink
-            .attach(db, Vec::new(), Vec::new(), ClockCorrections::default());
+            .attach(db, Vec::new(), ClockCorrections::default());
         Ok(Run {
             config: None,
             config_pending: false,
@@ -1342,34 +1337,29 @@ impl Inner {
         }
     }
 
-    fn resolve_sources(&self, config: &RunConfig) -> ControlResult<Vec<ScriptRow>> {
-        let mut out = Vec::new();
-        for s in &config.scripts {
-            let (origin, source) = match &s.source {
-                ApiScriptSource::Inline { code } => ("inline".to_string(), code.clone()),
-                ApiScriptSource::Library { path } => {
-                    let p = Path::new(path);
-                    if p.is_absolute() || p.components().any(|c| !matches!(c, Component::Normal(_)))
-                    {
-                        return Err(ControlError::InvalidArgument {
-                            message: format!(
-                                "script {}: library path {path:?} must be relative, without '..'",
-                                s.name
-                            ),
-                        });
-                    }
-                    let full = self.cfg.script_dir.join(p);
-                    let code =
-                        std::fs::read_to_string(&full).map_err(|e| ControlError::Script {
-                            script: s.name.clone(),
-                            message: format!("reading {}: {e}", full.display()),
-                        })?;
-                    (format!("library:{path}"), code)
+    /// Reads one script's source (library file or inline code).
+    pub(crate) fn resolve_source(&self, s: &chibio_api::control::ScriptSpec) -> ControlResult<ScriptRow> {
+        let (origin, source) = match &s.source {
+            ApiScriptSource::Inline { code } => ("inline".to_string(), code.clone()),
+            ApiScriptSource::Library { path } => {
+                let p = Path::new(path);
+                if p.is_absolute() || p.components().any(|c| !matches!(c, Component::Normal(_))) {
+                    return Err(ControlError::InvalidArgument {
+                        message: format!(
+                            "script {}: library path {path:?} must be relative, without '..'",
+                            s.name
+                        ),
+                    });
                 }
-            };
-            out.push(ScriptRow::new(s.name.clone(), origin, source));
-        }
-        Ok(out)
+                let full = self.cfg.script_dir.join(p);
+                let code = std::fs::read_to_string(&full).map_err(|e| ControlError::Script {
+                    script: s.name.clone(),
+                    message: format!("reading {}: {e}", full.display()),
+                })?;
+                (format!("library:{path}"), code)
+            }
+        };
+        Ok(ScriptRow::new(s.name.clone(), origin, source))
     }
 
     // -----------------------------------------------------------------------
@@ -1407,15 +1397,12 @@ impl Inner {
         if !self.trust_now().is_trusted() {
             return Err(ControlError::ClockUnconfirmed);
         }
-        let sources = self.resolve_sources(&config)?;
-        let has = |n: &str| sources.iter().any(|s| s.name == n);
-        if has("cycle") && !has("od_calibration") {
-            return Err(ControlError::InvalidArgument {
-                message: "the script `cycle` needs the script `od_calibration` in the run \
-                          (it converts readings with the experiment's calibration)"
-                    .into(),
-            });
+        // The same checks as `validate_config`; errors refuse the join.
+        let checked = self.check_config(&config);
+        if let Some(e) = checked.refusal() {
+            return Err(e);
         }
+        let sources = checked.sources;
         let pairs: Vec<(String, String)> = sources
             .iter()
             .map(|s| (s.name.clone(), s.source.clone()))

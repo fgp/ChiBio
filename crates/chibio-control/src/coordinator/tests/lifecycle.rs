@@ -344,7 +344,7 @@ fn join_needs_a_ready_device() {
 fn cycle_without_od_calibration_is_refused_at_join() {
     let rig = Rig::new();
     let c = rig.coordinator();
-    let mut cfg = inline(&[("cycle", "own([\"stir\"]);")]);
+    let mut cfg = inline(&[("cycle", "needs([\"od_calibration\"]); own([\"stir\"]);")]);
     match c.join(cfg.clone()) {
         Err(ControlError::InvalidArgument { message }) => {
             assert!(message.contains("od_calibration"), "{message}")
@@ -353,6 +353,6 @@ fn cycle_without_od_calibration_is_refused_at_join() {
     }
     assert!(!c.status().unwrap().joined);
     // With it, the join works (the activation check of the real cycle is the script's).
-    cfg = inline(&[("cycle", "own([\"stir\"]);"), ("od_calibration", "own([]);")]);
+    cfg = inline(&[("cycle", "needs([\"od_calibration\"]); own([\"stir\"]);"), ("od_calibration", "own([]);")]);
     c.join(cfg).unwrap();
 }

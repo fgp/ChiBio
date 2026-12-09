@@ -246,7 +246,7 @@ the completions of timed actions to the reactor process.
   database (informational; `chibio-web` no longer reads it for history: B9
   below replaced B4's direct read).
 
-### 8c. Variable history and live updates (docs/UI-BACKEND.md B9)
+### 8d. Variable history and live updates (docs/UI-BACKEND.md B9)
 
 The web service needs no knowledge of the database or of what is committed.
 
@@ -319,6 +319,47 @@ is not checkpointed, a reactor restart ends it. `Owner` serialises as
 `"runtime" | "none" | "manual:<session>" | "script:<name>"`.
 `chibio-web` calls `manual_keepalive` about every 3 s for each open stream
 connection and `manual_set` / `release_manual` from its manual-control routes.
+
+### 8c. Script library and validation (docs/UI-BACKEND.md B3, B5)
+
+Two reads on the reactor service (deadline `DEFAULT`; served from the
+reactor's script directory, no hardware, any state):
+
+* `ReactorControl::library() -> [LibraryScript]`. Standard scripts first,
+  then by path.
+  ```json
+  {"name": "cycle", "path": "std/cycle.rhai", "title": "Cycle",
+   "description": "...", "standard": true,
+   "needs": ["od_calibration"], "owns": ["stir", "pump1", "pump2"],
+   "options": [VarMeta, ...], "exports": [VarMeta, ...],
+   "error": null}
+  ```
+  `error` is a string if the file does not load (then `needs`, `owns`,
+  `options` and `exports` are empty and `title` is the name). `VarMeta`
+  entries have `owner: "script:<name>"` and are declared, not live: values
+  come from `variables` once the reactor has joined.
+* `ReactorControl::validate_config(RunConfig) -> ConfigCheck`:
+  `{"errors": [{"script": "cycle" | null, "message": "..."}], "warnings": [...]}`.
+  Messages are ready to display. An RPC error means the call itself failed
+  (`Unavailable`, ...), never that the configuration is bad. `join` runs the
+  same checks and fails with `Script {script, message}` (a script that does
+  not load) or `InvalidArgument {message}` (other errors) instead of
+  returning them.
+
+`VarMeta` (in `variables`, `library`) gains optional presentation fields:
+`label`, `group`, `advanced` (omitted when false), `choices` (omitted when
+empty; strings or ints), `step`, `precision`. `choices` are enforced by the
+store: a write outside them fails with `InvalidArgument {message: "cycle.mode
+must be one of: turbidostat, chemostat, off"}`.
+
+Error messages are written to be shown as they are: `OutOfRange` gained
+`unit` (`#[serde(default)]`) and its `Display` reads
+`"od_calibration.interval_s must be between 6 and 3600 s"` (or `must be at
+least ...` / `must be at most ...`, without the unit if there is none);
+`TypeMismatch` reads `"x.y must be a whole number, not text"`.
+
+`MeasureRequest::Od {n}`: `n` may be left out of the JSON and is then
+`OD_READINGS` = 4, the number of readings legacy `runExperiment` averages.
 
 ## 9. Fallback: hand-rolled JSON RPC
 

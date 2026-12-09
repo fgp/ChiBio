@@ -92,6 +92,12 @@ pub struct Declarations {
     pub owns: Vec<String>,
     /// `on(event, handler)` at the top level, in declaration order.
     pub events: Vec<(EventSpec, String)>,
+    /// Scripts that must be attached too (`needs([...])`).
+    pub needs: Vec<String>,
+    /// `describe(#{ title, description, standard })`.
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub standard: bool,
 }
 
 /// Bookkeeping of the handler run in progress.
@@ -187,29 +193,14 @@ fn terminated(msg: impl Into<String>) -> Box<EvalAltResult> {
 
 /// Message of a store error as a script sees it (docs/SCRIPTING.md §4.5).
 pub(crate) fn var_error(e: &ControlError) -> String {
-    let fmt = |x: Option<f64>| x.map(|v| v.to_string()).unwrap_or_else(|| "-".into());
     match e {
         ControlError::UnknownVariable { name } => format!("unknown variable '{name}'"),
         ControlError::ReadOnly { name, reason } => format!("'{name}' is {reason}"),
-        ControlError::OutOfRange {
-            name,
-            value,
-            min,
-            max,
-        } => format!(
-            "'{name}' = {value} out of range [{}, {}]",
-            fmt(*min),
-            fmt(*max)
-        ),
-        ControlError::TypeMismatch {
-            name,
-            expected,
-            got,
-        } => format!(
-            "'{name}' is a {}; cannot assign a {}",
-            format!("{expected:?}").to_lowercase(),
-            format!("{got:?}").to_lowercase()
-        ),
+        ControlError::OutOfRange { name, value, .. } => format!("'{name}' = {value}: {}", {
+            let s = e.to_string();
+            s.strip_prefix(name.as_str()).unwrap_or(&s).trim().to_string()
+        }),
+        ControlError::TypeMismatch { .. } => e.to_string(),
         ControlError::InvalidArgument { message } => message.clone(),
         e => e.to_string(),
     }
@@ -590,6 +581,12 @@ fn meta_from_map(script: &str, name: &str, m: &Map, option: bool) -> Result<VarM
             "persist",
             "role",
             "description",
+            "label",
+            "group",
+            "advanced",
+            "choices",
+            "step",
+            "precision",
         ]
         .contains(&k.as_str())
         {
@@ -642,6 +639,44 @@ fn meta_from_map(script: &str, name: &str, m: &Map, option: bool) -> Result<VarM
     if (min.is_some() || max.is_some()) && !matches!(ty, VarType::Float | VarType::Int) {
         return Err(bad("'min'/'max' are only allowed for numbers".into()));
     }
+    let choices: Vec<Value> = match m.get("choices") {
+        None => Vec::new(),
+        Some(c) => {
+            let arr = c
+                .clone()
+                .into_typed_array::<Dynamic>()
+                .map_err(|_| bad("'choices' must be an array".into()))?;
+            let mut out = Vec::new();
+            for x in &arr {
+                let v = dynamic_to_value(x)
+                    .ok_or_else(|| bad("'choices' holds strings or ints".into()))?;
+                if v.var_type() != ty || !matches!(ty, VarType::String | VarType::Int) {
+                    return Err(bad(format!(
+                        "'choices' must hold strings or ints of the variable's type, not {v}"
+                    )));
+                }
+                out.push(v);
+            }
+            if out.is_empty() {
+                return Err(bad("'choices' must not be empty".into()));
+            }
+            out
+        }
+    };
+    let step = get_num("step")?;
+    if step.is_some_and(|x| x <= 0.0) {
+        return Err(bad("'step' must be positive".into()));
+    }
+    if (step.is_some() || m.contains_key("precision")) && !matches!(ty, VarType::Float | VarType::Int) {
+        return Err(bad("'step'/'precision' are only allowed for numbers".into()));
+    }
+    let precision = match m.get("precision") {
+        None => None,
+        Some(v) => match v.as_int() {
+            Ok(p) if (0..=9).contains(&p) => Some(p as u32),
+            _ => return Err(bad("'precision' must be an integer 0..9".into())),
+        },
+    };
     let writable = get_bool("writable", option)?;
     if option && !writable {
         return Err(bad("options are always writable".into()));
@@ -660,6 +695,12 @@ fn meta_from_map(script: &str, name: &str, m: &Map, option: bool) -> Result<VarM
         role,
         owner: Owner::Script(script.to_string()),
         description: get_str("description")?,
+        label: get_str("label")?,
+        group: get_str("group")?,
+        advanced: get_bool("advanced", false)?,
+        choices,
+        step,
+        precision,
     })
 }
 
@@ -783,6 +824,55 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
             }
             if !d.owns.contains(&ns) {
                 d.owns.push(ns);
+            }
+        }
+        Ok(())
+    });
+    let c = ctx.clone();
+    engine.register_fn("needs", move |list: Array| -> RResult<()> {
+        c.check_stop()?;
+        if !c.is_loading() {
+            return Err(rt("needs() is only allowed at the top level"));
+        }
+        let mut d = lock(&c.decl);
+        for x in list {
+            let n = x
+                .into_string()
+                .map_err(|t| rt(format!("needs([...]) takes script names, not {t}")))?;
+            if !is_identifier(&n) {
+                return Err(rt(format!("needs(): '{n}' is not a script name")));
+            }
+            if n == c.name {
+                return Err(rt("needs(): a script cannot need itself"));
+            }
+            if !d.needs.contains(&n) {
+                d.needs.push(n);
+            }
+        }
+        Ok(())
+    });
+    let c = ctx.clone();
+    engine.register_fn("describe", move |m: Map| -> RResult<()> {
+        c.check_stop()?;
+        if !c.is_loading() {
+            return Err(rt("describe() is only allowed at the top level"));
+        }
+        let mut d = lock(&c.decl);
+        for (k, v) in &m {
+            match k.as_str() {
+                "title" | "description" => {
+                    if !v.is_string() {
+                        return Err(rt(format!("describe(): '{k}' must be a string")));
+                    }
+                    let s = v.clone().into_string().unwrap_or_default();
+                    if k == "title" { d.title = Some(s) } else { d.description = Some(s) }
+                }
+                "standard" => {
+                    d.standard = v
+                        .as_bool()
+                        .map_err(|_| rt("describe(): 'standard' must be a bool"))?;
+                }
+                other => return Err(rt(format!("describe(): unknown key '{other}'"))),
             }
         }
         Ok(())

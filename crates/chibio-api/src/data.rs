@@ -216,17 +216,6 @@ pub struct VarsFile {
     pub values: BTreeMap<VarName, Value>,
 }
 
-/// One point of the downsampled UI history.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct HistoryPoint {
-    pub t_exp: f64,
-    pub t_wall: EpochMs,
-    pub t_tentative: bool,
-    pub segment: u32,
-    /// Numeric `record` variables at that time.
-    pub values: BTreeMap<String, f64>,
-}
-
 // ---------------------------------------------------------------------------
 // Experiment metadata
 // ---------------------------------------------------------------------------

@@ -24,12 +24,17 @@
 // separate "Light.record" list (`light.active`
 // is recorded instead).
 
+describe(#{ title: "Light",
+            description: "One chosen LED (or the laser) is on between the end of a measurement and the next cycle." });
+needs(["cycle"]);
 own(["led_a", "led_b", "led_c", "led_d", "led_e", "led_f", "led_g", "laser"]);
 
-option("enabled", #{ default: true });
-option("led", #{ default: "LEDD", description: "LEDA..LEDG or LASER650" });
-option("level", #{ min: 0.0, max: 1.0, default: 0.1 });
-export("active", #{ default: false, record: true });
+option("enabled", #{ default: true, label: "Light on", group: "Light" });
+option("led", #{ default: "LEDD", label: "LED", group: "Light",
+                 choices: ["LEDA", "LEDB", "LEDC", "LEDD", "LEDE", "LEDF", "LEDG", "LASER650"],
+                 description: "LEDA..LEDG or LASER650" });
+option("level", #{ min: 0.0, max: 1.0, default: 0.1, label: "Intensity", group: "Light", step: 0.05, precision: 2 });
+export("active", #{ default: false, record: true, label: "Light is on", group: "Status" });
 
 const FOLLOW_S = 2.0;
 const MAX_ON_S = 60.0;  // one cycle period
