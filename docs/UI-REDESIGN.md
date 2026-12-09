@@ -453,13 +453,14 @@ Decided (user, 2026-12-09):
 | Q10 | Manual heater (H4), authentication (Z5) | no; but manual pumps and stirring for filling and cleaning (H1a), disabled while a controller owns them |
 | Q11 | Experiment notes (X6) | first version (U4, B7) |
 | Q14 | Initial values | removed: settings are changed while a controller is off (UI-BACKEND.md B1.1) |
+| Q15 | Sensor recording while no controller is on | not needed |
 | Q13 | Run start/stop | removed: reactors are added to the experiment once; controllers are switched individually (UI-BACKEND.md B1) |
 | Q7 | Bulk actions (O4) | not now; a small change later |
 | Q12 | Multi-point calibration (K7) | no: calibration is on empty medium, then inoculate |
 
 No UI questions are open.
 
-Backend questions (recording without controllers, events
+Backend questions (events
 for inactive scripts, emitted events in the record stream, removing the old
 `od.zero` calibration, the LEDF OD path, where long-range history is read,
 contract sign-offs): see UI-BACKEND.md.
