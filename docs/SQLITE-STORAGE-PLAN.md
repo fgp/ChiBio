@@ -161,7 +161,6 @@ CREATE TABLE checkpoints (
   last_record_seq INTEGER NOT NULL,   -- records ≤ this were committed with it
   run TEXT NOT NULL,                  -- RunCheckpoint JSON
   vars TEXT NOT NULL,                 -- VarsFile JSON
-  history TEXT NOT NULL,              -- HistoryFile JSON
   script_state TEXT NOT NULL,         -- {script: ScriptStateFile} JSON
   PRIMARY KEY (dev, seq)
 ) STRICT;
@@ -213,6 +212,15 @@ Design choices:
   corrections in SQL; the `clock_confirmed` / `clock_unresolved` records stay
   in `records` (the `Record` API and the Rust `ClockCorrections` are
   unchanged).
+* **No stored UI history** (user decision, 2026-12-09). `history.json` was
+  ≈ 52 KB compact JSON per checkpoint in the soak (189 points × 8 values),
+  rewritten every minute: ≈ 150 MB/day/reactor on its own in SQLite. It is
+  derived from the sample records, so the reactor rebuilds it in memory at
+  resume by replaying the run's samples through the existing downsampler
+  (STATE.md §8 unchanged; S2 measures the replay time of a long run on the
+  device). Alternative for later, needs sign-off since it changes §8: compute
+  `ReactorControl::history` per request from the database (≈ 200 evenly
+  spaced samples).
 * **Checkpoint as JSON** of the existing `chibio_api::data` types: keeps the
   coordinator code and the serde types unchanged; SHA-256 manifests go away
   (SQLite page checksums in the WAL + the transaction replace them). Two
@@ -268,7 +276,9 @@ Design choices:
   today — check coordinator behaviour and keep it).
 
 ## 5. Read path
-* `ReactorControl::records` / `history`: indexed queries on the reactor's
+* `ReactorControl::history`: the in-memory history, rebuilt at resume from
+  the samples (§3).
+* `ReactorControl::records`: indexed queries on the reactor's
   read-only connection (today `records` re-reads every packet per call).
 * CSV export: one query per device, corrections applied in Rust as now
   (`ClockCorrections` is kept).
@@ -314,7 +324,8 @@ converter can be added later if wanted.
 * **Crash tests (host):** several child processes run the writer loop on one
   database (records + checkpoints at a high rate, plus a supervisor-style
   metadata writer); the parent SIGKILLs them at random times
-  (≥ 200 iterations); after each kill, open + `integrity_check` + invariants:
+  (50 by default; SQLite's own atomicity is not what is tested, but our
+  commit boundary, resume counters and multi-process pragma setup); after each kill, open + `integrity_check` + invariants:
   contiguous `seq`, newest checkpoint's `last_record_seq` ≤ `MAX(seq)`,
   every committed record present. Replaces the `Io` crash-injection tests.
 * **Power-loss behaviour** is SQLite's (WAL + FULL); not re-tested on host.
@@ -350,3 +361,50 @@ can run in parallel once the `storage::db` API is fixed; S2 depends on S1.
   no state outside an experiment; keep that).
 * Retention of the WAL after a clean shutdown (`PRAGMA wal_checkpoint(TRUNCATE)`
   at shutdown keeps the folder tidy; costs one extra write).
+
+## 12. S1: `storage::db` (implemented, not yet wired)
+Module `crates/chibio-control/src/storage/db/` (self-contained; the old
+storage modules are untouched until S2):
+
+| Item | Content |
+|---|---|
+| `schema` | `SCHEMA_V1`, `APPLICATION_ID` ('CHIB'), `SCHEMA_VERSION` (1), `PAGE_SIZE` (4096), `MIGRATIONS` (empty) |
+| `SupervisorDb` | `create` (built as `.tmp` in rollback mode with `synchronous=FULL`, renamed into place, dir fsync, then WAL), `open` (migrations + `quick_check` → `DbError::Corrupt`), `experiment`, `devices`, `set_name`, `end` (+ tick), `tick` (`wal_checkpoint(PASSIVE)`), `shutdown_tick` (TRUNCATE, falls back to PASSIVE), `newest_commit_wall` |
+| `ReactorDb` | `open` (never creates; refuses unknown `application_id`/version), `load` (one snapshot: run config, newest deserialisable checkpoint + `CheckpointFallback`s or `NoValidCheckpoint`, `last_seq`, segments), `commit(&Commit { now, run_config, records, checkpoint })`, `records`, `segments`, `wal_bytes`, `checkpoint_wal` |
+| `DbReader` | read-only: `experiment`, `devices`, `records`, `tail`, `last_seq`, `segments`, `run_config`, `newest_commit_wall` |
+
+* **One commit = one `BEGIN IMMEDIATE` transaction:** device registration
+  (the join list: `INSERT … ON CONFLICT` keeps a name set earlier by the
+  supervisor), run config + scripts (once), records + sample values +
+  derived segment rows, checkpoint (+ deletion beyond the newest two).
+  Validation (contiguous `seq`, finite floats, script hashes) and JSON
+  serialisation happen before `BEGIN`. On any error the handle's in-memory
+  state (next `seq`, checkpoint number, variable-id cache) is unchanged and
+  the same `Commit` can be retried; `DbError::is_busy` tells a lock timeout.
+* The checkpoint's `last_record_seq` is the last `seq` of its commit, set
+  by the writer.
+* Connections: `busy_timeout` 5 s; read-write ones `journal_mode=WAL`,
+  `synchronous=NORMAL`, `wal_autocheckpoint=0`, `foreign_keys=ON`.
+* Tests (`cargo test -p chibio-control --lib storage::db`): 11 unit tests
+  (round trip of every record kind and value type, resume counters, invalid
+  input refused before writing, retention and checkpoint fallback, names and
+  join list, segments and the `samples` view, busy and in-transaction
+  failures, tick/end/truncate, readers during writes) and the crash test
+  `crash_tests::several_writers_killed_at_random`: three reactor writers and
+  a supervisor (ticks, names, truncating ticks) as separate processes on
+  one database, killed with SIGKILL at random (50 kills by default, ≈ 15 s;
+  `CHIBIO_DB_CRASH_ITERS` for longer runs); after every kill `integrity_check` and the
+  invariants (contiguous `seq`, every acknowledged commit present with
+  exactly its content, checkpoint consistent with its commit, ≤ 2
+  checkpoints, joined ⇔ run config); at the end a supervisor `open`.
+  Host run with 1000 kills (2026-12-09): 258 750 records, all invariants
+  held after every kill, 270 s.
+* **Found while testing: long read transactions grow the WAL.** A
+  checkpoint cannot reset the WAL while a reader still uses an older
+  snapshot; with a slow reader (a multi-second `integrity_check` on a large
+  file) and a high write rate the WAL grew to 73 MB. At the real rate (one
+  commit per minute and reactor) this is harmless, but readers (export, UI
+  `records`, a user's `sqlite3` session) must not keep transactions open;
+  S3's export reads per device in short transactions, and DEVELOPMENT.md
+  (S4) should tell users to open the file read-only and not leave a
+  transaction open.

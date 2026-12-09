@@ -113,6 +113,17 @@ fn create_open_and_header() {
 }
 
 #[test]
+fn create_replaces_leftovers_of_an_interrupted_create() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("experiment.sqlite.tmp"), b"half-written").unwrap();
+    std::fs::write(tmp.path().join("experiment.sqlite.tmp-journal"), b"junk").unwrap();
+    let (_, s) = new_db(tmp.path());
+    assert_eq!(s.experiment().unwrap(), meta());
+    assert!(!tmp.path().join("experiment.sqlite.tmp").exists());
+    assert!(!tmp.path().join("experiment.sqlite.tmp-journal").exists());
+}
+
+#[test]
 fn foreign_and_unknown_versions_are_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let other = tmp.path().join("other.sqlite");
@@ -399,7 +410,7 @@ fn supervisor_end_tick_and_truncate() {
     assert_eq!(s.wal_bytes(), 0);
     let r = ReactorDb::open(&p, &dev(DEV_A)).unwrap();
     assert_eq!(r.last_seq(), 20);
-    assert_eq!(r.checkpoint_wal().unwrap().busy, false);
+    assert!(!r.checkpoint_wal().unwrap().busy);
 }
 
 #[test]

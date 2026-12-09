@@ -34,6 +34,8 @@ mod reactor;
 mod read;
 mod supervisor;
 #[cfg(test)]
+mod crash_tests;
+#[cfg(test)]
 mod tests;
 
 use std::path::{Path, PathBuf};
