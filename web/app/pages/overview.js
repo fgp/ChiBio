@@ -22,10 +22,11 @@ const NEXT = {
 
 /** Tiny inline SVG polyline of variable `name` over the sample records. */
 function Spark({ records, name, color }) {
+  const names = Array.isArray(name) ? name : [name];
   const pts = [];
   for (const rec of records || []) {
     if (rec.kind !== 'sample') continue;
-    const v = rec.values?.[name];
+    const v = names.map((k) => rec.values?.[k]).find((x) => typeof x === 'number');
     if (typeof v === 'number' && Number.isFinite(v)) pts.push([rec.t_exp ?? pts.length, v]);
   }
   const W = 120, H = 30;
@@ -64,7 +65,7 @@ function ReactorCard({ r }) {
         </div>
         ${(r.records || []).some((x) => x.kind === 'sample') && html`<div class="ov-sparks">
           <div><${Spark} records=${r.records} name="cycle.od" color="var(--accent)" /><span class="muted">OD</span></div>
-          <div><${Spark} records=${r.records} name="temp.ir" color="var(--warn)" /><span class="muted">IR temp</span></div>
+          <div><${Spark} records=${r.records} name=${['temp.ir', 'cycle.temp_ir']} color="var(--warn)" /><span class="muted">IR temp</span></div>
         </div>`}`}
       ${ctl.length > 0 && html`<div class="row ov-ctl">${ctl.map((c) => html`
         <span class="ov-dot-label" title=${c.failed ? (c.error || 'failed') : c.on ? 'on' : 'off'}>
