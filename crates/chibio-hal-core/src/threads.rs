@@ -156,6 +156,11 @@ impl<B: Backend> Inner<B> {
                 {
                     st.watchdog_stopped = false;
                     reinit_at = Some(now + self.cfg.watchdog.boot_wait);
+                } else if st.watchdog_stopped {
+                    // The watchdog stopped again before the boot delay ran
+                    // out: the reactors are unpowered; a scan now would
+                    // probe them and report spurious Absent/Jammed states.
+                    reinit_at = None;
                 }
             }
             if reinit_at.is_some_and(|t| t <= now) {

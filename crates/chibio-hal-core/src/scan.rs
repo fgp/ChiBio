@@ -56,6 +56,22 @@ fn probe<S: SlotBackend>(sb: &mut S) -> Probe {
     }
 }
 
+/// Ends the running scan when dropped: clears `st.scan` and releases anyone
+/// who joined it (with an error if no result was set).
+struct ScanGuard<'a, B: Backend> {
+    inner: &'a Inner<B>,
+    os: Arc<OneShot<HalResult<ScanResult>>>,
+}
+
+impl<B: Backend> Drop for ScanGuard<'_, B> {
+    fn drop(&mut self) {
+        self.inner.lock().scan = None;
+        self.os.set(Err(HalError::Internal {
+            message: "scan aborted".into(),
+        }));
+    }
+}
+
 impl<B: Backend> Inner<B> {
     /// Runs a scan. With `coalesce`, a call made while another scan runs
     /// returns that scan's result; otherwise it waits and runs its own.
@@ -92,9 +108,12 @@ impl<B: Backend> Inner<B> {
                     }
                 }
                 Ok(os) => {
+                    // The guard clears `st.scan` even if `do_scan` unwinds
+                    // (REVIEW.md B19): else every later scan would join a
+                    // scan that never ends.
+                    let guard = ScanGuard { inner: self, os };
                     let r = self.do_scan(&req);
-                    self.lock().scan = None;
-                    os.set(r.clone());
+                    guard.os.set(r.clone());
                     return r;
                 }
             }
@@ -124,9 +143,17 @@ impl<B: Backend> Inner<B> {
             .iter()
             .map(|s| {
                 let s = *s;
+                let was_jammed = self.slot_jammed(s);
                 (
                     s,
                     self.submit_slot(s, "probe", false, move |inner, sb| {
+                        // A job ahead of this one may have jammed the slot
+                        // since the scan chose it: do not select it again
+                        // unless this probe was meant for a quarantined slot
+                        // (CONCURRENCY-REVIEW.md C16).
+                        if !was_jammed && inner.slot_jammed(s) {
+                            return Ok(Probe::Jam("quarantined while the probe was queued".into()));
+                        }
                         let p = probe(sb);
                         if let Probe::Jam(detail) = &p {
                             // Handled here, on the executor: the emergency
@@ -337,7 +364,13 @@ impl<B: Backend> Inner<B> {
     fn all_off_job(self: &Arc<Self>, slot: Slot) -> Arc<OneShot<HalResult<()>>> {
         // The caller marked a hazardous slot `unconfirmed_off` already.
         self.submit_slot(slot, "all_off", true, move |inner, sb| {
-            let _ = inner.off_or_escalate(sb, slot, None, "scan");
+            // Not a quarantined slot (C16); the jam path covers it.
+            if inner.slot_jammed(slot) {
+                return Ok(());
+            }
+            if let Err(BackendError::BusJam { detail }) = inner.off_or_escalate(sb, slot, None, "scan") {
+                inner.on_jam(slot, &detail, sb);
+            }
             Ok(())
         })
     }
