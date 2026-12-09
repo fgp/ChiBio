@@ -4,13 +4,11 @@
 // regulation step) until the end of the cycle, and off during the next
 // cycle's settling and measurement.
 //
-// Requires `std/cycle.rhai` in the same run: the cycle sets
-// `cycle.light_until` (the end of its 60 s period) after each measurement;
-// this script switches the LED on while `now() < cycle.light_until` and off
-// otherwise. It follows every 2 s, so on / off edges lag the cycle by up to
-// 2 s (measurements are atomic HAL operations and never see this script's
-// light). If the cycle script stops or fails, the LED goes off at the end of
-// the last period.
+// Requires `std/cycle.rhai` in the same run. The LED goes on at the event
+// `cycle.measured` and off at `cycle.started` (the next cycle's settling).
+// If no new cycle starts within MAX_ON_S (the cycle script stopped or
+// failed), the LED goes off then. A 2 s tick applies option changes
+// (enabled / led / level) and that time limit.
 //
 // Owns: led_a ... led_g and laser. (Not led_h / led_i / led_v, which the
 // virtual white LED would tie together; and not shared with `custom/c1`,
@@ -22,8 +20,8 @@
 // Exports:  active (bool, record): the LED is currently on.
 //
 // Intended deviations from legacy: the LED level is an option of this
-// script (legacy used the LED's own target, set from the LED panel); the
-// 2 s lag described above; no separate "Light.record" list (`light.active`
+// script (legacy used the LED's own target, set from the LED panel); no
+// separate "Light.record" list (`light.active`
 // is recorded instead).
 
 own(["led_a", "led_b", "led_c", "led_d", "led_e", "led_f", "led_g", "laser"]);
@@ -34,9 +32,13 @@ option("level", #{ min: 0.0, max: 1.0, default: 0.1 });
 export("active", #{ default: false, record: true });
 
 const FOLLOW_S = 2.0;
+const MAX_ON_S = 60.0;  // one cycle period
 on(every(FOLLOW_S), "handle_tick");
+on(event("cycle.measured"), "handle_measured");
+on(event("cycle.started"), "handle_started");
 
 state.current = "";     // the namespace currently on ("" = none)
+state.off_at = 0.0;     // experiment time at which the LED goes off
 
 fn ns_of(led) {
     switch led {
@@ -66,9 +68,21 @@ fn set_level(ns, v) {
     }
 }
 
-fn handle_tick(ev) {
+fn handle_measured(ev) {
+    state.off_at = ev.time + MAX_ON_S;
+    apply();
+}
+
+fn handle_started(ev) {
+    state.off_at = 0.0;
+    apply();
+}
+
+fn handle_tick(ev) { apply(); }
+
+fn apply() {
     let want = "";
-    if light.enabled && now() < cycle.light_until {
+    if light.enabled && now() < state.off_at {
         want = ns_of(light.led);
         if want == "" {
             log_warn("light.led must be LEDA..LEDG or LASER650");

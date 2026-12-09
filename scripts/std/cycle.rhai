@@ -3,19 +3,25 @@
 //
 // Every 60 s (`PERIOD`), in three handlers (there is no sleep: a handler's
 // writes take effect when it returns, so each wait ends a handler):
-//   `handle_cycle_start`: stir off; continue in `handle_settled` after 5 s
-//              (liquid settles)
+//   `handle_cycle_start`: stir off; emit `started`; continue in
+//              `handle_settled` after 5 s (liquid settles)
 //   `handle_settled`: 1. OD = mean of 4 laser readings (`measure_od(4)`),
 //                 temperatures, FP1..FP3 for the enabled ones
 //              2. regulation (mode turbidostat / chemostat): pump1 / pump2
 //                 rates
-//              3. light window opens (`cycle.light_until`), custom programs
-//                 are triggered (`cycle.cycles`)
+//              3. emit `measured` (the light and custom programs react)
 //              4. continue in `handle_pumped_out` after pump2's on-time + 0.5 s (no
 //                 stirring while pumping out)
-//   `handle_pumped_out`: stir back on, unless a newer cycle has started meanwhile
-//              (pump2's on-time can exceed the period; then the new cycle's
-//              stir-off stands).
+//   `handle_pumped_out`: emit `pumped_out`; stir back on, unless a newer
+//              cycle has started meanwhile (pump2's on-time can exceed the
+//              period; then the new cycle's stir-off stands).
+//
+// Events (docs/EVENTS.md; others subscribe with on(event("cycle.<name>"), ..)):
+//   cycle.started     the stirrer goes off for settling and measuring
+//   cycle.measured    measurement and regulation done; cycle.od, cycle.fp*,
+//                     cycle.growth_rate and cycle.cycles are this cycle's
+//   cycle.pumped_out  pump2's on-time of this cycle (+ 0.5 s) is over
+// (not emitted for a cycle whose measurement failed).
 //
 // Owns: stir, pump1, pump2.
 //
@@ -34,14 +40,12 @@
 //   same for fp2_* (LEDD, nm583, nm620) and fp3_* (LEDE, nm620, nm670).
 // Exports (written by the script):
 //   od, growth_rate (1/h, zigzag estimator), fpN_base / fpN_emit1 / fpN_emit2,
-//   cycles (number of the current cycle, set after the measurement; custom
-//   programs poll it), light_until (experiment time up to which `light` keeps
-//   its LED on), od_target (the set-point; writable).
+//   cycles (number of the current cycle, set after the measurement),
+//   od_target (the set-point; writable).
 // Records (record()): od, od_target, growth_rate, temp_*, pump1 / pump2
 //   rates, fp values.
 // State: cycles, integral, integral2, last_od, have_last, p1_hist, zz_target,
-//   zz_switch; the running cycle: started (its number), ev_dt, ev_dt_reliable,
-//   ev_scheduled.
+//   zz_switch; the running cycle: started (its number), ev_dt, ev_dt_reliable.
 //
 // Legacy quirks kept (see tests/fixtures/README.md):
 //   * pump1 is 0 in the first 3 cycles;  pump2 = 4 * pump1 + 0.07;
@@ -124,8 +128,6 @@ export("fp3_base", #{ default: 0.0 });
 export("fp3_emit1", #{ default: 0.0 });
 export("fp3_emit2", #{ default: 0.0 });
 export("cycles", #{ default: 0, description: "number of the current cycle (set after the measurement)" });
-export("light_until", #{ default: 0.0, unit: "s",
-                         description: "experiment time up to which the light actuation LED is on" });
 
 state.cycles = 0;
 state.integral = 0.0;
@@ -138,7 +140,6 @@ state.zz_switch = 0;
 state.started = 0;             // number of the cycle in progress
 state.ev_dt = 0.0;             // its event fields, for `handle_settled`
 state.ev_dt_reliable = false;
-state.ev_scheduled = 0.0;
 
 // ---------------------------------------------------------------------------
 // Pure algorithm functions (legacy Zigzag / RegulateOD)
@@ -351,7 +352,7 @@ fn handle_cycle_start(ev) {
     state.started = state.cycles + 1;        // this cycle's number (legacy: incremented first)
     state.ev_dt = ev.dt;
     state.ev_dt_reliable = ev.dt_reliable;
-    state.ev_scheduled = ev.scheduled;
+    emit("started");
     on(after(SETTLE_S), "handle_settled");          // let the liquid settle
 }
 
@@ -387,18 +388,18 @@ fn handle_settled(ev) {
     state.p1_hist.push(p1);
     if state.p1_hist.len() > 10 { state.p1_hist.remove(0); }
 
-    // Light window and custom programs.
-    cycle.light_until = state.ev_scheduled + PERIOD;
     cycle.cycles = n;
     record_cycle(od, t, p1, p2);
     state.last_od = od;
     state.have_last = true;
     state.cycles = n;
 
+    emit("measured");                        // light, custom programs
     // No stirring while pump2 pumps out.
     on(after(pump2.period * p2.abs() + 0.5), "handle_pumped_out");
 }
 
 fn handle_pumped_out(ev) {
+    emit("pumped_out");
     if state.started == state.cycles { restore_stir(); }
 }

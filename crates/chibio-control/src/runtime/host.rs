@@ -135,6 +135,10 @@ enum Phase {
 /// stay renewed by the adapters with nobody controlling them.
 const STALL: Duration = Duration::from_secs(30);
 
+/// Most named events queued for one script; on overflow the oldest is
+/// dropped with a warning (docs/EVENTS.md §4).
+const MAX_QUEUED_EVENTS: usize = 1000;
+
 impl Slot {
     fn set_phase(&self, p: Phase, monitor: &Monitor) {
         *lock(&self.phase) = p;
@@ -443,10 +447,12 @@ impl ScriptHost {
         let mut threads = Vec::new();
         let mut mh = None;
         let mut spawn_err = None;
+        let all = Arc::new(slots.clone());
         for (slot, c) in runnable {
             let (env, m, tx) = (self.env.clone(), monitor.clone(), reg_tx.clone());
+            let all = all.clone();
             let name = format!("script:{}", slot.info.name);
-            match self.spawn_thread(name, move || script_thread(env, slot, c, m, tx)) {
+            match self.spawn_thread(name, move || script_thread(env, slot, all, c, m, tx)) {
                 Ok(h) => {
                     threads.push(h);
                     spawned += 1;
@@ -728,6 +734,7 @@ fn build_timers(
                 match ev {
                     EventSpec::Every(p) => t.add(h, Some(*p), now),
                     EventSpec::After(d) => t.add(h, None, now + d),
+                    EventSpec::Event(_) => {}
                 }
             }
         }
@@ -752,7 +759,17 @@ fn build_timers(
             }
             for s in saved {
                 if s.period_s.is_none() && c.ctx.has_fn(&s.handler, 1) {
-                    t.add(&s.handler, None, s.next_due_exp_s);
+                    match &s.event {
+                        // A queued event, still subscribed with this handler.
+                        Some(e) => {
+                            if c.decl.events.iter().any(|(spec, h)| {
+                                h == &s.handler && matches!(spec, EventSpec::Event(n) if n == e)
+                            }) {
+                                t.add_event(&s.handler, e, s.next_due_exp_s);
+                            }
+                        }
+                        None => t.add(&s.handler, None, s.next_due_exp_s),
+                    }
                 }
             }
             for s in saved {
@@ -764,7 +781,12 @@ fn build_timers(
         }
     }
     if unconfirmed {
-        t.unreliable = t.timers.iter().map(|x| x.handler.clone()).collect();
+        t.unreliable = t
+            .timers
+            .iter()
+            .filter(|x| x.event.is_none())
+            .map(|x| x.handler.clone())
+            .collect();
     }
     t
 }
@@ -805,6 +827,7 @@ enum Next {
 fn script_thread(
     env: Arc<Env>,
     slot: Arc<Slot>,
+    all: Arc<Vec<Arc<Slot>>>,
     mut c: Compiled,
     monitor: Arc<Monitor>,
     registered: std::sync::mpsc::Sender<()>,
@@ -833,7 +856,7 @@ fn script_thread(
             }
         };
         match next {
-            Next::Run(f) => run_handler(&env, &slot, &mut c, f, &monitor),
+            Next::Run(f) => run_handler(&env, &slot, &all, &mut c, f, &monitor),
             Next::Wait(at) => {
                 slot.set_phase(Phase::Waiting(at), &monitor);
                 env.clock.wait_until(at, Some(&slot.ctx.wake));
@@ -846,6 +869,14 @@ fn ev_map(f: &Fire) -> Map {
     let mut m = Map::new();
     m.insert("handler".into(), Dynamic::from(f.handler.clone()));
     m.insert("now".into(), Dynamic::from_float(f.now));
+    if let Some(e) = &f.event {
+        // A named event (docs/EVENTS.md §3.1): no timer fields.
+        let source = e.split_once('.').map_or("", |(s, _)| s);
+        m.insert("event".into(), Dynamic::from(e.clone()));
+        m.insert("source".into(), Dynamic::from(source.to_string()));
+        m.insert("time".into(), Dynamic::from_float(f.scheduled));
+        return m;
+    }
     m.insert("scheduled".into(), Dynamic::from_float(f.scheduled));
     m.insert("dt".into(), Dynamic::from_float(f.dt));
     m.insert("missed".into(), Dynamic::from_int(f.missed));
@@ -854,7 +885,14 @@ fn ev_map(f: &Fire) -> Map {
     m
 }
 
-fn run_handler(env: &Env, slot: &Slot, c: &mut Compiled, f: Fire, monitor: &Monitor) {
+fn run_handler(
+    env: &Env,
+    slot: &Slot,
+    all: &[Arc<Slot>],
+    c: &mut Compiled,
+    f: Fire,
+    monitor: &Monitor,
+) {
     let ctx = &slot.ctx;
     let len = match f.period {
         Some(p) => Duration::from_secs_f64(p),
@@ -891,15 +929,53 @@ fn run_handler(env: &Env, slot: &Slot, c: &mut Compiled, f: Fire, monitor: &Moni
                 .write_many(effects.writes, crate::store::Writer::Script(&ctx.name))
                 .map_err(|e| ScriptError::plain(format!("applying the run's writes: {e}")))?;
         }
-        let mut t = lock(&slot.timers);
+        // With events to publish, every script's timers are locked (in slot
+        // order, as `shift_exp_time` does), so the publication is atomic
+        // with this commit for `snapshot`.
+        let me = all.iter().position(|s| std::ptr::eq(&**s, slot));
+        let publish = !effects.emits.is_empty() && me.is_some();
+        let mut ts: Vec<MutexGuard<'_, Timers>> = if publish {
+            all.iter().map(|s| lock(&s.timers)).collect()
+        } else {
+            vec![lock(&slot.timers)]
+        };
+        let own = if publish { me.unwrap_or(0) } else { 0 };
         lock(&ctx.state)
             .commit(env.limits.max_state_bytes)
             .map_err(ScriptError::plain)?;
         let (exp, mono) = (env.timeline.exp_now(), env.clock.now());
         for (h, d, at) in effects.afters {
-            t.add(&h, None, exp - (mono - at).as_secs_f64() + d);
+            ts[own].add(&h, None, exp - (mono - at).as_secs_f64() + d);
         }
-        drop(t);
+        let mut woken = Vec::new();
+        if publish {
+            for (name, d, at) in &effects.emits {
+                let time = exp - (mono - *at).as_secs_f64() + d;
+                for (k, target) in all.iter().enumerate() {
+                    if target.failed() {
+                        continue;
+                    }
+                    for (spec, h) in &target.ctx.decl_events() {
+                        if matches!(spec, EventSpec::Event(n) if n == name) {
+                            if ts[k].queued_events() >= MAX_QUEUED_EVENTS {
+                                if let Some(old) = ts[k].drop_oldest_event() {
+                                    tracing::warn!(script = %target.info.name, "event queue full: dropped {old}");
+                                    target.ctx.log_warn_now(&format!(
+                                        "event queue full ({MAX_QUEUED_EVENTS}): dropped the oldest event {old}"
+                                    ));
+                                }
+                            }
+                            ts[k].add_event(h, name, time);
+                            woken.push(k);
+                        }
+                    }
+                }
+            }
+        }
+        drop(ts);
+        for k in woken {
+            all[k].ctx.wake.raise();
+        }
         for row in effects.records {
             env.recorder.sample(&ctx.name, row);
         }

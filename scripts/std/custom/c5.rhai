@@ -6,16 +6,17 @@
 // the current cycle (legacy: sleep(Pump2Ontime) before the check) and runs
 // for its duration; no thread sleeps: one-shot timers do the work.
 //
-// Requires `std/cycle.rhai`. Runs once per cycle. Owns: uv.
+// Requires `std/cycle.rhai`. Runs once per cycle (event `cycle.pumped_out`).
+// Owns: uv.
 // Options (legacy: InputParameters CSV Params[0], Custom.Status):
 //   dose0       Params[0]: base dose in seconds at full power, default 30
 //   start       the initial time point (legacy Custom.Status), default 0
 //   max_dose_s  safety limit on a dose's duration, default 3600 (NEW)
 // Exports: uv_level (record), timept, dose_s (the last dose).
-// State: n, seen, timept (pending).
+// State: n, timept.
 // Deviation: `max_dose_s` caps the (otherwise unbounded, doubling) dose; the
-// timing of a dose within the cycle is the same as legacy up to the 5 s
-// polling lag.
+// timing of a dose within the cycle is the same as legacy (it starts on the
+// event `cycle.pumped_out`).
 
 own(["uv"]);
 
@@ -28,10 +29,9 @@ export("dose_s", #{ default: 0.0, unit: "s" });
 
 const TIMELENGTH = 300;     // minutes between doses
 const MAX_ITERS = 1000000;  // no cap on the doubling (C6 caps at 3)
-on(every(5.0), "handle_tick");
+on(event("cycle.pumped_out"), "handle_pumped_out");
 
 state.n = 0;
-state.seen = 0;
 state.timept = 0;
 
 // p: #{ timept (int), dose0, max_iters }
@@ -49,17 +49,12 @@ fn dose_step(p) {
     #{ iters: iters, dose: dose, level: level, duration: dose }
 }
 
-fn handle_tick(ev) {
-    let n = cycle.cycles;
-    if n == state.seen { return; }
-    state.seen = n;
+// After pump2's on-time of each cycle (legacy: sleep(Pump2Ontime) before
+// the check): count the time point, and dose if one is due.
+fn handle_pumped_out(ev) {
     state.timept = (c5.start + state.n).to_int();
     state.n += 1;
     c5.timept = state.timept.to_float();
-    on(after(pump2.period * pump2.rate.abs() + 0.5), "handle_pumped_out");   // not during output pumping
-}
-
-fn handle_pumped_out(ev) {
     let r = dose_step(#{ timept: state.timept, dose0: c5.dose0, max_iters: MAX_ITERS });
     if r == () { return; }
     let d = r.duration;

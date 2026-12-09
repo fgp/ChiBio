@@ -247,6 +247,10 @@ pub struct TimerState {
     pub last_run_exp_s: Option<f64>,
     /// When it is next due.
     pub next_due_exp_s: f64,
+    /// A queued named event (`<source>.<name>`) to deliver to `handler` at
+    /// `next_due_exp_s` (docs/EVENTS.md §4); `None` for a timer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
 }
 
 /// Persisted health of a script.

@@ -4,11 +4,12 @@
 // since the program started plus `start` (legacy: Custom.Status, which the
 // program incremented every cycle).
 //
-// Requires `std/cycle.rhai`. Runs once per cycle. Owns: uv.
+// Requires `std/cycle.rhai`. Runs once per cycle (event `cycle.measured`).
+// Owns: uv.
 // Options: rategain  Params[0], default 0.01 (the legacy file gave none);
 //          start     the initial time point (legacy Custom.Status), default 0.
 // Exports: uv_level (record), timept (record).
-// State: n (cycles run so far), seen.
+// State: n (cycles run so far).
 // Deviation: the exponent is limited to 50 (the level is clamped to [0, 1]
 // anyway); stopping the script switches the UV off.
 
@@ -19,10 +20,9 @@ option("start", #{ min: 0.0, max: 100000.0, default: 0.0 });
 export("uv_level", #{ default: 0.0, record: true });
 export("timept", #{ default: 0.0, record: true });
 
-on(every(5.0), "handle_tick");
+on(event("cycle.measured"), "handle_measured");
 
 state.n = 0;
-state.seen = 0;
 
 // p: #{ timept, rategain } -> #{ uv }
 fn c4_step(p) {
@@ -31,10 +31,7 @@ fn c4_step(p) {
     #{ uv: 0.001 * x.exp() }
 }
 
-fn handle_tick(ev) {
-    let n = cycle.cycles;
-    if n == state.seen { return; }
-    state.seen = n;
+fn handle_measured(ev) {
     let timept = c4.start + state.n;
     state.n += 1;
     let r = c4_step(#{ timept: timept, rategain: c4.rategain });

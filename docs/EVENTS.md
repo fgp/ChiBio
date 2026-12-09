@@ -1,7 +1,11 @@
 # Events for scripts and the HAL, and an event-driven control loop
 
-Status: **design proposal, not implemented.** This needs the user's sign-off
-because it changes shared contracts (§10). It builds on
+Status: **partly implemented.** Script events (`emit`, `emit_after`,
+`on(event(..))`, §3.1 and §4) are implemented and documented in
+SCRIPTING.md §3.6; `cancel_event` was dropped (decision E-8). Not yet
+implemented: HAL-timed actuations with completion events (§3.2, §5),
+runtime events (§6), variable-change events (§7). Contract changes (§10)
+need the user's sign-off. It builds on
 [SCRIPT-SLEEPS.md](SCRIPT-SLEEPS.md), whose §6 (variable-change events only)
 it replaces. Precise actuation timing in the HAL is a prerequisite and is
 being fixed separately (branch `rust-wp-hal-precise-timing`).
@@ -85,8 +89,7 @@ on(event("runtime.resumed"), "handle_resumed");
 
 // in a handler
 emit("measured");                    // → event "cycle.measured" if this script is `cycle`
-let id = emit_after(5.0, "settled"); // → "cycle.settled", 5 s from now
-cancel_event(id);                    // withdraw it again (rarely needed)
+emit_after(5.0, "settled");          // → "cycle.settled", 5 s from now
 ```
 
 - `emit(name)`: `name` matches `[a-z][a-z0-9_]{0,31}` and is prefixed with
@@ -103,9 +106,8 @@ cancel_event(id);                    // withdraw it again (rarely needed)
   pending: it is persisted like a one-shot timer and is delivered after a
   restart, at once if its time has passed (then `ev.now − ev.time` shows
   the lateness).
-  - It returns an id (int). `cancel_event(id)` withdraws a pending delayed
-    event of the same script and returns whether it was still pending. A
-    cancel in a failed run has no effect.
+  - There is no cancel (E-8): a receiver that may get a stale delayed
+    event checks `state` (e.g. a phase or cycle number).
   - It is broadcast like any event: every subscriber of `<script>.<name>`
     gets it at its time, in order with the other events and timers.
   - Difference from `on(after(d), "h")`: `after` calls one handler of the
@@ -206,8 +208,9 @@ milliseconds to seconds and a 60 s cycle, this is a corner case.
   limits make a storm visible rather than fatal to other scripts.
 - **Paused run** (device faulted or absent): events are queued.
   Completions arrive with reason `fault`.
-- **Stop:** queues are dropped. A new start begins empty, and
-  `runtime.started` is the first event.
+- **Stop:** queued and delayed events are kept with the timers (as
+  implemented: a stop / start within the experiment continues from the
+  committed timers, SCRIPTING.md §8), and are delivered after the start.
 - **Persistence:** pending queues, pending delayed events (`emit_after`,
   with their ids) and the last HAL event `seq` acknowledged are part of the
   checkpoint (STATE.md §5), together with `state` and timers.
@@ -309,7 +312,6 @@ on(event("cycle.pumpout_done"), "handle_pumpout_done");
 state.phase = "idle";                       // idle | settling | measuring | dosing
 state.tick_pending = false;
 state.n = 0;
-state.settle_id = -1;
 
 fn handle_tick(ev) {
     if state.phase != "idle" { state.tick_pending = true; log_warn("cycle overrun"); return; }
@@ -324,7 +326,7 @@ fn start_cycle() {
     stir.level = 0.0;
     cycle.cycles = state.n;                 // export: the cycle now running
     emit("started");
-    state.settle_id = emit_after(SETTLE_S, "settled");  // physical: let the liquid settle
+    emit_after(SETTLE_S, "settled");  // physical: let the liquid settle
 }
 
 // Part 2: the liquid has settled; measure, regulate, start the doses.
@@ -376,7 +378,8 @@ Notes:
   threads, but it is no longer needed.
 - No stale-event check is needed: only one `settled` can be pending, and
   the phase gates it. A script that aborts a cycle (e.g. on
-  `runtime.paused`) withdraws it with `cancel_event(state.settle_id)`.
+  `runtime.paused`) sets the phase back, and the stale `settled` is
+  ignored.
 
 ### 8.3 The other standard scripts
 
@@ -405,7 +408,7 @@ Notes:
 
 | Document / crate | Change |
 |---|---|
-| SCRIPTING.md §3, §5, §7, §11 | `event(..)`, `emit`, `emit_after`, `cancel_event`, `pump_run`, `pulse`, `ev` for events, limits, std-library table |
+| SCRIPTING.md §3, §5, §7, §11 | `event(..)`, `emit`, `emit_after`, `pump_run`, `pulse`, `ev` for events, limits, std-library table |
 | SCRIPTING.md §4 | read-only `<resource>.running` / `last_*` variables; `runtime.gap`, `runtime.dt_reliable`, `runtime.pause_reason`; reserved event names `failed`, `stopped` |
 | `chibio-api` `hal::Reactor` | `run_pump(.., tag: Option<u64>)`, `pulse(..)`, `wait_events(..)`, `HalEvent` |
 | RPC.md §8 | events via long poll `wait_events` |
@@ -424,6 +427,7 @@ Notes:
 | E-4 | Completion records always written | yes | **decided: yes** |
 | E-5 | `pulse` for LEDs/UV in the HAL | yes (precise and safe on script failure) | **decided: yes** |
 | E-6 | Settle | `emit_after(5, "settled")`; the cycle is split at the settle (§8.2) | **decided: yes** |
+| E-8 | `cancel_event` | **decided: not needed** (dropped; stale events are filtered with `state`) | **decided** |
 | E-7 | Event data | none. Information via `state`, exports and read-only `last_*` / `runtime.*` variables (§2, §3.3) | **decided: none** |
 | + | D1–D7 of SCRIPT-SLEEPS.md §8 (cycle stretch policy, chemostat option, outflow rule, minimum mixing time M) | as proposed there | **open** |
 
@@ -432,7 +436,7 @@ Notes:
 1. HAL precise timing (in progress).
 2. HAL: tags, completion ring buffer, `wait_events`, `pulse`; reactor-side
    event thread and conversion to `t_exp`.
-3. Runtime: per-script event queues, `emit`, `emit_after` / `cancel_event`, `on(event(..))`, runtime
+3. Runtime: per-script event queues, `emit`, `emit_after`, `on(event(..))` (done), runtime
    events, persistence in checkpoints, limits.
 4. Natives `pump_run` and `pulse` with `done`; completion records.
 5. Standard scripts per §8 (with the SCRIPT-SLEEPS decisions). Tests: 48 h

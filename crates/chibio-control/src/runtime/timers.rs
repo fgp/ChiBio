@@ -1,6 +1,10 @@
 //! Time events of one script (docs/SCRIPTING.md §3; REFACTORING.md §5.4.4):
 //! `every` timers on a `t0 + k·p` grid, `after` one-shots, the missed-run
 //! rule and the `ev` values. All times are experiment time (seconds).
+//!
+//! Named events delivered to this script (docs/EVENTS.md) queue here too, as
+//! one-shots due at the event's time and tagged with its name, so timers and
+//! events run in one time order and persist the same way.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,6 +22,8 @@ pub(crate) struct Timer {
     pub next_due: f64,
     /// Tie-breaker: declaration order, then scheduling order.
     pub seq: u64,
+    /// A delivered named event (its full name); `None` for a timer.
+    pub event: Option<String>,
 }
 
 /// What a due timer turns into (the fields of `ev`).
@@ -31,6 +37,8 @@ pub(crate) struct Fire {
     pub missed: i64,
     pub first: bool,
     pub dt_reliable: bool,
+    /// A named event (full name); then `scheduled` is the event's time.
+    pub event: Option<String>,
 }
 
 /// The timers of one script plus per-handler run history.
@@ -46,11 +54,39 @@ pub(crate) struct Timers {
 
 impl Timers {
     pub fn add(&mut self, handler: &str, period: Option<f64>, due: f64) {
+        self.push(handler, period, due, None);
+    }
+
+    /// Queues named event `name` (full name) for `handler`, occurring at
+    /// `time`.
+    pub fn add_event(&mut self, handler: &str, name: &str, time: f64) {
+        self.push(handler, None, time, Some(name.to_string()));
+    }
+
+    /// Number of queued named events.
+    pub fn queued_events(&self) -> usize {
+        self.timers.iter().filter(|t| t.event.is_some()).count()
+    }
+
+    /// Drops the earliest queued named event; returns its name.
+    pub fn drop_oldest_event(&mut self) -> Option<String> {
+        let i = self
+            .timers
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.event.is_some())
+            .min_by(|(_, a), (_, b)| a.next_due.total_cmp(&b.next_due).then(a.seq.cmp(&b.seq)))
+            .map(|(i, _)| i)?;
+        self.timers.remove(i).event
+    }
+
+    fn push(&mut self, handler: &str, period: Option<f64>, due: f64, event: Option<String>) {
         self.timers.push(Timer {
             handler: handler.to_string(),
             period,
             next_due: due,
             seq: self.next_seq,
+            event,
         });
         self.next_seq += 1;
     }
@@ -74,6 +110,21 @@ impl Timers {
     pub fn fire(&mut self, idx: usize, now: f64) -> Fire {
         let t = self.timers[idx].clone();
         let scheduled = t.next_due;
+        if t.event.is_some() {
+            // A named event: no run history, no missed-run rule.
+            self.timers.remove(idx);
+            return Fire {
+                handler: t.handler,
+                period: None,
+                now,
+                scheduled,
+                dt: 0.0,
+                missed: 0,
+                first: false,
+                dt_reliable: true,
+                event: t.event,
+            };
+        }
         let mut missed = 0i64;
         match t.period {
             Some(p) => {
@@ -100,6 +151,7 @@ impl Timers {
             missed,
             first: prev.is_none(),
             dt_reliable,
+            event: None,
         }
     }
 
@@ -123,8 +175,12 @@ impl Timers {
             .map(|t| TimerState {
                 handler: t.handler.clone(),
                 period_s: t.period,
-                last_run_exp_s: self.last_run.get(&t.handler).copied(),
+                last_run_exp_s: match t.event {
+                    Some(_) => None,
+                    None => self.last_run.get(&t.handler).copied(),
+                },
                 next_due_exp_s: t.next_due,
+                event: t.event.clone(),
             })
             .collect()
     }

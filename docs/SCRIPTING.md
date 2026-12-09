@@ -102,13 +102,15 @@ Rules (violations are load errors, shown in the UI and as `ControlError::Script`
 ```rhai
 on(every(60.0), "handle_cycle_start");  // repeating, period in seconds (≥ 1.0)
 on(after(10.0), "handle_warmed_up");    // one-shot, delay in seconds (≥ 0) from the run start
+on(event("cycle.measured"), "handle_measured");  // a named event of a script (§3.6)
 ```
 **Naming convention:** a handler is named `handle_<event>`, after what has
 happened when it runs (`handle_tick`, `handle_settled`,
 `handle_pumped_out`), so handlers stand out from helper functions. The
 runtime does not enforce it; the standard library follows it.
-v1 has time events only. Later event types (variable changes, thresholds,
-experiment start/stop) will use the same `on(<event>, "<handler>")` form.
+Event types: time (`every`, `after`) and named script events (`event`,
+§3.6). Later ones (variable changes, runtime events, HAL completions;
+docs/EVENTS.md) will use the same `on(<event>, "<handler>")` form.
 
 ### 3.2 Timing rules
 * Time is **experiment time** `t_exp` (seconds; docs/STATE.md §4).
@@ -170,6 +172,42 @@ effects**. Only `log*` messages are written at once.
 
 Use `ev.dt` and `ev.missed` to handle gaps, e.g. skip a growth-rate update
 when `ev.dt > 3.0 * period` or `!ev.dt_reliable`.
+
+For a named event (§3.6) `ev` has `handler`, `now`, and instead of the timer
+fields: `ev.event` (the full name, e.g. `"cycle.measured"`), `ev.source`
+(the emitting script) and `ev.time` (when it occurred, s; `ev.now − ev.time`
+is the delivery delay, e.g. after a restart).
+
+### 3.6 Named events between scripts
+Scripts tell each other what happened with named events (docs/EVENTS.md).
+Events carry **no data**: a subscriber reads what it needs from exported
+variables when its handler runs.
+```rhai
+// in cycle.rhai (handlers only)
+emit("measured");                    // the event "cycle.measured", now
+emit_after(5.0, "settled");          // "cycle.settled", 5 s from now
+// in light.rhai (top level)
+on(event("cycle.measured"), "handle_measured");
+```
+* `emit(name)`, `emit_after(d, name)`: `name` matches `[a-z][a-z0-9_]{0,31}`
+  and is prefixed with the script's name; `failed` and `stopped` are
+  reserved. `0 ≤ d ≤ 86 400`; the event's time is the time of the call
+  plus `d`. Like every effect, events are published only when the run
+  succeeds (§3.4). At most 100 per run. There is no cancel: a receiver that
+  may get a stale event checks `state` (e.g. a cycle number).
+* `on(event("<script>.<name>"), "handler")`: top level only. Any script of
+  the reactor's run may subscribe to any script's events, including its
+  own. Subscribing to a script that is not in the run is allowed (the
+  handler then never runs).
+* **Delivery:** each subscriber gets each event once, queued with its
+  timers in time order; a handler never interrupts another. A failed run
+  consumes its event (no retry). A failed script receives nothing. At most
+  1000 events wait per script (then the oldest is dropped with a warning).
+* Queued and delayed events are part of the checkpoint: after a restart
+  they are delivered, at once if their time has passed. A stop drops
+  nothing; the events wait for the next start.
+* `on(after(d), "h")` is the simpler form for a script's own steps: it calls
+  one handler of the same script and is invisible to others.
 
 ---
 
@@ -546,20 +584,22 @@ tests call them through the runtime's engine.
 | Script | Owns | Variables (E = export, O = option) |
 |---|---|---|
 | `thermostat` | `heater` | E `target` (writable, `temperature_setpoint`, default 37 → capped), E `enabled`, E `duty`. Every 30 s; reads `temp.external`, `pump1.rate` |
-| `cycle` | `stir`, `pump1`, `pump2` | O `mode` (`turbidostat`/`chemostat`/`off`), E `od_target` (writable), O `chemostat_p1`, O `zigzag`, `zigzag_width`, O `volume_ml`, O `stir_on`, `stir_level`, O `pump1_direction`, `pump2_direction`, O `fp1_*`, `fp2_*`, `fp3_*` (`enabled`, `led`, `base_band`, `emit1_band`, `emit2_band` (`"OFF"` = unused), `gain`), E `od`, `growth_rate`, `fpN_base`/`fpN_emit1`/`fpN_emit2`, E `cycles`, `light_until`. Every 60 s; one `record()` row per cycle |
-| `light` | `led_a`…`led_g`, `laser` | O `enabled`, `led` (`"LEDA"`…`"LEDG"`, `"LASER650"`), `level`; E `active`. Needs `cycle` (reads `cycle.light_until`) |
+| `cycle` | `stir`, `pump1`, `pump2` | O `mode` (`turbidostat`/`chemostat`/`off`), E `od_target` (writable), O `chemostat_p1`, O `zigzag`, `zigzag_width`, O `volume_ml`, O `stir_on`, `stir_level`, O `pump1_direction`, `pump2_direction`, O `fp1_*`, `fp2_*`, `fp3_*` (`enabled`, `led`, `base_band`, `emit1_band`, `emit2_band` (`"OFF"` = unused), `gain`), E `od`, `growth_rate`, `fpN_base`/`fpN_emit1`/`fpN_emit2`, E `cycles`. Every 60 s; one `record()` row per cycle. Emits `started`, `measured`, `pumped_out` |
+| `light` | `led_a`…`led_g`, `laser` | O `enabled`, `led` (`"LEDA"`…`"LEDG"`, `"LASER650"`), `level`; E `active`. Needs `cycle`: on at `cycle.measured`, off at `cycle.started` (or 60 s after the last `measured`) |
 | `custom/c1` | `led_d`, `led_f` | optogenetic control of `cycle.fp1_emit1`: O `setpoint`, `balance`, `ki`, `kp`, `green_level`, `red_level`. Excludes `light` |
 | `custom/c2`, `c3` | `uv` | UV integral control of `cycle.growth_rate`: O `setpoint`, `kp`, `ki` (c3: `ki2`) |
 | `custom/c4` | `uv` | exponential UV: O `rategain`, `start` |
 | `custom/c5`, `c6` | `uv` | UV dosing every 300 cycles: O `dose0`, `start`, `max_dose_s` (c6: at most 3 doublings) |
 
-Coordination between scripts uses exported variables only:
-* `cycle.light_until` (experiment time): `light` keeps its LED on while
-  `now() < cycle.light_until` (polled every 2 s).
-* `cycle.cycles` (number of the cycle whose measurement just finished):
-  the custom programs poll it every 5 s and run once per new value. The
-  custom programs replace the legacy `InputParameters_M?.csv` by options
-  (`kp`, `ki`, …) that can be changed through the API at any time.
+Coordination between scripts uses the cycle's events (§3.6) and exported
+variables:
+* `light` switches its LED on at `cycle.measured` and off at
+  `cycle.started`.
+* `c1`–`c4` run once per cycle at `cycle.measured` (reading `cycle.fp1_emit1`,
+  `cycle.growth_rate`, …); `c5`, `c6` at `cycle.pumped_out` (legacy: after
+  pump2's on-time). The custom programs replace the legacy
+  `InputParameters_M?.csv` by options (`kp`, `ki`, …) that can be changed
+  through the API at any time.
 
 Notes for script authors learnt while writing the library:
 * Rhai's default expression-depth limit is 32 (16 inside functions) in debug

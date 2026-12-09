@@ -62,12 +62,22 @@ use super::state::StateStore;
 
 type RResult<T> = Result<T, Box<EvalAltResult>>;
 
-/// A declared event (`every(p)` / `after(d)`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A declared event (`every(p)` / `after(d)` / `event("src.name")`).
+#[derive(Clone, Debug, PartialEq)]
 pub enum EventSpec {
     Every(f64),
     After(f64),
+    /// A named event of this reactor, by full name `<source>.<name>`
+    /// (docs/EVENTS.md §3.1).
+    Event(String),
 }
+
+/// Most `emit` / `emit_after` calls in one run (docs/EVENTS.md §4).
+pub(crate) const MAX_EMITS_PER_RUN: usize = 100;
+/// Longest `emit_after` delay (s).
+pub(crate) const MAX_EMIT_DELAY_S: f64 = 86_400.0;
+/// Event names the runtime reserves (EVENTS.md §6).
+const RESERVED_EVENTS: [&str; 2] = ["failed", "stopped"];
 
 /// What a script's top level declared.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -97,6 +107,9 @@ pub(crate) struct RunInfo {
     pub pending_writes: Vec<(String, Value)>,
     /// `record()` rows of this run, written when the run commits.
     pub pending_records: Vec<BTreeMap<String, Value>>,
+    /// `emit` / `emit_after` calls of this run: `(full name, delay s, when
+    /// called)`. Published when the run commits.
+    pub pending_emits: Vec<(String, f64, MonoTime)>,
     /// The "effects before a blocking call" warning was given in this run.
     pub warned_blocking: bool,
 }
@@ -107,6 +120,7 @@ pub(crate) struct RunEffects {
     pub afters: Vec<(String, f64, MonoTime)>,
     pub writes: Vec<(String, Value)>,
     pub records: Vec<BTreeMap<String, Value>>,
+    pub emits: Vec<(String, f64, MonoTime)>,
 }
 
 /// State shared between a script's engine (native functions) and its
@@ -236,6 +250,7 @@ impl ScriptCtx {
         r.pending_after.clear();
         r.pending_writes.clear();
         r.pending_records.clear();
+        r.pending_emits.clear();
         r.warned_blocking = false;
     }
 
@@ -248,7 +263,18 @@ impl ScriptCtx {
             afters: std::mem::take(&mut r.pending_after),
             writes: std::mem::take(&mut r.pending_writes),
             records: std::mem::take(&mut r.pending_records),
+            emits: std::mem::take(&mut r.pending_emits),
         }
+    }
+
+    /// The declared events and handlers (`on(..)` at the top level).
+    pub fn decl_events(&self) -> Vec<(EventSpec, String)> {
+        lock(&self.decl).events.clone()
+    }
+
+    /// A warning in this script's log (also outside its runs).
+    pub fn log_warn_now(&self, msg: &str) {
+        self.log("warn", msg);
     }
 
     /// Before a blocking call: warns (once per run) if the run has effects
@@ -258,7 +284,9 @@ impl ScriptCtx {
         let pending = {
             let mut r = lock(&self.run);
             let p = !r.warned_blocking
-                && (!r.pending_writes.is_empty() || !r.pending_after.is_empty());
+                && (!r.pending_writes.is_empty()
+                    || !r.pending_after.is_empty()
+                    || !r.pending_emits.is_empty());
             if p {
                 r.warned_blocking = true;
             }
@@ -267,6 +295,7 @@ impl ScriptCtx {
                     .iter()
                     .map(|(n, _)| n.as_str())
                     .chain(r.pending_after.iter().map(|_| "on(after(..))"))
+                    .chain(r.pending_emits.iter().map(|_| "emit(..)"))
                     .collect::<Vec<_>>()
                     .join(", ")
             })
@@ -275,7 +304,7 @@ impl ScriptCtx {
             self.log(
                 "warn",
                 &format!(
-                    "{what}() after {list} in the same handler: writes and timers take \
+                    "{what}() after {list} in the same handler: writes, timers and events take \
                      effect only when the handler returns, i.e. after {what}(); end the \
                      handler and continue with on(after(s), ..) instead"
                 ),
@@ -697,6 +726,48 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
         }
     });
     let c = ctx.clone();
+    engine.register_fn("event", move |full: &str| -> RResult<EventSpec> {
+        c.check_stop()?;
+        match full.split_once('.') {
+            Some((src, name)) if is_identifier(src) && is_identifier(name) => {
+                Ok(EventSpec::Event(full.to_string()))
+            }
+            _ => Err(rt(format!(
+                "event(\"{full}\"): the full name \"<script>.<name>\" is expected"
+            ))),
+        }
+    });
+    fn emit(c: &ScriptCtx, what: &str, d: f64, name: &str) -> RResult<()> {
+        c.runtime_call(what)?;
+        if !is_identifier(name) {
+            return Err(rt(format!(
+                "{what}: event name '{name}' must match [a-z][a-z0-9_]{{0,31}}"
+            )));
+        }
+        if RESERVED_EVENTS.contains(&name) {
+            return Err(rt(format!("{what}: '{name}' is reserved for the runtime")));
+        }
+        if !(d.is_finite() && (0.0..=MAX_EMIT_DELAY_S).contains(&d)) {
+            return Err(rt(format!(
+                "emit_after(d, ..): d must be in [0, {MAX_EMIT_DELAY_S}], got {d}"
+            )));
+        }
+        let mut r = lock(&c.run);
+        if r.pending_emits.len() >= MAX_EMITS_PER_RUN {
+            return Err(rt(format!("more than {MAX_EMITS_PER_RUN} events emitted in one run")));
+        }
+        let at = c.env.clock.now();
+        r.pending_emits.push((format!("{}.{name}", c.name), d, at));
+        Ok(())
+    }
+    let c = ctx.clone();
+    engine.register_fn("emit", move |name: &str| emit(&c, "emit", 0.0, name));
+    let c = ctx.clone();
+    engine.register_fn("emit_after", move |d: Dynamic, name: &str| -> RResult<()> {
+        let x = num(&d).ok_or_else(|| rt(format!("emit_after(d, ..): d must be a number, got {d}")))?;
+        emit(&c, "emit_after", x, name)
+    });
+    let c = ctx.clone();
     engine.register_fn("on", move |ev: EventSpec, handler: &str| -> RResult<()> {
         c.check_stop()?;
         if c.is_loading() {
@@ -705,6 +776,7 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
         }
         match ev {
             EventSpec::Every(_) => Err(rt("on(every(..)) is only allowed at the top level")),
+            EventSpec::Event(_) => Err(rt("on(event(..)) is only allowed at the top level")),
             EventSpec::After(d) => {
                 if !c.has_fn(handler, 1) {
                     return Err(rt(format!(

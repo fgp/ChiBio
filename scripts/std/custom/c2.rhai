@@ -6,14 +6,14 @@
 // `cycle.growth_rate` (so enable `cycle.zigzag`). The UV level is clamped to
 // [0, 1] (legacy SetOutputTarget did the same).
 //
-// Requires `std/cycle.rhai`. Runs once per cycle (polls `cycle.cycles` every
-// 5 s). Owns: uv.
+// Requires `std/cycle.rhai`. Runs once per cycle (event `cycle.measured`).
+// Owns: uv.
 // Options (legacy: InputParameters CSV Params[0..1], Custom.Status):
 //   setpoint  growth-rate target in 1/h (legacy Custom.Status), default 0.0
 //   kp        Params[0], default 0.005 (legacy comment: "~0.005")
 //   ki        Params[1], default 2e-5 (legacy comment: "~2e-5")
 // Exports: uv_level (record), integral (record).
-// State: integral (legacy Custom.param2), seen.
+// State: integral (legacy Custom.param2).
 // Deviation: none in the algorithm; stopping the script switches the UV off
 // (runtime), legacy left it on.
 
@@ -25,10 +25,9 @@ option("ki", #{ min: -1000.0, max: 1000.0, default: 0.00002 });
 export("uv_level", #{ default: 0.0, record: true });
 export("integral", #{ default: 0.0, record: true });
 
-on(every(5.0), "handle_tick");
+on(event("cycle.measured"), "handle_measured");
 
 state.integral = 0.0;
-state.seen = 0;
 
 // p: #{ growth, setpoint, kp, ki, integral } -> #{ uv, integral }
 fn c2_step(p) {
@@ -39,10 +38,7 @@ fn c2_step(p) {
     #{ uv: uv, integral: integral }
 }
 
-fn handle_tick(ev) {
-    let n = cycle.cycles;
-    if n == state.seen { return; }
-    state.seen = n;
+fn handle_measured(ev) {
     let r = c2_step(#{ growth: cycle.growth_rate, setpoint: c2.setpoint,
                        kp: c2.kp, ki: c2.ki, integral: state.integral });
     state.integral = r.integral;

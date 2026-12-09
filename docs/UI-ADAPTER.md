@@ -155,7 +155,7 @@ attached **and** `light.enabled` is true; `Light.Excite` = `light.led`;
   laser, as the legacy code used the LED's own target) and
   `light.enabled = true`.
 * **On, script not attached:** edits the run configuration: attaches `cycle`
-  (required: `light` follows `cycle.light_until`) and `light`, with those
+  (required: `light` follows the cycle's events) and `light`, with those
   values as initial values. Only possible before the first start in the
   experiment; afterwards the reactor answers `409 invalid_state` ("the scripts
   are fixed after the first start") and the toast says so.

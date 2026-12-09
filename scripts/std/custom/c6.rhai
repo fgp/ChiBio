@@ -6,11 +6,12 @@
 // full power (below 30 s: 30 s at power dose/30), one every 300 cycles at
 // time point t with t % 300 == 2.
 //
-// Requires `std/cycle.rhai`. Runs once per cycle. Owns: uv.
+// Requires `std/cycle.rhai`. Runs once per cycle (event
+// `cycle.pumped_out`). Owns: uv.
 // Options: dose0 (Params[0], default 30 s), start (legacy Custom.Status,
 //   default 0), max_dose_s (NEW safety limit, default 3600 s).
 // Exports: uv_level (record), timept, dose_s.
-// State: n, seen, timept (pending).
+// State: n, timept.
 // Deviation: as C5 (`max_dose_s`, one-shot timers instead of sleeping).
 
 own(["uv"]);
@@ -24,10 +25,9 @@ export("dose_s", #{ default: 0.0, unit: "s" });
 
 const TIMELENGTH = 300;     // minutes between doses
 const MAX_ITERS = 3;
-on(every(5.0), "handle_tick");
+on(event("cycle.pumped_out"), "handle_pumped_out");
 
 state.n = 0;
-state.seen = 0;
 state.timept = 0;
 
 // p: #{ timept (int), dose0, max_iters }
@@ -45,17 +45,12 @@ fn dose_step(p) {
     #{ iters: iters, dose: dose, level: level, duration: dose }
 }
 
-fn handle_tick(ev) {
-    let n = cycle.cycles;
-    if n == state.seen { return; }
-    state.seen = n;
+// After pump2's on-time of each cycle (legacy: sleep(Pump2Ontime) before
+// the check): count the time point, and dose if one is due.
+fn handle_pumped_out(ev) {
     state.timept = (c6.start + state.n).to_int();
     state.n += 1;
     c6.timept = state.timept.to_float();
-    on(after(pump2.period * pump2.rate.abs() + 0.5), "handle_pumped_out");   // not during output pumping
-}
-
-fn handle_pumped_out(ev) {
     let r = dose_step(#{ timept: state.timept, dose0: c6.dose0, max_iters: MAX_ITERS });
     if r == () { return; }
     let d = r.duration;

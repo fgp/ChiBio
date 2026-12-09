@@ -6,9 +6,9 @@
 // set-point: green on fully, red off; far above: red on fully; within the
 // +-0.0075 dead band: red full, green = balance + KP*error + integral.
 //
-// Requires `std/cycle.rhai` (with FP1 enabled). Polls `cycle.cycles` every 5 s
-// and runs once per cycle after the measurement (legacy started the program
-// as a thread right after the regulation step). Do not attach together with
+// Requires `std/cycle.rhai` (with FP1 enabled). Runs once per cycle on the
+// event `cycle.measured` (legacy started the program as a thread right after
+// the regulation step). Do not attach together with
 // `std/light.rhai` (both own led_d / led_f).
 //
 // Owns: led_d, led_f.
@@ -21,7 +21,7 @@
 //   green_level, red_level: LED intensities while on (legacy: the LED's own
 //                 target, default 0.1)
 // Exports: green, red (fractions of 30 s, record), integral (record).
-// State: integral (legacy Custom.param3), seen.
+// State: integral (legacy Custom.param3).
 //
 // Intended deviations: the LEDs are switched with one-shot timers instead of
 // sleeping threads; `green` is not clamped for the display (legacy printed it
@@ -39,10 +39,9 @@ export("green", #{ default: 0.0, record: true });
 export("red", #{ default: 0.0, record: true });
 export("integral", #{ default: 0.0, record: true });
 
-on(every(5.0), "handle_tick");
+on(event("cycle.measured"), "handle_measured");
 
 state.integral = 0.0;
-state.seen = 0;
 
 // p: #{ gfp, setpoint, balance, ki, kp, integral } -> #{ green, red, integral }
 fn c1_step(p) {
@@ -62,10 +61,7 @@ fn c1_step(p) {
     #{ green: green, red: red, integral: integral }
 }
 
-fn handle_tick(ev) {
-    let n = cycle.cycles;
-    if n == state.seen { return; }
-    state.seen = n;
+fn handle_measured(ev) {
     let r = c1_step(#{ gfp: cycle.fp1_emit1, setpoint: c1.setpoint, balance: c1.balance,
                        ki: c1.ki, kp: c1.kp, integral: state.integral });
     state.integral = r.integral;

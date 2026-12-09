@@ -129,7 +129,7 @@ the run refuses to start (`Idle {error}`).
 
 | File | Type | Content |
 |---|---|---|
-| `run.json` | `RunCheckpoint` | lifecycle (`running`/`idle`), `elapsed_s` and `last_commit_wall` (taken at the same instant), `last_commit_trusted`, `segment`, `segment_tentative`, `unresolved_segments`, `last_flushed_seq`, script timers, script health (`failed` persists), resources owned by `manual` |
+| `run.json` | `RunCheckpoint` | lifecycle (`running`/`idle`), `elapsed_s` and `last_commit_wall` (taken at the same instant), `last_commit_trusted`, `segment`, `segment_tentative`, `unresolved_segments`, `last_flushed_seq`, script timers (including queued named events: `TimerState.event`, SCRIPTING.md §3.6), script health (`failed` persists), resources owned by `manual` |
 | `vars.json` | `VarsFile` | every `persist` variable: desired raw outputs, calibration (`od.*`), exported and option values |
 | `history.json` | `HistoryFile` | the UI history (§8) |
 | `script_state/<script>.json` | `ScriptStateFile` | the committed `state` map of each script (plain JSON data) |

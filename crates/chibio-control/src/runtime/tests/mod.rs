@@ -6,6 +6,7 @@ mod basics;
 mod bench;
 mod concurrency;
 mod e2e;
+mod events;
 mod failures;
 mod regressions;
 mod restore;
