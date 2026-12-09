@@ -12,7 +12,8 @@
 //! * `measure_spectrum` without illumination does *not* set `exclusive_optics`
 //!   (it measures whatever light is on); with illumination it always does.
 //! * `measure_od_raw` returns the mean raw count (and sets `od.raw`); it
-//!   applies no zero (docs/UI-BACKEND.md B2).
+//!   applies no zero (docs/UI-BACKEND.md B2). `measure_od_readings` returns
+//!   the single readings (the cycle averages the per-reading ODs, as legacy).
 //! * `measure_fp` defaults to LED level 0.1 (legacy), 255 steps.
 
 use std::sync::Arc;
@@ -103,29 +104,37 @@ impl Measure {
         Ok(s)
     }
 
-    /// `measure_od_raw(n)`, `1 ≤ n ≤ 16`: the mean raw `CLEAR` count of `n`
-    /// laser readings (legacy protocol: laser 0.5, gain 1, 255 steps,
-    /// 0.25 s apart). Sets `od.raw`; applies no zero.
-    pub fn measure_od_raw(&self, n: u32) -> HalResult<f64> {
+    /// `measure_od_readings(n)`, `1 ≤ n ≤ 16`: the raw `CLEAR` counts of `n`
+    /// laser readings in order (legacy protocol: laser 0.5, gain 1, 255
+    /// steps, 0.25 s apart). Sets `od.raw` to their mean; applies no zero.
+    /// (Legacy converts each reading to an OD and averages the ODs, so the
+    /// callers that want an OD need the single readings.)
+    pub fn measure_od_readings(&self, n: u32) -> HalResult<Vec<f64>> {
         if !(1..=16).contains(&n) {
             return Err(HalError::invalid(format!(
                 "measure_od_raw: n = {n} not in 1..=16"
             )));
         }
         let illum = [OutputLevel::new(Output::Laser650, OD_LASER_LEVEL)];
-        let mut raw_sum = 0.0;
+        let mut readings = Vec::with_capacity(n as usize);
         for i in 0..n {
             if i > 0 {
                 self.clock.sleep(OD_READING_PAUSE);
             }
             let s = self.measure_spectrum(&[Band::Clear], OD_GAIN, MEASURE_STEPS, &illum)?;
-            raw_sum += f64::from(s.get(Band::Clear).unwrap_or(0));
+            readings.push(f64::from(s.get(Band::Clear).unwrap_or(0)));
         }
-        let raw = raw_sum / f64::from(n);
+        let raw = readings.iter().sum::<f64>() / f64::from(n);
         let _ = self
             .store
             .write("od.raw", Value::Float(raw), Writer::Runtime);
-        Ok(raw)
+        Ok(readings)
+    }
+
+    /// `measure_od_raw(n)`: the mean of [`Self::measure_od_readings`].
+    pub fn measure_od_raw(&self, n: u32) -> HalResult<f64> {
+        let r = self.measure_od_readings(n)?;
+        Ok(r.iter().sum::<f64>() / r.len() as f64)
     }
 
     /// `measure_fp(led, bands, gain[, level])`: `bands` = `[base, emit1,

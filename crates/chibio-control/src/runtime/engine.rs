@@ -1166,6 +1166,18 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
         c.after_blocking()?;
         r.map_err(|e| hal_error("measure_od_raw", &e))
     });
+    let c = ctx.clone();
+    engine.register_fn("measure_od_readings", move |n: i64| -> RResult<Array> {
+        c.runtime_call("measure_od_readings")?;
+        let hw = c.hw()?;
+        c.warn_pending_effects("measure_od_readings");
+        let n = u32::try_from(n)
+            .map_err(|_| rt(format!("measure_od_readings: n = {n} not in 1..=16")))?;
+        let r = hw.measure.measure_od_readings(n);
+        c.after_blocking()?;
+        r.map(|v| v.into_iter().map(Dynamic::from_float).collect())
+            .map_err(|e| hal_error("measure_od_readings", &e))
+    });
     fn spectrum(
         c: &ScriptCtx,
         bands: Array,

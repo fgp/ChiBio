@@ -301,8 +301,9 @@ impl ReactorControl for Coordinator {
                 MeasureResult::Spectrum { spectrum: s }
             }
             MeasureRequest::Od { n } => {
-                let raw = m.measure_od_raw(n)?;
-                let od = self.inner.od_of(raw);
+                let readings = m.measure_od_readings(n)?;
+                let raw = readings.iter().sum::<f64>() / readings.len() as f64;
+                let od = self.inner.od_of_readings(&readings);
                 if let Some(od) = od {
                     rec.insert("manual.od".into(), Value::Float(od));
                 }

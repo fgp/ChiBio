@@ -11,9 +11,10 @@
 //                previous pump-out (if stirring is on).
 //              Start: stir off; emit `started`; `handle_settled` after 5 s
 //              (the liquid settles).
-//   `handle_settled`: 1. OD = from the mean of 4 laser readings
-//                 (`measure_od_raw(4)`; `od_from_raw`: the experiment's
-//                 `od_calibration.zero` and `od.cal_a` / `od.cal_b`),
+//   `handle_settled`: 1. OD = the mean of the ODs of 4 laser readings, as
+//                 legacy (`measure_od_readings(4)`; `od_from_raw` per
+//                 reading: the experiment's `od_calibration.zero` and
+//                 `od.cal_a` / `od.cal_b`),
 //                 temperatures, FP1..FP3 for the enabled ones
 //              2. regulation (mode turbidostat / chemostat): pump1 / pump2
 //                 rates
@@ -458,9 +459,19 @@ fn od_from_raw(i) {
     i.b * r + i.a * r * r
 }
 
+// The OD of a measurement: the ODs of the single readings, averaged (legacy
+// `runExperiment` converts each of the 4 readings and averages the ODs; the OD
+// of the mean raw reading would differ, the formula being non-linear).
 // `od` is the device namespace here (no local of that name in this function).
-fn od_of_raw(raw) {
-    od_from_raw(#{ raw: raw, zero: od_calibration.zero, a: od.cal_a, b: od.cal_b })
+fn od_of_readings(readings) {
+    let zero = od_calibration.zero;
+    let a = od.cal_a;
+    let b = od.cal_b;
+    let sum = 0.0;
+    for r in readings {
+        sum += od_from_raw(#{ raw: r, zero: zero, a: a, b: b });
+    }
+    sum / readings.len()
 }
 
 fn start_cycle(t) {
@@ -482,7 +493,7 @@ fn handle_settled(ev) {
     let t = #{};
     let od = 0.0;
     try {
-        od = od_of_raw(measure_od_raw(4));
+        od = od_of_readings(measure_od_readings(4));
         t = read_temperatures();
         measure_fps();
     } catch (e) {

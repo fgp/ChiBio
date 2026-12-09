@@ -1471,7 +1471,10 @@ impl Inner {
     /// The OD of a raw laser reading by the experiment's calibration
     /// (`od_calibration.zero`, `od.cal_a`, `od.cal_b`), or `None` while
     /// `od_calibration.calibrated` is not true (or the script is not loaded).
-    pub(crate) fn od_of(&self, raw: f64) -> Option<f64> {
+    ///
+    /// Legacy averages the ODs of the single readings, not the OD of their
+    /// mean: this does the same (as `cycle.rhai`).
+    pub(crate) fn od_of_readings(&self, readings: &[f64]) -> Option<f64> {
         let calibrated = self.store.get("od_calibration.calibrated").ok()?;
         if calibrated != Value::Bool(true) {
             return None;
@@ -1479,7 +1482,11 @@ impl Inner {
         let zero = self.store.get_f64("od_calibration.zero")?;
         let a = self.store.get_f64("od.cal_a")?;
         let b = self.store.get_f64("od.cal_b")?;
-        Some(crate::adapters::measure::od_from_raw(raw, zero, a, b))
+        let sum: f64 = readings
+            .iter()
+            .map(|r| crate::adapters::measure::od_from_raw(*r, zero, a, b))
+            .sum();
+        Some(sum / readings.len() as f64)
     }
 
     /// `ReactorControl::activate_script`: only while joined and not paused.

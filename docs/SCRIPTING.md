@@ -197,7 +197,7 @@ handler of a one-shot; data for the next step goes into `state`
 (continuation style):
 ```rhai
 fn handle_cycle_start(ev) { stir.level = 0.0; on(after(5.0), "handle_settled"); }
-fn handle_settled(ev)     { cycle.od = od_of_raw(measure_od_raw(4)); stir.level = 0.5; }
+fn handle_settled(ev)     { cycle.od = od_of_readings(measure_od_readings(4)); stir.level = 0.5; }
 ```
 
 ### 3.4 A run's effects apply when it returns
@@ -374,7 +374,8 @@ Available in handlers and helpers (not at the top level, except `every`,
 | `now()` | float | current experiment time (s) |
 | `wall_now()` | int | wall clock, epoch ms (tentative while the clock is unconfirmed) |
 | `clock_confirmed()` | bool | whether wall time is trusted |
-| `measure_od_raw(n)` | float | the mean of `n` (1–16) raw laser readings, 0.25 s apart (legacy: n = 4). Each: laser 0.5, band `CLEAR`, gain 1, 255 steps, `exclusive_optics`. Sets `od.raw`. The conversion to an OD is the script's (`cycle`: `r = log10(zero / raw)`, `od = od.cal_b·r + od.cal_a·r²`, `raw ≤ 0.001` → 0, with `od_calibration.zero`) |
+| `measure_od_readings(n)` | array of float | the `n` (1–16) raw laser readings themselves, in order, as `measure_od_raw` takes them (same protocol; sets `od.raw` to their mean). For a measurement procedure that converts each reading to an OD and averages the ODs, as legacy and `cycle` do |
+| `measure_od_raw(n)` | float | the mean of `n` (1–16) raw laser readings, 0.25 s apart (legacy: n = 4). Each: laser 0.5, band `CLEAR`, gain 1, 255 steps, `exclusive_optics`. Sets `od.raw`. The conversion to an OD is the script's (`cycle`, per reading: `r = log10(zero / raw)`, `od = od.cal_b·r + od.cal_a·r²`, `raw ≤ 0.001` → 0, with `od_calibration.zero`) |
 | `measure_spectrum(bands, gain, steps)` | map | e.g. `measure_spectrum(["nm510", "CLEAR"], 10, 255)` → `#{nm510: 1234, CLEAR: 5678}`; no illumination |
 | `measure_spectrum(bands, gain, steps, illumination)` | map | `illumination` = `#{LEDD: 0.1}` (LEDA…LEDI, LASER650); always `exclusive_optics` |
 | `measure_fp(led, bands, gain)` | map | legacy `MeasureFP`: `led` like `"LEDD"` at 0.1, `bands` = `[base, emit1, emit2]` (1–3), 255 steps; returns `#{base: b, emit: [e1/b, e2/b]}` (ratios; raw counts if `b == 0`) |

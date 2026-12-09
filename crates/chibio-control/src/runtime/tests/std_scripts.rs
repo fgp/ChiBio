@@ -1364,3 +1364,33 @@ fn od_calibration_in_the_simulation() {
     assert!(s.host.active_scripts().contains(&"thermostat".to_string()));
     s.finish();
 }
+
+/// Legacy `runExperiment` converts each of the 4 readings to an OD and
+/// averages the ODs; the OD of the mean reading is another number (the
+/// formula is not linear).
+#[test]
+fn cycle_averages_the_ods_of_the_single_readings() {
+    let h = harness();
+    h.load(&[("od_calibration", ODCAL), ("cycle", CYCLE)]).unwrap();
+    h.host.start(StartOptions::default()).unwrap();
+    h.store.write("od_calibration.calibrated", Value::Bool(true), Writer::Runtime).unwrap();
+    let zero = 30000.0;
+    h.store.write("od_calibration.zero", Value::Float(zero), Writer::Runtime).unwrap();
+    let readings = [12000u16, 40000, 18000, 36000];
+    let n = std::sync::atomic::AtomicUsize::new(0);
+    h.reactor.set_spectrum_fn(move |r| {
+        let i = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) % 4;
+        vec![readings[i]; r.bands.len()]
+    });
+    h.activate("cycle");
+    h.adv(70.0);
+    assert!(h.errors("cycle").is_empty(), "{:?}", h.errors("cycle"));
+    let (a, b) = (h.f("od.cal_a"), h.f("od.cal_b"));
+    let ods: Vec<f64> = readings.iter().map(|r| od_from_raw(f64::from(*r), zero, a, b)).collect();
+    let mean_of_ods = ods.iter().sum::<f64>() / 4.0;
+    let mean_raw = readings.iter().map(|r| f64::from(*r)).sum::<f64>() / 4.0;
+    let od_of_mean = od_from_raw(mean_raw, zero, a, b);
+    assert!((mean_of_ods - od_of_mean).abs() > 1e-3, "the test must tell the two apart");
+    assert!((h.f("cycle.od") - mean_of_ods).abs() < 1e-9, "{} vs {mean_of_ods}", h.f("cycle.od"));
+    assert_eq!(h.f("od.raw"), mean_raw, "od.raw stays the mean raw reading");
+}
