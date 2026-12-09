@@ -74,8 +74,8 @@ HAL enforces these in code (REFACTORING.md §5.2.3a); `chibioctl` and
   delete it.**
 - **Reactors:** **M0**, device ID `49163623021729157794`, and **M2**, device
   ID `12296622731729157794` (verified 2026-12-08). More may be connected later.
-  The standing actuation permission (§5) covers **M0**; ask the user before
-  actuating M2 or any other reactor.
+  The standing actuation permission (§5) covers **every connected reactor**,
+  each under the same safety rules (§1, §2).
 - **⚠️ The hardware watchdog powers the reactors.** If nobody toggles P8_11
   (`gpio45`), the watchdog cuts power to all reactors and the I2C bus jams
   (`ETIMEDOUT`/`EBUSY`, "timeout waiting for bus ready" in dmesg). The HAL
@@ -114,7 +114,8 @@ Several agents may use the device at the same time.
   `systemd-timesyncd`) for clock-trust tests. Restore an NTP-synchronised
   clock afterwards (`systemctl start systemd-timesyncd`, check `timedatectl`).
   Don't change the timesyncd configuration.
-- Actuation **on M0**: stirring within §2, the heater strictly per §1, pumps
+- Actuation **on any connected reactor** (granted 2026-12-09; each reactor
+  under the same precautions): stirring within §2, the heater strictly per §1, pumps
   for a few seconds at a time.
 - On the local machine: Rust tooling and crates as needed.
 
