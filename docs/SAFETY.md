@@ -165,9 +165,8 @@ A trip is recorded in the HAL log and reported in `ReactorInfo::heater_lock`;
 reactor processes see it there and write a `heater_locked` event record.
 
 ### 3.4 While locked
-* `set_outputs` with `HEAT > 0` fails with `HeaterLocked {reason, latched}`
-  and applies nothing of that call. `HEAT = 0` always succeeds. `latched` is
-  deprecated and always `false`.
+* `set_outputs` with `HEAT > 0` fails with `HeaterLocked {reason}`
+  and applies nothing of that call. `HEAT = 0` always succeeds.
 * The HAL keeps reading the IR temperature every 2 s while locked (to
   evaluate the clearing condition), for at most 10 min after the trip, and
   afterwards only on `read_temperatures`.

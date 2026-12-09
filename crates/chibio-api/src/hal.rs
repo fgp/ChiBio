@@ -622,9 +622,8 @@ pub enum HalError {
     /// `set_outputs(HEAT > 0)` while the thermal interlock has locked the
     /// heater (over-temperature; clears by itself once the IR temperature is
     /// below cut-off minus margin). Setting `HEAT = 0` always succeeds.
-    /// `latched` is deprecated and always `false` (the latch was removed).
-    #[error("heater locked ({}): {reason:?}", if *.latched { "latched" } else { "auto-clearing" })]
-    HeaterLocked { reason: HeaterLockReason, latched: bool },
+    #[error("heater locked: {reason:?}")]
+    HeaterLocked { reason: HeaterLockReason },
     /// An I2C operation failed after retries (or a PWM read-back mismatched).
     /// Counts towards the device's failure counter.
     #[error("bus error: {message}")]

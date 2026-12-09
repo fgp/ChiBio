@@ -135,7 +135,6 @@ impl Interlock {
         match &self.lock {
             Some(l) => Err(HalError::HeaterLocked {
                 reason: l.reason.clone(),
-                latched: false,
             }),
             None => Ok(()),
         }
@@ -168,7 +167,6 @@ impl Interlock {
         self.lock.as_ref().map(|l| HeaterLock {
             reason: l.reason.clone(),
             since: l.since,
-            latched: false,
         })
     }
 
@@ -276,7 +274,6 @@ mod tests {
                 i.on_read(&c, Some(37.0), at(base + j as f64), W, true);
             }
             assert!(i.is_locked());
-            assert!(!i.info().unwrap().latched);
             i.on_read(&c, Some(33.0), at(base + 10.0), W, false);
             assert!(!i.is_locked(), "trip {k} clears by itself");
         }

@@ -64,8 +64,6 @@
 //!     tentative, anchored at the checkpoint's `last_commit_wall`
 //!     (`ev.dt_reliable = false` for the first run of each handler). A
 //!     previous tentative segment becomes `clock_unresolved`.
-//!   * Without a checkpoint but with records (crash before the first
-//!     checkpoint), the last record serves as the base.
 //! * While tentative, `t_wall = last_commit_wall + (mono − mono_resume)`.
 //!   When the clock becomes trusted, `G = (wall − (mono − mono_resume)) −
 //!   last_commit_wall`; experiment time (and the runtime) shift by `G` and a
@@ -1070,50 +1068,36 @@ impl Inner {
                 break;
             }
         }
-        let last_rec = tail.back().cloned();
 
-        let cp = loaded.checkpoint;
-        let (base, unresolved) = match &cp {
-            Some(cp) => (
-                Some(Base {
-                    elapsed_s: cp.data.run.elapsed_s,
-                    last_commit_wall: cp.data.run.last_commit_wall,
-                    segment: cp.data.run.segment,
-                    tentative: cp.data.run.segment_tentative,
-                }),
-                cp.data.run.unresolved_segments.clone(),
-            ),
-            // No checkpoint (not written by this version: the first start
-            // commits one with its configuration): the last record is the base.
-            None => (
-                last_rec.as_ref().map(|r| Base {
-                    elapsed_s: r.t_exp,
-                    last_commit_wall: r.t_wall,
-                    segment: r.segment,
-                    tentative: r.t_tentative && corrections.gap_s(r.segment).is_none(),
-                }),
-                Vec::new(),
-            ),
+        // The join commits the run configuration and the first checkpoint
+        // together, so a joined device always has one.
+        let cp = loaded
+            .checkpoint
+            .ok_or("the run has a configuration but no checkpoint; not resuming")?;
+        let base = Base {
+            elapsed_s: cp.data.run.elapsed_s,
+            last_commit_wall: cp.data.run.last_commit_wall,
+            segment: cp.data.run.segment,
+            tentative: cp.data.run.segment_tentative,
         };
+        let unresolved = cp.data.run.unresolved_segments.clone();
         self.sink
             .attach(db, history, tail.into_iter().collect(), corrections);
 
         // Calibration and pump/LED configuration survive while idle.
-        if let Some(cp) = &cp {
-            for (n, v) in &cp.data.vars.values {
-                if let Ok(m) = self.store.meta(n.as_str())
-                    && matches!(m.kind, VarKind::Calibration | VarKind::RawConfig)
-                {
-                    let _ = self.store.write(n.as_str(), v.clone(), Writer::Runtime);
-                }
+        for (n, v) in &cp.data.vars.values {
+            if let Ok(m) = self.store.meta(n.as_str())
+                && matches!(m.kind, VarKind::Calibration | VarKind::RawConfig)
+            {
+                let _ = self.store.write(n.as_str(), v.clone(), Writer::Runtime);
             }
         }
 
         Ok(Run {
             config: Some(rc),
             config_pending: false,
-            loaded: cp,
-            base,
+            loaded: Some(cp),
+            base: Some(base),
             max_segment,
             data_seq: loaded.last_seq,
             unresolved,
@@ -1196,10 +1180,10 @@ impl Inner {
     }
 
     // -----------------------------------------------------------------------
-    // Start, stop, resume
+    // Join and resume
     // -----------------------------------------------------------------------
 
-    /// Opens the stream for a start/resume (see the module docs on time).
+    /// Opens the stream for the join or a resume (see the module docs on time).
     /// Returns `(gap_s, zero_gap_unconfirmed)`.
     fn go_live(&self, run: &mut Run) -> (Option<f64>, bool) {
         let now = self.clock.now();
@@ -1318,8 +1302,6 @@ impl Inner {
             });
             return;
         };
-        // (No checkpoint: the process died before the join's first
-        // checkpoint was written; the reactor is joined, nothing is active.)
         let cp = run.loaded.clone();
         let (gap, unconfirmed) = self.go_live(run);
         let data_seq = run.data_seq;

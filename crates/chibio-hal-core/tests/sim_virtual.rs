@@ -185,7 +185,7 @@ fn thermal_interlock_with_real_dynamics() {
     assert!(peak < 36.6, "no overshoot beyond the cut-off: {peak}");
     assert!(matches!(
         rx.set_outputs(g.lease, &[lv(Output::Heat, 1.0)], Some(s(30))),
-        Err(HalError::HeaterLocked { latched: false, .. })
+        Err(HalError::HeaterLocked { .. })
     ));
     // It cools; the HAL keeps reading and unlocks below 34 °C.
     let mut unlocked_at = None;

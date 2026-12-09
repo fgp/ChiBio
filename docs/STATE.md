@@ -35,8 +35,8 @@ takes `--data-dir` (env `CHIBIO_DATA_DIR`); tests and development runs use
       export/                           # CSV exports (written on request)
 ```
 
-A folder without `experiment.sqlite` (written by an earlier build) is not
-an experiment for this version: it is skipped when listing.
+A folder without `experiment.sqlite` (an interrupted `create_experiment`) is
+not an experiment: it is skipped when listing.
 
 * **Folder names** (`data::experiment_folder_name`): creation time as
   `YYYY-MM-DDTHH-MM-SS` in UTC, `_`, the name reduced by
@@ -64,7 +64,7 @@ checkpoints off, `busy_timeout` 5 s, `foreign_keys` on):
   writes) makes every process's commits durable; a power cut loses at most
   the commits since the last tick (≤ 15 min of records and controller
   checkpoints). A reactor checkpoints the WAL itself after its forced
-  commits (start, stop, leave, shutdown) and at the same 15-min interval, in
+  commits (join, leave, resume, shutdown) and at the same 15-min interval, in
   case the supervisor's tick is missing. The WAL holds about 15 min of
   commits between ticks: ≈ 3.4 MB for four reactors at the standard data
   rate (SQLITE-STORAGE-PLAN.md §16), far below the 64 MB alert of §13. At the end of an experiment and at the supervisor's shutdown, a
@@ -76,16 +76,14 @@ checkpoints off, `busy_timeout` 5 s, `foreign_keys` on):
   rollback journal, fully synced), then renames it into place and syncs the
   folder: a database either exists complete or not at all.
 * Opening: `application_id` must be `0x43484942` ('CHIB') and `user_version`
-  supported (migrations run in the supervisor, which opens first: also for an
-  ended experiment, on its first `set_experiment_notes`; read-only readers and
-  reactors accept every version from 1 up to the current one and must not
-  assume the newer columns); the
-  supervisor runs `quick_check` when it opens the current experiment.
+  must equal the current schema version (`chibio_store_read::SCHEMA_VERSION`);
+  any other version is refused. There are no migrations: a database is
+  created with the current schema and is only read by the build that wrote
+  it. The supervisor runs `quick_check` when it opens the current experiment.
 
 **Ownership by rows:** the **supervisor** writes the `experiment` row and
 `devices.name` (and the JSON files and `export/`). A **reactor process**
-writes only rows of its own device: its `devices` row (at its first start,
-which is the join), `run_config`, `scripts`, `records`, `sample_values`,
+writes only rows of its own device: its `devices` row (at the join), `run_config`, `scripts`, `records`, `sample_values`,
 `segments`, `checkpoints`; `variables` rows are shared and only inserted.
 One process per device (`chibio_rpc::reactor_lock`).
 
@@ -106,38 +104,25 @@ Written by `create_experiment`, deleted (then directory `fsync`) by
 `ended IS NULL`, uses it, rewrites the pointer and logs the fallback. No
 candidate → no current experiment.
 
-### 3.2 The experiment database (`experiment.sqlite`, schema version 2)
-The schema is `storage::db::schema::SCHEMA_V1` plus `MIGRATIONS` (a new
-database is created as version 1 and migrated at once, so each later change
-is defined once; commented SQL; tables
-`STRICT`). In short:
+### 3.2 The experiment database (`experiment.sqlite`)
+The schema is `storage::db::schema::SCHEMA` (commented SQL; tables `STRICT`),
+created with the database; `PRAGMA user_version` is `SCHEMA_VERSION`. In
+short:
 
 | Table | Content | Written by |
 |---|---|---|
-| `experiment` | one row: `folder`, `name`, `created`, `created_clock`, `ended`, `notes` (v2) | supervisor |
-| `devices` | `dev` (integer key), `device_id`, `name`, `joined_at` (`NULL` = named but never started) | reactor (join), supervisor (`name`) |
-| `run_config` | per device: `first_start`, `initial_values` (JSON, always `{}` since B1) | reactor, once (at the join) |
+| `experiment` | one row: `folder`, `name`, `created`, `created_clock`, `ended`, `notes` (free text, at most 64 KiB of UTF-8; `ControlService::set_experiment_notes`, allowed while the experiment is current and after it ended; docs/UI-BACKEND.md B7) | supervisor |
+| `devices` | `dev` (integer key), `device_id`, `name`, `joined_at` (`NULL` = named but never joined) | reactor (join), supervisor (`name`) |
+| `run_config` | per device: `first_start` | reactor, once (at the join) |
 | `scripts` | per device and script: `name`, `origin`, `sha256`, `source` | reactor, once |
-| `records` | the record stream (§6): `seq`, `kind`, times, `segment`, `slot`, `source`, `event`, `data` (JSON) | reactor |
+| `records` | the record stream (§6): `seq`, `kind`, times, `segment`, `slot`, `source`, `event`, `data` (JSON); index `records_t_exp (dev, t_exp)` for range queries (B4) | reactor |
 | `variables` | `var` (integer key) per (`name`, `type`) | any, insert only |
 | `sample_values` | one row per value of a sample record (`dev`, `seq`, `var`, `value`) | reactor |
 | `segments` | per segment: `tentative`, `gap_s`, `true_resume_wall`, `unresolved` (§6.3) | reactor |
 | `checkpoints` | the controller checkpoint (§5), one row per device, overwritten in place: `dev` (primary key), `written_at`, `last_record_seq`, `data` (BLOB: zlib-compressed JSON of the whole checkpoint) | reactor |
 
-Schema history (`PRAGMA user_version`):
-* **1** — the initial schema.
-* **2** — `experiment.notes TEXT NOT NULL DEFAULT ''` (free text, at most
-  64 KiB of UTF-8, set by `ControlService::set_experiment_notes` while the
-  experiment is current and after it ended; docs/UI-BACKEND.md B7) and the
-  index `records_t_exp (dev, t_exp)` for range queries (B4).
-* **3** — `checkpoints` is one row per device, overwritten in place, with
-  the compressed checkpoint in one BLOB column (§5; was: the newest two
-  checkpoints per device as `seq`, `run`, `vars`, `script_state` text
-  columns). The migration converts the newest checkpoint per device that
-  parses (if none parses, the newest one's texts are kept in the new
-  container and a resume refuses it, as before). `chibio-store-read` reads
-  versions 1, 2 and 3. The data inside the blob is not versioned by
-  `user_version` but by its own `schema` fields.
+The data inside the checkpoint blob is not versioned by `user_version` but by
+its own `schema` fields.
 
 View for analysis: `samples` (one row per sample value with readable names
 and the clock corrections applied; unresolved segments left out).
@@ -152,21 +137,19 @@ is trusted time: `create_experiment` requires `Synced`/`UserConfirmed`, or a
 Written once, at the join of the device to the experiment, in the
 same transaction as the first records and the first checkpoint: the scripts
 (`name`, `origin` = `inline` or `library:<path>`, `sha256` lowercase hex,
-`source`), `first_start` (the join time) and `initial_values` (obsolete,
-`{}`). Activations in the same experiment reuse the snapshots; library
+`source`) and `first_start` (the join time). Activations in the same experiment reuse the snapshots; library
 edits are ignored (D18). The
 database refuses a second run configuration for a device, and a script row
 whose hash does not match its source.
 
 ## 4. Experiment time and segments
 
-* **`t_exp`** (seconds) is the elapsed time of the reactor run since its
-  first start, including stopped periods and downtime when known. In a
+* **`t_exp`** (seconds) is the elapsed time of the reactor run since the
+  join, including downtime when known. In a
   running process it is `t_exp = base_exp + (mono_now − mono_base)`.
-* **Segments.** `segment` starts at 0 at the first start. Every later start
-  (after stop) or resume (after a process/HAL/device restart) opens segment
-  `n + 1`. Segments only matter for clock corrections.
-* At a **start or resume** with checkpoint values `elapsed_s` and
+* **Segments.** `segment` starts at 0 at the join. Every resume (after a
+  process/HAL/device restart) opens segment `n + 1`. Segments only matter for clock corrections.
+* At a **resume** with checkpoint values `elapsed_s` and
   `last_commit_wall`, and the supervisor's trust state:
   * trusted and `wall_now ≥ last_commit_wall`: `gap = wall_now −
     last_commit_wall`, `base_exp = elapsed_s + gap`, segment not tentative;
@@ -174,8 +157,6 @@ whose hash does not match its source.
     0`, `base_exp = elapsed_s`, **segment tentative** (`t_tentative = true`
     on all its records). If the previous segment was still tentative, it
     becomes unresolved (§6.3).
-* Within one process, a stop → start needs no gap computation (monotonic
-  time continues), but still opens a new segment.
 * Timers (§5 of SCRIPTING.md) are kept in `t_exp`, so `ev.dt` includes the
   gap when it is known and assumes 0 when not.
 
@@ -230,15 +211,15 @@ states (never from a handler's working copy), so it is consistent.
   `flush_interval` (60 s, §7) and that commit carries the checkpoint when the
   state is dirty (user, 2026-12-09: one commit instead of two, one page for
   the checkpoint instead of a fresh row and a deleted one; there is no
-  separate checkpoint interval). The first checkpoint after a start or resume
-  is written at once.
+  separate checkpoint interval). The first checkpoint after the join or a
+  resume is written at once.
 * **Consequence:** after a crash of the reactor process the run resumes from
   the last commit (≤ 1 min old); after a power cut from the last durability
   tick (≤ 15 min old, §2): script `state`, timers and desired outputs roll
   back to it, so a script may repeat what it did in those minutes (e.g. a
   dilution step), but the records and the checkpoint always agree. A clean
   shutdown or restart loses nothing (forced checkpoint).
-* **Immediately** (D20), regardless of the limit: run start, run stop,
+* **Immediately** (D20), regardless of the limit: the join, a resume,
   `leave_experiment`, clean shutdown (SIGTERM). These are made durable at
   once (§2).
 * Not while `Idle` outside an experiment (manual-only reactors write no
@@ -249,18 +230,15 @@ In one read transaction: the device's `devices` row, `run_config` and
 `scripts`, its checkpoint row, `max(seq)` of its records and its `segments`.
 1. Decompress and parse the blob (the `schema` fields must be known). The
    `resume` event carries `checkpoint_seq` = the checkpoint's
-   `last_record_seq` and `fallback: false` (kept for the event's shape).
+   `last_record_seq`.
 2. The row exists but does not decode (not zlib, not the expected JSON,
    unknown schema): do not resume, `Idle {error: "the checkpoint cannot be
    decoded (…)"}`; the database is left untouched (`DbError::BadCheckpoint`).
-   There is no fallback to an older checkpoint (versions 1 and 2 had one;
-   the `checkpoint_fallback` event is no longer written, but old databases
-   may contain it).
+   There is no fallback to an older checkpoint.
 3. No `run_config`: a fresh reactor in this experiment.
 
-Changing `RunCheckpoint`, `VarsFile` or `ScriptStateFile` needs `serde`
-defaults for new fields: a checkpoint written by the previous build must
-still decode at the first resume after an upgrade.
+The software is only updated between experiments, so a checkpoint is never
+read by a different build than the one that wrote it.
 
 ## 6. Records
 
@@ -299,8 +277,7 @@ still decode at the first resume after an upgrade.
 | `joined` | runtime | `{scripts: {name: sha256}}` |
 | `script_activated` | runtime | `{script, by: "user"}` |
 | `script_deactivated` | runtime | `{script, by: "user" \| "self" \| "failure" \| "experiment_end", released}` |
-| `resume` | runtime | `{checkpoint_seq, data_seq, gap_s \| null, fallback}` (`fallback` is always false since schema 3) |
-| `checkpoint_fallback` | runtime | `{bad_seq, used_seq, error}` (schemas 1 and 2 only: no longer written) |
+| `resume` | runtime | `{checkpoint_seq, data_seq, gap_s \| null}` |
 | `record_dropped` | runtime | `{error}` (replaces a record the database refuses) |
 | `script_error` | script | `{handler, error, consecutive}` |
 | `script_failed` | runtime | `{script, error}` |
@@ -374,8 +351,7 @@ from the database.
    re-apply the desired outputs (acquire leases first), and start the
    scripts of the checkpoint's active set (docs/SCRIPTING.md §8: ownership
    claimed and timers scheduled, the activation check does not run again;
-   `persist` and `state` restored). Without a checkpoint nothing is active.
-   A device that has not joined goes `Idle`.
+   `persist` and `state` restored). A device that has not joined goes `Idle`.
 
 ## 10. CSV export (`ControlService::export_csv`, `chibioctl export`)
 * Read from the database in one read transaction per export.
@@ -420,7 +396,7 @@ the details):
 * **The join needs a trusted clock** (`ClockUnconfirmed` otherwise). The
   zero-gap rule cannot express "t_wall wrong but t_exp right" for a run that
   has no earlier commit, and a user is present (as for `create_experiment`).
-  Later starts and resumes never wait for the clock.
+  Resumes never wait for the clock.
 * **Order of the join:** load and validate the scripts, open the stream,
   write the `joined` record, start the host (every script inactive), *then*
   commit the run configuration, the records and the first checkpoint in one
@@ -439,10 +415,9 @@ the details):
   within one process does not open one; `t_exp` runs through.
 * **Pause (device Faulted/Absent, HAL down) does not open a segment**; time is
   continuous in the process. `device_unavailable` / `device_ready` mark it.
-* **No checkpoint, but a run configuration and records** (cannot be written
-  by this version, since the first start commits all three together): the
-  last record is the time base; the run does not resume (the lifecycle is
-  unknown) but can be started.
+* **No checkpoint, but a run configuration** (cannot be written, since the
+  join commits both together): the reactor does not resume and reports an
+  error (`Idle {error}`), like an undecodable checkpoint.
 * **Samples** are written after every *successful* handler run (a failed run
   has rolled back its `state`); manual measurements during an active run add
   a `manual` sample (`manual.od`, `manual.od_raw`, `manual.fp_*`,
@@ -529,12 +504,9 @@ being reset and it grows until the disk is full):
 * **A time limit per statement** (5 s by default, `ReadLimits`): a watchdog
   interrupts the statement and the call fails with `DbError::Timeout`.
   Busy waits are 2 s.
-* **`user_version` is checked at open**: the application ID must match and a
-  newer schema is refused cleanly (`DbError::UnsupportedVersion`); every older
-  version back to 1 is read (columns of newer versions are not assumed; the
-  `checkpoints` table is read in its schema-1/2 form, as text columns, or
-  its schema-3 form, as a compressed blob, according to `user_version`).
-  A reader that wants a checkpoint uses `DbReader::checkpoint`; raw SQL on
+* **`user_version` is checked at open**: the application ID must match and
+  the version must equal `SCHEMA_VERSION`, else the open is refused cleanly
+  (`DbError::UnsupportedVersion`). A reader that wants a checkpoint uses `DbReader::checkpoint`; raw SQL on
   `checkpoints.data` sees compressed bytes (use `chibioctl checkpoint`).
 * **Write access to the experiment folder** is needed even for a read-only
   connection: a WAL database needs its `-shm` file (and for an ended

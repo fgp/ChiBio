@@ -212,9 +212,11 @@ chibioctl time status | time confirm <epoch-ms|YYYY-MM-DDTHH:MM:SSZ>
 chibioctl experiment create <name> [--confirm-time T] | current | list | end
 chibioctl experiment name <dev> <name> | name <dev> --clear
 chibioctl reactor <dev> status | vars [--all] [--prefix P] | set <var> <value> | release <res>
-chibioctl reactor <dev> start [--std] [--script NAME=lib:std/x.rhai|NAME=file.rhai]... [--config run.json] [--init VAR=VALUE]...
-chibioctl reactor <dev> stop | records [--after N] [--limit N] [--tail] [--follow] | history
+chibioctl reactor <dev> join [--std] [--script NAME=lib:std/x.rhai|NAME=file.rhai]... [--config run.json]
+chibioctl reactor <dev> activate <script> | deactivate <script> | all-off
+chibioctl reactor <dev> records [--after N] [--limit N] [--tail] [--follow] [--newest] [--before SEQ] [--kind K]... [--event E]... [--source S]... | history
 chibioctl reactor <dev> script-state <script> | measure temps|od [N] | restart
+chibioctl checkpoint <dev> [--experiment F] [--data-dir ROOT]
 chibioctl export [--experiment F] [--device D]... [--include-unresolved] [--data-dir ROOT (offline)]
 chibioctl hal devices | health | scan | info <dev> | temps <dev> | reprobe <slot> | all-off <dev>
 chibioctl hal reset-fault <dev> | reset-heater-lock <dev>
@@ -223,8 +225,8 @@ chibioctl script test <file.rhai> --sim 30m [--with-std] [--lib std/light.rhai] 
 `<dev>` is a slot (`M0`), a device ID or a readable name. `chibioctl`
 enforces the CLAUDE.md test limits itself: no direct heater, pump or UV
 writes; stirrer/LED/laser ≤ 0.5; temperature set-points ≤ 35 °C and only
-with the HAL's test profile; a run with a thermostat needs an explicit
-`--init thermostat.target=<≤ 35>`. `--no-test-limits` is refused unless the
+with the HAL's test profile; activating a script that owns the heater needs
+every temperature set-point ≤ 35 (set it first with `reactor set`). `--no-test-limits` is refused unless the
 HAL runs the production profile. `script test` runs the whole reactor
 runtime on an in-process simulator and virtual clock (hours in seconds) and
 exits 1 if a script failed or logged errors.
@@ -232,7 +234,11 @@ exits 1 if a script failed or logged errors.
 Example (standard run without pumping, thermostat at 30 °C):
 ```sh
 chibioctl experiment create "trial 1"
-chibioctl reactor M0 start --std --init thermostat.target=30 --init cycle.mode=off
+chibioctl reactor M0 join --std
+chibioctl reactor M0 set thermostat.target 30
+chibioctl reactor M0 set cycle.mode off
+chibioctl reactor M0 activate thermostat
+chibioctl reactor M0 activate cycle
 chibioctl reactor M0 records --tail --limit 20
 chibioctl experiment end && chibioctl export
 ```

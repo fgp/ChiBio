@@ -96,8 +96,8 @@ Rules (violations are load errors, shown in the UI and as `ControlError::Script`
 * **Options** are user parameters (e.g. `cycle.mode`). The API can always
   write them; **the script cannot** (writing one is an error).
 * Initial values: the default, or on resume the persisted value. There are
-  no per-run initial values any more: options are set (through the API)
-  while the script is inactive, before it is activated.
+  no per-run initial values: options are set (through the API) while the
+  script is inactive, before it is activated.
 * An export with `persist: false` (status and progress values) is **not**
   checkpointed and goes back to its default whenever the script is
   deactivated (in every reactor state, whatever the cause) and on resume.
@@ -298,7 +298,7 @@ re-applied on resume and after a HAL `boot_epoch` change. They are
 |---|---|---|
 | `temp.internal`, `temp.external`, `temp.ir` | float, °C, read-only | refreshed every 10 s and by `read_temperatures()`; reading one before its first successful sample is an error (scripts start only after the first sample); a failed read keeps the last value |
 | `temp.age` | float, s, read-only | age of the newest IR value |
-| `od_calibration.zero` | float, 0 … 100000 (script export) | legacy `OD0`: raw laser reading of a blank, measured per experiment by `std/od_calibration` (§11); there is no `od.zero` |
+| `od_calibration.zero` | float, 0 … 100000 (script export) | legacy `OD0`: raw laser reading of a blank, measured per experiment by `std/od_calibration` (§11) |
 | `od.cal_a`, `od.cal_b` | float, 0.226 / 1.833 | legacy `LASERa` / `LASERb` |
 | `od.raw` | float, read-only | the last raw laser reading of `measure_od_raw` |
 | `device.id` | string | the device ID |

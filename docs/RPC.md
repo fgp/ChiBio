@@ -78,8 +78,8 @@ operation has started it completes, and the client just gets `Timeout`.
 The reactor's lifecycle calls (docs/UI-BACKEND.md B1): `join(config)` and
 `activate_script(name)` use `DEFAULT`; `deactivate_script(name)` and
 `deactivate_all()` use `STOP` and are never dropped for a passed deadline
-(they switch something off). `configure`, `start` and `stop` no longer
-exist; the "urgent lane" for deactivation is a `chibio-web` matter.
+(they switch something off). The "urgent lane" for deactivation is a
+`chibio-web` matter.
 
 ### 3a. Timed actions and `wait_events`
 
@@ -219,11 +219,11 @@ the completions of timed actions to the reactor process.
   or of the experiment in the given folder (`NotFound` if unknown), also
   after it ended. At most 64 KiB (`InvalidArgument` beyond); empty text
   clears. The notes are `ExperimentFile.notes` (flattened into
-  `ExperimentInfo`, default `""`).
-* `ReactorControl::records(RecordQuery)` gains a filter and a backward
+  `ExperimentInfo`; empty if there are none).
+* `ReactorControl::records(RecordQuery)` has a filter and a backward
   direction (B6). `RecordQuery { after_seq, limit, before_seq: Option<u64>,
-  filter: RecordFilter { kinds, events, sources } }`; the new fields default
-  to "forward, unfiltered", so old callers are unaffected.
+  filter: RecordFilter { kinds, events, sources } }`; both fields default
+  to "forward, unfiltered".
   * `before_seq = None`: records with `seq > after_seq`, oldest first.
     `before_seq = Some(n)`: records with `seq < n`, **newest first**;
     `Some(0)` starts at the newest ("the newest N events"); page on with the

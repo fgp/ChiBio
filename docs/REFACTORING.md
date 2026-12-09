@@ -4,6 +4,17 @@
 Phase 1 contracts (WP 1.1, 1.2) are drafted on branch `rust-wp-1-contracts`
 and await review, which gates the parallel work of Phase 2.
 
+> **Later redesigns supersede parts of this plan** (the specifications in
+> docs/STATE.md, RPC.md, SCRIPTING.md and SAFETY.md are current; this plan
+> is the design record): the run lifecycle `configure`/`start`/`stop` became
+> `join` / `activate_script` / `deactivate_script` (docs/UI-BACKEND.md B1);
+> checkpoint directories and record packets became one SQLite database per
+> experiment (docs/SQLITE-STORAGE-PLAN.md); the `od.zero` variable and the
+> `calibrate_od` / `measure_od` calls became the `std/od_calibration` script;
+> run configurations have no `initial_values`; the `checkpoint_fallback` and
+> `data_fallback` events do not exist. Sections below that describe those
+> are kept as the record of the original design.
+
 This plan builds on [ARCHITECTURE.md](ARCHITECTURE.md), which describes the
 current system and is cited below by its section numbers (e.g. "ARCH §6.1").
 The plan is meant to become detailed enough that each work package in §9 can be

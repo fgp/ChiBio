@@ -1,5 +1,13 @@
 # Plan: SQLite storage for reactor data (2026-12-09)
 
+> **Status: implemented; read docs/STATE.md for what exists.** This is the
+> design record. Since then the schema history of §3, §16 and the migrations
+> were dropped: there is one schema, created with the database
+> (`storage::db::schema::SCHEMA`), `user_version` is checked for equality and
+> there are no migrations; `run_config.initial_values` and the
+> `checkpoint_fallback` event are gone; the benchmark (`examples/sqlite_bench`,
+> `tools/validation/sqlite-s0.sh`) was removed after the decision it served.
+
 Decision (user, 2026-12-09): one shared SQLite database per experiment, replacing the hand-rolled checkpoint directories
 and record packets (docs/STATE.md §5, §7) with SQLite, for crash-safe,
 extensible, queryable experiment data. Background and measurements:

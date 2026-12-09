@@ -42,10 +42,8 @@ pub fn heater_locks() -> Vec<HeaterLock> {
         HeaterLock {
             reason: HeaterLockReason::OverTemperature { ir_c: 36.4, cutoff_c: 36.0 },
             since: EpochMs(1_000),
-            latched: false,
         },
-        // `latched` is deprecated (always false from the HAL) but still on the wire.
-        HeaterLock { reason: HeaterLockReason::OverTemperature { ir_c: 52.25, cutoff_c: 52.0 }, since: EpochMs(2_000), latched: true },
+        HeaterLock { reason: HeaterLockReason::OverTemperature { ir_c: 52.25, cutoff_c: 52.0 }, since: EpochMs(2_000) },
     ]
 }
 

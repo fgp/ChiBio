@@ -74,7 +74,7 @@ fn over_temperature_cutoff_lock_and_auto_unlock() {
     );
     assert!(matches!(
         heat(&*rx, lease),
-        Err(HalError::HeaterLocked { latched: false, .. })
+        Err(HalError::HeaterLocked { .. })
     ));
     rx.set_outputs(lease, &[lv(Output::Heat, 0.0)], None)
         .expect("HEAT = 0 always succeeds");
@@ -209,7 +209,6 @@ fn no_latch_and_admin_reset_still_works() {
         std::thread::sleep(ms(150));
         set_ir(&r, Ok(36.5));
         assert!(eventually(ms(1000), || locked(&*rx).is_some()), "trip {k}");
-        assert!(!rx.info().unwrap().heater_lock.unwrap().latched);
         set_ir(&r, Ok(33.0));
         assert!(eventually(ms(1000), || locked(&*rx).is_none()), "auto-clear {k}");
     }
@@ -220,7 +219,7 @@ fn no_latch_and_admin_reset_still_works() {
     assert!(
         matches!(
             r.hal.reset_heater_lock(&id(ID0)),
-            Err(HalError::HeaterLocked { latched: false, .. })
+            Err(HalError::HeaterLocked { .. })
         ),
         "condition must hold"
     );

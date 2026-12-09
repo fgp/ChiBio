@@ -471,7 +471,6 @@ fn hal_errors_are_retried() {
                 ir_c: 36.5,
                 cutoff_c: 36.0,
             },
-            latched: false,
         },
     );
     h.set("heater.duty", 0.3, &o);

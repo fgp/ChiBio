@@ -417,9 +417,6 @@ pub struct HeaterLock {
     pub reason: HeaterLockReason,
     /// When the lock was set (HAL wall clock).
     pub since: EpochMs,
-    /// Always `false`: the latch was removed. Kept so that the type and its
-    /// wire format stay unchanged for existing clients.
-    pub latched: bool,
 }
 
 #[cfg(test)]
