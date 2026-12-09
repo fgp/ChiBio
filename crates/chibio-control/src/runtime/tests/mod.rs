@@ -4,6 +4,7 @@
 
 mod basics;
 mod bench;
+mod concurrency;
 mod e2e;
 mod failures;
 mod regressions;
@@ -38,6 +39,15 @@ pub(super) fn harness() -> H {
 }
 
 pub(super) fn harness_with(limits: Limits, clock_confirmed: bool) -> H {
+    harness_rec(limits, clock_confirmed, |rec, _| rec)
+}
+
+/// Like [`harness_with`]; `wrap` may wrap the recorder handed to the runtime.
+pub(super) fn harness_rec(
+    limits: Limits,
+    clock_confirmed: bool,
+    wrap: impl FnOnce(Arc<MemoryRecorder>, Arc<dyn Clock>) -> Arc<dyn Recorder>,
+) -> H {
     let clock = VirtualClock::new(EpochMs(1_800_000_000_000));
     clock.set_quiesce_timeout(Duration::from_secs(20));
     let c: Arc<dyn Clock> = clock.clone();
@@ -66,9 +76,10 @@ pub(super) fn harness_with(limits: Limits, clock_confirmed: bool) -> H {
     ad.read_temperatures().unwrap(); // first sample: temp.* readable
     let rec = MemoryRecorder::new();
     let hw = Hardware::new(reactor.clone(), store.clone(), c.clone(), ad.clone());
+    let wrapped = wrap(rec.clone(), c.clone());
     let env = RuntimeEnv::new(store.clone(), c, health.clone())
         .with_hardware(hw)
-        .with_recorder(rec.clone())
+        .with_recorder(wrapped)
         .with_limits(limits)
         .with_clock_confirmed(Arc::new(move || clock_confirmed));
     H {

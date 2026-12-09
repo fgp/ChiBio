@@ -86,8 +86,10 @@ pub(crate) struct RunInfo {
     /// Its length, for messages.
     pub deadline_len: Duration,
     pub handler: String,
-    /// `on(after(..))` calls made by this run: `(handler, due t_exp)`.
-    pub pending_after: Vec<(String, f64)>,
+    /// `on(after(..))` calls made by this run: `(handler, d, when called)`.
+    /// The due experiment time is computed when the run commits, so a time
+    /// shift in between cannot make it early.
+    pub pending_after: Vec<(String, f64, MonoTime)>,
 }
 
 /// State shared between a script's engine (native functions) and its
@@ -221,7 +223,7 @@ impl ScriptCtx {
     }
 
     /// Ends a run; returns its `on(after(..))` calls.
-    pub fn end_run(&self) -> Vec<(String, f64)> {
+    pub fn end_run(&self) -> Vec<(String, f64, MonoTime)> {
         let mut r = lock(&self.run);
         r.deadline = None;
         std::mem::take(&mut r.pending_after)
@@ -642,8 +644,8 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
                         "on(after(..), \"{handler}\"): no function {handler}(ev) with one parameter"
                     )));
                 }
-                let due = c.env.timeline.exp_now() + d;
-                lock(&c.run).pending_after.push((handler.to_string(), due));
+                let at = c.env.clock.now();
+                lock(&c.run).pending_after.push((handler.to_string(), d, at));
                 Ok(())
             }
         }

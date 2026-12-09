@@ -27,6 +27,17 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+// Lock order of this module (CONCURRENCY-REVIEW.md §2.2):
+//
+//     ScriptHost.op < ScriptHost.inner < Slot.status < Slot.timers
+//                   < { ctx.state, Timeline.base < clock }
+//
+// `status` may be held while taking `timers`, never the reverse. `timers` may
+// be held while taking `ctx.state` (a handler's commit and its `after` timers,
+// and `snapshot`, are one critical section) and `Timeline.base` (so a time
+// shift can hold every `timers` lock). `Slot.phase` is taken alone. Script and
+// monitor threads never take `op` or `inner`.
+
 /// A validated script.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScriptInfo {
@@ -97,6 +108,7 @@ struct Slot {
     ctx: Arc<ScriptCtx>,
     /// Lock order: `status` may be held while taking `timers`, never the
     /// reverse (an AB-BA deadlock froze the reactor process otherwise).
+    /// `ctx.state` and `Timeline.base` may be taken while holding it.
     timers: Mutex<Timers>,
     status: Mutex<SlotStatus>,
     /// What the script thread is doing, for the monitor's liveness check
@@ -167,7 +179,14 @@ struct Inner {
 /// threads to unwind) and never wait for a handler.
 pub struct ScriptHost {
     env: Arc<Env>,
+    /// Serialises `start` and `stop` (which joins threads without holding
+    /// `inner`): a `start` cannot interleave with a `stop` in progress, so the
+    /// stop cannot release the new run's ownership (owner key = script name).
+    op: Mutex<()>,
     inner: Mutex<Inner>,
+    /// Tests: fail the n-th (0-based) thread spawn of the next `start`.
+    #[cfg(test)]
+    pub(super) fail_spawn: Mutex<Option<usize>>,
 }
 
 fn script_err(name: &str, e: impl std::fmt::Display) -> ControlError {
@@ -194,8 +213,31 @@ impl ScriptHost {
     pub fn new(env: RuntimeEnv) -> ScriptHost {
         ScriptHost {
             env: Env::new(env),
+            op: Mutex::new(()),
             inner: Mutex::new(Inner::default()),
+            #[cfg(test)]
+            fail_spawn: Mutex::new(None),
         }
+    }
+
+    fn spawn_thread(
+        &self,
+        name: String,
+        f: impl FnOnce() + Send + 'static,
+    ) -> std::io::Result<JoinHandle<()>> {
+        #[cfg(test)]
+        {
+            let mut n = lock(&self.fail_spawn);
+            match n.as_mut() {
+                Some(0) => {
+                    *n = None;
+                    return Err(std::io::Error::other("injected spawn failure"));
+                }
+                Some(k) => *k -= 1,
+                None => {}
+            }
+        }
+        std::thread::Builder::new().name(name).spawn(f)
     }
 
     fn compile_all(
@@ -275,6 +317,7 @@ impl ScriptHost {
     /// threads start and due handlers run (every `every` handler at once on a
     /// first start). Scripts listed as failed in `restore` stay `Failed`.
     pub fn start(&self, opts: StartOptions) -> ControlResult<()> {
+        let _op = lock(&self.op);
         let mut g = lock(&self.inner);
         if g.running {
             return Err(ControlError::InvalidState {
@@ -394,25 +437,45 @@ impl ScriptHost {
         let (reg_tx, reg_rx) = std::sync::mpsc::channel::<()>();
         let mut spawned = 0;
         let mut threads = Vec::new();
+        let mut mh = None;
+        let mut spawn_err = None;
         for (slot, c) in runnable {
             let (env, m, tx) = (self.env.clone(), monitor.clone(), reg_tx.clone());
             let name = format!("script:{}", slot.info.name);
-            let h = std::thread::Builder::new()
-                .name(name)
-                .spawn(move || script_thread(env, slot, c, m, tx))
-                .map_err(|e| ControlError::Internal {
-                    message: format!("spawning a script thread: {e}"),
-                })?;
-            threads.push(h);
-            spawned += 1;
+            match self.spawn_thread(name, move || script_thread(env, slot, c, m, tx)) {
+                Ok(h) => {
+                    threads.push(h);
+                    spawned += 1;
+                }
+                Err(e) => {
+                    spawn_err = Some(format!("spawning a script thread: {e}"));
+                    break;
+                }
+            }
         }
-        let (env2, m2, s2, tx2) = (self.env.clone(), monitor.clone(), slots.clone(), reg_tx);
-        let mh = std::thread::Builder::new()
-            .name("script-monitor".into())
-            .spawn(move || monitor_thread(env2, s2, m2, tx2))
-            .map_err(|e| ControlError::Internal {
-                message: format!("spawning the monitor thread: {e}"),
-            })?;
+        if spawn_err.is_none() {
+            let (env2, m2, s2, tx2) = (self.env.clone(), monitor.clone(), slots.clone(), reg_tx);
+            match self.spawn_thread("script-monitor".into(), move || {
+                monitor_thread(env2, s2, m2, tx2)
+            }) {
+                Ok(h) => mh = Some(h),
+                Err(e) => spawn_err = Some(format!("spawning the monitor thread: {e}")),
+            }
+        }
+        if let Some(message) = spawn_err {
+            // Undo the start: no orphan threads, no ownership left claimed.
+            for s in &slots {
+                s.ctx.request_stop();
+                store.release_all(&s.ctx.owner);
+            }
+            monitor.stop.store(true, Ordering::SeqCst);
+            monitor.sig.raise();
+            for t in threads.into_iter().chain(mh) {
+                let _ = t.join();
+            }
+            return Err(ControlError::Internal { message });
+        }
+        let mh = mh.expect("monitor thread spawned");
         for _ in 0..=spawned {
             let _ = reg_rx.recv();
         }
@@ -425,29 +488,36 @@ impl ScriptHost {
 
     /// Stops the run: the stop flag ends `sleep` at once and makes every
     /// runtime call fail, so handlers unwind (their uncommitted `state` is
-    /// discarded); waits for the threads; releases ownership (outputs go
-    /// safe). Committed state and timers stay available for
+    /// discarded); releases ownership (outputs go safe) at once, then waits
+    /// for the threads. Committed state and timers stay available for
     /// [`snapshot`](Self::snapshot). Idempotent.
     ///
     /// A handler inside a HAL call is waited for until the call returns. (On
     /// a `VirtualClock`, a script inside `measure_od` needs time to advance:
     /// stop with auto-advance on.)
     pub fn stop(&self) {
+        let _op = lock(&self.op);
         let (threads, monitor, slots) = {
             let mut g = lock(&self.inner);
             if !g.running {
                 return;
             }
             g.running = false;
+            // Each script's ownership is released as soon as it is told to
+            // stop, not after the joins: a slow script must not keep another
+            // script's heater at its last value (CONCURRENCY-REVIEW.md C7).
+            // Late writes of a handler still unwinding are rejected by the
+            // store's owner check.
+            for s in &g.slots {
+                s.ctx.request_stop();
+                self.env.store.release_all(&s.ctx.owner);
+            }
             (
                 std::mem::take(&mut g.threads),
                 g.monitor.take(),
                 g.slots.clone(),
             )
         };
-        for s in &slots {
-            s.ctx.request_stop();
-        }
         for t in threads {
             let _ = t.join();
         }
@@ -457,7 +527,6 @@ impl ScriptHost {
             let _ = h.join();
         }
         for s in &slots {
-            self.env.store.release_all(&s.ctx.owner);
             let mut st = lock(&s.status);
             if st.failed.is_none() {
                 st.state = ScriptState::Loaded;
@@ -507,9 +576,17 @@ impl ScriptHost {
     /// timers and run history move with it, so scheduling is unaffected.
     pub fn shift_exp_time(&self, g: f64) {
         let gi = lock(&self.inner);
+        // Atomic against timer evaluation: every `timers` lock is held while
+        // the timeline and the timers move (`timers` before `Timeline.base`),
+        // so a script thread sees either all unshifted or all shifted
+        // (CONCURRENCY-REVIEW.md C5).
+        let mut timers: Vec<_> = gi.slots.iter().map(|s| lock(&s.timers)).collect();
         self.env.timeline.shift(g);
+        for t in &mut timers {
+            t.shift(g);
+        }
+        drop(timers);
         for s in &gi.slots {
-            lock(&s.timers).shift(g);
             s.ctx.wake.raise();
         }
     }
@@ -581,9 +658,13 @@ impl ScriptHost {
         };
         for s in &g.slots {
             let n = s.info.name.clone();
-            r.states
-                .insert(n.clone(), lock(&s.ctx.state).committed_json());
-            r.timers.insert(n.clone(), lock(&s.timers).persist());
+            {
+                // Atomic with a handler's commit and its `after` timers.
+                let t = lock(&s.timers);
+                r.states
+                    .insert(n.clone(), lock(&s.ctx.state).committed_json());
+                r.timers.insert(n.clone(), t.persist());
+            }
             if let Some(e) = &lock(&s.status).failed {
                 r.failed.insert(n, e.clone());
             }
@@ -762,21 +843,25 @@ fn run_handler(env: &Env, slot: &Slot, c: &mut Compiled, f: Fire, monitor: &Moni
     let res = c.call(&f.handler, ev_map(&f));
     slot.set_phase(Phase::Busy(env.clock.now()), monitor);
     let afters = ctx.end_run();
+    // The commit and the `after` timers are one critical section against
+    // `snapshot` and `shift_exp_time` (both take `timers` first). An `after`
+    // due time is computed here, in the timeline of the moment, from how long
+    // ago it was requested.
     let res = res.and_then(|()| {
+        let mut t = lock(&slot.timers);
         lock(&ctx.state)
             .commit(env.limits.max_state_bytes)
-            .map_err(ScriptError::plain)
+            .map_err(ScriptError::plain)?;
+        let (exp, mono) = (env.timeline.exp_now(), env.clock.now());
+        for (h, d, at) in afters {
+            t.add(&h, None, exp - (mono - at).as_secs_f64() + d);
+        }
+        Ok(())
     });
     let ok = res.is_ok();
     let duration_s = (env.clock.now() - start).as_secs_f64();
     match res {
         Ok(()) => {
-            {
-                let mut t = lock(&slot.timers);
-                for (h, due) in afters {
-                    t.add(&h, None, due);
-                }
-            }
             // Lock order: `status` before `timers` (see `status()`); never
             // take `status` while holding `timers`.
             lock(&slot.status).consecutive = 0;
