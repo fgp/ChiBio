@@ -6,13 +6,25 @@
 //! `Internal {..}` for that request only.
 //!
 //! **Deadlines.** tarpc drops a handler's future when the request's deadline
-//! passes, and the client sees `Timeout`. For *read-only* operations the
-//! blocking closure also checks the deadline when it finally starts, and then
-//! does not run at all (nothing queues up behind a stuck executor). Operations
-//! that change something (actuators, leases, scans, lifecycle) are never
-//! abandoned: once started they complete.
+//! passes, and the client sees `Timeout`. How the blocking closure treats a
+//! dead request depends on its [`Run`] mode:
+//! * `Read` (read-only operations): the closure does not run if the deadline
+//!   passed before it started (nothing queues up behind a stuck executor);
+//! * `Mutate` (actuators, leases, scans: operations a client would repeat
+//!   after a `Timeout`): the same, so a request the client has given up on
+//!   cannot act later (CONCURRENCY-REVIEW.md C4). The deadline is also made
+//!   available to the implementation ([`chibio_api::clock::request_deadline`])
+//!   so it can drop the request from its own queues;
+//! * `Always` (the control/supervisor lifecycle operations): never
+//!   abandoned; once started they complete;
+//! * `Safety` (HAL all-off, pump stops, release, force-release): like
+//!   `Always`, and run on a thread of their own instead of the blocking pool,
+//!   so threads parked behind a stuck executor cannot keep an all-off from
+//!   starting (CONCURRENCY-REVIEW.md C4).
 
 use std::any::Any;
+use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::os::unix::net::UnixListener as StdUnixListener;
 use std::sync::Arc;
 use std::time::Instant;
@@ -48,20 +60,72 @@ fn panic_message(p: Box<dyn Any + Send>) -> String {
     }
 }
 
-/// Runs `f` on the blocking pool. `abandonable`: skip `f` if the request's
-/// deadline has already passed when it gets to run.
-async fn blocking<T, E, F>(ctx: &Context, abandonable: bool, f: F) -> Result<T, E>
+/// What a handler's blocking closure does when its request is already dead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Run {
+    /// Read-only: skipped once the deadline has passed.
+    Read,
+    /// Mutating, but a client may repeat it after `Timeout`: skipped once the
+    /// deadline has passed, and the deadline is passed down.
+    Mutate,
+    /// Never abandoned (lifecycle).
+    Always,
+    /// Never abandoned, and not dependent on the shared blocking pool.
+    Safety,
+}
+
+/// Safety requests running on their own threads right now; beyond
+/// [`MAX_SAFETY_THREADS`] they use the blocking pool after all.
+static SAFETY_THREADS: AtomicUsize = AtomicUsize::new(0);
+const MAX_SAFETY_THREADS: usize = 64;
+
+struct SafetySlot;
+
+impl Drop for SafetySlot {
+    fn drop(&mut self) {
+        SAFETY_THREADS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Runs `f` on the blocking pool; see [`Run`].
+async fn blocking<T, E, F>(ctx: &Context, run: Run, f: F) -> Result<T, E>
 where
     T: Send + 'static,
     E: RpcErrorKind,
     F: FnOnce() -> Result<T, E> + Send + 'static,
 {
     let deadline = ctx.deadline;
+    if run == Run::Safety && SAFETY_THREADS.fetch_add(1, Ordering::SeqCst) < MAX_SAFETY_THREADS {
+        let slot = SafetySlot;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let spawned = std::thread::Builder::new().name("chibio-rpc-safety".into()).spawn(move || {
+            let _slot = slot;
+            let _ = tx.send(std::panic::catch_unwind(AssertUnwindSafe(f)));
+        });
+        if let Err(e) = spawned {
+            return Err(E::unavailable(format!("cannot start a safety thread: {e}")));
+        }
+        return match rx.await {
+            Ok(Ok(r)) => r,
+            Ok(Err(p)) => {
+                let msg = panic_message(p);
+                tracing::error!("handler panicked: {msg}");
+                Err(E::internal(format!("handler panicked: {msg}")))
+            }
+            Err(_) => Err(E::unavailable("safety operation dropped".to_string())),
+        };
+    } else if run == Run::Safety {
+        // Over the cap: the slot was not taken after all.
+        SAFETY_THREADS.fetch_sub(1, Ordering::SeqCst);
+    }
     let task = tokio::task::spawn_blocking(move || {
-        if abandonable && Instant::now() >= deadline {
+        if matches!(run, Run::Always | Run::Safety) {
+            return f();
+        }
+        if Instant::now() >= deadline {
             return Err(E::timeout("deadline expired before the request was started".to_string()));
         }
-        f()
+        chibio_api::clock::with_request_deadline(Some(deadline), f)
     });
     match task.await {
         Ok(r) => r,
@@ -94,16 +158,16 @@ impl HalServer {
 
 impl HalService for HalServer {
     async fn devices(self, ctx: Context) -> HalResult<Vec<ReactorInfo>> {
-        blocking(&ctx, true, move || self.controller.devices()).await
+        blocking(&ctx, Run::Read, move || self.controller.devices()).await
     }
     async fn scan(self, ctx: Context) -> HalResult<ScanResult> {
-        blocking(&ctx, false, move || self.controller.scan()).await
+        blocking(&ctx, Run::Mutate, move || self.controller.scan()).await
     }
     async fn health(self, ctx: Context) -> HalResult<HalHealth> {
-        blocking(&ctx, true, move || self.controller.health()).await
+        blocking(&ctx, Run::Read, move || self.controller.health()).await
     }
     async fn info(self, ctx: Context, device: DeviceId) -> HalResult<ReactorInfo> {
-        blocking(&ctx, true, move || self.controller.reactor(&device).info()).await
+        blocking(&ctx, Run::Read, move || self.controller.reactor(&device).info()).await
     }
     async fn acquire(
         self,
@@ -113,7 +177,7 @@ impl HalService for HalServer {
         resources: Vec<Resource>,
         duration: std::time::Duration,
     ) -> HalResult<LeaseGrant> {
-        blocking(&ctx, false, move || self.controller.reactor(&device).acquire(&holder, &resources, duration)).await
+        blocking(&ctx, Run::Mutate, move || self.controller.reactor(&device).acquire(&holder, &resources, duration)).await
     }
     async fn renew(
         self,
@@ -122,10 +186,10 @@ impl HalService for HalServer {
         lease: LeaseId,
         duration: std::time::Duration,
     ) -> HalResult<LeaseGrant> {
-        blocking(&ctx, false, move || self.controller.reactor(&device).renew(lease, duration)).await
+        blocking(&ctx, Run::Mutate, move || self.controller.reactor(&device).renew(lease, duration)).await
     }
     async fn release(self, ctx: Context, device: DeviceId, lease: LeaseId) -> HalResult<()> {
-        blocking(&ctx, false, move || self.controller.reactor(&device).release(lease)).await
+        blocking(&ctx, Run::Safety, move || self.controller.reactor(&device).release(lease)).await
     }
     async fn set_outputs(
         self,
@@ -135,7 +199,7 @@ impl HalService for HalServer {
         levels: Vec<OutputLevel>,
         ttl: Option<std::time::Duration>,
     ) -> HalResult<()> {
-        blocking(&ctx, false, move || self.controller.reactor(&device).set_outputs(lease, &levels, ttl)).await
+        blocking(&ctx, Run::Mutate, move || self.controller.reactor(&device).set_outputs(lease, &levels, ttl)).await
     }
     async fn run_pump(
         self,
@@ -146,35 +210,35 @@ impl HalService for HalServer {
         direction: Direction,
         duration: std::time::Duration,
     ) -> HalResult<()> {
-        blocking(&ctx, false, move || self.controller.reactor(&device).run_pump(lease, pump, direction, duration))
+        blocking(&ctx, Run::Mutate, move || self.controller.reactor(&device).run_pump(lease, pump, direction, duration))
             .await
     }
     async fn stop_pumps(self, ctx: Context, device: DeviceId, lease: LeaseId) -> HalResult<()> {
-        blocking(&ctx, false, move || self.controller.reactor(&device).stop_pumps(lease)).await
+        blocking(&ctx, Run::Safety, move || self.controller.reactor(&device).stop_pumps(lease)).await
     }
     async fn read_temperatures(self, ctx: Context, device: DeviceId) -> HalResult<Temperatures> {
-        blocking(&ctx, true, move || self.controller.reactor(&device).read_temperatures()).await
+        blocking(&ctx, Run::Read, move || self.controller.reactor(&device).read_temperatures()).await
     }
     async fn measure_spectrum(self, ctx: Context, device: DeviceId, request: SpectrumRequest) -> HalResult<Spectrum> {
-        blocking(&ctx, true, move || self.controller.reactor(&device).measure_spectrum(&request)).await
+        blocking(&ctx, Run::Read, move || self.controller.reactor(&device).measure_spectrum(&request)).await
     }
     async fn force_release(self, ctx: Context, device: DeviceId, holder_prefix: Option<String>) -> HalResult<u32> {
-        blocking(&ctx, false, move || self.admin.force_release(&device, holder_prefix.as_deref())).await
+        blocking(&ctx, Run::Safety, move || self.admin.force_release(&device, holder_prefix.as_deref())).await
     }
     async fn all_off(self, ctx: Context, device: DeviceId) -> HalResult<()> {
-        blocking(&ctx, false, move || self.admin.all_off(&device)).await
+        blocking(&ctx, Run::Safety, move || self.admin.all_off(&device)).await
     }
     async fn all_off_everywhere(self, ctx: Context) -> HalResult<()> {
-        blocking(&ctx, false, move || self.admin.all_off_everywhere()).await
+        blocking(&ctx, Run::Safety, move || self.admin.all_off_everywhere()).await
     }
     async fn reset_fault(self, ctx: Context, device: DeviceId) -> HalResult<ReactorInfo> {
-        blocking(&ctx, false, move || self.admin.reset_fault(&device)).await
+        blocking(&ctx, Run::Mutate, move || self.admin.reset_fault(&device)).await
     }
     async fn reset_heater_lock(self, ctx: Context, device: DeviceId) -> HalResult<()> {
-        blocking(&ctx, false, move || self.admin.reset_heater_lock(&device)).await
+        blocking(&ctx, Run::Mutate, move || self.admin.reset_heater_lock(&device)).await
     }
     async fn reprobe_slot(self, ctx: Context, slot: Slot) -> HalResult<SlotStatus> {
-        blocking(&ctx, false, move || self.admin.reprobe_slot(slot)).await
+        blocking(&ctx, Run::Mutate, move || self.admin.reprobe_slot(slot)).await
     }
 }
 
@@ -192,53 +256,53 @@ impl ReactorServer {
 
 impl ReactorService for ReactorServer {
     async fn ping(self, ctx: Context) -> ControlResult<PingInfo> {
-        blocking(&ctx, true, move || self.inner.ping()).await
+        blocking(&ctx, Run::Read, move || self.inner.ping()).await
     }
     async fn status(self, ctx: Context) -> ControlResult<ReactorStatus> {
-        blocking(&ctx, true, move || self.inner.status()).await
+        blocking(&ctx, Run::Read, move || self.inner.status()).await
     }
     async fn variables(self, ctx: Context) -> ControlResult<VarSnapshot> {
-        blocking(&ctx, true, move || self.inner.variables()).await
+        blocking(&ctx, Run::Read, move || self.inner.variables()).await
     }
     async fn set_variable(self, ctx: Context, name: VarName, value: Value) -> ControlResult<Value> {
-        blocking(&ctx, false, move || self.inner.set_variable(&name, value)).await
+        blocking(&ctx, Run::Always, move || self.inner.set_variable(&name, value)).await
     }
     async fn release_manual(self, ctx: Context, resource: String) -> ControlResult<()> {
-        blocking(&ctx, false, move || self.inner.release_manual(&resource)).await
+        blocking(&ctx, Run::Always, move || self.inner.release_manual(&resource)).await
     }
     async fn script_state(
         self,
         ctx: Context,
         script: String,
     ) -> ControlResult<serde_json::Map<String, serde_json::Value>> {
-        blocking(&ctx, true, move || self.inner.script_state(&script)).await
+        blocking(&ctx, Run::Read, move || self.inner.script_state(&script)).await
     }
     async fn configure(self, ctx: Context, config: RunConfig) -> ControlResult<()> {
-        blocking(&ctx, false, move || self.inner.configure(config)).await
+        blocking(&ctx, Run::Always, move || self.inner.configure(config)).await
     }
     async fn start(self, ctx: Context) -> ControlResult<()> {
-        blocking(&ctx, false, move || self.inner.start()).await
+        blocking(&ctx, Run::Always, move || self.inner.start()).await
     }
     async fn stop(self, ctx: Context) -> ControlResult<()> {
-        blocking(&ctx, false, move || self.inner.stop()).await
+        blocking(&ctx, Run::Always, move || self.inner.stop()).await
     }
     async fn history(self, ctx: Context, query: HistoryQuery) -> ControlResult<History> {
-        blocking(&ctx, true, move || self.inner.history(query)).await
+        blocking(&ctx, Run::Read, move || self.inner.history(query)).await
     }
     async fn records(self, ctx: Context, query: RecordQuery) -> ControlResult<RecordPage> {
-        blocking(&ctx, true, move || self.inner.records(query)).await
+        blocking(&ctx, Run::Read, move || self.inner.records(query)).await
     }
     async fn measure(self, ctx: Context, request: MeasureRequest) -> ControlResult<MeasureResult> {
-        blocking(&ctx, false, move || self.inner.measure(request)).await
+        blocking(&ctx, Run::Always, move || self.inner.measure(request)).await
     }
     async fn calibrate_od(self, ctx: Context, request: CalibrateOd) -> ControlResult<OdCalibration> {
-        blocking(&ctx, false, move || self.inner.calibrate_od(request)).await
+        blocking(&ctx, Run::Always, move || self.inner.calibrate_od(request)).await
     }
     async fn join_experiment(self, ctx: Context, experiment: ExperimentRef) -> ControlResult<()> {
-        blocking(&ctx, false, move || self.inner.join_experiment(experiment)).await
+        blocking(&ctx, Run::Always, move || self.inner.join_experiment(experiment)).await
     }
     async fn leave_experiment(self, ctx: Context) -> ControlResult<()> {
-        blocking(&ctx, false, move || self.inner.leave_experiment()).await
+        blocking(&ctx, Run::Always, move || self.inner.leave_experiment()).await
     }
 }
 
@@ -256,46 +320,46 @@ impl SupervisorServer {
 
 impl SupervisorService for SupervisorServer {
     async fn list_reactors(self, ctx: Context) -> ControlResult<Vec<ReactorEntry>> {
-        blocking(&ctx, true, move || self.inner.list_reactors()).await
+        blocking(&ctx, Run::Read, move || self.inner.list_reactors()).await
     }
     async fn rescan(self, ctx: Context) -> ControlResult<ScanResult> {
-        blocking(&ctx, false, move || self.inner.rescan()).await
+        blocking(&ctx, Run::Always, move || self.inner.rescan()).await
     }
     async fn health(self, ctx: Context) -> ControlResult<SystemHealth> {
-        blocking(&ctx, true, move || self.inner.health()).await
+        blocking(&ctx, Run::Read, move || self.inner.health()).await
     }
     async fn restart_reactor(self, ctx: Context, device: DeviceId) -> ControlResult<()> {
-        blocking(&ctx, false, move || self.inner.restart_reactor(&device)).await
+        blocking(&ctx, Run::Always, move || self.inner.restart_reactor(&device)).await
     }
     async fn time_status(self, ctx: Context) -> ControlResult<TimeStatus> {
-        blocking(&ctx, true, move || self.inner.time_status()).await
+        blocking(&ctx, Run::Read, move || self.inner.time_status()).await
     }
     async fn confirm_time(self, ctx: Context, now: EpochMs) -> ControlResult<TimeStatus> {
-        blocking(&ctx, false, move || self.inner.confirm_time(now)).await
+        blocking(&ctx, Run::Always, move || self.inner.confirm_time(now)).await
     }
     async fn set_reactor_name(self, ctx: Context, device: DeviceId, name: Option<String>) -> ControlResult<()> {
-        blocking(&ctx, false, move || self.inner.set_reactor_name(&device, name)).await
+        blocking(&ctx, Run::Always, move || self.inner.set_reactor_name(&device, name)).await
     }
     async fn create_experiment(self, ctx: Context, request: CreateExperiment) -> ControlResult<ExperimentInfo> {
-        blocking(&ctx, false, move || self.inner.create_experiment(request)).await
+        blocking(&ctx, Run::Always, move || self.inner.create_experiment(request)).await
     }
     async fn current_experiment(self, ctx: Context) -> ControlResult<Option<ExperimentInfo>> {
-        blocking(&ctx, true, move || self.inner.current_experiment()).await
+        blocking(&ctx, Run::Read, move || self.inner.current_experiment()).await
     }
     async fn list_experiments(self, ctx: Context) -> ControlResult<Vec<ExperimentInfo>> {
-        blocking(&ctx, true, move || self.inner.list_experiments()).await
+        blocking(&ctx, Run::Read, move || self.inner.list_experiments()).await
     }
     async fn end_experiment(self, ctx: Context) -> ControlResult<ExperimentInfo> {
-        blocking(&ctx, false, move || self.inner.end_experiment()).await
+        blocking(&ctx, Run::Always, move || self.inner.end_experiment()).await
     }
     async fn export_csv(self, ctx: Context, request: ExportRequest) -> ControlResult<ExportResult> {
-        blocking(&ctx, false, move || self.inner.export_csv(request)).await
+        blocking(&ctx, Run::Always, move || self.inner.export_csv(request)).await
     }
     async fn reset_fault(self, ctx: Context, device: DeviceId) -> ControlResult<()> {
-        blocking(&ctx, false, move || self.inner.reset_fault(&device)).await
+        blocking(&ctx, Run::Always, move || self.inner.reset_fault(&device)).await
     }
     async fn reset_heater_lock(self, ctx: Context, device: DeviceId) -> ControlResult<()> {
-        blocking(&ctx, false, move || self.inner.reset_heater_lock(&device)).await
+        blocking(&ctx, Run::Always, move || self.inner.reset_heater_lock(&device)).await
     }
 }
 

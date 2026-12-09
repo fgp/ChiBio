@@ -87,7 +87,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chibio_api::backend::{Backend, BackendError, SlotBackend};
 use chibio_api::hal::{
@@ -275,8 +275,48 @@ impl<B: Backend> Inner<B> {
         T: Send + 'static,
         F: Fn(&Arc<Self>, &mut B::Slot, Slot) -> Result<T, OpError> + Send + Sync + 'static,
     {
+        self.device_op_until(chibio_clock::request_deadline(), id, name, f)
+    }
+
+    /// [`device_op`](Self::device_op) for safety operations (pump stops):
+    /// never abandoned because of a request deadline.
+    pub fn device_op_safety<T, F>(
+        self: &Arc<Self>,
+        id: &DeviceId,
+        name: &'static str,
+        f: F,
+    ) -> HalResult<T>
+    where
+        T: Send + 'static,
+        F: Fn(&Arc<Self>, &mut B::Slot, Slot) -> Result<T, OpError> + Send + Sync + 'static,
+    {
+        self.device_op_until(None, id, name, f)
+    }
+
+    /// Runs `f` on the device's slot executor (re-routing if the device
+    /// moved) and waits for the result.
+    ///
+    /// `deadline` is the deadline of the request on whose behalf this runs
+    /// (CONCURRENCY-REVIEW.md C4): a job that gets to start after it does not
+    /// run (`Timeout`; nothing was done), and the caller stops waiting at it,
+    /// so a request whose client has given up can neither act later nor park
+    /// a thread behind a stuck executor.
+    fn device_op_until<T, F>(
+        self: &Arc<Self>,
+        deadline: Option<Instant>,
+        id: &DeviceId,
+        name: &'static str,
+        f: F,
+    ) -> HalResult<T>
+    where
+        T: Send + 'static,
+        F: Fn(&Arc<Self>, &mut B::Slot, Slot) -> Result<T, OpError> + Send + Sync + 'static,
+    {
         self.check_running()?;
         let f = Arc::new(f);
+        let expired = |name: &str| HalError::Timeout {
+            message: format!("{name}: the request's deadline passed before the operation ran"),
+        };
         for _ in 0..3 {
             let slot = {
                 let st = self.lock();
@@ -290,6 +330,11 @@ impl<B: Backend> Inner<B> {
             };
             let (f2, id2) = (f.clone(), id.clone());
             let os = self.submit_slot(slot, name, false, move |inner, sb| {
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    return Err(HalError::Timeout {
+                        message: format!("{name}: the request's deadline passed before the operation started"),
+                    });
+                }
                 {
                     let st = inner.lock();
                     if st.paused {
@@ -306,8 +351,13 @@ impl<B: Backend> Inner<B> {
                 let r = f2(inner, sb, slot);
                 inner.finish(&id2, slot, sb, r).map(Some)
             });
-            if let Some(v) = self.wait(&os)? {
-                return Ok(v);
+            match os.wait_take_until(&*self.clock, deadline) {
+                Some(r) => {
+                    if let Some(v) = r? {
+                        return Ok(v);
+                    }
+                }
+                None => return Err(expired(name)),
             }
         }
         Err(HalError::Unavailable {
@@ -315,8 +365,6 @@ impl<B: Backend> Inner<B> {
         })
     }
 
-    /// Accounts for an operation's outcome: success resets the failure
-    /// counter; backend failures are classified (docs/SAFETY.md §6.1).
     pub fn finish<T>(
         self: &Arc<Self>,
         id: &DeviceId,
@@ -705,10 +753,12 @@ impl<B: Backend> HalCore<B> {
             return;
         }
         tracing::info!("HAL core shutting down");
+        // First: no operation may start (and switch an output) after the
+        // all-off below has run.
+        self.inner.lock().shutting_down = true;
         if let Err(e) = self.inner.all_off_everywhere() {
             tracing::warn!(error = %e, "all-off on shutdown incomplete");
         }
-        self.inner.lock().shutting_down = true;
         self.inner.stop.raise();
         for h in self
             .threads

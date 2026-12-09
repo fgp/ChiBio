@@ -142,7 +142,12 @@ impl<C: Connect, E: RpcErrorKind> Link<C, E> {
 
     /// The connection, (re)established if there is none or it is dead.
     async fn client(&self, deadline: Instant) -> Result<(C, u64), E> {
-        let mut st = self.state.lock().await;
+        // Waiting for the lock (another caller may be connecting for up to
+        // `connect_timeout`) counts against the call's deadline too.
+        let mut st = match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), self.state.lock()).await {
+            Ok(st) => st,
+            Err(_) => return Err(E::timeout(format!("waiting to connect to {} timed out", self.path.display()))),
+        };
         if let Some((c, closed)) = &st.conn {
             if !closed.load(Ordering::SeqCst) {
                 return Ok((c.clone(), st.generation));
@@ -163,7 +168,12 @@ impl<C: Connect, E: RpcErrorKind> Link<C, E> {
     }
 
     async fn drop_connection(&self, generation: u64) {
-        let mut st = self.state.lock().await;
+        // Bounded: a connect in progress holds the lock. If it is not free
+        // soon, leave the dead connection to the `closed` check of the next
+        // `client` call.
+        let Ok(mut st) = tokio::time::timeout(GRACE, self.state.lock()).await else {
+            return;
+        };
         if st.generation == generation {
             st.conn = None;
         }
@@ -662,5 +672,26 @@ impl ControlService for SupervisorClient {
     fn reset_heater_lock(&self, device: &DeviceId) -> ControlResult<()> {
         let device = device.clone();
         self.run(|c| async move { c.reset_heater_lock(device).await })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CONCURRENCY-REVIEW.md C17: waiting for the connection lock (held by a
+    /// caller that is connecting) is bounded by the call's own deadline.
+    #[test]
+    fn waiting_for_the_connection_lock_respects_the_deadline() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let link: Link<HalServiceClient, HalError> = Link::new(PathBuf::from("/nonexistent/hal.sock"));
+            let _held = link.state.lock().await;
+            let t = Instant::now();
+            let r = link.client(Instant::now() + Duration::from_millis(100)).await;
+            let waited = t.elapsed();
+            assert!(matches!(r, Err(HalError::Timeout { .. })), "{:?}", r.err());
+            assert!(waited < Duration::from_secs(2), "{waited:?}");
+        });
     }
 }
