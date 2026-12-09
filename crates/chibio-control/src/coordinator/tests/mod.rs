@@ -5,6 +5,7 @@
 
 mod api;
 mod concurrency;
+mod hal_poll;
 mod lifecycle;
 mod resume;
 mod standard;
@@ -159,7 +160,13 @@ impl Rig {
             Arc::new(sim.clone()),
             c.clone(),
             hal_config(),
-            HalCoreOptions::default(),
+            HalCoreOptions {
+                // The confirmation probes sleep on the clock, and these rigs
+                // scan from the thread that advances virtual time (TIMING-FIX
+                // review M1).
+                scan_confirm_probes: 0,
+                ..HalCoreOptions::default()
+            },
         )
         .expect("HAL core");
         clock.set_auto_advance(false);

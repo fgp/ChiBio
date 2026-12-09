@@ -238,10 +238,16 @@ struct Life {
     error: Option<String>,
 }
 
+/// Consecutive failed HAL polls (every `poll_interval`, 2 s) before the run
+/// is paused, unless the HAL refuses the connection.
+const HAL_POLL_FAILURES: u32 = 3;
+
 struct StatusCell {
     run_state: RunState,
     info: Option<ReactorInfo>,
     hal_ok: bool,
+    /// Consecutive failed `info()` polls (see [`HAL_POLL_FAILURES`]).
+    hal_poll_failures: u32,
     /// `HalHealth::started_at` of the HAL process last talked to: a different
     /// value after an outage means the HAL restarted (its `boot_epoch` starts
     /// at 1 again, so the epoch comparison alone can miss it).
@@ -376,6 +382,7 @@ impl Coordinator {
                 },
                 info,
                 hal_ok,
+                hal_poll_failures: 0,
                 hal_started,
                 reapply_pending: false,
                 experiment: None,
@@ -718,6 +725,7 @@ impl Inner {
                 let mut st = self.status.write().unwrap_or_else(|e| e.into_inner());
                 st.info = Some(info);
                 st.hal_ok = health_ok;
+                st.hal_poll_failures = 0;
             }
             Err(e) => {
                 let absent = matches!(e, chibio_api::hal::HalError::Absent { .. });
@@ -725,15 +733,32 @@ impl Inner {
                 if absent {
                     // The HAL answered: the device is unknown/absent.
                     st.hal_ok = true;
+                    st.hal_poll_failures = 0;
                     if let Some(i) = st.info.as_mut() {
                         i.state = ReactorState::Absent;
                         i.slot = None;
                     }
                 } else {
-                    if st.hal_ok {
-                        tracing::warn!("HAL unavailable: {e}");
+                    // Debounce (TIMING-REVIEW T25, K4): a timeout does not
+                    // mean the HAL is gone, and a pause costs an alert, two
+                    // event records and a checkpoint. A refused connection
+                    // (`Unavailable`) means the process is gone: no delay.
+                    st.hal_poll_failures = st.hal_poll_failures.saturating_add(1);
+                    let gone = matches!(e, chibio_api::hal::HalError::Unavailable { .. });
+                    if gone || st.hal_poll_failures >= HAL_POLL_FAILURES {
+                        if st.hal_ok {
+                            tracing::warn!(
+                                "HAL unavailable: {e} ({} failed polls)",
+                                st.hal_poll_failures
+                            );
+                        }
+                        st.hal_ok = false;
+                    } else {
+                        tracing::warn!(
+                            "HAL poll failed ({}/{HAL_POLL_FAILURES}): {e}",
+                            st.hal_poll_failures
+                        );
                     }
-                    st.hal_ok = false;
                 }
             }
         }

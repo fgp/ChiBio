@@ -123,6 +123,49 @@ pub struct Config {
     pub stop_grace: Duration,
 }
 
+/// What to do with an unresponsive child: SIGTERM first (a process that is
+/// merely slow gets to run its shutdown, which for the HAL switches the
+/// outputs off), SIGKILL only if it is still there after the grace period.
+#[derive(Debug, PartialEq, Eq)]
+enum Escalation {
+    Term,
+    Kill,
+    /// SIGTERM was sent and the grace period has not run out.
+    Wait,
+}
+
+fn escalate(term_sent: &mut Option<Instant>, now: Instant, grace: Duration) -> Escalation {
+    match *term_sent {
+        None => {
+            *term_sent = Some(now);
+            Escalation::Term
+        }
+        Some(t) if now.saturating_duration_since(t) >= grace => Escalation::Kill,
+        Some(_) => Escalation::Wait,
+    }
+}
+
+/// Applies [`escalate`] to `proc`.
+fn signal_unresponsive(
+    what: &str,
+    proc: Option<&Proc>,
+    term_sent: &mut Option<Instant>,
+    grace: Duration,
+) {
+    let Some(p) = proc else { return };
+    match escalate(term_sent, Instant::now(), grace) {
+        Escalation::Term => {
+            tracing::error!("{what} is unresponsive: SIGTERM (SIGKILL in {grace:?} if it stays)");
+            p.signal(libc::SIGTERM);
+        }
+        Escalation::Kill => {
+            tracing::error!("{what} still unresponsive {grace:?} after SIGTERM: SIGKILL");
+            p.signal(libc::SIGKILL);
+        }
+        Escalation::Wait => {}
+    }
+}
+
 struct HalChild {
     proc: Option<Proc>,
     state: ProcessState,
@@ -131,6 +174,8 @@ struct HalChild {
     spawned_at: Instant,
     ready: bool,
     failures: u32,
+    /// When SIGTERM was sent to an unresponsive process (see [`Escalation`]).
+    term_sent: Option<Instant>,
     last_poll: Option<Instant>,
 }
 
@@ -141,6 +186,8 @@ struct ReactorInner {
     next_spawn: Instant,
     spawned_at: Instant,
     failures: u32,
+    /// When SIGTERM was sent to an unresponsive process (see [`Escalation`]).
+    term_sent: Option<Instant>,
     last_poll: Option<Instant>,
     last_status: Option<ReactorStatus>,
     version_checked: bool,
@@ -250,6 +297,7 @@ impl Supervisor {
                 spawned_at: now,
                 ready: false,
                 failures: 0,
+                term_sent: None,
                 last_poll: None,
             }),
             cfg,
@@ -381,6 +429,7 @@ impl Supervisor {
                         h.proc = Some(p);
                         h.spawned_at = now;
                         h.failures = 0;
+                        h.term_sent = None;
                         h.last_poll = None;
                     }
                     Err(e) => {
@@ -416,6 +465,7 @@ impl Supervisor {
         match health {
             Ok(health) => {
                 h.failures = 0;
+                h.term_sent = None;
                 if !h.ready {
                     h.ready = true;
                     h.state = ProcessState::Running { pid };
@@ -443,19 +493,23 @@ impl Supervisor {
                         self.cfg.max_poll_failures
                     );
                     if h.failures >= self.cfg.max_poll_failures {
-                        tracing::error!("chibio-hal is unresponsive: killing it");
-                        if let Some(p) = h.proc.as_mut() {
-                            p.signal(libc::SIGKILL);
-                        }
+                        let h = &mut *h;
+                        signal_unresponsive(
+                            "chibio-hal",
+                            h.proc.as_ref(),
+                            &mut h.term_sent,
+                            self.cfg.stop_grace,
+                        );
                     }
                 } else if h.spawned_at.elapsed() > self.cfg.hal_ready_timeout {
-                    tracing::error!(
-                        "chibio-hal not ready after {:?}: killing it",
-                        self.cfg.hal_ready_timeout
+                    tracing::error!("chibio-hal not ready after {:?}", self.cfg.hal_ready_timeout);
+                    let h = &mut *h;
+                    signal_unresponsive(
+                        "chibio-hal",
+                        h.proc.as_ref(),
+                        &mut h.term_sent,
+                        self.cfg.stop_grace,
                     );
-                    if let Some(p) = h.proc.as_mut() {
-                        p.signal(libc::SIGKILL);
-                    }
                 }
             }
         }
@@ -530,6 +584,7 @@ impl Supervisor {
                     next_spawn: now,
                     spawned_at: now,
                     failures: 0,
+                    term_sent: None,
                     last_poll: None,
                     last_status: None,
                     version_checked: false,
@@ -632,6 +687,7 @@ impl Supervisor {
                         i.state = ProcessState::Starting;
                         i.spawned_at = Instant::now();
                         i.failures = 0;
+                        i.term_sent = None;
                         i.last_poll = None;
                         i.version_checked = false;
                     }
@@ -660,51 +716,62 @@ impl Supervisor {
         if !poll_due {
             return;
         }
-        let res = r.client.with_deadline(chibio_rpc::deadlines::LIVENESS).status();
-        let mut check_version = false;
+        // Liveness is decided by `ping`, which the reactor answers from
+        // memory, without the HAL and without the status lock. `status()`
+        // can block behind the adapter's HAL calls (TIMING-REVIEW C1, K1), so
+        // its failure must not count towards killing a healthy process.
+        let ping = r.client.with_deadline(chibio_rpc::deadlines::LIVENESS).ping();
+        let mut alive = false;
         {
             let mut i = lock(&r.inner);
             let Some(pid) = i.proc.as_ref().map(Proc::pid) else {
                 return;
             };
-            match &res {
-                Ok(st) => {
+            match &ping {
+                Ok(p) => {
+                    alive = true;
                     i.failures = 0;
+                    i.term_sent = None;
                     if !matches!(i.state, ProcessState::Running { .. }) {
-                        tracing::info!(device = %r.device, pid, run_state = ?st.run_state, "reactor process up");
+                        tracing::info!(device = %r.device, pid, "reactor process up");
                         i.state = ProcessState::Running { pid };
                     }
-                    i.last_status = Some(st.clone());
-                    check_version = !std::mem::replace(&mut i.version_checked, true);
+                    if !std::mem::replace(&mut i.version_checked, true) && p.version != VERSION {
+                        tracing::warn!(device = %r.device, "chibio-reactor version {} differs from ours ({VERSION})", p.version);
+                    }
                 }
                 Err(e) => {
-                    if matches!(i.state, ProcessState::Running { .. }) {
+                    let i = &mut *i;
+                    let unresponsive = if matches!(i.state, ProcessState::Running { .. }) {
                         i.failures += 1;
-                        tracing::warn!(device = %r.device, "status failed ({}/{}): {e}", i.failures, self.cfg.max_poll_failures);
-                        if i.failures >= self.cfg.max_poll_failures {
-                            tracing::error!(device = %r.device, "reactor process unresponsive: killing it");
-                            if let Some(p) = i.proc.as_ref() {
-                                p.signal(libc::SIGKILL);
-                            }
-                        }
-                    } else if i.spawned_at.elapsed() > self.cfg.reactor_ready_timeout {
-                        tracing::error!(device = %r.device, "reactor process not answering after {:?}: killing it", self.cfg.reactor_ready_timeout);
-                        if let Some(p) = i.proc.as_ref() {
-                            p.signal(libc::SIGKILL);
-                        }
+                        tracing::warn!(device = %r.device, "ping failed ({}/{}): {e}", i.failures, self.cfg.max_poll_failures);
+                        i.failures >= self.cfg.max_poll_failures
+                    } else {
+                        i.spawned_at.elapsed() > self.cfg.reactor_ready_timeout
+                    };
+                    if unresponsive {
+                        signal_unresponsive(
+                            &format!("reactor process of {}", r.device),
+                            i.proc.as_ref(),
+                            &mut i.term_sent,
+                            self.cfg.stop_grace,
+                        );
                     }
                 }
             }
         }
-        if let Ok(st) = res {
-            if check_version {
-                if let Ok(p) = r.client.ping() {
-                    if p.version != VERSION {
-                        tracing::warn!(device = %r.device, "chibio-reactor version {} differs from ours ({VERSION})", p.version);
-                    }
+        if alive {
+            // For reconciliation only: a failure here says nothing about
+            // the process's health.
+            match r.client.with_deadline(chibio_rpc::deadlines::LIVENESS).status() {
+                Ok(st) => {
+                    lock(&r.inner).last_status = Some(st.clone());
+                    self.reconcile(r, &st);
+                }
+                Err(e) => {
+                    tracing::debug!(device = %r.device, "status failed (not counted): {e}");
                 }
             }
-            self.reconcile(r, &st);
         }
     }
 
@@ -1331,11 +1398,21 @@ mod tests {
     }
 
     fn test_supervisor(dir: &Path, rt: &tokio::runtime::Runtime) -> Arc<Supervisor> {
+        test_supervisor_with(dir, rt, |_| {})
+    }
+
+    fn test_supervisor_with(
+        dir: &Path,
+        rt: &tokio::runtime::Runtime,
+        tweak: impl FnOnce(&mut Config),
+    ) -> Arc<Supervisor> {
         for d in ["sock", "data", "bin"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
+        let mut cfg = test_config(dir);
+        tweak(&mut cfg);
         Supervisor::new(
-            test_config(dir),
+            cfg,
             chibio_clock::SystemClock::shared(),
             rt.handle().clone(),
         )
@@ -1357,6 +1434,7 @@ mod tests {
                 next_spawn: now,
                 spawned_at: now,
                 failures: 0,
+                term_sent: None,
                 last_poll: None,
                 last_status: None,
                 version_checked: false,
@@ -1461,5 +1539,209 @@ mod tests {
         let n = std::fs::read_to_string(&starts).unwrap().lines().count();
         assert_eq!(n, 1, "no second process may be started");
         assert!(lock(&r.inner).proc.is_none());
+    }
+
+    // -----------------------------------------------------------------
+    // Liveness: ping decides, SIGTERM before SIGKILL (TIMING-REVIEW T29, K1)
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn escalation_is_term_then_wait_then_kill() {
+        let grace = Duration::from_secs(30);
+        let t0 = Instant::now();
+        let mut sent = None;
+        assert_eq!(escalate(&mut sent, t0, grace), Escalation::Term);
+        assert_eq!(escalate(&mut sent, t0 + Duration::from_secs(5), grace), Escalation::Wait);
+        assert_eq!(escalate(&mut sent, t0 + Duration::from_secs(29), grace), Escalation::Wait);
+        assert_eq!(escalate(&mut sent, t0 + grace, grace), Escalation::Kill);
+    }
+
+    /// A reactor control that answers `ping` and fails everything else, as a
+    /// reactor whose `status()` is stuck behind a slow HAL would.
+    struct PingOnly;
+
+    impl chibio_api::control::ReactorControl for PingOnly {
+        fn ping(&self) -> ControlResult<chibio_api::control::PingInfo> {
+            Ok(chibio_api::control::PingInfo {
+                device_id: None,
+                pid: 1,
+                version: VERSION.to_string(),
+                uptime_s: 1.0,
+            })
+        }
+        fn status(&self) -> ControlResult<ReactorStatus> {
+            Err(stub_err())
+        }
+        fn variables(&self) -> ControlResult<chibio_api::vars::VarSnapshot> {
+            Err(stub_err())
+        }
+        fn set_variable(
+            &self,
+            _: &chibio_api::vars::VarName,
+            _: chibio_api::vars::Value,
+        ) -> ControlResult<chibio_api::vars::Value> {
+            Err(stub_err())
+        }
+        fn release_manual(&self, _: &str) -> ControlResult<()> {
+            Err(stub_err())
+        }
+        fn script_state(
+            &self,
+            _: &str,
+        ) -> ControlResult<serde_json::Map<String, serde_json::Value>> {
+            Err(stub_err())
+        }
+        fn configure(&self, _: chibio_api::control::RunConfig) -> ControlResult<()> {
+            Err(stub_err())
+        }
+        fn start(&self) -> ControlResult<()> {
+            Err(stub_err())
+        }
+        fn stop(&self) -> ControlResult<()> {
+            Err(stub_err())
+        }
+        fn history(
+            &self,
+            _: chibio_api::control::HistoryQuery,
+        ) -> ControlResult<chibio_api::control::History> {
+            Err(stub_err())
+        }
+        fn records(
+            &self,
+            _: chibio_api::control::RecordQuery,
+        ) -> ControlResult<chibio_api::control::RecordPage> {
+            Err(stub_err())
+        }
+        fn measure(
+            &self,
+            _: chibio_api::control::MeasureRequest,
+        ) -> ControlResult<chibio_api::control::MeasureResult> {
+            Err(stub_err())
+        }
+        fn calibrate_od(
+            &self,
+            _: chibio_api::control::CalibrateOd,
+        ) -> ControlResult<chibio_api::control::OdCalibration> {
+            Err(stub_err())
+        }
+        fn join_experiment(&self, _: ExperimentRef) -> ControlResult<()> {
+            Err(stub_err())
+        }
+        fn leave_experiment(&self) -> ControlResult<()> {
+            Err(stub_err())
+        }
+    }
+
+    fn stub_err() -> ControlError {
+        ControlError::NotFound { what: "stub".into() }
+    }
+
+    /// Fails on the old code: `status()` failures counted towards the kill, so
+    /// the third tick sent SIGKILL to a reactor that answered `ping`.
+    #[test]
+    fn a_failing_status_does_not_count_towards_the_kill() {
+        let d = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let s = test_supervisor(d.path(), &rt);
+        let dev = DeviceId::new("M0-test0001").unwrap();
+        let r = add_reactor(&s, &dev);
+        let listener = std::os::unix::net::UnixListener::bind(&r.socket).unwrap();
+        let server = chibio_rpc::server::serve_reactor(rt.handle(), listener, Arc::new(PingOnly)).unwrap();
+        let proc = Proc::spawn(Path::new("/bin/sleep"), &["300".to_string()]).unwrap();
+        let pid = proc.pid();
+        {
+            let mut i = lock(&r.inner);
+            i.proc = Some(proc);
+            i.state = ProcessState::Running { pid };
+        }
+        for _ in 0..(s.cfg.max_poll_failures + 2) {
+            lock(&r.inner).last_poll = None;
+            s.reactor_tick(&r);
+        }
+        let (alive, failures, state) = {
+            let mut i = lock(&r.inner);
+            let alive = i.proc.as_mut().is_some_and(|p| p.try_exited().is_none());
+            (alive, i.failures, matches!(i.state, ProcessState::Running { .. }))
+        };
+        if let Some(p) = lock(&r.inner).proc.as_mut() {
+            p.kill();
+        }
+        server.shutdown();
+        assert!(alive, "a reactor that answers ping must not be killed");
+        assert_eq!(failures, 0);
+        assert!(state);
+    }
+
+    /// Fails on the old code: an unresponsive reactor got SIGKILL at once.
+    #[test]
+    fn an_unresponsive_reactor_gets_sigterm_before_sigkill() {
+        let d = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        // A zero ready timeout makes the first failed ping count as "not
+        // answering".
+        let s = test_supervisor_with(d.path(), &rt, |c| {
+            c.reactor_ready_timeout = Duration::ZERO;
+            c.stop_grace = Duration::from_secs(30);
+        });
+        let dev = DeviceId::new("M0-test0002").unwrap();
+        let termed = d.path().join("termed");
+        let ready = d.path().join("ready");
+        let script = format!(
+            "#!/bin/bash\n\
+             trap 'echo term >> {termed}' TERM\n\
+             echo ready > {ready}\n\
+             while true; do sleep 0.05; done\n",
+            termed = termed.display(),
+            ready = ready.display(),
+        );
+        let bin = s.cfg.bin_dir.join("chibio-reactor");
+        std::fs::write(&bin, script).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let r = add_reactor(&s, &dev);
+        let p = s.spawn_reactor(&r).unwrap();
+        {
+            let mut i = lock(&r.inner);
+            i.proc = Some(p);
+            i.state = ProcessState::Starting;
+        }
+        // Wait until the trap is installed (SIGTERM before that would kill it).
+        let t0 = Instant::now();
+        while !ready.exists() {
+            assert!(t0.elapsed() < Duration::from_secs(10), "fake reactor did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // There is no socket, so the ping fails and, with a zero ready
+        // timeout, SIGTERM goes out.
+        s.reactor_tick(&r);
+        let t0 = Instant::now();
+        while !termed.exists() {
+            assert!(t0.elapsed() < Duration::from_secs(10), "SIGTERM never arrived");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // It ignores SIGTERM here (the trap only logs), and the grace period
+        // is 30 s: it must still be alive, and a second poll must not kill it.
+        lock(&r.inner).last_poll = None;
+        s.reactor_tick(&r);
+        std::thread::sleep(Duration::from_millis(200));
+        let alive_in_grace = lock(&r.inner).proc.as_mut().is_some_and(|p| p.try_exited().is_none());
+        // Grace over: the next poll sends SIGKILL.
+        {
+            let mut i = lock(&r.inner);
+            i.term_sent = Some(Instant::now() - Duration::from_secs(31));
+            i.last_poll = None;
+        }
+        s.reactor_tick(&r);
+        let dead = lock(&r.inner)
+            .proc
+            .as_mut()
+            .is_some_and(|p| p.wait_timeout(Duration::from_secs(5)).is_some());
+        if let Some(p) = lock(&r.inner).proc.as_mut() {
+            p.kill();
+        }
+        assert!(alive_in_grace, "no SIGKILL within the grace period");
+        assert!(dead, "SIGKILL after the grace period");
     }
 }

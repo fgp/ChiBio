@@ -458,7 +458,13 @@ fn sim(physics: PhysicsParams, initial_od: f64, seed: u64) -> Sim {
         Arc::new(sim.clone()),
         c.clone(),
         HalConfig::default(), // test safety profile
-        HalCoreOptions::default(),
+        HalCoreOptions {
+                // The confirmation probes sleep on the clock, and these rigs
+                // scan from the thread that advances virtual time (TIMING-FIX
+                // review M1).
+                scan_confirm_probes: 0,
+                ..HalCoreOptions::default()
+            },
     )
     .expect("HAL core");
     let id = hal.devices().unwrap()[0].device_id.clone();
