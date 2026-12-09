@@ -21,6 +21,7 @@ docs/STATE.md, docs/RPC.md); the user signed them off on 2026-12-09
 | B6 | Event queries | Events page (§3.9 E2) | yes (RPC) |
 | B7 | Experiment notes | §3.2 X6 | yes (RPC, schema) |
 | B8 | Manual control lives only while a client is connected | manual control (§3.6), safety | yes (RPC) |
+| B9 | Full variable history, independent of storage | charts | yes (RPC) |
 
 Script events (docs/EVENTS.md) are implemented on `rust`; B1 and B2 build
 on them.
@@ -361,6 +362,32 @@ crashes during a manual pump run leaves the pump running.
 Touches: `chibio-api` (`ReactorControl`, `Owner`, events), the coordinator
 and adapters (ownership, liveness), RPC, `chibioctl`; `chibio-web` (session
 per stream connection, keep-alive) is the web session's.
+
+## B9. Full variable history, independent of storage (decided, user 2026-12-09)
+
+The UI plots the history of exported variables. It must not know how or
+where that history is stored: it neither reads the database (B4's
+`history_range` on the DB file) nor fills the not-yet-committed tail from
+raw `sample` records in the live stream. The backend serves **the full
+history**, committed or not.
+
+* **One history call** (reactor control API, RPC and an HTTP route of the
+  web server): `history {names, from_t_exp, to_t_exp, max_points}` returns
+  downsampled series (min/max/mean per bucket, as in B4) covering
+  everything up to *now*, including values not yet committed to the
+  database. How the backend merges the database and its in-memory tail is
+  its own business. For ended experiments (no reactor attached), the same
+  call is answered from the database alone.
+* **Live values, not records:** the live stream carries updates of
+  exported variables (`{t_exp, name, value}` batches), which the UI
+  appends to its series. The UI no longer subscribes to raw `sample`
+  records.
+* B4's `chibio_store_read::history_range` becomes an implementation detail
+  of the backend; `chibio-web` stops calling it directly.
+
+Touches: the reactor (history over DB plus uncommitted tail), `chibio-api`
+(`ReactorControl`, stream event), RPC; `chibio-web` (route, stream
+consumer, charts) is the web session's.
 
 ## Order
 
