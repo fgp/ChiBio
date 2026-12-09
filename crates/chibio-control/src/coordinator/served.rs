@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chibio_api::control::{
-    ConfigCheck, ControlError, ControlResult, LibraryScript, ExperimentRef, History, HistoryQuery, MeasureRequest,
+    ConfigCheck, ControlError, ControlResult, LibraryScript, ExperimentRef, HistoryQuery, HistoryRange, VariableUpdates, MeasureRequest,
     MeasureResult, PingInfo, ReactorControl, ReactorStatus, RecordPage, RecordQuery,
     RunConfig,
 };
@@ -110,8 +110,11 @@ impl ReactorControl for Served {
     fn deactivate_all(&self) -> ControlResult<()> {
         self.off_runtime(ReactorControl::deactivate_all)
     }
-    fn history(&self, query: HistoryQuery) -> ControlResult<History> {
+    fn history(&self, query: HistoryQuery) -> ControlResult<HistoryRange> {
         self.0.history(query)
+    }
+    fn variable_updates(&self, after_seq: u64, names: Vec<String>, limit: u32) -> ControlResult<VariableUpdates> {
+        self.0.variable_updates(after_seq, names, limit)
     }
     fn records(&self, query: RecordQuery) -> ControlResult<RecordPage> {
         self.0.records(query)

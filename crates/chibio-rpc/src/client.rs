@@ -323,7 +323,8 @@ async_client! {
     activate_script(name: String) -> () = DEFAULT;
     deactivate_script(name: String) -> () = STOP;
     deactivate_all() -> () = STOP;
-    history(query: HistoryQuery) -> History = DEFAULT;
+    history(query: HistoryQuery) -> HistoryRange = DEFAULT;
+    variable_updates(after_seq: u64, names: Vec<String>, limit: u32) -> VariableUpdates = DEFAULT;
     records(query: RecordQuery) -> RecordPage = DEFAULT;
     library() -> Vec<LibraryScript> = DEFAULT;
     validate_config(config: RunConfig) -> ConfigCheck = DEFAULT;
@@ -348,6 +349,7 @@ async_client! {
     end_experiment() -> ExperimentInfo = LONG;
     set_experiment_notes(experiment: Option<String>, notes: String) -> ExperimentInfo = DEFAULT;
     export_csv(request: ExportRequest) -> ExportResult = LONG;
+    experiment_history(experiment: Option<String>, device: DeviceId, query: HistoryQuery) -> HistoryRange = DEFAULT;
     reset_fault(device: DeviceId) -> () = SCAN;
     reset_heater_lock(device: DeviceId) -> () = DEFAULT;
 }
@@ -627,8 +629,11 @@ impl ReactorControl for ReactorClient {
     fn deactivate_all(&self) -> ControlResult<()> {
         self.run(|c| async move { c.deactivate_all().await })
     }
-    fn history(&self, query: HistoryQuery) -> ControlResult<History> {
+    fn history(&self, query: HistoryQuery) -> ControlResult<HistoryRange> {
         self.run(|c| async move { c.history(query).await })
+    }
+    fn variable_updates(&self, after_seq: u64, names: Vec<String>, limit: u32) -> ControlResult<VariableUpdates> {
+        self.run(|c| async move { c.variable_updates(after_seq, names, limit).await })
     }
     fn records(&self, query: RecordQuery) -> ControlResult<RecordPage> {
         self.run(|c| async move { c.records(query).await })
@@ -710,6 +715,15 @@ impl ControlService for SupervisorClient {
     }
     fn export_csv(&self, request: ExportRequest) -> ControlResult<ExportResult> {
         self.run(|c| async move { c.export_csv(request).await })
+    }
+    fn experiment_history(
+        &self,
+        experiment: Option<String>,
+        device: &DeviceId,
+        query: HistoryQuery,
+    ) -> ControlResult<HistoryRange> {
+        let device = device.clone();
+        self.run(|c| async move { c.experiment_history(experiment, device, query).await })
     }
     fn reset_fault(&self, device: &DeviceId) -> ControlResult<()> {
         let device = device.clone();

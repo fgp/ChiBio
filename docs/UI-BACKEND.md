@@ -252,7 +252,7 @@ string option has `choices` (`cycle.mode`, `fpN_led`, `fpN_*_band`,
 `light.led`, `od_calibration.status`). Validation errors read as sentences
 (`OutOfRange` has a `unit`; "must be between 6 and 3600 s"). Scripts also
 declare `describe(#{title, description, standard})` and `needs([...])` for B5.
-RPC.md §8b, SCRIPTING.md §2.1–§2.2.
+RPC.md §8c, SCRIPTING.md §2.1–§2.2.
 
 ## B4. Long-range history
 
@@ -323,7 +323,7 @@ errors. Beyond "load, declarations, names" it checks `needs([...])`
 (declared by the scripts; replaces the hard-coded "cycle needs od_calibration"
 of `join`) as errors, and resources owned by two scripts as warnings (the web
 setup page's `light`/`c1` and UV checks, generically). docs/SCRIPTING.md §2.2,
-RPC.md §8b.
+RPC.md §8c.
 
 ## B6. Event queries
 
@@ -409,6 +409,16 @@ and adapters (ownership, liveness), RPC, `chibioctl`; `chibio-web` (session
 per stream connection, keep-alive) is the web session's.
 
 ## B9. Full variable history, independent of storage (decided, user 2026-12-09)
+
+**Status: implemented** on `rust-wp-ui-history` (backend, RPC, `chibioctl`;
+route, stream consumer and charts in `chibio-web` are the web session's).
+Shapes: RPC.md §8d. The ended-experiment case lives in the supervisor
+(`ControlService::experiment_history`, which also forwards to a running
+reactor), so the web service makes one call. Live updates are
+`ReactorControl::variable_updates` (polled, since the reactor has no push
+channel); `chibio-web` turns batches into the stream event. `history_range`
+stays in `chibio-store-read` but only `chibio-control::storage::history` uses
+it. The old `history(since_t_exp, names)` call and its DTOs were replaced.
 
 The UI plots the history of exported variables. It must not know how or
 where that history is stored: it neither reads the database (B4's

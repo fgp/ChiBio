@@ -121,7 +121,6 @@ mod library;
 mod manual;
 mod served;
 pub use served::Served;
-pub mod history;
 pub mod sink;
 pub mod trust;
 
@@ -1057,8 +1056,7 @@ impl Inner {
 
         let corrections = ClockCorrections::from_segments(&loaded.segments);
         let max_segment = loaded.segments.iter().map(|s| s.segment).max();
-        // History (downsampled) and tail, rebuilt from the records page by page.
-        let mut history = Vec::new();
+        // The tail, rebuilt from the records page by page.
         let mut tail: std::collections::VecDeque<Record> = Default::default();
         let mut after = 0;
         loop {
@@ -1069,9 +1067,6 @@ impl Inner {
             after = last.seq;
             let n = page.len();
             for r in page {
-                if let Some(p) = history::point_of(&r, Some(&corrections)) {
-                    history::push(&mut history, p);
-                }
                 if tail.len() == sink::TAIL_LEN {
                     tail.pop_front();
                 }
@@ -1094,8 +1089,7 @@ impl Inner {
             tentative: cp.data.run.segment_tentative,
         };
         let unresolved = cp.data.run.unresolved_segments.clone();
-        self.sink
-            .attach(db, history, tail.into_iter().collect(), corrections);
+        self.sink.attach(db, tail.into_iter().collect(), corrections);
 
         // Calibration and pump/LED configuration survive while idle.
         for (n, v) in &cp.data.vars.values {
@@ -1129,7 +1123,7 @@ impl Inner {
         }
         let max_segment = loaded.segments.iter().map(|s| s.segment).max();
         self.sink
-            .attach(db, Vec::new(), Vec::new(), ClockCorrections::default());
+            .attach(db, Vec::new(), ClockCorrections::default());
         Ok(Run {
             config: None,
             config_pending: false,

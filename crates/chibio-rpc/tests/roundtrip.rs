@@ -160,9 +160,10 @@ fn reactor_control_every_method() {
     client.activate_script("thermostat").unwrap();
     client.deactivate_script("thermostat").unwrap();
     client.deactivate_all().unwrap();
-    let q = HistoryQuery { since_t_exp: Some(1.5), names: Some(vec!["temp.ir".into()]) };
+    let q = HistoryQuery { names: vec!["temp.ir".into()], from_t_exp: Some(1.5), to_t_exp: None, max_points: 20 };
     assert_eq!(client.history(q.clone()).unwrap(), history());
     assert_eq!(client.history(HistoryQuery::default()).unwrap(), history());
+    assert_eq!(client.variable_updates(4, vec!["cycle.od".into()], 100).unwrap(), variable_updates());
     let rq = RecordQuery { after_seq: 10, limit: 100, ..Default::default() };
     assert_eq!(client.records(rq.clone()).unwrap(), record_page());
     let rq2 = RecordQuery {
@@ -227,6 +228,7 @@ fn supervisor_every_method() {
     assert_eq!(out, ExportResult { files: vec!["a.csv".into(), "b.csv".into()], rows: 1_000_000_000_000 });
     let er2 = ExportRequest { experiment: None, devices: None, include_unresolved: false };
     client.export_csv(er2.clone()).unwrap();
+    assert_eq!(client.experiment_history(Some("exp".into()), &id, HistoryQuery::default()).unwrap(), history());
     client.reset_fault(&id).unwrap();
     client.reset_heater_lock(&id).unwrap();
 
@@ -238,7 +240,7 @@ fn supervisor_every_method() {
     assert!(calls.contains(&format!("export_csv {er:?}")));
     assert!(calls.contains(&format!("export_csv {er2:?}")));
     assert!(calls.contains(&"set_experiment_notes None \"a note\"".to_string()));
-    assert_eq!(calls.len(), 18);
+    assert_eq!(calls.len(), 19);
 }
 
 #[test]

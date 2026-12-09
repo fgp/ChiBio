@@ -373,15 +373,24 @@ pub fn ping_info() -> PingInfo {
     PingInfo { device_id: Some(m0()), pid: 4242, version: "0.1.0".into(), uptime_s: 12.5 }
 }
 
-pub fn history() -> History {
-    let mut values = BTreeMap::new();
-    values.insert("temp.ir".to_string(), 30.5);
-    values.insert("od.od".to_string(), 0.1 + 0.2);
-    History {
-        points: vec![
-            HistoryPoint { t_exp: 0.0, t_wall: EpochMs(1), t_tentative: false, segment: 0, values: values.clone() },
-            HistoryPoint { t_exp: 1.5, t_wall: EpochMs(2), t_tentative: true, segment: 1, values: BTreeMap::new() },
-        ],
+pub fn history() -> HistoryRange {
+    HistoryRange {
+        from_t_exp: 0.0,
+        to_t_exp: 10.0,
+        bucket_s: 5.0,
+        series: vec![RangeSeries {
+            name: "temp.ir".into(),
+            points: vec![RangePoint { t_exp: 1.5, min: 30.5, max: 0.1 + 0.2, mean: 20.0, n: 3, tentative: true, unresolved: false }],
+        }],
+        last_seq: 77,
+    }
+}
+
+pub fn variable_updates() -> VariableUpdates {
+    VariableUpdates {
+        updates: vec![VariableUpdate { seq: 5, t_exp: 2.5, t_tentative: false, name: "cycle.od".into(), value: Value::Float(0.1 + 0.2) }],
+        last_seq: 5,
+        truncated: false,
     }
 }
 
@@ -746,9 +755,13 @@ impl ReactorControl for FakeReactorControl {
     fn deactivate_all(&self) -> ControlResult<()> {
         self.beh.enter("deactivate_all".into())
     }
-    fn history(&self, query: HistoryQuery) -> ControlResult<History> {
+    fn history(&self, query: HistoryQuery) -> ControlResult<HistoryRange> {
         self.beh.enter(format!("history {query:?}"))?;
         Ok(history())
+    }
+    fn variable_updates(&self, after_seq: u64, names: Vec<String>, limit: u32) -> ControlResult<VariableUpdates> {
+        self.beh.enter(format!("variable_updates {after_seq} {names:?} {limit}"))?;
+        Ok(variable_updates())
     }
     fn records(&self, query: RecordQuery) -> ControlResult<RecordPage> {
         self.beh.enter(format!("records {query:?}"))?;
@@ -833,6 +846,15 @@ impl ControlService for FakeSupervisor {
     fn export_csv(&self, request: ExportRequest) -> ControlResult<ExportResult> {
         self.beh.enter(format!("export_csv {request:?}"))?;
         Ok(ExportResult { files: vec!["a.csv".into(), "b.csv".into()], rows: 1_000_000_000_000 })
+    }
+    fn experiment_history(
+        &self,
+        experiment: Option<String>,
+        device: &DeviceId,
+        query: HistoryQuery,
+    ) -> ControlResult<HistoryRange> {
+        self.beh.enter(format!("experiment_history {experiment:?} {device} {query:?}"))?;
+        Ok(history())
     }
     fn reset_fault(&self, device: &DeviceId) -> ControlResult<()> {
         self.beh.enter(format!("reset_fault {device}"))

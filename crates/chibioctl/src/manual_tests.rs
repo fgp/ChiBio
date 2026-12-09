@@ -37,7 +37,8 @@ impl ReactorControl for Fake {
     fn activate_script(&self, _: &str) -> ControlResult<()> { unimplemented!() }
     fn deactivate_script(&self, _: &str) -> ControlResult<()> { unimplemented!() }
     fn deactivate_all(&self) -> ControlResult<()> { unimplemented!() }
-    fn history(&self, _: HistoryQuery) -> ControlResult<History> { unimplemented!() }
+    fn history(&self, _: HistoryQuery) -> ControlResult<HistoryRange> { unimplemented!() }
+    fn variable_updates(&self, _: u64, _: Vec<String>, _: u32) -> ControlResult<VariableUpdates> { unimplemented!() }
     fn records(&self, _: RecordQuery) -> ControlResult<RecordPage> { unimplemented!() }
     fn measure(&self, _: MeasureRequest) -> ControlResult<MeasureResult> { unimplemented!() }
     fn library(&self) -> ControlResult<Vec<LibraryScript>> { unimplemented!() }

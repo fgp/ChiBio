@@ -6,6 +6,7 @@
 mod api;
 mod concurrency;
 mod hal_poll;
+mod history;
 mod library;
 mod lifecycle;
 mod manual;

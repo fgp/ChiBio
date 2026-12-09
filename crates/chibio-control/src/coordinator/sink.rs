@@ -1,8 +1,8 @@
 //! The data side of a reactor run: experiment time, segments, the record
-//! stream (seq, timestamps, slot), the UI history and the recent-record tail.
+//! stream (seq, timestamps, slot), and the recent-record tail.
 //!
 //! [`DataSink`] has two locks:
-//! * `fast` — the time context, the not-yet-written records, history and
+//! * `fast` — the time context, the not-yet-written records and the
 //!   tail. Held only for in-memory work, so script threads (through the
 //!   [`Recorder`](crate::runtime::Recorder)), store hooks and API threads
 //!   never wait for disk I/O.
@@ -20,13 +20,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use chibio_api::control::{HandlerRun, RecordFilter};
-use chibio_api::data::{HistoryPoint, Record, RecordBody};
+use chibio_api::data::{Record, RecordBody};
 use chibio_api::ids::Slot;
 use chibio_api::time::TimeSource;
 use chibio_api::vars::Value;
 use chibio_clock::{Clock, EpochMs, MonoTime};
 
-use super::history;
 use crate::runtime::Recorder;
 use crate::storage::ClockCorrections;
 use crate::storage::db::{CheckpointData, Commit, CommitReport, DbError, ReactorDb, RunConfig as DbRunConfig, TickReport};
@@ -92,7 +91,6 @@ struct Fast {
     next_seq: u64,
     pending: Vec<Record>,
     tail: VecDeque<Record>,
-    history: Vec<HistoryPoint>,
     corrections: ClockCorrections,
 }
 
@@ -130,22 +128,15 @@ impl DataSink {
 
     // ---- attach / detach -------------------------------------------------------
 
-    /// Attaches the database writer of a run, with the history, tail and
-    /// corrections recovered from it.
-    pub fn attach(
-        &self,
-        writer: ReactorDb,
-        history: Vec<HistoryPoint>,
-        tail: Vec<Record>,
-        corrections: ClockCorrections,
-    ) {
+    /// Attaches the database writer of a run, with the tail and corrections
+    /// recovered from it.
+    pub fn attach(&self, writer: ReactorDb, tail: Vec<Record>, corrections: ClockCorrections) {
         let mut w = lock(&self.writer);
         let mut f = lock(&self.fast);
         f.next_seq = writer.next_seq();
         f.attached = true;
         f.pending.clear();
         f.tail = tail.into_iter().rev().take(TAIL_LEN).rev().collect();
-        f.history = history;
         f.corrections = corrections;
         f.stream = None;
         f.samples = false;
@@ -169,8 +160,8 @@ impl DataSink {
     }
 
     /// Discards everything produced since the last flush and the live
-    /// stream (a failed first start: nothing was committed). The tail and
-    /// history lose the discarded records too.
+    /// stream (a failed first start: nothing was committed). The tail loses
+    /// the discarded records too.
     pub fn discard_pending(&self) {
         let mut f = lock(&self.fast);
         let first_dropped = f.pending.first().map(|r| r.seq);
@@ -181,7 +172,6 @@ impl DataSink {
         f.pending.clear();
         f.stream = None;
         f.samples = false;
-        f.history.clear();
     }
 
     // ---- time --------------------------------------------------------------
@@ -263,9 +253,6 @@ impl DataSink {
             return None;
         }
         f.next_seq += 1;
-        if let Some(p) = history::point_of(&rec, None) {
-            history::push(&mut f.history, p);
-        }
         f.corrections.add(&rec);
         f.tail.push_back(rec.clone());
         while f.tail.len() > TAIL_LEN {
@@ -328,7 +315,7 @@ impl DataSink {
     }
 
     /// The clock became trusted: shifts experiment time by the gap, writes one
-    /// `clock_confirmed` per tentative segment and corrects the history. The
+    /// `clock_confirmed` per tentative segment. The
     /// caller shifts the script runtime by the same gap.
     pub fn confirm(&self, source: TimeSource) -> Option<Confirmation> {
         let mut f = lock(&self.fast);
@@ -351,7 +338,6 @@ impl DataSink {
                 Some(*seg),
             );
         }
-        history::correct(&mut f.history, &a.segments, gap_s);
         Some(Confirmation {
             gap_s,
             segments: a.segments,
@@ -432,7 +418,7 @@ impl DataSink {
         lock(&self.writer).as_ref().map(|d| d.checkpoint_wal())
     }
 
-    /// Test hook: appends a hand-made record (not in history or tail) that
+    /// Test hook: appends a hand-made record (not in the tail) that
     /// the writer will refuse, with the next `seq`.
     #[cfg(test)]
     pub(crate) fn push_unwritable(&self) {
@@ -545,10 +531,6 @@ impl DataSink {
             .cloned()
             .collect();
         (records, f.tail.front().map(|r| r.seq))
-    }
-
-    pub fn history(&self) -> Vec<HistoryPoint> {
-        lock(&self.fast).history.clone()
     }
 
     // ---- dirty flag and alerts ---------------------------------------------------

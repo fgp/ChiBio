@@ -1447,6 +1447,31 @@ impl ControlService for Served {
         chibio_control::storage::export_csv(&s.store, &req).map_err(io_err)
     }
 
+    fn experiment_history(
+        &self,
+        experiment: Option<String>,
+        device: &DeviceId,
+        query: chibio_api::control::HistoryQuery,
+    ) -> ControlResult<chibio_api::control::HistoryRange> {
+        let s = &self.0;
+        let current = lock(&s.current).as_ref().map(|c| c.folder.clone());
+        let folder = experiment.or(current.clone()).ok_or(ControlError::NoExperiment)?;
+        if Some(&folder) == current.as_ref() {
+            // A running reactor knows the uncommitted tail as well.
+            if let Some(rc) = s.running_reactors().into_iter().find(|r| &r.device == device) {
+                match rc.client.history(query.clone()) {
+                    Err(ControlError::Unavailable { .. } | ControlError::Timeout { .. } | ControlError::NoExperiment) => {}
+                    r => return r,
+                }
+            }
+        }
+        let db = s.store.db_path(&folder);
+        if !db.exists() {
+            return Err(ControlError::NotFound { what: db.display().to_string() });
+        }
+        chibio_control::storage::history::from_db(&db, device, &query)
+    }
+
     fn reset_fault(&self, device: &DeviceId) -> ControlResult<()> {
         self.0.hal.reset_fault(device).map(|_| ()).map_err(hal_err)
     }
@@ -1729,7 +1754,15 @@ mod tests {
         fn history(
             &self,
             _: chibio_api::control::HistoryQuery,
-        ) -> ControlResult<chibio_api::control::History> {
+        ) -> ControlResult<chibio_api::control::HistoryRange> {
+            Err(stub_err())
+        }
+        fn variable_updates(
+            &self,
+            _: u64,
+            _: Vec<String>,
+            _: u32,
+        ) -> ControlResult<chibio_api::control::VariableUpdates> {
             Err(stub_err())
         }
         fn records(

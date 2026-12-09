@@ -584,8 +584,23 @@ fn kill_tests() {
     probe_advances(&r0, 2, "M0's probe after the clean restart");
     assert!(n_before > 0);
 
+    // --- history (B9): a running reactor answers through the supervisor ---
+    let hq = chibio_api::control::HistoryQuery { names: vec!["probe.n".into()], max_points: 50, ..Default::default() };
+    let live = sup.experiment_history(None, &m0, hq.clone()).unwrap();
+    let live_n: u32 = live.series[0].points.iter().map(|p| p.n).sum();
+    assert!(live_n > 0, "{live:?}");
+
     // --- end the experiment ---
     let ended = sup.end_experiment().unwrap();
+    // No reactor attached any more: the same call, answered from the database.
+    let hist = sup.experiment_history(Some(ended.file.folder.clone()), &m0, hq.clone()).unwrap();
+    let hist_n: u32 = hist.series[0].points.iter().map(|p| p.n).sum();
+    assert!(hist_n >= live_n, "{hist_n} < {live_n}");
+    assert!(hist.last_seq >= live.last_seq);
+    assert!(matches!(
+        sup.experiment_history(Some("no-such-experiment".into()), &m0, hq.clone()),
+        Err(chibio_api::control::ControlError::NotFound { .. })
+    ));
     assert!(ended.file.ended.is_some());
     assert_eq!(
         ended.file.devices,
