@@ -1,0 +1,181 @@
+//! `/api/v2/stream`, `/api/v2/state` and the reactor aggregate against fake
+//! supervisor and reactor processes.
+
+mod common;
+
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use chibio_api::vars::Value;
+use common::*;
+
+const WAIT: Duration = Duration::from_secs(3);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn snapshot_then_deltas() {
+    let s = Stack::new();
+    let mut c = Sse::open(&s, "/api/v2/stream").await;
+    let (ev, snap) = c.next(WAIT).await;
+    assert_eq!(ev, "snapshot");
+    assert_eq!(snap["health"]["time"]["trust"], "synced");
+    let r = &snap["reactors"][A];
+    assert_eq!(r["entry"]["slot"], "M0");
+    assert_eq!(r["status"]["device_id"], A);
+    assert!(r["vars"]["vars"].as_array().unwrap().len() > 10);
+    assert_eq!(r["records"].as_array().unwrap().len(), 5);
+    assert_eq!(r["last_seq"], 5);
+    assert!(snap["reactors"][B].is_object());
+    let t0 = snap["tick"].as_u64().unwrap();
+
+    // A changed value arrives as a `values` delta with only that variable.
+    s.a.set_value("temp.ir", Value::Float(37.5), 1_796_743_900_000);
+    let d = c.next_named("values", WAIT).await;
+    assert_eq!(d["device"], A);
+    assert!(d["tick"].as_u64().unwrap() > t0);
+    let vals = d["values"].as_object().unwrap();
+    assert_eq!(vals.len(), 1, "{vals:?}");
+    assert_eq!(vals["temp.ir"]["value"], 37.5);
+
+    // New records arrive once, in order.
+    s.a.st.lock().unwrap().rec_last = 8;
+    let d = c.next_named("records", WAIT).await;
+    assert_eq!(d["device"], A);
+    assert_eq!(d["reset"], false);
+    let seqs: Vec<u64> = d["records"].as_array().unwrap().iter().map(|r| r["seq"].as_u64().unwrap()).collect();
+    assert_eq!(seqs, vec![6, 7, 8]);
+    // No repeat of them in the next ticks.
+    for _ in 0..5 {
+        let (ev, d) = c.next(WAIT).await;
+        assert!(ev != "records", "{ev} {d}");
+    }
+
+    // Every tick has a clock event.
+    let d = c.next_named("clock", WAIT).await;
+    assert!(d["now"].is_number());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unchanged_state_sends_only_clock() {
+    let s = Stack::new();
+    let mut c = Sse::open(&s, "/api/v2/stream").await;
+    assert_eq!(c.next(WAIT).await.0, "snapshot");
+    for _ in 0..6 {
+        let (ev, d) = c.next(WAIT).await;
+        assert_eq!(ev, "clock", "{d}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn record_stream_reset_at_new_experiment() {
+    let s = Stack::new();
+    let mut c = Sse::open(&s, "/api/v2/stream").await;
+    c.next_named("snapshot", WAIT).await;
+    s.a.st.lock().unwrap().rec_last = 2; // a new stream: fewer records than before
+    let d = c.next_named("records", WAIT).await;
+    assert_eq!(d["reset"], true);
+    assert_eq!(d["records"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_poll_per_tick_however_many_subscribers() {
+    let s = Stack::new();
+    let mut clients = vec![];
+    for _ in 0..5 {
+        clients.push(Sse::open(&s, "/api/v2/stream").await);
+    }
+    for c in &mut clients {
+        c.next_named("snapshot", WAIT).await;
+    }
+    let before = s.a.st.lock().unwrap().status_calls;
+    // Ten ticks (100 ms each), all clients reading.
+    for _ in 0..10 {
+        for c in &mut clients {
+            c.next_named("clock", WAIT).await;
+        }
+    }
+    let calls = s.a.st.lock().unwrap().status_calls - before;
+    assert!((9..=12).contains(&calls), "{calls} status calls for 10 ticks and 5 clients");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn poller_stops_without_subscribers_and_restarts() {
+    let s = Stack::new();
+    let mut c = Sse::open(&s, "/api/v2/stream").await;
+    c.next_named("snapshot", WAIT).await;
+    assert!(s.state.hub.polling());
+    drop(c);
+    let t = tokio::time::Instant::now();
+    while s.state.hub.polling() {
+        assert!(t.elapsed() < WAIT, "poller still running");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let calls = s.a.st.lock().unwrap().status_calls;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(s.a.st.lock().unwrap().status_calls, calls, "no polling without subscribers");
+
+    // A new client gets fresh state.
+    s.a.set_value("temp.ir", Value::Float(33.0), 1_796_743_900_000);
+    let mut c = Sse::open(&s, "/api/v2/stream").await;
+    let snap = c.next_named("snapshot", WAIT).await;
+    let ir = snap["reactors"][A]["vars"]["vars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["meta"]["name"] == "temp.ir")
+        .unwrap()["value"]
+        .clone();
+    assert_eq!(ir, 33.0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reactor_process_down_is_reported_and_gone_reactors_announced() {
+    let s = Stack::new();
+    let mut c = Sse::open(&s, "/api/v2/stream").await;
+    c.next_named("snapshot", WAIT).await;
+    s.sup.st.lock().unwrap().entries[1].socket = s.dir.path().join("nobody.sock").to_string_lossy().into_owned();
+    let d = loop {
+        let d = c.next_named("reactor", WAIT).await;
+        if d["device"] == B {
+            break d;
+        }
+    };
+    assert!(d["status"].is_null());
+    assert_eq!(d["status_error"]["kind"], "unavailable");
+    // The other reactor keeps working.
+    s.a.set_value("temp.ir", Value::Float(31.0), 1_796_743_900_000);
+    assert_eq!(c.next_named("values", WAIT).await["device"], A);
+
+    s.sup.st.lock().unwrap().entries.remove(1);
+    let d = c.next_named("gone", WAIT).await;
+    assert_eq!(d["device"], B);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn state_without_stream() {
+    let s = Stack::new();
+    let (st, snap) = s.get("/api/v2/state").await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(snap["reactors"][B]["entry"]["slot"], "M2");
+    assert_eq!(snap["reactors"][A]["last_seq"], 5);
+    assert!(!s.state.hub.polling(), "a one-off state does not start the poller");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reactor_aggregate() {
+    let s = Stack::new();
+    let (st, r) = s.get(&format!("/api/v2/reactors/{A}")).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(r["device_id"], A);
+    assert_eq!(r["status"]["device_id"], A);
+    assert!(r["variables"]["vars"].as_array().unwrap().len() > 10);
+    assert_eq!(r["records"]["last_seq"], 5);
+    assert_eq!(r["records"]["records"].as_array().unwrap().len(), 5);
+    assert_eq!(r["history"]["points"].as_array().unwrap().len(), 3);
+
+    s.sup.st.lock().unwrap().entries[1].socket = s.dir.path().join("nobody.sock").to_string_lossy().into_owned();
+    tokio::time::sleep(Duration::from_millis(1100)).await; // entry cache TTL
+    let (st, r) = s.get(&format!("/api/v2/reactors/{B}")).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(r["status_error"]["kind"], "unavailable");
+    assert!(r["variables"].is_null());
+}

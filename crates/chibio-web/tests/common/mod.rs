@@ -68,6 +68,13 @@ pub struct ReactorState_ {
     pub started_once: bool,
     /// `start` fails with `ClockUnconfirmed` (first start, untrusted clock).
     pub clock_unconfirmed: bool,
+    /// Records 1..=`rec_last` exist (default 5).
+    pub rec_last: u64,
+    /// `VarSnapshot::version`; bumped by every write.
+    pub var_version: u64,
+    /// Calls of `status` / `variables` (for the stream's poll count).
+    pub status_calls: u64,
+    pub variables_calls: u64,
 }
 
 pub struct FakeReactor {
@@ -190,6 +197,10 @@ impl FakeReactor {
                 history,
                 started_once: false,
                 clock_unconfirmed: false,
+                rec_last: 5,
+                var_version: 1,
+                status_calls: 0,
+                variables_calls: 0,
             }),
         });
         // Most tests start from a reactor whose standard scripts are loaded
@@ -236,6 +247,7 @@ impl FakeReactor {
     /// Sets a value without any check or timestamp.
     pub fn force(&self, name: &str, v: Value) {
         let mut st = self.st.lock().unwrap();
+        st.var_version += 1;
         st.vars.iter_mut().find(|e| e.meta.name.as_str() == name).unwrap_or_else(|| panic!("no {name}")).value = v;
     }
 
@@ -261,6 +273,7 @@ impl FakeReactor {
 
     pub fn set_value(&self, name: &str, v: Value, updated: i64) {
         let mut st = self.st.lock().unwrap();
+        st.var_version += 1;
         let e = st.vars.iter_mut().find(|e| e.meta.name.as_str() == name).unwrap();
         e.value = v;
         e.updated = Some(EpochMs(updated));
@@ -297,7 +310,11 @@ impl ReactorControl for FakeReactor {
     }
     fn status(&self) -> ControlResult<ReactorStatus> {
         // The answer is read first, then delayed: a slow reply is stale.
-        let d = self.st.lock().unwrap().status_delay;
+        let d = {
+            let mut st = self.st.lock().unwrap();
+            st.status_calls += 1;
+            st.status_delay
+        };
         let st = self.status_of();
         std::thread::sleep(d);
         Ok(st)
@@ -305,12 +322,14 @@ impl ReactorControl for FakeReactor {
     fn variables(&self) -> ControlResult<VarSnapshot> {
         let d = self.st.lock().unwrap().delay;
         std::thread::sleep(d);
-        let st = self.st.lock().unwrap();
-        Ok(VarSnapshot { version: 1, taken_at: EpochMs(1_796_743_800_000), vars: st.vars.clone() })
+        let mut st = self.st.lock().unwrap();
+        st.variables_calls += 1;
+        Ok(VarSnapshot { version: st.var_version, taken_at: EpochMs(1_796_743_800_000), vars: st.vars.clone() })
     }
     fn set_variable(&self, name: &VarName, value: Value) -> ControlResult<Value> {
         let mut st = self.st.lock().unwrap();
         st.log.push(format!("set {name} {value:?}"));
+        st.var_version += 1;
         set_in(&mut st.vars, name, value)
     }
     fn release_manual(&self, resource: &str) -> ControlResult<()> {
@@ -403,8 +422,9 @@ impl ReactorControl for FakeReactor {
             t_tentative: false,
             segment: 0,
         };
-        let records: Vec<Record> = (query.after_seq.saturating_add(1)..=5).take(query.limit as usize).map(rec).collect();
-        Ok(RecordPage { records, last_seq: 5 })
+        let last = st.rec_last;
+        let records: Vec<Record> = (query.after_seq.saturating_add(1)..=last).take(query.limit as usize).map(rec).collect();
+        Ok(RecordPage { records, last_seq: last })
     }
     fn measure(&self, request: MeasureRequest) -> ControlResult<MeasureResult> {
         self.st.lock().unwrap().log.push(format!("measure {request:?}"));
@@ -667,6 +687,7 @@ impl ControlService for FakeSupervisor {
 pub struct Stack {
     pub dir: tempfile::TempDir,
     pub app: Router,
+    pub state: Arc<chibio_web::AppState>,
     pub sup: Arc<FakeSupervisor>,
     pub a: Arc<FakeReactor>,
     pub b: Arc<FakeReactor>,
@@ -748,8 +769,9 @@ impl Stack {
         let l = sock::bind(&sup_sock).unwrap();
         let ctl: Arc<dyn ControlService> = sup.clone();
         std::mem::forget(serve_supervisor(&h, l, ctl).unwrap());
-        let state = chibio_web::AppState::new(&sup_sock);
-        Stack { app: chibio_web::router(state), dir, sup, a, b }
+        // A fast live stream for the tests.
+        let state = chibio_web::AppState::with_poll_interval(&sup_sock, Duration::from_millis(100));
+        Stack { app: chibio_web::router(state.clone()), state, dir, sup, a, b }
     }
 
     pub async fn call(&self, method: &str, uri: &str, body: Option<Json>) -> (StatusCode, Json) {
@@ -792,5 +814,67 @@ impl Stack {
     }
     pub async fn put(&self, uri: &str, body: Json) -> (StatusCode, Json) {
         self.call("PUT", uri, Some(body)).await
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Server-Sent Events client
+// ---------------------------------------------------------------------------
+
+pub struct Sse {
+    body: std::pin::Pin<Box<dyn futures::Stream<Item = Result<axum::body::Bytes, axum::Error>> + Send>>,
+    buf: String,
+}
+
+impl Sse {
+    /// Opens `uri` as an event stream.
+    pub async fn open(s: &Stack, uri: &str) -> Sse {
+        let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        let resp = s.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()["content-type"], "text/event-stream");
+        Sse { body: Box::pin(resp.into_body().into_data_stream()), buf: String::new() }
+    }
+
+    /// The next event (`event`, parsed `data`), skipping keep-alive comments;
+    /// panics after `wait`.
+    pub async fn next(&mut self, wait: Duration) -> (String, Json) {
+        use futures::StreamExt;
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            if let Some(i) = self.buf.find("\n\n") {
+                let block: String = self.buf.drain(..i + 2).collect();
+                let (mut ev, mut data) = (String::from("message"), String::new());
+                for line in block.lines() {
+                    if let Some(v) = line.strip_prefix("event:") {
+                        ev = v.trim().to_string();
+                    } else if let Some(v) = line.strip_prefix("data:") {
+                        data.push_str(v.strip_prefix(' ').unwrap_or(v));
+                    }
+                }
+                if data.is_empty() {
+                    continue; // comment / keep-alive
+                }
+                return (ev, serde_json::from_str(&data).unwrap());
+            }
+            let chunk = tokio::time::timeout_at(deadline, self.body.next())
+                .await
+                .expect("no event in time")
+                .expect("stream ended")
+                .unwrap();
+            self.buf.push_str(std::str::from_utf8(&chunk).unwrap());
+        }
+    }
+
+    /// The next event named `name` (others are skipped).
+    pub async fn next_named(&mut self, name: &str, wait: Duration) -> Json {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let (ev, d) = self.next(left).await;
+            if ev == name {
+                return d;
+            }
+        }
     }
 }

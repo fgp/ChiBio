@@ -8,7 +8,9 @@
 //! | `GET  /health` | supervisor `health` |
 //! | `POST /rescan` | supervisor `rescan` |
 //! | `GET  /reactors` | `list_reactors` + every reactor's `status` |
-//! | `GET  /reactors/{id}` | entry + `status` |
+//! | `GET  /stream` | live stream, SSE ([`crate::stream`]) |
+//! | `GET  /state` | the stream's snapshot without streaming |
+//! | `GET  /reactors/{id}` | aggregate: entry, `status`, `variables`, the latest records, `history` (one request for a reactor page) |
 //! | `GET  /reactors/{id}/variables` | `variables` (metadata, owners, values) |
 //! | `PUT  /reactors/{id}/variables/{name}` `{"value": v}` | `set_variable` |
 //! | `POST /reactors/{id}/release/{resource}` | `release_manual` |
@@ -58,6 +60,8 @@ type S = State<Arc<AppState>>;
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
+        .route("/stream", get(crate::stream::get_stream))
+        .route("/state", get(crate::stream::get_state))
         .route("/health", get(health))
         .route("/rescan", post(rescan))
         .route("/reactors", get(list_reactors))
@@ -140,9 +144,40 @@ async fn list_reactors(State(s): S) -> ApiResult<Json<Vec<ReactorView>>> {
     Ok(Json(views))
 }
 
-async fn get_reactor(State(s): S, Path(id): Path<String>) -> ApiResult<Json<ReactorView>> {
+/// A reactor page in one request. Parts that fail are `null` (with
+/// `status_error` saying why); the entry is always there.
+#[derive(Serialize)]
+struct ReactorAggregate {
+    #[serde(flatten)]
+    view: ReactorView,
+    variables: Option<VarSnapshot>,
+    records: Option<RecordPage>,
+    history: Option<History>,
+}
+
+/// Records in the aggregate.
+const AGGREGATE_RECORDS: u32 = 200;
+
+async fn get_reactor(State(s): S, Path(id): Path<String>) -> ApiResult<Json<ReactorAggregate>> {
     let entry = s.backend.entry(&device_id(&id)?).await?;
-    Ok(Json(view(&s, entry).await))
+    let socket = entry.socket.clone();
+    let view = view(&s, entry).await;
+    if view.status.is_none() {
+        return Ok(Json(ReactorAggregate { view, variables: None, records: None, history: None }));
+    }
+    let r = s.backend.reactor_at(&socket).await?;
+    // At most MAX_FAN_OUT (3) calls at once under one guard.
+    let records = async {
+        let probe = r.records(RecordQuery { after_seq: PROBE_SEQ, limit: 1 }).await?;
+        let after_seq = probe.last_seq.saturating_sub(u64::from(AGGREGATE_RECORDS));
+        r.records(RecordQuery { after_seq, limit: AGGREGATE_RECORDS }).await
+    };
+    let (variables, records, history) = futures::join!(
+        r.variables(),
+        records,
+        r.history(HistoryQuery { since_t_exp: None, names: None })
+    );
+    Ok(Json(ReactorAggregate { view, variables: variables.ok(), records: records.ok(), history: history.ok() }))
 }
 
 async fn time_status(State(s): S) -> ApiResult<Json<TimeStatus>> {
