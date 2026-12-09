@@ -237,6 +237,7 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                                                     steps,
                                                     idx: sp.idx,
                                                     step_until: sp.step_until,
+                                                    awaiting_write: sp.awaiting_write,
                                                 }),
                                             )
                                         } else {
@@ -255,6 +256,7 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                                                 steps,
                                                 idx: 0,
                                                 step_until: now + hold,
+                                                awaiting_write: false,
                                             }),
                                         )
                                     }
@@ -702,6 +704,7 @@ impl<B: Backend> Inner<B> {
                 }
             }
             loop {
+                let mut step_idx = None;
                 let next = {
                     let mut st = self.lock();
                     let Some(d) = st.devices.get_mut(id) else {
@@ -711,6 +714,14 @@ impl<B: Backend> Inner<B> {
                         return Ok(());
                     }
                     let Some(r) = d.dirty.pop_first() else { break };
+                    if let Resource::Output(o) = r {
+                        step_idx = d
+                            .outputs
+                            .get(&o)
+                            .and_then(|s| s.spinup.as_ref())
+                            .filter(|sp| sp.awaiting_write)
+                            .map(|sp| sp.idx);
+                    }
                     let v = match r {
                         Resource::Output(o) => {
                             Ok(d.outputs.get(&o).map(|s| s.effective()).unwrap_or(0.0))
@@ -733,6 +744,23 @@ impl<B: Backend> Inner<B> {
                         d.dirty.insert(next.0);
                     }
                     return Err(e.into());
+                }
+                // A spin-up step's hold counts from the end of its write.
+                if let (Some(idx), Resource::Output(o)) = (step_idx, next.0) {
+                    let t = self.now();
+                    if let Some(sp) = self
+                        .lock()
+                        .devices
+                        .get_mut(id)
+                        .and_then(|d| d.outputs.get_mut(&o))
+                        .and_then(|s| s.spinup.as_mut())
+                    {
+                        if sp.awaiting_write && sp.idx == idx {
+                            sp.awaiting_write = false;
+                            sp.step_until = t + sp.steps[idx].1;
+                        }
+                    }
+                    self.wake.raise();
                 }
             }
             // A failed interlock read is handled by the stale rule; it does

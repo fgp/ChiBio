@@ -284,3 +284,46 @@ fn lease_expiry_still_stops_a_running_pump() {
     assert!(late <= ms(250) + TOL, "{late:?}");
     assert_eq!(v.be.w().r(Slot::M0).pump(PumpId::P1), PumpDrive::Off);
 }
+
+/// A busy executor (one 1.6 s shot across the 1.5 s step boundary) delays a
+/// step's write, but never skips a level; every hold counts from the end of
+/// the previous write and is at least its legacy duration.
+#[test]
+fn spinup_never_skips_a_step_when_the_executor_is_late() {
+    let v = V::new();
+    let rx = v.rx();
+    let g = v.lease(&*rx, &[Resource::Output(Output::Stir)], Duration::from_secs(60));
+    rx.set_outputs(g, &[lv(Output::Stir, 0.9)], None).unwrap();
+    v.run(ms(1000));
+    v.be.w().r(Slot::M0).slow_spectrum = Some(ms(1600));
+    let req = SpectrumRequest {
+        bands: Band::ALL[..6].to_vec(),
+        gain: 10,
+        steps: 10,
+        illumination: vec![],
+        exclusive_optics: false,
+    };
+    let h = {
+        let rx = rx.clone();
+        std::thread::spawn(move || rx.measure_spectrum(&req))
+    };
+    assert!(eventually(Duration::from_secs(5), || !v.times(|c| matches!(c, Call::Spectrum(..))).is_empty()));
+    v.run(Duration::from_secs(6));
+    h.join().unwrap().unwrap();
+    let writes: Vec<(MonoTime, f64)> = v
+        .be
+        .w()
+        .tlog
+        .iter()
+        .filter_map(|(t, s, c)| match c {
+            Call::SetOutput(Output::Stir, x) if *s == Slot::M0 => Some((*t, *x)),
+            _ => None,
+        })
+        .collect();
+    let levels: Vec<f64> = writes.iter().map(|w| w.1).collect();
+    assert_eq!(levels, vec![1.0, 0.5, 0.7, 0.9]);
+    let holds = [ms(1500), ms(750), ms(750)];
+    for i in 0..3 {
+        assert!(writes[i + 1].0 - writes[i].0 >= holds[i], "hold {i}: {:?}", writes[i + 1].0 - writes[i].0);
+    }
+}

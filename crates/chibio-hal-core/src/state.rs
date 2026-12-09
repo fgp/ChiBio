@@ -29,7 +29,11 @@ use crate::interlock::Interlock;
 pub(crate) struct Spinup {
     pub steps: Vec<(f64, Duration)>,
     pub idx: usize,
+    /// When the current step ends (meaningless while `awaiting_write`).
     pub step_until: MonoTime,
+    /// The step `idx` is due to be written but its write has not returned
+    /// yet; its hold is timed from that write, and no step is ever skipped.
+    pub awaiting_write: bool,
 }
 
 #[derive(Clone, Debug)]

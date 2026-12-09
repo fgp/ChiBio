@@ -76,6 +76,7 @@ impl<B: Backend> Inner<B> {
                     .outputs
                     .get(&Output::Stir)
                     .and_then(|s| s.spinup.as_ref())
+                    .filter(|sp| !sp.awaiting_write)
                     .map(|sp| sp.step_until);
                 pumps.chain(spin)
             })
@@ -414,8 +415,8 @@ impl<B: Backend> Inner<B> {
 }
 
 /// Pump runs that ended and spin-up steps that are due at `now`: the pump is
-/// safed (dirty), the spin-up advances (dirty). Step times chain from the
-/// previous step's deadline, not from `now`, so the legacy timing holds.
+/// safed (dirty), the spin-up advances by one step (dirty); the hold of that
+/// step is timed from the end of its write, so no step is skipped.
 fn fire_timers(d: &mut crate::state::Device, now: MonoTime) {
     let done: Vec<PumpId> = d
         .pumps
@@ -430,15 +431,15 @@ fn fire_timers(d: &mut crate::state::Device, now: MonoTime) {
     let mut advanced = false;
     if let Some(s) = d.outputs.get_mut(&Output::Stir) {
         if let Some(sp) = &mut s.spinup {
-            while sp.step_until <= now {
+            // One step per firing; the pass that writes it starts the next
+            // hold (see `safety_pass`), so no level is ever skipped.
+            if !sp.awaiting_write && sp.step_until <= now {
                 advanced = true;
                 sp.idx += 1;
-                match sp.steps.get(sp.idx) {
-                    Some((_, hold)) => sp.step_until = sp.step_until + *hold,
-                    None => {
-                        s.spinup = None;
-                        break;
-                    }
+                if sp.idx < sp.steps.len() {
+                    sp.awaiting_write = true;
+                } else {
+                    s.spinup = None;
                 }
             }
         }
