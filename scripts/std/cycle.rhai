@@ -70,7 +70,7 @@
 //   od, growth_rate (1/h, zigzag estimator), fpN_base / fpN_emit1 / fpN_emit2,
 //   cycles (number of the current cycle, set after the measurement),
 //   od_target (the set-point; writable).
-// Records (record()): od, od_target, growth_rate, temp_*, pump1 / pump2
+// Records (record()): od, od_target, growth_rate, pump1 / pump2
 //   rates, fp values.
 // State: cycles, integral, integral2, last_od, have_last, p1_hist, zz_target,
 //   zz_switch; the running cycle: started (its number), ev_dt (time since
@@ -410,13 +410,10 @@ fn add_fp_fields(row, k) {
 }
 
 // The cycle's sample record (legacy record lists / CSV row).
-fn record_cycle(od, t, p1, p2) {
+fn record_cycle(od, p1, p2) {
     let row = #{ od: od, od_target: cycle.od_target, pump1: p1, pump2: p2 };
     row.growth_rate = 0.0;
     if cycle.zigzag && cycle.mode != "off" { row.growth_rate = cycle.growth_rate; }
-    for k in ["internal", "external", "ir"] {
-        if t[k] != () { row["temp_" + k] = t[k]; }
-    }
     for k in 1..4 { add_fp_fields(row, k); }
     record(row);
 }
@@ -490,11 +487,10 @@ fn start_cycle(t) {
 
 fn handle_settled(ev) {
     let n = state.started;
-    let t = #{};
     let od = 0.0;
     try {
         od = od_of_readings(measure_od_readings(4));
-        t = read_temperatures();
+        read_temperatures();   // refreshes temp.* (recorded with every sample)
         measure_fps();
     } catch (e) {
         log_error("cycle " + n + ": measurement failed, pump1 stopped: " + e);
@@ -521,7 +517,7 @@ fn handle_settled(ev) {
     if persist.p1_hist.len() > 10 { persist.p1_hist.remove(0); }
 
     cycle.cycles = n;
-    record_cycle(od, t, p1, p2);
+    record_cycle(od, p1, p2);
     persist.last_od = od;
     persist.have_last = true;
     persist.cycles = n;

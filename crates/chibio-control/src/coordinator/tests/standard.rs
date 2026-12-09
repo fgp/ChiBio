@@ -76,6 +76,10 @@ fn standard_experiment_48h() {
         cycle.len()
     );
     assert!(f(cycle.last().unwrap(), "cycle.od") > 0.0);
+    // Temperatures are recorded at the source: every sample, of any script, has them.
+    for s in thermo.iter().chain(cycle.iter()) {
+        assert!(f(s, "temp.ir") > 0.0, "temp.ir missing in a {} sample", s.source);
+    }
     assert_eq!(events(&recs, "joined").len(), 1);
     assert_eq!(events(&recs, "script_activated").len(), 3);
     assert_eq!(events(&recs, "script_deactivated").len(), 3);
@@ -124,6 +128,9 @@ fn standard_experiment_48h() {
         "cycle.od",
         "thermostat.temp",
         "heater.duty",
+        "temp.ir",
+        "temp.internal",
+        "temp.external",
     ] {
         assert!(
             header.split(',').any(|h| h == col),
