@@ -1,4 +1,4 @@
-# Chi.Bio OS: web service (/api/v1 and the legacy UI on port 5000). Talks only
+# Chi.Bio OS: web service (/api/v2 on port 5000). Talks only
 # to the supervisor's control socket in /run/chibio; it can be restarted
 # independently of the control stack. Install to /etc/systemd/system/.
 [Unit]
@@ -10,7 +10,7 @@ After=network.target chibio-control.service chibio.service
 Type=simple
 WorkingDirectory=/root/chibio
 Environment=RUST_LOG=info
-ExecStart=/root/chibio/bin/chibio-web --listen 0.0.0.0:5000 --socket-dir /run/chibio --web-root /root/chibio
+ExecStart=/root/chibio/bin/chibio-web --listen 0.0.0.0:5000 --socket-dir /run/chibio
 Restart=always
 RestartSec=2
 

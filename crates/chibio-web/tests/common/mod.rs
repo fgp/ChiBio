@@ -748,7 +748,7 @@ impl Stack {
         let l = sock::bind(&sup_sock).unwrap();
         let ctl: Arc<dyn ControlService> = sup.clone();
         std::mem::forget(serve_supervisor(&h, l, ctl).unwrap());
-        let state = chibio_web::AppState::new(&sup_sock, repo_root());
+        let state = chibio_web::AppState::new(&sup_sock);
         Stack { app: chibio_web::router(state), dir, sup, a, b }
     }
 

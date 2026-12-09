@@ -1,4 +1,4 @@
-//! `/api/v1` against fake supervisor and reactor processes on real RPC sockets.
+//! `/api/v2` against fake supervisor and reactor processes on real RPC sockets.
 
 mod common;
 
@@ -9,12 +9,12 @@ use serde_json::json;
 #[tokio::test(flavor = "multi_thread")]
 async fn health_and_reactors() {
     let s = Stack::new();
-    let (st, h) = s.get("/api/v1/health").await;
+    let (st, h) = s.get("/api/v2/health").await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(h["time"]["trust"], "synced");
     assert_eq!(h["reactors"].as_array().unwrap().len(), 2);
 
-    let (st, list) = s.get("/api/v1/reactors").await;
+    let (st, list) = s.get("/api/v2/reactors").await;
     assert_eq!(st, StatusCode::OK);
     let list = list.as_array().unwrap();
     assert_eq!(list.len(), 2);
@@ -25,19 +25,19 @@ async fn health_and_reactors() {
     assert!(list[0]["status_error"].is_null());
     assert_eq!(list[1]["slot"], "M2");
 
-    let (st, one) = s.get(&format!("/api/v1/reactors/{B}")).await;
+    let (st, one) = s.get(&format!("/api/v2/reactors/{B}")).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(one["device_id"], B);
     assert_eq!(one["status"]["joined"], false);
 
-    let (st, e) = s.get("/api/v1/reactors/9999").await;
+    let (st, e) = s.get("/api/v2/reactors/9999").await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     assert_eq!(e["error"]["kind"], "not_found");
-    let (st, e) = s.get("/api/v1/reactors/bad%20id").await;
+    let (st, e) = s.get("/api/v2/reactors/bad%20id").await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(e["error"]["kind"], "invalid_argument");
 
-    let (st, e) = s.get("/api/v1/nope").await;
+    let (st, e) = s.get("/api/v2/nope").await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     assert_eq!(e["error"]["kind"], "not_found");
 }
@@ -48,12 +48,12 @@ async fn reactor_process_down_is_reported_not_fatal() {
     // Point the supervisor's entry for B at a socket nobody serves.
     s.sup.st.lock().unwrap().entries[1].socket = s.dir.path().join("nobody.sock").to_string_lossy().into_owned();
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await; // entry cache TTL
-    let (st, list) = s.get("/api/v1/reactors").await;
+    let (st, list) = s.get("/api/v2/reactors").await;
     assert_eq!(st, StatusCode::OK);
     assert!(list[0]["status"].is_object());
     assert!(list[1]["status"].is_null());
     assert_eq!(list[1]["status_error"]["kind"], "unavailable");
-    let (st, e) = s.get(&format!("/api/v1/reactors/{B}/variables")).await;
+    let (st, e) = s.get(&format!("/api/v2/reactors/{B}/variables")).await;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(e["error"]["kind"], "unavailable");
 }
@@ -61,7 +61,7 @@ async fn reactor_process_down_is_reported_not_fatal() {
 #[tokio::test(flavor = "multi_thread")]
 async fn variables_with_metadata_and_owners() {
     let s = Stack::new();
-    let (st, v) = s.get(&format!("/api/v1/reactors/{A}/variables")).await;
+    let (st, v) = s.get(&format!("/api/v2/reactors/{A}/variables")).await;
     assert_eq!(st, StatusCode::OK);
     let vars = v["vars"].as_array().unwrap();
     let find = |n: &str| vars.iter().find(|e| e["meta"]["name"] == n).unwrap().clone();
@@ -77,7 +77,7 @@ async fn variables_with_metadata_and_owners() {
 #[tokio::test(flavor = "multi_thread")]
 async fn set_variable_and_error_mapping() {
     let s = Stack::new();
-    let url = |n: &str| format!("/api/v1/reactors/{A}/variables/{n}");
+    let url = |n: &str| format!("/api/v2/reactors/{A}/variables/{n}");
 
     // Manual write to a free raw resource; Int coerces to Float; the manual owner takes it.
     let (st, r) = s.put(&url("led_a.level"), json!({"value": 1})).await;
@@ -113,7 +113,7 @@ async fn set_variable_and_error_mapping() {
 #[tokio::test(flavor = "multi_thread")]
 async fn release_scripts_config_lifecycle() {
     let s = Stack::new();
-    let r = |p: &str| format!("/api/v1/reactors/{A}/{p}");
+    let r = |p: &str| format!("/api/v2/reactors/{A}/{p}");
 
     let (st, _) = s.post(&r("release/led_a"), None).await;
     assert_eq!(st, StatusCode::OK);
@@ -137,16 +137,16 @@ async fn release_scripts_config_lifecycle() {
     let (st, e) = s.post(&r("start"), None).await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::CONFLICT, "no_experiment"));
 
-    let (st, _) = s.post("/api/v1/experiments", Some(json!({"name": "e1"}))).await;
+    let (st, _) = s.post("/api/v2/experiments", Some(json!({"name": "e1"}))).await;
     assert_eq!(st, StatusCode::CREATED);
     let (st, _) = s.post(&r("start"), None).await;
     assert_eq!(st, StatusCode::OK);
-    let (_, one) = s.get(&format!("/api/v1/reactors/{A}")).await;
+    let (_, one) = s.get(&format!("/api/v2/reactors/{A}")).await;
     assert_eq!(one["status"]["run_state"]["state"], "running");
     assert_eq!(one["status"]["joined"], true);
     let (st, _) = s.post(&r("stop"), None).await;
     assert_eq!(st, StatusCode::OK);
-    let (_, one) = s.get(&format!("/api/v1/reactors/{A}")).await;
+    let (_, one) = s.get(&format!("/api/v2/reactors/{A}")).await;
     assert_eq!(one["status"]["run_state"]["state"], "idle");
 }
 
@@ -154,28 +154,28 @@ async fn release_scripts_config_lifecycle() {
 async fn names_history_records() {
     let s = Stack::new();
     // Naming needs an experiment.
-    let (st, e) = s.put(&format!("/api/v1/reactors/{A}/name"), json!({"name": "R1"})).await;
+    let (st, e) = s.put(&format!("/api/v2/reactors/{A}/name"), json!({"name": "R1"})).await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::CONFLICT, "no_experiment"));
-    s.post("/api/v1/experiments", Some(json!({"name": "e"}))).await;
-    let (st, _) = s.put(&format!("/api/v1/reactors/{A}/name"), json!({"name": "R1"})).await;
+    s.post("/api/v2/experiments", Some(json!({"name": "e"}))).await;
+    let (st, _) = s.put(&format!("/api/v2/reactors/{A}/name"), json!({"name": "R1"})).await;
     assert_eq!(st, StatusCode::OK);
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    let (_, one) = s.get(&format!("/api/v1/reactors/{A}")).await;
+    let (_, one) = s.get(&format!("/api/v2/reactors/{A}")).await;
     assert_eq!(one["name"], "R1");
-    let (st, _) = s.put(&format!("/api/v1/reactors/{A}/name"), json!({"name": null})).await;
+    let (st, _) = s.put(&format!("/api/v2/reactors/{A}/name"), json!({"name": null})).await;
     assert_eq!(st, StatusCode::OK);
 
-    let (st, h) = s.get(&format!("/api/v1/reactors/{A}/history")).await;
+    let (st, h) = s.get(&format!("/api/v2/reactors/{A}/history")).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(h["points"].as_array().unwrap().len(), 3);
     assert_eq!(h["points"][1]["values"]["cycle.od"], 0.2);
-    let (_, h) = s.get(&format!("/api/v1/reactors/{A}/history?since_t_exp=60&names=cycle.od,temp.ir")).await;
+    let (_, h) = s.get(&format!("/api/v2/reactors/{A}/history?since_t_exp=60&names=cycle.od,temp.ir")).await;
     assert_eq!(h["points"].as_array().unwrap().len(), 1);
     let q = s.a.st.lock().unwrap().last_history.clone().unwrap();
     assert_eq!(q.since_t_exp, Some(60.0));
     assert_eq!(q.names, Some(vec!["cycle.od".to_string(), "temp.ir".to_string()]));
 
-    let (st, r) = s.get(&format!("/api/v1/reactors/{A}/records?after_seq=2&limit=2")).await;
+    let (st, r) = s.get(&format!("/api/v2/reactors/{A}/records?after_seq=2&limit=2")).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(r["last_seq"], 5);
     assert_eq!(r["records"].as_array().unwrap().len(), 2);
@@ -184,7 +184,7 @@ async fn names_history_records() {
     // Without after_seq: the latest `limit` records, found by asking for last_seq first
     // (never an old after_seq, which would make the reactor read the packet files).
     s.a.st.lock().unwrap().record_queries.clear();
-    let (st, r) = s.get(&format!("/api/v1/reactors/{A}/records?limit=2")).await;
+    let (st, r) = s.get(&format!("/api/v2/reactors/{A}/records?limit=2")).await;
     assert_eq!(st, StatusCode::OK);
     let seqs: Vec<u64> = r["records"].as_array().unwrap().iter().map(|x| x["seq"].as_u64().unwrap()).collect();
     assert_eq!(seqs, [4, 5]);
@@ -192,17 +192,17 @@ async fn names_history_records() {
     assert_eq!(qs.len(), 2);
     assert_eq!(qs[0].limit, 1); // the probe: served from the reactor's in-memory tail
     assert_eq!(qs[1].after_seq, 3);
-    let (_, r) = s.get(&format!("/api/v1/reactors/{A}/records")).await; // default limit 200: everything there is
+    let (_, r) = s.get(&format!("/api/v2/reactors/{A}/records")).await; // default limit 200: everything there is
     assert_eq!(r["records"].as_array().unwrap().len(), 5);
     // limit is clamped to 1..=1000
-    s.get(&format!("/api/v1/reactors/{A}/records?limit=100000")).await;
+    s.get(&format!("/api/v2/reactors/{A}/records?limit=100000")).await;
     assert_eq!(s.a.st.lock().unwrap().last_records.clone().unwrap().limit, 1000);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn measurements_and_calibration() {
     let s = Stack::new();
-    let m = format!("/api/v1/reactors/{A}/measure");
+    let m = format!("/api/v2/reactors/{A}/measure");
     let (st, r) = s.post(&m, Some(json!({"kind": "temperatures"}))).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(r["temperatures"]["ir"], 35.5);
@@ -217,7 +217,7 @@ async fn measurements_and_calibration() {
     let (st, _) = s.post(&m, Some(json!({"kind": "bogus"}))).await;
     assert!(st.is_client_error());
 
-    let (st, r) = s.post(&format!("/api/v1/reactors/{A}/calibrate_od"), Some(json!({"actual_od": 0.5, "raw": 40000.0}))).await;
+    let (st, r) = s.post(&format!("/api/v2/reactors/{A}/calibrate_od"), Some(json!({"actual_od": 0.5, "raw": 40000.0}))).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(r["od_zero"], 60000.0);
 }
@@ -225,10 +225,10 @@ async fn measurements_and_calibration() {
 #[tokio::test(flavor = "multi_thread")]
 async fn supervisor_actions() {
     let s = Stack::new();
-    let (st, _) = s.post("/api/v1/rescan", None).await;
+    let (st, _) = s.post("/api/v2/rescan", None).await;
     assert_eq!(st, StatusCode::OK);
     for what in ["restart", "reset_fault", "reset_heater_lock"] {
-        let (st, _) = s.post(&format!("/api/v1/reactors/{A}/{what}"), None).await;
+        let (st, _) = s.post(&format!("/api/v2/reactors/{A}/{what}"), None).await;
         assert_eq!(st, StatusCode::OK, "{what}");
     }
     let calls = s.sup.calls();
@@ -240,87 +240,87 @@ async fn supervisor_actions() {
 #[tokio::test(flavor = "multi_thread")]
 async fn time_confirmation_and_experiment_flow() {
     let s = Stack::with_time(unconfirmed());
-    let (st, t) = s.get("/api/v1/time").await;
+    let (st, t) = s.get("/api/v2/time").await;
     assert_eq!((st, t["trust"].as_str().unwrap()), (StatusCode::OK, "unconfirmed"));
     assert!(t["unconfirmed_since"].is_i64());
 
     // The create dialog must confirm the time while the clock is unconfirmed.
-    let (st, e) = s.post("/api/v1/experiments", Some(json!({"name": "growth 1"}))).await;
+    let (st, e) = s.post("/api/v2/experiments", Some(json!({"name": "growth 1"}))).await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::CONFLICT, "clock_unconfirmed"));
 
     // Implausible time is rejected by the supervisor.
-    let (st, _) = s.post("/api/v1/time/confirm", Some(json!({"now": 5}))).await;
+    let (st, _) = s.post("/api/v2/time/confirm", Some(json!({"now": 5}))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    let (st, t) = s.post("/api/v1/time/confirm", Some(json!({"now": NOW}))).await;
+    let (st, t) = s.post("/api/v2/time/confirm", Some(json!({"now": NOW}))).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(t["trust"], "user_confirmed");
     assert_eq!(t["last_confirmation"][1], "user");
-    let (_, t) = s.get("/api/v1/time").await;
+    let (_, t) = s.get("/api/v2/time").await;
     assert_eq!(t["trust"], "user_confirmed");
     assert!(s.sup.calls().contains(&format!("confirm_time {NOW}")));
 
     // No current experiment yet.
-    let (st, c) = s.get("/api/v1/experiments/current").await;
+    let (st, c) = s.get("/api/v2/experiments/current").await;
     assert_eq!((st, c), (StatusCode::OK, json!(null)));
 
-    let (st, e) = s.post("/api/v1/experiments", Some(json!({"name": "growth 1"}))).await;
+    let (st, e) = s.post("/api/v2/experiments", Some(json!({"name": "growth 1"}))).await;
     assert_eq!(st, StatusCode::CREATED);
     assert_eq!(e["name"], "growth 1");
     assert_eq!(e["current"], true);
     assert_eq!(e["folder"], "2026-12-08T15-30-00_growth 1");
-    let (_, c) = s.get("/api/v1/experiments/current").await;
+    let (_, c) = s.get("/api/v2/experiments/current").await;
     assert_eq!(c["name"], "growth 1");
-    let (_, l) = s.get("/api/v1/experiments").await;
+    let (_, l) = s.get("/api/v2/experiments").await;
     assert_eq!(l.as_array().unwrap().len(), 1);
 
     // A second one is refused while one is current.
-    let (st, e) = s.post("/api/v1/experiments", Some(json!({"name": "again"}))).await;
+    let (st, e) = s.post("/api/v2/experiments", Some(json!({"name": "again"}))).await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::CONFLICT, "experiment_active"));
 
     // The reactors joined, start one, end the experiment (stops everything).
-    let (st, _) = s.post(&format!("/api/v1/reactors/{A}/start"), None).await;
+    let (st, _) = s.post(&format!("/api/v2/reactors/{A}/start"), None).await;
     assert_eq!(st, StatusCode::OK);
-    let (st, e) = s.post("/api/v1/experiments/current/end", None).await;
+    let (st, e) = s.post("/api/v2/experiments/current/end", None).await;
     assert_eq!(st, StatusCode::OK);
     assert!(e["ended"].is_i64());
-    let (_, one) = s.get(&format!("/api/v1/reactors/{A}")).await;
+    let (_, one) = s.get(&format!("/api/v2/reactors/{A}")).await;
     assert_eq!(one["status"]["run_state"]["state"], "idle");
-    let (st, e) = s.post("/api/v1/experiments/current/end", None).await;
+    let (st, e) = s.post("/api/v2/experiments/current/end", None).await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::CONFLICT, "no_experiment"));
-    let (_, l) = s.get("/api/v1/experiments").await;
+    let (_, l) = s.get("/api/v2/experiments").await;
     assert_eq!(l.as_array().unwrap().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn create_experiment_with_time_in_one_step() {
     let s = Stack::with_time(unconfirmed());
-    let (st, e) = s.post("/api/v1/experiments", Some(json!({"name": "x", "confirm_time": NOW}))).await;
+    let (st, e) = s.post("/api/v2/experiments", Some(json!({"name": "x", "confirm_time": NOW}))).await;
     assert_eq!(st, StatusCode::CREATED, "{e}");
-    let (_, t) = s.get("/api/v1/time").await;
+    let (_, t) = s.get("/api/v2/time").await;
     assert_eq!(t["trust"], "user_confirmed");
-    let (st, e) = s.post("/api/v1/experiments", Some(json!({}))).await;
+    let (st, e) = s.post("/api/v2/experiments", Some(json!({}))).await;
     assert!(st.is_client_error(), "{e}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn csv_export() {
     let s = Stack::new();
-    let (st, _) = s.post("/api/v1/experiments/export", Some(json!({}))).await;
+    let (st, _) = s.post("/api/v2/experiments/export", Some(json!({}))).await;
     assert_eq!(st, StatusCode::CONFLICT); // no experiment
 
-    let (_, e) = s.post("/api/v1/experiments", Some(json!({"name": "csv"}))).await;
+    let (_, e) = s.post("/api/v2/experiments", Some(json!({"name": "csv"}))).await;
     let folder = e["folder"].as_str().unwrap().to_string();
     let exp_path = e["path"].as_str().unwrap().to_string();
 
-    let (st, r) = s.post("/api/v1/experiments/export", Some(json!({"devices": [A]}))).await;
+    let (st, r) = s.post("/api/v2/experiments/export", Some(json!({"devices": [A]}))).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(r["files"].as_array().unwrap().len(), 1);
     assert_eq!(r["rows"], 2);
 
     // Download one device's file, from "current" and by folder name.
     for f in ["current", folder.as_str()] {
-        let uri = format!("/api/v1/experiments/{}/export.csv?device={A}", f.replace(' ', "%20"));
+        let uri = format!("/api/v2/experiments/{}/export.csv?device={A}", f.replace(' ', "%20"));
         let (st, h, body) = s.raw_h("GET", &uri, None).await;
         assert_eq!(st, StatusCode::OK, "{uri}");
         assert!(String::from_utf8(body).unwrap().starts_with("exp_time,od_measured"));
@@ -328,24 +328,24 @@ async fn csv_export() {
         assert!(h["content-disposition"].to_str().unwrap().contains(&format!("{A}.csv")));
     }
     // Without a device two files come out: the client must choose.
-    let (st, e) = s.get("/api/v1/experiments/current/export.csv").await;
+    let (st, e) = s.get("/api/v2/experiments/current/export.csv").await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::BAD_REQUEST, "invalid_argument"));
 
     // Previously written files by name; no traversal; other kinds refused.
-    let (st, _, body) = s.raw_h("GET", &format!("/api/v1/experiments/current/export/{B}.csv"), None).await;
+    let (st, _, body) = s.raw_h("GET", &format!("/api/v2/experiments/current/export/{B}.csv"), None).await;
     assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
-    let (st, _) = s.get("/api/v1/experiments/current/export/..%2F..%2Fsecret.csv").await;
+    let (st, _) = s.get("/api/v2/experiments/current/export/..%2F..%2Fsecret.csv").await;
     assert!(st.is_client_error());
-    let (st, _) = s.get("/api/v1/experiments/current/export/passwd").await;
+    let (st, _) = s.get("/api/v2/experiments/current/export/passwd").await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    let (st, _) = s.get("/api/v1/experiments/current/export/missing.csv").await;
+    let (st, _) = s.get("/api/v2/experiments/current/export/missing.csv").await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     // Only files the supervisor names are served: a file that merely sits in the export folder is not.
     let planted = std::path::Path::new(&exp_path).join("export").join("planted.csv");
     std::fs::write(&planted, "x\n1\n").unwrap();
-    let (st, _) = s.get("/api/v1/experiments/current/export/planted.csv").await;
+    let (st, _) = s.get("/api/v2/experiments/current/export/planted.csv").await;
     assert_eq!(st, StatusCode::NOT_FOUND);
-    let (st, _) = s.get("/api/v1/experiments/nonexistent/export.csv?device=1").await;
+    let (st, _) = s.get("/api/v2/experiments/nonexistent/export.csv?device=1").await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 }
 
@@ -355,7 +355,7 @@ async fn csv_export() {
 async fn many_concurrent_requests_stay_under_the_rpc_limit() {
     let s = Stack::new();
     s.a.st.lock().unwrap().delay = std::time::Duration::from_millis(30);
-    let uri = format!("/api/v1/reactors/{A}/variables");
+    let uri = format!("/api/v2/reactors/{A}/variables");
     let futs = (0..80).map(|_| s.get(&uri));
     let results = futures::future::join_all(futs).await;
     for (st, body) in results {
@@ -369,12 +369,12 @@ async fn many_concurrent_requests_stay_under_the_rpc_limit() {
 async fn stop_does_not_queue_behind_slow_requests() {
     let s = Stack::new();
     s.a.st.lock().unwrap().delay = std::time::Duration::from_millis(1500);
-    let uri = format!("/api/v1/reactors/{A}/variables");
+    let uri = format!("/api/v2/reactors/{A}/variables");
     let slow = futures::future::join_all((0..10).map(|_| s.get(&uri)));
     let stop = async {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         let t0 = std::time::Instant::now();
-        let r = s.post(&format!("/api/v1/reactors/{A}/stop"), None).await;
+        let r = s.post(&format!("/api/v2/reactors/{A}/stop"), None).await;
         (r, t0.elapsed())
     };
     let (_, ((st, _), took)) = tokio::join!(slow, stop);

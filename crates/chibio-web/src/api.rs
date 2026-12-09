@@ -1,4 +1,5 @@
-//! `/api/v1`: the lasting JSON interface (REFACTORING.md §5.6), a thin layer
+//! `/api/v2`: the JSON interface of the web service (REFACTORING.md §5.6;
+//! docs/UI-REDESIGN.md §5), a thin layer
 //! over `ControlService` (supervisor) and `ReactorControl` (reactor
 //! processes).
 //!

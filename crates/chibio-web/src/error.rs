@@ -30,11 +30,6 @@ impl ApiError {
         ApiError::new(StatusCode::NOT_FOUND, "not_found", message)
     }
 
-    /// A legacy feature the adapter cannot provide.
-    pub fn unsupported(message: impl Into<String>) -> Self {
-        ApiError::new(StatusCode::NOT_IMPLEMENTED, "unsupported", message)
-    }
-
     /// `kind` of the error body.
     pub fn kind(&self) -> &str {
         self.body["error"]["kind"].as_str().unwrap_or("")

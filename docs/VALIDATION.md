@@ -98,6 +98,9 @@ errors**; 155–175 ms average, ≤ 318 ms max per call (mostly process start-up
 of `chibioctl` on the single-core CPU).
 
 ## 6. Web load (`webload.py`, on the device against a dev `chibio-web`)
+*Measured with `/api/v1` and the legacy adapter, both since removed; the
+same endpoints now live under `/api/v2`, and `webload.py` calls those.*
+
 3 threads, 4 min, idle reactors (temperature reads on M0; one OD measurement
 on M0 every 30 s per thread): 11 808 requests, **0 errors**.
 

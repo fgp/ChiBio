@@ -1,6 +1,6 @@
 [package]
 name = "chibio-web"
-description = "Stateless web service: /api/v1 and the best-effort legacy UI adapter (WP 5.1)"
+description = "Stateless web service: /api/v2"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
