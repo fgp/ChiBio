@@ -24,6 +24,7 @@ use super::repo_root;
 /// Every script of the standard library: `(name, library path)`.
 pub const STD_SCRIPTS: &[(&str, &str)] = &[
     ("thermostat", "std/thermostat.rhai"),
+    ("od_calibration", "std/od_calibration.rhai"),
     ("cycle", "std/cycle.rhai"),
     ("light", "std/light.rhai"),
     ("c1", "std/custom/c1.rhai"),
@@ -91,17 +92,17 @@ pub fn config_of(names: &[&str]) -> RunConfig {
             }
         })
         .collect();
-    RunConfig { scripts, initial_values: BTreeMap::new() }
+    RunConfig { scripts }
 }
 
 /// The declarations of all std scripts, each validated together with the
-/// standard run (`thermostat`, `cycle`).
+/// standard run (`thermostat`, `od_calibration`, `cycle`).
 pub fn all_decls() -> &'static BTreeMap<String, Decl> {
     static D: OnceLock<BTreeMap<String, Decl>> = OnceLock::new();
     D.get_or_init(|| {
         let mut out = BTreeMap::new();
         for (name, _) in STD_SCRIPTS {
-            let mut names = vec!["thermostat", "cycle"];
+            let mut names = vec!["thermostat", "od_calibration", "cycle"];
             if !names.contains(name) {
                 names.push(name);
             }

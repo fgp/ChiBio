@@ -205,13 +205,12 @@ impl FakeReactor {
         });
         // Most tests start from a reactor whose standard scripts are loaded
         // (as after a start); `unload` gives the state before the first start.
-        r.load(&stdvars::config_of(&["thermostat", "cycle"])).expect("standard scripts load");
+        r.load(&stdvars::config_of(&["thermostat", "od_calibration", "cycle"])).expect("standard scripts load");
         // Realistic sensor / calibration values.
         for (n, v) in [
             ("temp.internal", 30.5),
             ("temp.external", 21.0),
             ("temp.ir", 36.25),
-            ("od.zero", 65000.0),
             ("od.raw", 42000.0),
         ] {
             r.force(n, Value::Float(v));
@@ -291,7 +290,7 @@ impl FakeReactor {
             heater_lock: st.heater_lock.clone(),
             run_state: st.run_state.clone(),
             experiment: st.experiment.clone(),
-            joined: st.experiment.is_some(),
+            joined: st.started_once,
             run_config: st.configured.clone(),
             scripts: st.scripts.clone(),
             t_exp: None,
@@ -343,58 +342,82 @@ impl ReactorControl for FakeReactor {
             Err(ControlError::NotFound { what: format!("script {script}") })
         }
     }
-    fn configure(&self, config: RunConfig) -> ControlResult<()> {
+    fn join(&self, config: RunConfig) -> ControlResult<()> {
         {
-            let st = self.st.lock().unwrap();
-            if matches!(st.run_state, RunState::Running | RunState::Paused { .. }) {
-                return Err(ControlError::InvalidState { message: "cannot configure while the run is active".into() });
-            }
-            if st.started_once {
-                return Err(ControlError::InvalidState {
-                    message: "the scripts are fixed after the first start in this experiment".into(),
-                });
-            }
-        }
-        stdvars::validate(&config)?; // the real script host
-        let mut st = self.st.lock().unwrap();
-        st.log.push(format!("configure {}", config.scripts.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join("+")));
-        st.configured = Some(config);
-        Ok(())
-    }
-    fn start(&self) -> ControlResult<()> {
-        let first = {
             let st = self.st.lock().unwrap();
             if st.experiment.is_none() {
                 return Err(ControlError::NoExperiment);
             }
-            if matches!(st.run_state, RunState::Running | RunState::Paused { .. }) {
-                return Ok(());
+            if st.started_once {
+                return Err(ControlError::InvalidState { message: "already joined".into() });
             }
-            if !st.started_once && st.clock_unconfirmed {
+            if st.clock_unconfirmed {
                 return Err(ControlError::ClockUnconfirmed);
             }
-            !st.started_once
-        };
-        if first {
-            let config = self.st.lock().unwrap().configured.clone().unwrap_or_else(RunConfig::standard);
-            let mut loaded = config.clone();
-            loaded.initial_values.clear();
-            self.load(&loaded)?;
-            let mut st = self.st.lock().unwrap();
-            for (k, v) in &config.initial_values {
-                set_in(&mut st.vars, k, v.clone())?; // validated at the start, like the real one
-            }
-            st.started_once = true;
         }
+        let names: Vec<String> = config.scripts.iter().map(|s| s.name.clone()).collect();
+        if names.iter().any(|n| n == "cycle") && !names.iter().any(|n| n == "od_calibration") {
+            return Err(ControlError::InvalidArgument { message: "cycle needs od_calibration".into() });
+        }
+        self.load(&config)?; // the real script host
         let mut st = self.st.lock().unwrap();
-        st.run_state = RunState::Running;
-        st.log.push("start".into());
+        for sc in &mut st.scripts {
+            sc.state = ScriptState::Inactive;
+        }
+        st.started_once = true;
+        st.configured = Some(config);
+        st.run_state = RunState::Joined;
+        st.log.push(format!("join {}", names.join("+")));
         Ok(())
     }
-    fn stop(&self) -> ControlResult<()> {
+    fn activate_script(&self, name: &str) -> ControlResult<()> {
         let mut st = self.st.lock().unwrap();
-        st.run_state = RunState::Idle { error: None };
-        st.log.push("stop".into());
+        if !st.started_once {
+            return Err(ControlError::InvalidState { message: "not joined".into() });
+        }
+        if name == "cycle" && !matches!(st.vars.iter().find(|e| e.meta.name.as_str() == "od_calibration.calibrated").map(|e| &e.value), Some(Value::Bool(true))) {
+            return Err(ControlError::Script {
+                script: "cycle".into(),
+                message: "OD not calibrated in this experiment: run the calibration first".into(),
+            });
+        }
+        let owns = st.scripts.iter().find(|s| s.name == name).ok_or_else(|| ControlError::NotFound { what: format!("script {name}") })?.owns.clone();
+        for ns in &owns {
+            let busy = st.vars.iter().find(|e| e.meta.name.as_str().starts_with(&format!("{ns}.")) && matches!(&e.meta.owner, Owner::Script(o) if o != name));
+            if let Some(e) = busy {
+                return Err(ControlError::ResourceBusy { resource: ns.clone(), owner: e.meta.owner.to_string() });
+            }
+        }
+        for e in &mut st.vars {
+            if owns.iter().any(|ns| e.meta.name.as_str().starts_with(&format!("{ns}."))) && matches!(e.meta.kind, VarKind::Raw | VarKind::RawConfig) {
+                e.meta.owner = Owner::Script(name.to_string());
+            }
+        }
+        st.scripts.iter_mut().find(|s| s.name == name).unwrap().state = ScriptState::Idle;
+        st.var_version += 1;
+        st.log.push(format!("activate {name}"));
+        Ok(())
+    }
+    fn deactivate_script(&self, name: &str) -> ControlResult<()> {
+        let mut st = self.st.lock().unwrap();
+        let sc = st.scripts.iter_mut().find(|s| s.name == name).ok_or_else(|| ControlError::NotFound { what: format!("script {name}") })?;
+        sc.state = ScriptState::Inactive;
+        let me = Owner::Script(name.to_string());
+        for e in &mut st.vars {
+            if e.meta.owner == me {
+                e.meta.owner = Owner::None;
+            }
+        }
+        st.var_version += 1;
+        st.log.push(format!("deactivate {name}"));
+        Ok(())
+    }
+    fn deactivate_all(&self) -> ControlResult<()> {
+        let names: Vec<String> = self.st.lock().unwrap().scripts.iter().map(|s| s.name.clone()).collect();
+        for n in names {
+            self.deactivate_script(&n)?;
+        }
+        self.st.lock().unwrap().log.push("all_off".into());
         Ok(())
     }
     fn history(&self, query: HistoryQuery) -> ControlResult<History> {
@@ -447,16 +470,12 @@ impl ReactorControl for FakeReactor {
                     boot_epoch: 1,
                 },
             },
-            MeasureRequest::Od { .. } => MeasureResult::Od { od: 0.75, raw: 30000.0 },
+            MeasureRequest::Od { .. } => MeasureResult::Od { od: Some(0.75), raw: 30000.0 },
             MeasureRequest::Fp { bands, .. } => MeasureResult::Fp {
                 base: 1000.0,
                 emit: bands.iter().skip(1).enumerate().map(|(i, _)| 0.25 * (i as f64 + 1.0)).collect(),
             },
         })
-    }
-    fn calibrate_od(&self, request: CalibrateOd) -> ControlResult<OdCalibration> {
-        self.st.lock().unwrap().log.push(format!("calibrate {:?}", request));
-        Ok(OdCalibration { raw: request.raw.unwrap_or(1.0), od_zero: 60000.0 })
     }
     fn join_experiment(&self, experiment: ExperimentRef) -> ControlResult<()> {
         self.st.lock().unwrap().experiment = Some(experiment);

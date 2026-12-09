@@ -16,13 +16,13 @@
 //! | `POST /reactors/{id}/release/{resource}` | `release_manual` |
 //! | `GET  /reactors/{id}/scripts` | `status().scripts` |
 //! | `GET  /reactors/{id}/scripts/{name}/state` | `script_state` |
-//! | `PUT  /reactors/{id}/config` (`RunConfig`) | `configure` |
-//! | `POST /reactors/{id}/start`, `/stop` | `start`, `stop` |
+//! | `POST /reactors/{id}/join` (`RunConfig`; empty body: the standard set) | `join`: add the reactor to the current experiment, all scripts inactive |
+//! | `POST /reactors/{id}/scripts/{name}/activate`, `/deactivate` | `activate_script`, `deactivate_script` |
+//! | `POST /reactors/{id}/all_off` | `deactivate_all` (urgent lane) |
 //! | `PUT  /reactors/{id}/name` `{"name": s or null}` | supervisor `set_reactor_name` |
 //! | `GET  /reactors/{id}/history?since_t_exp=&names=a,b` | `history` |
 //! | `GET  /reactors/{id}/records?after_seq=&limit=&before_seq=&kinds=&events=&sources=` | `records` (without `after_seq` / `before_seq`: the latest `limit`; `before_seq=0`: newest first, page backwards) |
 //! | `POST /reactors/{id}/measure` (`MeasureRequest`) | `measure` |
-//! | `POST /reactors/{id}/calibrate_od` (`CalibrateOd`) | `calibrate_od` |
 //! | `POST /reactors/{id}/restart`, `/reset_fault`, `/reset_heater_lock` | supervisor |
 //! | `GET  /time`, `POST /time/confirm` `{"now": epoch_ms}` | `time_status`, `confirm_time` |
 //! | `GET  /experiments`, `GET /experiments/current` | `list_experiments`, `current_experiment` |
@@ -73,14 +73,14 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/reactors/{id}/release/{resource}", post(release_manual))
         .route("/reactors/{id}/scripts", get(scripts))
         .route("/reactors/{id}/scripts/{name}/state", get(script_state))
-        .route("/reactors/{id}/config", put(configure))
-        .route("/reactors/{id}/start", post(start))
-        .route("/reactors/{id}/stop", post(stop))
+        .route("/reactors/{id}/join", post(join))
+        .route("/reactors/{id}/scripts/{name}/activate", post(activate))
+        .route("/reactors/{id}/scripts/{name}/deactivate", post(deactivate))
+        .route("/reactors/{id}/all_off", post(all_off))
         .route("/reactors/{id}/name", put(set_name))
         .route("/reactors/{id}/history", get(history))
         .route("/reactors/{id}/records", get(records))
         .route("/reactors/{id}/measure", post(measure))
-        .route("/reactors/{id}/calibrate_od", post(calibrate_od))
         .route("/reactors/{id}/restart", post(restart))
         .route("/reactors/{id}/reset_fault", post(reset_fault))
         .route("/reactors/{id}/reset_heater_lock", post(reset_heater_lock))
@@ -404,21 +404,33 @@ async fn script_state(
     Ok(Json(r.script_state(name).await?))
 }
 
-async fn configure(State(s): S, Path(id): Path<String>, Json(c): Json<RunConfig>) -> ApiResult<Json<Json_>> {
+async fn join(State(s): S, Path(id): Path<String>, body: axum::body::Bytes) -> ApiResult<Json<Json_>> {
+    let config = if body.iter().all(u8::is_ascii_whitespace) {
+        RunConfig::standard()
+    } else {
+        serde_json::from_slice::<RunConfig>(&body).map_err(|e| ApiError::bad_request(format!("run configuration: {e}")))?
+    };
     let r = s.backend.reactor(&device_id(&id)?).await?;
-    r.configure(c).await?;
+    r.join(config).await?;
     Ok(ok())
 }
 
-async fn start(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Json_>> {
+async fn activate(State(s): S, Path((id, name)): Path<(String, String)>) -> ApiResult<Json<Json_>> {
     let r = s.backend.reactor(&device_id(&id)?).await?;
-    r.start().await?;
+    r.activate_script(name).await?;
     Ok(ok())
 }
 
-async fn stop(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Json_>> {
+async fn deactivate(State(s): S, Path((id, name)): Path<(String, String)>) -> ApiResult<Json<Json_>> {
+    // Switching off is a safety action: the urgent lane.
     let r = s.backend.reactor_urgent(&device_id(&id)?).await?;
-    r.stop().await?;
+    r.deactivate_script(name).await?;
+    Ok(ok())
+}
+
+async fn all_off(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Json_>> {
+    let r = s.backend.reactor_urgent(&device_id(&id)?).await?;
+    r.deactivate_all().await?;
     Ok(ok())
 }
 
@@ -499,11 +511,6 @@ async fn records(State(s): S, Path(id): Path<String>, Query(q): Query<RecordPara
 async fn measure(State(s): S, Path(id): Path<String>, Json(m): Json<MeasureRequest>) -> ApiResult<Json<MeasureResult>> {
     let r = s.backend.reactor(&device_id(&id)?).await?;
     Ok(Json(r.measure(m).await?))
-}
-
-async fn calibrate_od(State(s): S, Path(id): Path<String>, Json(c): Json<CalibrateOd>) -> ApiResult<Json<OdCalibration>> {
-    let r = s.backend.reactor(&device_id(&id)?).await?;
-    Ok(Json(r.calibrate_od(c).await?))
 }
 
 async fn restart(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Json_>> {

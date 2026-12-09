@@ -111,7 +111,7 @@ async fn set_variable_and_error_mapping() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn release_scripts_config_lifecycle() {
+async fn release_scripts_join_and_controllers() {
     let s = Stack::new();
     let r = |p: &str| format!("/api/v2/reactors/{A}/{p}");
 
@@ -120,34 +120,51 @@ async fn release_scripts_config_lifecycle() {
     assert!(s.a.log().contains(&"release led_a".to_string()));
 
     let (st, sc) = s.get(&r("scripts")).await;
-    assert_eq!((st, sc.as_array().unwrap().len()), (StatusCode::OK, 2));
+    assert_eq!((st, sc.as_array().unwrap().len()), (StatusCode::OK, 3));
     let (st, state) = s.get(&r("scripts/cycle/state")).await;
     assert_eq!((st, &state["cycles"]), (StatusCode::OK, &json!(3)));
     let (st, e) = s.get(&r("scripts/nope/state")).await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::NOT_FOUND, "not_found"));
 
-    let cfg = json!({"scripts": [{"name": "thermostat", "source": {"kind": "library", "path": "std/thermostat.rhai"}}],
-                     "initial_values": {"thermostat.target": 30.0}});
-    let (st, _) = s.put(&r("config"), cfg).await;
-    assert_eq!(st, StatusCode::OK);
-    let cfg = s.a.st.lock().unwrap().configured.clone().unwrap();
-    assert_eq!(cfg.scripts[0].name, "thermostat");
-
-    // Start needs an experiment.
-    let (st, e) = s.post(&r("start"), None).await;
+    // Joining needs an experiment.
+    let (st, e) = s.post(&r("join"), None).await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::CONFLICT, "no_experiment"));
-
     let (st, _) = s.post("/api/v2/experiments", Some(json!({"name": "e1"}))).await;
     assert_eq!(st, StatusCode::CREATED);
-    let (st, _) = s.post(&r("start"), None).await;
+    // cycle without od_calibration is refused; a bad body too.
+    let cfg = json!({"scripts": [{"name": "cycle", "source": {"kind": "library", "path": "std/cycle.rhai"}}]});
+    let (st, e) = s.call("POST", &r("join"), Some(cfg)).await;
+    assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::BAD_REQUEST, "invalid_argument"));
+    let (st, _) = s.call("POST", &r("join"), Some(json!({"scripts": 3}))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // Empty body: the standard set; everything inactive.
+    let (st, _) = s.post(&r("join"), None).await;
     assert_eq!(st, StatusCode::OK);
+    let cfg = s.a.configured().unwrap();
+    assert_eq!(cfg.scripts.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["thermostat", "od_calibration", "cycle"]);
     let (_, one) = s.get(&format!("/api/v2/reactors/{A}")).await;
-    assert_eq!(one["status"]["run_state"]["state"], "running");
+    assert_eq!(one["status"]["run_state"]["state"], "joined");
     assert_eq!(one["status"]["joined"], true);
-    let (st, _) = s.post(&r("stop"), None).await;
+    assert!(one["status"]["scripts"].as_array().unwrap().iter().all(|x| x["state"]["state"] == "inactive"));
+    let (st, e) = s.post(&r("join"), None).await;
+    assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::CONFLICT, "invalid_state"));
+
+    // Controllers: the cycle refuses before calibration, with its own message.
+    let (st, e) = s.post(&r("scripts/cycle/activate"), None).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(e["error"]["kind"], "script");
+    assert!(e["error"]["message"].as_str().unwrap().contains("OD not calibrated"), "{e}");
+    let (st, _) = s.post(&r("scripts/thermostat/activate"), None).await;
     assert_eq!(st, StatusCode::OK);
-    let (_, one) = s.get(&format!("/api/v2/reactors/{A}")).await;
-    assert_eq!(one["status"]["run_state"]["state"], "idle");
+    assert_eq!(s.a.owner("heater.duty").to_string(), "script:thermostat");
+    let (st, _) = s.post(&r("scripts/nope/activate"), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = s.post(&r("scripts/thermostat/deactivate"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(s.a.owner("heater.duty").to_string(), "none");
+    let (st, _) = s.post(&r("all_off"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(s.a.log().contains(&"all_off".to_string()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -217,9 +234,9 @@ async fn measurements_and_calibration() {
     let (st, _) = s.post(&m, Some(json!({"kind": "bogus"}))).await;
     assert!(st.is_client_error());
 
-    let (st, r) = s.post(&format!("/api/v2/reactors/{A}/calibrate_od"), Some(json!({"actual_od": 0.5, "raw": 40000.0}))).await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(r["od_zero"], 60000.0);
+    // The one-shot calibration is gone (UI-BACKEND.md B2).
+    let (st, _) = s.post(&format!("/api/v2/reactors/{A}/calibrate_od"), Some(json!({"actual_od": 0.5}))).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -278,8 +295,8 @@ async fn time_confirmation_and_experiment_flow() {
     let (st, e) = s.post("/api/v2/experiments", Some(json!({"name": "again"}))).await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::CONFLICT, "experiment_active"));
 
-    // The reactors joined, start one, end the experiment (stops everything).
-    let (st, _) = s.post(&format!("/api/v2/reactors/{A}/start"), None).await;
+    // A reactor joins; ending the experiment releases it.
+    let (st, _) = s.post(&format!("/api/v2/reactors/{A}/join"), None).await;
     assert_eq!(st, StatusCode::OK);
     let (st, e) = s.post("/api/v2/experiments/current/end", None).await;
     assert_eq!(st, StatusCode::OK);
@@ -363,8 +380,8 @@ async fn many_concurrent_requests_stay_under_the_rpc_limit() {
     }
 }
 
-/// Ten slow requests hold every ordinary guard of the reactor connection: a
-/// manual stop still goes through at once (urgent lane).
+/// Ten slow requests hold every ordinary guard of the reactor connection:
+/// "all off" still goes through at once (urgent lane).
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_does_not_queue_behind_slow_requests() {
     let s = Stack::new();
@@ -374,7 +391,7 @@ async fn stop_does_not_queue_behind_slow_requests() {
     let stop = async {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         let t0 = std::time::Instant::now();
-        let r = s.post(&format!("/api/v2/reactors/{A}/stop"), None).await;
+        let r = s.post(&format!("/api/v2/reactors/{A}/all_off"), None).await;
         (r, t0.elapsed())
     };
     let (_, ((st, _), took)) = tokio::join!(slow, stop);
