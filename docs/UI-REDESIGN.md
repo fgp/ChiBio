@@ -249,8 +249,11 @@ names.
 
 ### 4.1 Reactor phases
 
-What the UI shows as a reactor's phase is derived from the reactor status,
-the controllers' states and the calibration exports (no new backend state):
+**Superseded (user, 2026-12-10): the UI holds no business logic.** It shows
+the backend's states as they are (device state, run state, each script's
+state, `od_calibration.status`) and computes no phase. A summary label, if
+wanted, would be a backend export (docs/todos.md). The table below is kept
+only as the description of the workflow's stages:
 
 | Phase | Condition |
 |---|---|

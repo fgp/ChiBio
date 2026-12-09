@@ -1,0 +1,50 @@
+// Backend states, shown as they are (no derived summary such as "Regulating":
+// the UI holds no business logic, see CLAUDE.md). This module only reads
+// fields and picks a colour per backend value.
+
+import { html } from './lib.js';
+import { Badge } from './ui.js';
+import { words } from './format.js';
+
+/** The script status of `name`, if attached. */
+export function script(r, name) {
+  return r.status?.scripts?.find((s) => s.name === name);
+}
+
+/** Whether a script is switched on: the backend's script states other than
+ *  inactive, failed and loaded (for the on/off switch). */
+export function isActive(s) {
+  if (!s) return false;
+  const st = s.state?.state;
+  return st !== 'inactive' && st !== 'failed' && st !== 'loaded';
+}
+
+const TONE = {
+  ready: 'ok', absent: 'bad', faulted: 'bad',
+  idle: 'off', joined: 'info', paused: 'warn', waiting_for_reactor: 'warn',
+};
+
+/** The reactor's states as badges: process, device (HAL) and run state. */
+export function StateBadges({ r }) {
+  if (!r.status) {
+    return html`<${Badge} tone="bad" title=${r.status_error?.message}>process not responding<//>`;
+  }
+  const hal = r.entry?.hal_state;
+  const rs = r.status.run_state;
+  const halDetail = hal?.reason ? (hal.reason.kind || JSON.stringify(hal.reason)) : '';
+  const rsDetail = rs?.reason || rs?.error || (rs?.resume_pending ? 'resume pending' : '');
+  return html`
+    ${hal && html`<${Badge} tone=${TONE[hal.state] || 'off'} title=${halDetail}>device: ${words(hal.state)}${halDetail ? ` (${words(halDetail)})` : ''}<//>`}
+    ${rs && html`<${Badge} tone=${TONE[rs.state] || 'off'} title=${rsDetail}>${words(rs.state)}${rsDetail ? `: ${rsDetail}` : ''}<//>`}`;
+}
+
+/** Attached scripts with their backend state: [{name, state, on, failed, error}]. */
+export function scriptStates(r) {
+  return (r.status?.scripts || []).map((s) => ({
+    name: s.name,
+    state: s.state?.state,
+    on: isActive(s),
+    failed: s.state?.state === 'failed',
+    error: s.last_error?.message || s.state?.error,
+  }));
+}

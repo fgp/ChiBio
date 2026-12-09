@@ -4,7 +4,7 @@ import { get, post, put, describe, BASE } from '../api.js';
 import { Action, Badge, Banner, Card, KV, openDialog, confirm, toast, useTicker } from '../ui.js';
 import { reactorList, reactors, experiment, timeStatus, deviceNow } from '../store.js';
 import { dateTime, duration, reactorName } from '../format.js';
-import { isActive } from '../phase.js';
+import { isActive } from '../states.js';
 import { href } from '../main.js';
 
 const TRUST = {

@@ -5,7 +5,7 @@ import { reactors, experiment } from '../store.js';
 import { Badge, Banner, openDialog, toast } from '../ui.js';
 import { put, describe } from '../api.js';
 import { reactorName } from '../format.js';
-import { phase } from '../phase.js';
+import { StateBadges } from '../states.js';
 import { href } from '../main.js';
 import { Dashboard } from '../reactor/dashboard.js';
 import { Manual } from '../reactor/manual.js';
@@ -45,7 +45,6 @@ export function ReactorPage({ id, tab }) {
     return html`<${Banner} tone="warn">No reactor with the ID ${id}. It may be unplugged or not detected yet.
       <a href="#/">Back to the overview</a><//>`;
   }
-  const ph = phase(r, experiment.value);
   const t = TABS.some(([k]) => k === tab) ? tab : 'dashboard';
   let body;
   switch (t) {
@@ -60,7 +59,7 @@ export function ReactorPage({ id, tab }) {
       <h1>${reactorName(r)}</h1>
       <button class="btn small" onClick=${() => renameDialog(r)} title="Rename">Rename</button>
       ${r.entry?.slot && html`<${Badge} tone="off">${r.entry.slot}<//>`}
-      <${Badge} tone=${ph.tone} title=${ph.detail}>${ph.label}<//>
+      <${StateBadges} r=${r} />
       <span class="muted rp-id">${r.id}</span>
     </header>
     ${!r.status && html`<${Banner} tone="bad">The reactor process does not respond${r.status_error?.message ? `: ${r.status_error.message}` : ''}.<//>`}

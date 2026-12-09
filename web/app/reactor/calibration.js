@@ -7,7 +7,7 @@ import { post, put, describe } from '../api.js';
 import { Action, Badge, Banner, Card, KV, Metric, toast } from '../ui.js';
 import { val } from '../store.js';
 import { num, words } from '../format.js';
-import { script, isActive } from '../phase.js';
+import { script, isActive } from '../states.js';
 import { href } from '../main.js';
 
 const rid = (r) => encodeURIComponent(r.id);

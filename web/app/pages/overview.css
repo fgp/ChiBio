@@ -1,12 +1,9 @@
 .ov-summary { font-size: .95rem; }
 .ov-card { display: block; color: var(--text); text-decoration: none; min-height: 44px; }
 .ov-card:hover { border-color: var(--accent); text-decoration: none; }
-.ov-card.bad { border-left: 4px solid var(--bad); }
-.ov-card.warn { border-left: 4px solid var(--warn); }
-.ov-card.ok { border-left: 4px solid var(--ok); }
 .ov-slot { font-weight: 400; font-size: .9rem; margin-left: 6px; }
 .ov-body { gap: 10px; }
-.ov-next { font-weight: 500; }
+.ov-states { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
 .ov-metrics { gap: 20px; }
 .ov-sparks { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; font-size: .8rem; }
 .spark { width: 100%; height: 30px; display: block; border-bottom: 1px solid var(--line); }

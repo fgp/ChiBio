@@ -2,23 +2,9 @@
 import { html } from '../lib.js';
 import { reactorList, experiment, val, health } from '../store.js';
 import { Badge, Banner, Metric } from '../ui.js';
-import { phase, controllers } from '../phase.js';
+import { StateBadges, scriptStates } from '../states.js';
 import { num, reactorName, words } from '../format.js';
 import { href } from '../main.js';
-
-const NEXT = {
-  down: 'Check the reactor process (System)',
-  absent: 'Plug the reactor in and rescan',
-  faulted: 'Reset the fault (System)',
-  waiting: 'Waiting for the reactor to come back',
-  paused: 'Resume or check the cause',
-  no_experiment: 'Start an experiment',
-  not_added: 'Add to experiment',
-  added: 'Calibrate OD',
-  calibrating: 'Finish calibration',
-  calibrated: 'Start cycle',
-  regulating: '',
-};
 
 /** Tiny inline SVG polyline of variable `name` over the sample records. */
 function Spark({ records, name, color }) {
@@ -43,19 +29,18 @@ function Spark({ records, name, color }) {
 }
 
 function ReactorCard({ r }) {
-  const ph = phase(r, experiment.value);
-  const next = NEXT[ph.key];
   const alerts = (r.status?.alerts || []).slice(-2);
-  const ctl = controllers(r);
+  const ctl = scriptStates(r);
+  const calStatus = val(r, 'od_calibration.status');
   const od = val(r, 'cycle.od'), ir = val(r, 'temp.ir'), gr = val(r, 'cycle.growth_rate');
   const tt = val(r, 'thermostat.target'), odt = val(r, 'cycle.od_target');
-  return html`<a class="card ov-card ${ph.tone}" href=${ph.key === 'not_added' ? href('reactor', r.id, 'setup') : href('reactor', r.id)}>
+  return html`<a class="card ov-card" href=${r.status && !r.status.joined ? href('reactor', r.id, 'setup') : href('reactor', r.id)}>
     <header>
       <h3>${reactorName(r)} <span class="muted ov-slot">${r.entry?.slot || ''}</span></h3>
-      <${Badge} tone=${ph.tone} title=${ph.detail}>${ph.label}<//>
+      <span class="ov-states"><${StateBadges} r=${r} /></span>
     </header>
     <div class="card-body stack ov-body">
-      ${(next || ph.detail) && html`<div class="ov-next">${next ? `Next: ${next}` : ''}${ph.detail ? html`<span class="muted"> ${next ? '· ' : ''}${words(ph.detail)}</span>` : ''}</div>`}
+      ${r.status && !r.status.joined && html`<div class="muted">Not in the experiment</div>`}
       ${r.status && html`
         <div class="row ov-metrics">
           ${od != null && html`<${Metric} label=${odt != null ? `OD (target ${num(odt)})` : 'OD'} value=${num(od, 3)} />`}
@@ -68,8 +53,9 @@ function ReactorCard({ r }) {
           <div><${Spark} records=${r.records} name=${['temp.ir', 'cycle.temp_ir']} color="var(--warn)" /><span class="muted">IR temp</span></div>
         </div>`}`}
       ${ctl.length > 0 && html`<div class="row ov-ctl">${ctl.map((c) => html`
-        <span class="ov-dot-label" title=${c.failed ? (c.error || 'failed') : c.on ? 'on' : 'off'}>
-          <span class="ov-dot ${c.failed ? 'failed' : c.on ? 'on' : ''}"></span>${c.name}</span>`)}</div>`}
+        <span class="ov-dot-label" title=${c.failed ? (c.error || 'failed') : words(c.state || '')}>
+          <span class="ov-dot ${c.failed ? 'failed' : c.on ? 'on' : ''}"></span>${c.name}${c.name === 'od_calibration' && calStatus
+            ? html`<span class="muted">: ${words(String(calStatus))}</span>` : ''}</span>`)}</div>`}
       ${alerts.length > 0 && html`<ul class="ov-alerts">${alerts.map((a) => html`<li>${a}</li>`)}</ul>`}
     </div>
   </a>`;
@@ -79,16 +65,15 @@ export function Overview() {
   const list = reactorList.value;
   const exp = experiment.value;
   const banners = [];
-  let regulating = 0;
   for (const r of list) {
-    const ph = phase(r, exp);
-    if (ph.key === 'regulating') regulating++;
     const n = reactorName(r);
-    if (ph.key === 'paused') banners.push(['warn', html`<b>${n}</b> is paused${ph.detail ? ': ' + words(ph.detail) : ''}.`]);
-    else if (ph.key === 'faulted') banners.push(['bad', html`<b>${n}</b> is faulted${ph.detail ? ' (' + words(ph.detail) + ')' : ''}. <a href=${href('system')}>System</a>`]);
-    else if (ph.key === 'absent') banners.push(['bad', html`<b>${n}</b> is not plugged in.`]);
-    else if (ph.key === 'down') banners.push(['bad', html`<b>${n}</b> is not responding${ph.detail ? ': ' + ph.detail : ''}. <a href=${href('system')}>System</a>`]);
-    for (const c of controllers(r)) {
+    const hal = r.entry?.hal_state;
+    const rs = r.status?.run_state;
+    if (!r.status) banners.push(['bad', html`<b>${n}</b>: the reactor process is not responding${r.status_error?.message ? ': ' + r.status_error.message : ''}. <a href=${href('system')}>System</a>`]);
+    else if (hal?.state === 'faulted') banners.push(['bad', html`<b>${n}</b>: device faulted${hal.reason?.kind ? ' (' + words(hal.reason.kind) + ')' : ''}. <a href=${href('system')}>System</a>`]);
+    else if (hal?.state === 'absent') banners.push(['bad', html`<b>${n}</b>: device absent.`]);
+    else if (rs?.state === 'paused') banners.push(['warn', html`<b>${n}</b>: paused${rs.reason ? ': ' + rs.reason : ''}.`]);
+    for (const c of scriptStates(r)) {
       if (c.failed) banners.push(['bad', html`<b>${n}</b>: script <b>${c.name}</b> failed${c.error ? ': ' + c.error : ''}.`]);
     }
   }
@@ -96,7 +81,7 @@ export function Overview() {
   return html`<div class="stack">
     ${banners.map(([tone, body]) => html`<${Banner} tone=${tone}>${body}<//>`)}
     <div class="ov-summary muted">
-      ${total === 0 ? 'No reactors' : `${total} reactor${total === 1 ? '' : 's'}, ${regulating} regulating`}
+      ${total === 0 ? 'No reactors' : `${total} reactor${total === 1 ? '' : 's'}`}
       ${!health.value?.hal && total > 0 ? ' · HAL down' : ''}
     </div>
     ${total === 0

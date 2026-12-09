@@ -8,7 +8,7 @@ import { html, useState } from '../lib.js';
 import { post, put, describe } from '../api.js';
 import { Action, Badge, Banner, KV, toast } from '../ui.js';
 import { val } from '../store.js';
-import { isActive } from '../phase.js';
+import { isActive } from '../states.js';
 import { href } from '../main.js';
 import { num } from '../format.js';
 import { libraryEntry } from './setup.js';
