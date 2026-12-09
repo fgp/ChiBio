@@ -16,7 +16,7 @@ docs/STATE.md, docs/RPC.md); the user signed them off on 2026-12-09
 | B1 | Reactors join experiments; controllers switched individually (no run start/stop) | phases, calibration, Start cycle (§3.4, §3.7a, §4) | yes |
 | B2 | OD calibration as a script | §3.7a | yes |
 | B3 | Variable metadata additions | generated controls (§3.5 C8) | yes |
-| B4 | Long-range history | charts with time ranges (§3.8 D2) | yes (RPC) |
+| B4 | Long-range history | charts with time ranges (§3.8 D2) | yes (shared read code, `ExperimentInfo` path; no RPC) |
 | B5 | Script library and dry-run validation | reactor setup (§3.4 R2, R3) | yes (RPC) |
 | B6 | Event queries | Events page (§3.9 E2) | yes (RPC) |
 | B7 | Experiment notes | §3.2 X6 | yes (RPC, schema) |
@@ -81,6 +81,13 @@ resources.
 * **All off:** `ReactorControl::deactivate_all()` on the urgent lane (the
   "stop" button of the UI for one reactor: every controller off, outputs
   safe). Not a lifecycle change: the reactor stays in the experiment.
+* **Deactivation works in every state** (review B-S2): `deactivate_script`
+  and `deactivate_all` are accepted in every state of a joined reactor,
+  including `Paused` and `WaitingForReactor`. They change the active set
+  (and the checkpoint, below) even when nothing can be released at the HAL
+  at that moment. The reply means ownership is released; the outputs are
+  off at the latest when the lease expires (30 s). A paused reactor resumes
+  only the scripts still active.
 * **Status:** `ScriptState` gains `Inactive`; `ScriptStatus` reports it. A
   failed script is inactive and failed; activating it again clears the
   failure.
@@ -88,7 +95,12 @@ resources.
   `{script, by: "user" | "self" | "failure" | "experiment_end"}`.
 * **Persistence:** the active set is part of the checkpoint and is restored
   on resume (a resume re-activates exactly the scripts that were active,
-  without running the activation check again).
+  without running the activation check again). `join` and **every change
+  of the active set** (activate; deactivate by user, self, failure or
+  experiment end; `deactivate_all`) write their event record and a
+  checkpoint immediately and durably, as start and stop do today (D20),
+  not on the 15-min checkpoint interval (review B-S1). Otherwise a crash
+  shortly after "All off" would bring the controllers back on.
 * Variables of inactive scripts exist (declared at the join); options and
   writable exports remain writable.
 * Later, scripts might activate others (`activate("cycle")`); not needed
@@ -137,7 +149,13 @@ Workflow: UI-REDESIGN.md §3.7a. Backend parts:
 * **`scripts/std/od_calibration.rhai`** (new). Owns `stir`. Options:
   `true_od` (default 0), the settling parameters (EW factor, relative
   tolerance, `n_min`, interval, temperature tolerance and hold time),
-  `stir_level`. Exports: `zero` (persisted), `calibrated` (bool,
+  `stir_level`, `wait_temperature` (bool, default true: wait until the
+  temperature is within tolerance of `thermostat.target` before measuring;
+  the UI clears it when the thermostat is not active, since a script cannot
+  see whether another script is active; review B-S3). `od_calibration`
+  requires `thermostat` in the same run configuration (checked at the
+  join). The temperature is taken with `read_temperatures()`, not from the
+  sampled `temp.ir`. Exports: `zero` (persisted), `calibrated` (bool,
   persisted), `status` (`waiting_temperature` / `measuring` / `settled`),
   progress values (readings, mean, standard error,
   slope, temperature deviation), `message`. The script alone decides when
@@ -218,6 +236,26 @@ day, zoom) need:
   copied). This relaxes the rule that the web service only talks RPC: it
   may also open experiment databases read-only (docs/ARCHITECTURE notes and
   REFACTORING.md G1 to be updated).
+* **Reader rules** (review): a reader must never hold up the writers or
+  let the WAL grow:
+  * each chunk is materialised and its read transaction ended before the
+    next; never stream an HTTP response from an open cursor; a time limit
+    per statement;
+  * the supervisor's durability tick alerts when the WAL exceeds a size
+    (e.g. 64 MB); `wal_checkpoint(TRUNCATE)` at `end_experiment` and
+    shutdown tolerates and retries a busy result;
+  * the reader needs write access to the experiment folder for the `-shm`
+    file (everything runs as root today), and checks `user_version`,
+    refusing a newer schema cleanly;
+  * the database lags the reactor by up to 60 s (flush interval): charts
+    join the range with the live stream by `seq`;
+  * `from_t_exp` / `to_t_exp` are corrected times; each point carries the
+    tentative/unresolved flag of its segment (UI-REDESIGN D5);
+  * range lookups use an index on `(dev, t_exp)` (added with the B7
+    migration) or a binary search on `(dev, seq)`;
+  * the shared read code lives in a small crate (e.g. `chibio-store-read`)
+    so `chibio-web` does not link the control runtime.
+  There is no RPC for B4.
 
 ## B5. Script library and dry-run validation
 
