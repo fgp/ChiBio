@@ -46,7 +46,7 @@ function segmentHook(rowsRef) {
   };
 }
 
-export function Chart({ title, unit, series, rows, height = 220 }) {
+export function Chart({ title, unit, series, rows, height = 220, xRange, onZoom }) {
   const el = useRef();
   const plot = useRef();
   const rowsRef = useRef(rows);
@@ -55,6 +55,10 @@ export function Chart({ title, unit, series, rows, height = 220 }) {
   const data = useMemo(() => toData(series, rows), [key, rows]);
   const dataRef = useRef(data);
   dataRef.current = data;
+  const xr = useRef(xRange);
+  xr.current = xRange;
+  const zoomCb = useRef(onZoom);
+  zoomCb.current = onZoom;
 
   useEffect(() => {
     const box = el.current;
@@ -62,9 +66,9 @@ export function Chart({ title, unit, series, rows, height = 220 }) {
     const opts = {
       width: Math.max(box.clientWidth, 200),
       height,
-      scales: { x: { time: false } },
+      scales: { x: { time: false, range: (u, mn, mx) => (xr.current ? xr.current : [mn, mx]) } },
       legend: { live: true },
-      cursor: { drag: { x: true, y: false } },
+      cursor: { drag: { x: true, y: false, setScale: false } },
       axes: [
         { label: 'experiment time (h)', stroke: '#687684', grid: { stroke: '#eceff2' } },
         { label: unit, stroke: '#687684', grid: { stroke: '#eceff2' }, size: 56 },
@@ -76,7 +80,16 @@ export function Chart({ title, unit, series, rows, height = 220 }) {
           dash: s.dash ? [6, 4] : undefined,
         })),
       ],
-      hooks: { draw: [segmentHook(rowsRef)] },
+      hooks: {
+        draw: [segmentHook(rowsRef)],
+        setSelect: [(u) => {
+          if (u.select.width < 5) return;
+          const a = u.posToVal(u.select.left, 'x');
+          const b = u.posToVal(u.select.left + u.select.width, 'x');
+          u.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
+          if (zoomCb.current && b > a) zoomCb.current(a, b);
+        }],
+      },
     };
     const u = new uPlot(opts, dataRef.current, box);
     plot.current = u;
@@ -88,7 +101,14 @@ export function Chart({ title, unit, series, rows, height = 220 }) {
     return () => { ro.disconnect(); u.destroy(); plot.current = null; };
   }, [key, unit, height]);
 
-  useEffect(() => { plot.current?.setData(data); }, [data]);
+  const lo = xRange ? xRange[0] : null;
+  const hi = xRange ? xRange[1] : null;
+  useEffect(() => {
+    const u = plot.current;
+    if (!u) return;
+    u.setData(data, lo == null);
+    if (lo != null) u.setScale('x', { min: lo, max: hi });
+  }, [data, lo, hi, key]);
 
   return html`<section class="card rp-chart">
     <header><h3>${title}</h3></header>
