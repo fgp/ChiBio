@@ -454,3 +454,28 @@ storage modules were removed in S2, §13):
     `events::DATA_FALLBACK`, packet/checkpoint name helpers), unused now;
     `record_dropped` has no constant there. Removing/adding them changes a
     Phase 1 contract and needs sign-off.
+
+## 14. S0 result (device, 2026-12-09; stopped early by the user)
+`examples/sqlite_bench.rs` + `tools/validation/sqlite-s0.sh` on the device,
+eMMC writes from `/sys/block/mmcblk1/stat`, only `chibio-web` running
+besides. Two runs before the user stopped the series (the remaining
+variants would not change the decision enough to justify hours of device
+time):
+
+| Run | Duration | Written | Rate |
+|---|---|---|---|
+| idle (OS only) | 30 min | 0.94 MB | 44.7 MB/day device-wide |
+| tick design, page 4096, 4 writers (1 commit/min each, 4 samples × 12 values, checkpoint each commit) | 35 min | 19.1 MB, ≈ 37 write I/Os/min | steady 0.55 MB/min ≈ 795 MB/day ⇒ **≈ 190 MB/day per reactor** (idle subtracted) |
+
+* About 4× less than the packet storage (≈ 700 MB/day per reactor), but
+  above the 100 MB/day goal.
+* The data itself grows by a few KB per minute; the volume comes from page
+  granularity: each commit touches ≈ 8–10 pages (records, sample_values,
+  segments and checkpoints B-trees, freed checkpoint pages), each written
+  to the WAL and again to the database by the tick, 4 KiB each.
+* Not measured: `synchronous=FULL` per commit, page size 1024, 2 writers.
+  Page size is the most promising lever (≈ 4× fewer bytes per touched
+  page; it is a schema-creation setting, `PAGE_SIZE` in `schema.rs`). Other
+  levers: a checkpoint every 5 min instead of every commit, smaller
+  checkpoint JSON. To be decided with the real stack in S5, whose soak
+  measures the actual rate.
