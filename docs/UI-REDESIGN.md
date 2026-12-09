@@ -226,7 +226,7 @@ calibrated again.
 | ID | Feature | Prio | Legacy |
 |---|---|---|---|
 | E1 | Alert banners (paused, faulted, script failed, heater lock, clock) | M | adapter |
-| E2 | Event log per reactor (joined, controllers on/off, resume, script errors, ownership, device unavailable, heater lock, variable writes, calibrations), filterable | M | terminal |
+| E2 | Event log per reactor (joined, controllers on/off, resume, script errors, ownership, device unavailable, heater lock, variable writes, calibrations), filterable. **Removed from the UI for now (user, 2026-12-09)**: the UI may not read records; waits for a backend log API that serves the log for display (docs/todos.md) | M | terminal |
 | E3 | Script status: state, timers, last run, failures, last error with line/column | M | no |
 | E4 | Script source view; committed `state` map | L | no |
 | E5 | Notifications when the page is in the background (browser notifications) | L | no |
@@ -288,10 +288,9 @@ it.
 │   ├ Manual          outputs (LEDs, laser, UV, stir, pumps) with owner,
 │   │                 release, all off; measurements (spectrum, temperatures,
 │   │                 OD, FP)
-│   ├ Setup           scripts to attach (preset, light, custom program),
-│   │                 validate, Add to experiment; read-only afterwards
-│   │                 (scripts, origin, hash)
-│   └ Events          the reactor's events, filterable by kind/source
+│   └ Setup           scripts to attach (preset, light, custom program),
+│                     validate, Add to experiment; read-only afterwards
+│                     (scripts, origin, hash)
 ├ Experiments         current + past, CSV export per reactor, reactor names
 └ System              HAL health, processes, clock confirm, rescan,
                       reset fault / heater lock, safety profile, versions
@@ -432,7 +431,7 @@ is built once, on the new model (phase 2).
 |---|---|---|
 | U6 | **Generated controls** from metadata (C8) with labels, choices, groups, steps; curated layouts refined (needs B3) | a custom script's options appear with proper controls without UI code |
 | U7 | **Setup tools**: library browser with declarations, validation before adding (R3) (needs B5) | errors with script line before adding |
-| U8 | **History and events** (D2 and E2 done; E3 open): chart time ranges and zoom (D2) (needs B4); Events page with filters and paging (E2 full) (needs B6); script status details (E3) | 24 h and whole-run charts without loading all records; events paged backwards |
+| U8 | **History and events** (D2 done; E2 removed again, see §3.9; E3 open): chart time ranges and zoom (D2) (needs B4); Events page with filters and paging (E2 full) (needs B6); script status details (E3) | 24 h and whole-run charts without loading all records; events paged backwards |
 
 ### Phase 4 — device and retirement
 

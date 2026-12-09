@@ -9,7 +9,6 @@ import { phase } from '../phase.js';
 import { href } from '../main.js';
 import { Dashboard } from '../reactor/dashboard.js';
 import { Manual } from '../reactor/manual.js';
-import { Events } from '../reactor/events.js';
 import { Setup } from '../reactor/setup.js';
 import { Controllers } from '../reactor/controllers.js';
 import { Calibration } from '../reactor/calibration.js';
@@ -20,7 +19,6 @@ const TABS = [
   ['calibration', 'Calibration'],
   ['manual', 'Manual'],
   ['setup', 'Setup'],
-  ['events', 'Events'],
 ];
 
 function renameDialog(r) {
@@ -53,7 +51,6 @@ export function ReactorPage({ id, tab }) {
   switch (t) {
     case 'dashboard': body = html`<${Dashboard} r=${r} />`; break;
     case 'manual': body = html`<${Manual} r=${r} />`; break;
-    case 'events': body = html`<${Events} r=${r} />`; break;
     case 'controllers': body = html`<${Controllers} r=${r} />`; break;
     case 'calibration': body = html`<${Calibration} r=${r} />`; break;
     default: body = html`<${Setup} r=${r} />`;

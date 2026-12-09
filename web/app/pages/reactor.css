@@ -39,12 +39,5 @@
 .rp-bar-l { color: var(--muted); }
 h4 { margin: 14px 0 6px; font-size: .95rem; }
 
-/* events */
-.rp-filter { margin-bottom: 10px; }
-.rp-filter select { min-height: 38px; }
-.rp-scroll { overflow-x: auto; }
-.rp-nowrap { white-space: nowrap; }
-.rp-details { font-family: ui-monospace, monospace; font-size: .85rem; overflow-wrap: anywhere; }
-.rp-events tr.rp-bad td { background: var(--bad-bg); }
 .rp-range { gap: 6px; margin-bottom: 10px; flex-wrap: wrap; align-items: center; }
 .rp-range .muted { margin-left: 8px; }
