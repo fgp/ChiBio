@@ -4,12 +4,14 @@
 //! * [`api`]: `/api/v2`, the JSON interface, a thin layer over the
 //!   supervisor's `ControlService` and the reactors' `ReactorControl`
 //!   (async chibio-rpc clients, see [`backend`]).
+//! * [`assets`]: the frontend (`web/`), embedded or from `--web-root`.
 //! * [`stream`]: the live stream (`/api/v2/stream`, SSE) and state snapshot
 //!   (`/api/v2/state`), fed by one shared poller.
 //!
 //! The service keeps no experiment data.
 
 pub mod api;
+pub mod assets;
 pub mod backend;
 pub mod error;
 pub mod stream;
@@ -24,6 +26,8 @@ use axum::Router;
 pub struct AppState {
     pub backend: backend::Backend,
     pub hub: stream::Hub,
+    /// Serve the frontend from this directory instead of the embedded copy.
+    pub web_root: Option<PathBuf>,
 }
 
 impl AppState {
@@ -35,11 +39,25 @@ impl AppState {
 
     /// As [`new`](Self::new) with another poll interval of the live stream.
     pub fn with_poll_interval(supervisor_socket: impl Into<PathBuf>, interval: Duration) -> Arc<Self> {
-        Arc::new(AppState { backend: backend::Backend::new(supervisor_socket), hub: stream::Hub::new(interval) })
+        Self::with_options(supervisor_socket, interval, None)
+    }
+
+    /// All options: poll interval of the live stream, frontend directory.
+    pub fn with_options(supervisor_socket: impl Into<PathBuf>, interval: Duration, web_root: Option<PathBuf>) -> Arc<Self> {
+        Arc::new(AppState {
+            backend: backend::Backend::new(supervisor_socket),
+            hub: stream::Hub::new(interval),
+            web_root,
+        })
     }
 }
 
-/// The complete router: `/api/v2`.
+/// The complete router: `/api/v2` and the frontend.
 pub fn router(state: Arc<AppState>) -> Router {
-    Router::new().nest("/api/v2", api::router()).with_state(state)
+    Router::new()
+        .nest("/api/v2", api::router())
+        .route("/api", axum::routing::any(|| async { error::ApiError::not_found("no such endpoint") }))
+        .route("/api/{*rest}", axum::routing::any(|| async { error::ApiError::not_found("no such endpoint") }))
+        .fallback(assets::serve)
+        .with_state(state)
 }

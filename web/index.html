@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chi.Bio</title>
+<link rel="icon" href="app/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="vendor/uPlot.min.css">
+<link rel="stylesheet" href="app/style.css">
+<link rel="stylesheet" href="app/pages/overview.css">
+<link rel="stylesheet" href="app/pages/system.css">
+<link rel="stylesheet" href="app/pages/reactor.css">
+<link rel="stylesheet" href="app/pages/experiments.css">
+<!-- No build step: bare imports resolve to the vendored builds (web/vendor/README.md). -->
+<script type="importmap">
+{
+  "imports": {
+    "preact": "./vendor/preact.mjs",
+    "preact/hooks": "./vendor/preact-hooks.mjs",
+    "@preact/signals-core": "./vendor/signals-core.mjs",
+    "@preact/signals": "./vendor/signals.mjs",
+    "htm": "./vendor/htm.mjs",
+    "uplot": "./vendor/uPlot.esm.js"
+  }
+}
+</script>
+<script type="module" src="app/main.js"></script>
+</head>
+<body>
+<div id="app"><p class="boot">Loading…</p></div>
+<noscript>The Chi.Bio interface needs JavaScript.</noscript>
+</body>
+</html>
