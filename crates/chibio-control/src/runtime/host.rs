@@ -184,6 +184,8 @@ pub struct ScriptHost {
     /// stop cannot release the new run's ownership (owner key = script name).
     op: Mutex<()>,
     inner: Mutex<Inner>,
+    /// When the current pause began (`None`: not paused).
+    paused_at: Mutex<Option<chibio_clock::MonoTime>>,
     /// Tests: fail the n-th (0-based) thread spawn of the next `start`.
     #[cfg(test)]
     pub(super) fail_spawn: Mutex<Option<usize>>,
@@ -215,6 +217,7 @@ impl ScriptHost {
             env: Env::new(env),
             op: Mutex::new(()),
             inner: Mutex::new(Inner::default()),
+            paused_at: Mutex::new(None),
             #[cfg(test)]
             fail_spawn: Mutex::new(None),
         }
@@ -387,6 +390,7 @@ impl ScriptHost {
         // State, timers, slots.
         env.timeline.set(opts.t_exp);
         env.paused.store(false, Ordering::SeqCst);
+        *lock(&self.paused_at) = None;
         let now = opts.t_exp;
         let mut slots = Vec::new();
         let mut runnable = Vec::new();
@@ -549,15 +553,39 @@ impl ScriptHost {
     /// Pauses the run (device faulted / absent, HAL down): no new handler
     /// runs start; a run in progress finishes (its failures do not count
     /// towards `Failed`). State and timers are kept.
+    ///
+    /// Handler deadlines are suspended while paused: a handler blocked on the
+    /// HAL during the outage is not failed for overrunning; on `resume` its
+    /// deadline moves out by the length of the pause.
     pub fn pause(&self) {
+        let mut at = lock(&self.paused_at);
+        if at.is_none() {
+            *at = Some(self.env.clock.now());
+        }
         self.env.paused.store(true, Ordering::SeqCst);
     }
 
     /// Ends a pause: due handlers run once (`ev.missed` counts the rest).
     pub fn resume(&self) {
+        let paused_for = lock(&self.paused_at)
+            .take()
+            .map(|t| self.env.clock.now().saturating_duration_since(t));
+        let g = lock(&self.inner);
+        // Before `paused` is cleared, so the monitor cannot see a deadline
+        // that passed during the pause.
+        if let Some(d) = paused_for {
+            for s in &g.slots {
+                if let Some(dl) = lock(&s.ctx.run).deadline.as_mut() {
+                    *dl = *dl + d;
+                }
+            }
+        }
         self.env.paused.store(false, Ordering::SeqCst);
-        for s in &lock(&self.inner).slots {
+        for s in &g.slots {
             s.ctx.wake.raise();
+        }
+        if let Some((m, _)) = &g.monitor {
+            m.sig.raise();
         }
     }
 
@@ -951,7 +979,8 @@ fn monitor_thread(
                 continue;
             }
             let r = lock(&s.ctx.run);
-            if let Some(d) = r.deadline {
+            // A paused run's deadlines are suspended (see `pause`).
+            if let Some(d) = r.deadline.filter(|_| !env.paused.load(Ordering::SeqCst)) {
                 if now >= d {
                     overdue.push((
                         s.clone(),
