@@ -199,7 +199,9 @@ fn c16_an_all_off_that_is_first_to_see_a_jam_quarantines_the_slot_and_runs_the_e
     }
     // The admin all-off is the first operation to hit the jam.
     let _ = r.hal.all_off(&id(ID0));
-    assert!(eventually(Duration::from_secs(3), || matches!(content(&r, Slot::M0), SlotContent::Jammed { .. })));
+    // Immediately, not eventually: without the fix the safety pass finds the
+    // jam a tick later.
+    assert!(matches!(content(&r, Slot::M0), SlotContent::Jammed { .. }), "{:?}", content(&r, Slot::M0));
     assert!(r.w().calls(Slot::M0).contains(&Call::EmergencyOff), "{:?}", r.w().calls(Slot::M0));
 }
 

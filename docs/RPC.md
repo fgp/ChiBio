@@ -56,8 +56,14 @@ in `chibio-api` (`Controller`, `Reactor`, `HalAdmin`, `ReactorControl`,
 
 Every call carries a tarpc `context` deadline = now + the method's default
 (`chibio_rpc::deadlines`); callers may pass a different one. The server
-abandons work whose deadline has passed only where that is safe (it is not
-for HAL actuator operations — they complete; the client just gets `Timeout`).
+abandons work whose deadline has passed only where that is safe: reads, and
+HAL operations a client would repeat after a `Timeout` (`acquire`, `renew`,
+`set_outputs`, `run_pump`, `scan`, `reset_*`, `reprobe_slot`) are not started
+once their deadline has passed (the HAL core also drops them from its
+executor queue), so a request that timed out cannot act later. Safety
+operations (`all_off`, `all_off_everywhere`, `stop_pumps`, `release`,
+`force_release`) are never abandoned and run on their own threads; once an
+operation has started it completes, and the client just gets `Timeout`.
 
 | Group | Default | Methods |
 |---|---|---|
