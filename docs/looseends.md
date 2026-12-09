@@ -3,12 +3,12 @@
 Things that are relevant but not covered elsewhere in the docs, and not
 clearly a bug (docs/openissues.md) or a planned enhancement (docs/todos.md).
 
-## Thermostat convergence is slow with the legacy gains
-With the legacy PI constants (P 0.25, integral 0.0005/s) the thermostat
-converges slowly: P alone leaves an offset of about 1.6 °C at 35 °C (25 °C
-ambient), which only the slow integral (time constant about 500 s) removes,
-on top of the plant's lag. In the simulator a cold start reaches 34.4 °C at
-10 min, 34.8 °C at 20 min and 35.0 °C at about 35 min; `thermostat.thermalized`
-(0.5 °C for 300 s) becomes true after about 20 min, so `od_calibration` waits
-that long. Not yet measured on the device. The gains are kept for now (user,
-2026-12-10); revisit if the convergence is too slow in practice.
+## Thermostat convergence with the legacy gains
+Measured on the device (docs/measurements/thermostat-convergence-2026-12-10.md,
+M0 and M2, cold start to 35 °C, stirring 0.5): IR ≥ 34.5 °C after 6–7 min,
+`thermalized` after 14.5 min (M2) and 18.5 min (M0), no oscillation, overshoot
+≈ 0.1–0.2 °C, steady duty ≈ 0.13. The legacy PI gains (P 0.25, I 0.0005/s)
+are close to a standard SIMC tuning for the fitted plant (≈ 70 °C per unit
+duty, τ ≈ 2300 s, effective delay ≈ 30 s); the tightest reasonable tuning
+would save about 2.5 min at twice the duty noise. Gains kept (user,
+2026-12-10). The simulator is slower (see docs/openissues.md).

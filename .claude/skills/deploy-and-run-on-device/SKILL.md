@@ -177,15 +177,21 @@ ssh chibio 'systemctl start chibio-control chibio-web'
 ssh chibio 'journalctl -u chibio-control -u chibio-web -f'
 ```
 
-**Typical safe exercise** (no heating, no pumping):
+**Typical exercise** (thermostat only, no pumping; see `chibioctl --help`):
 ```bash
-chibioctl --socket-dir /run/chibio experiment create "test"
-chibioctl --socket-dir /run/chibio reactor M0 start --std --init thermostat.target=30 --init cycle.mode=off
-chibioctl --socket-dir /run/chibio reactor M0 records --tail --limit 20
+C="chibioctl --socket-dir /run/chibio"
+$C experiment create "test"
+$C reactor M0 join --script thermostat=lib:std/thermostat.rhai
+$C reactor M0 set thermostat.target 30
+$C reactor M0 activate thermostat
+$C reactor M0 set stir.level 0.5 --hold      # manual session, released on Ctrl-C
+$C reactor M0 records --tail --limit 20
+$C reactor M0 all-off; $C experiment end
 ```
 A run with the std thermostat heats: §1 applies (target ≤ 35 °C, test
-profile, watch the temperature). Prefer `--init thermostat.target` at or
-below the ambient temperature unless regulation is the thing under test.
+profile, watch the temperature). Set `thermostat.target` at or below the
+ambient temperature unless regulation is the thing under test. The cycle
+needs `od_calibration` in the run and a calibration before it activates.
 
 ## 8. Rebooting
 Only when nothing else helps (e.g. a wedged I2C bus or kernel driver).
