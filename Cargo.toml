@@ -63,6 +63,10 @@ sha2 = "0.10"
 hex = "0.4"
 crossbeam-channel = "0.5"
 
+# --- storage (docs/SQLITE-STORAGE-PLAN.md): SQLite compiled in (no system library on
+#     the device). Newer releases need Rust > 1.85; the MSRV-aware resolver keeps this. ---
+rusqlite = { version = "0.40", features = ["bundled"] }
+
 # --- web (WP 5.1) ---
 axum = "0.8"
 tower-http = { version = "0.6", features = ["fs"] }
