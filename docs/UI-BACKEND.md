@@ -20,8 +20,8 @@ docs/STATE.md, docs/RPC.md) and need the user's sign-off (CLAUDE.md).
 | B6 | Event queries | Events page (§3.9 E2) | yes (RPC) |
 | B7 | Experiment notes | §3.2 X6 | yes (RPC, schema) |
 
-Related work in progress: script events (docs/EVENTS.md). B1 and B2 build
-on it.
+Script events (docs/EVENTS.md) are implemented on `rust`; B1 and B2 build
+on them.
 
 ---
 
@@ -92,12 +92,12 @@ resources.
   writable exports remain writable.
 * Later, scripts might activate others (`activate("cycle")`); not needed
   now.
-* Relation to script events (docs/EVENTS.md, being implemented): the
+* Relation to script events (docs/EVENTS.md): the
   activation check must be synchronous and able to refuse, so it is a
   handler kind of its own, not an event. Activation and deactivation could
   additionally be published as runtime events for other scripts to react
-  to; events for an inactive script are not delivered (⚠ dropped or kept
-  until activation? Proposal: dropped).
+  to. Events for an inactive script are **dropped** (decided, user
+  2026-12-09): a freshly activated script never sees stale events.
 
 ### B1.3 What changes in the lifecycle
 
@@ -143,7 +143,7 @@ Workflow: UI-REDESIGN.md §3.7a. Backend parts:
   the readings have settled; it then stores the zero in its `state`,
   publishes it, records the result and deactivates itself (B1). There is
   no timeout and no giving up (decided, user 2026-12-09): it runs until it
-  has settled or the user cancels it. A result at the `od.zero` clamp is
+  has settled or the user cancels it. A zero outside the plausible range (legacy limits 0 … 100 000) is
   not accepted; the script keeps measuring and says so in `message`
   (`log_warn` → alert).
   Algorithm as pure functions (EW mean/variance/slope, settling test,
@@ -157,25 +157,27 @@ Workflow: UI-REDESIGN.md §3.7a. Backend parts:
   `od_calibration.calibrated` (message: "OD not calibrated in this
   experiment: run the calibration first"); no `enabled` option (activation
   replaces it).
-* **Recording the calibration** uses script events (docs/EVENTS.md, being
-  implemented): the script `emit`s `od_calibration.settled`. A cancel is
-  the user deactivating the script, so the script cannot report it itself;
-  it shows as the runtime's `script_deactivated {by: "user"}` record (B1),
-  and the previous zero and `calibrated` stay unchanged. Events carry no data (EVENTS.md E-7), so the
-  values travel as usual: the exports (`zero`, `true_od`, the settled raw
-  mean, `status`, `message`) and one `record(#{zero, raw, true_od})` sample
-  at the end, so the values are in the data and the CSV. Assumption ⚠:
-  emitted events are also written to the record stream (so the UI's event
-  log and the calibration history, K5, can show them); EVENTS.md does not
-  say so yet.
+* **Recording the calibration.** At the end the script writes one
+  `record(#{zero, raw, true_od})` row (source `od_calibration`), so the
+  values are in the data and the CSV, and the UI's calibration display and
+  history (K2, K5) read them from there. It also `emit`s
+  `od_calibration.settled` for other scripts (docs/EVENTS.md; events carry
+  no data). Emitted events are **not** written to the record stream (as
+  implemented); the calibration does not need them there. A cancel is the
+  user deactivating the script; it shows as the runtime's
+  `script_deactivated {by: "user"}` record (B1), and the previous zero and
+  `calibrated` stay unchanged.
 * **Persistence (decided):** within the experiment only. `zero` and
   `calibrated` are persisted exports and the script's `state` is
   checkpointed, so the calibration survives restarts and stop/start within
   the experiment. A new experiment starts uncalibrated.
-* **Legacy:** the runtime's `od.zero`, `measure_od` and the API's one-shot
-  `calibrate_od` were kept for the legacy adapter, which is removed
-  (UI-REDESIGN.md U0). ⚠ Proposal: remove them with B2.
-* ⚠ The legacy LEDF OD path (`LEDFa` = 0.673) is not implemented; drop it?
+* **The old calibration is removed** (decided, user 2026-12-09): the
+  runtime's `od.zero`, `measure_od` (replaced by `measure_od_raw`), the
+  `calibrate_od` action and RPC, its API endpoint and the `od_calibrated`
+  runtime event. `od.cal_a` / `od.cal_b` stay (the curve constants the
+  cycle uses).
+* The legacy LEDF OD path (`LEDFa` = 0.673) is dropped for now (decided,
+  user 2026-12-09).
 
 Touches: `scripts/std/`, the runtime's natives (`measure`), the std-script
 tests and vectors, docs/SCRIPTING.md §5/§11.
@@ -191,7 +193,7 @@ UI can generate controls:
   store (an invalid value is rejected at write time).
 * `group` — grouping within a script's panel ("Pumps", "FP 1").
 * `step` / `precision` — numeric input step and display precision.
-* `advanced` — kept out of the main controls (e.g. `cycle.light_until`).
+* `advanced` — kept out of the main controls (internal values such as counters).
 
 The std scripts are annotated. Touches: `chibio-api::vars`, the store,
 the script host's declaration parsing, docs/SCRIPTING.md §2.1.
@@ -205,10 +207,17 @@ day, zoom) need:
 * `history_range {names, from_t_exp, to_t_exp, max_points}`: downsampled
   points (min/max or mean per bucket) from the experiment database
   (`sample_values`), with clock corrections applied (STATE.md §6.3).
-* ⚠ Where: the **reactor process** (it already has the database open and
-  knows the segments) or a read-only reader in the supervisor / web service.
-  Long read transactions must be avoided (WAL growth, STATE.md §2): read in
-  bounded chunks.
+* **Not in the reactor process** (decided, user 2026-12-09): a long query
+  must never block it. Proposal: **`chibio-web` reads the experiment
+  database itself, read-only**, on its blocking thread pool, with the path
+  from the supervisor's `ExperimentInfo` (no path building). It reads in
+  bounded chunks with short transactions (WAL growth, STATE.md §2) and
+  applies the clock corrections from the `segments` table, with the same
+  read code as the CSV export (`chibio-control::storage`, shared, not
+  copied). This relaxes the rule that the web service only talks RPC: it
+  may also open experiment databases read-only (docs/ARCHITECTURE notes and
+  REFACTORING.md G1 to be updated). Alternative: a separate small reader
+  process behind its own RPC.
 
 ## B5. Script library and dry-run validation
 
