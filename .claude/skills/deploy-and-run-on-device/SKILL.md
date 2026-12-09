@@ -1,0 +1,195 @@
+---
+name: deploy-and-run-on-device
+description: Rules and procedures for working on the real Chi.Bio device (BeagleBone, `ssh chibio`). Load BEFORE any action that touches the device — ssh, cross-compiling for armv7 and deploying binaries, running test binaries or hardware (HIL) tests there, starting the HAL/supervisor/web stack or its systemd units, actuating reactors (heater, stirrer, LEDs, laser, pumps), or changing the device clock. Covers heater safety, the legacy actuator envelope, permissions, the shared hardware lock, the watchdog, and the build/deploy/test scripts.
+---
+
+# Deploying and running on the Chi.Bio device
+
+This is real lab hardware, and you usually work unsupervised. The safety rules
+below are not optional and take precedence over any task instruction. CLI
+options of the binaries are in [docs/DEVELOPMENT.md](../../../docs/DEVELOPMENT.md);
+the safety design in [docs/SAFETY.md](../../../docs/SAFETY.md).
+
+## 1. ⚠️ HEATER SAFETY — READ THIS FIRST ⚠️
+**Be very careful with the heater. A mistake can burn out the heating
+element.**
+- **Never switch the heater on for more than 1 second** until you have proven
+  that temperature regulation works. Before any longer heating, check that:
+  - the temperature sensors (IR, internal, external) give plausible values;
+  - those values respond to heating;
+  - the control loop actually reduces the heater output as the temperature
+    approaches the target.
+- **The target temperature must never exceed 35 °C.** You work unsupervised
+  and the device isn't monitored.
+  - The production HAL allows setpoints of 0–50 °C, the legacy range, but that
+    range must not be exercised now.
+  - **Every run on the device uses the HAL's safety test profile**
+    (`safety.profile = "test"`: a 35 °C cap and a 36 °C cut-off;
+    REFACTORING.md §5.2.3a). It is the default when no `--hal-config` /
+    `--config` is given. Never pass a config with the production profile.
+  - Heating tests must check `HalHealth::safety.profile == Test` and refuse to
+    run otherwise.
+- **Every test that heats must have its own hard cut-off,** independent of the
+  regulation under test:
+  - switch the heater off if the IR temperature goes above 36 °C;
+  - switch it off if a temperature reading is missing, stale or implausible;
+  - switch it off when the test ends, errors or is interrupted.
+
+  Always set the heater with a short TTL, so the HAL switches it off by itself
+  if your code dies.
+- **Start with low duty cycles.** Watch the temperature throughout, and never
+  leave the heater running unattended or after a test finishes.
+- **If anything looks wrong,** switch the heater off at once
+  (`chibioctl hal all-off <dev>`, or stop the stack), then tell the user.
+
+## 2. ⚠️ ALL ACTUATORS: STAY WITHIN THE LEGACY RANGES ⚠️
+**The hardware is not fool-proof. Over-driving it can destroy it.** Only use
+values and sequences that the legacy software (`app.py` on `master`) uses. The
+HAL enforces these in code (REFACTORING.md §5.2.3a); `chibioctl` and
+`chibio-hal-client` additionally enforce the test limits below.
+- **Stirring:** in tests use the legacy default level **0.5**; never exceed
+  the legacy maximum of 1.0. Always start with the legacy spin-up (1.0 for
+  1.5 s, then the target; the HAL does this). Don't run high levels for long,
+  and don't switch it on and off rapidly.
+- **PWM frequencies:** never change them. Reactor PCA9685 prescale `0x03`
+  (≈1526 Hz); pump board `0x1e` (≈200 Hz).
+- **Laser:** always the legacy DAC scaling `sf = 0.303`.
+- **PWM duties:** always within [0, 1]. Pumps ∈ [-1, 1], and **only for a few
+  seconds** — the tubing isn't connected.
+- **No UV** in tests.
+- **Anything not covered here:** if you're unsure whether a value or sequence
+  is safe, look at what the legacy code does. If it doesn't do it, ask the
+  user first.
+
+## 3. The device
+- **Access:** `ssh chibio` logs in as root on the BeagleBone Black (Debian 10,
+  armv7, 1 core, 483 MB RAM, no swap). `ssh -A chibio` forwards the agent for
+  GitHub access. The login prints a banner; filter it out of parsed output.
+- `/root/chibio` is a git checkout of fgp/ChiBio, initially on `master`. The
+  legacy software runs from it through `chibio.service`
+  (`/etc/systemd/system/chibio.service`, still **enabled**).
+- Old data lives in `/root/chibio.old*` (not repositories). **Never modify or
+  delete it.**
+- **Reactors:** **M0**, device ID `49163623021729157794`, and **M2**, device
+  ID `12296622731729157794` (verified 2026-12-08). More may be connected later.
+  The standing actuation permission (§5) covers **M0**; ask the user before
+  actuating M2 or any other reactor.
+- **⚠️ The hardware watchdog powers the reactors.** If nobody toggles P8_11
+  (`gpio45`), the watchdog cuts power to all reactors and the I2C bus jams
+  (`ETIMEDOUT`/`EBUSY`, "timeout waiting for bus ready" in dmesg). The HAL
+  toggles it (legacy timing: high 50 ms, low 150 ms; 2 s boot wait). Any
+  hardware access *without* the HAL must toggle it itself, continuously,
+  and wait 2–3 s before touching I2C. When toggling stops, reactors lose power
+  — a safe state (PWM chips reset with all outputs off).
+- **GPIO:** `gpio45` watchdog, `gpio47` multiplexer RESET (keep high),
+  `gpio27` D-latch (high). All are exported as outputs.
+
+## 4. Sharing the device
+Several agents may use the device at the same time.
+- **Hardware lock.** Anything touching I2C or GPIO must hold
+  `/tmp/chibio-hw.lock`: `flock /tmp/chibio-hw.lock <cmd>` (or `flock -w 600`).
+  `chibio-hal` takes the lock itself for its lifetime and refuses to start if
+  it is held. Pure test binaries (FakeBus, serde, logic) need no lock.
+- **Only one stack drives the bus.** Never run the legacy `chibio` service, a
+  `chibio-hal`, or a hardware test concurrently. Check before you start:
+  `systemctl is-active chibio chibio-control; pgrep -a 'chibio-|app.py|gunicorn'`.
+- **Your directory:** `/root/chibio/dev/<your-branch>/` (untracked). Use `/tmp`
+  for throwaway files. Don't change tracked files of the `/root/chibio`
+  checkout unless your task says so.
+
+## 5. Permissions
+### Allowed without asking
+- Running test code and the new binaries on the device, under `/root/chibio`
+  (e.g. `/root/chibio/bin/`, `/root/chibio/dev/<branch>/`) and `/tmp`.
+- git in `/root/chibio` (fetch, pull, switch branches).
+- `systemctl stop|start|status chibio` (the legacy service). **Stop it at the
+  start of your work and leave it stopped.** It restarts after a reboot; stop
+  it again then. Don't disable it without asking.
+- Unit files named `chibio-*.service` in `/etc/systemd/system/`,
+  `systemctl daemon-reload`, and starting/stopping/restarting those units.
+- Rebooting — allowed, but **avoid it** (see §8).
+- The system clock (`date -s`, `clock_settime`, stopping/starting
+  `systemd-timesyncd`) for clock-trust tests. Restore an NTP-synchronised
+  clock afterwards (`systemctl start systemd-timesyncd`, check `timedatectl`).
+  Don't change the timesyncd configuration.
+- Actuation **on M0**: stirring within §2, the heater strictly per §1, pumps
+  for a few seconds at a time.
+- On the local machine: Rust tooling and crates as needed.
+
+### Needs the user's explicit permission, every time
+Any change outside `/root/chibio`, `/tmp` and the `chibio-*` unit files:
+packages, other systemd units, the rest of `/etc`, users, network settings,
+system-wide pip, and disabling/enabling the legacy `chibio.service`. Ask;
+don't invent workarounds. Each approval covers only that one change.
+
+## 6. Building and deploying
+Cross target `armv7-unknown-linux-musleabihf` (static musl), built with
+`cargo zigbuild`. The scripts in `deploy/` set up the environment
+(`deploy/env.sh`):
+- `~/.cargo/bin` (cargo-zigbuild) may not be on PATH — the scripts add it.
+- zig is a snap with a read-only lib dir: `ZIG_LIB_DIR` must point to the
+  writable shared copy `~/.cache/chibio/zig-lib` (created on demand by
+  `env.sh`, ~185 MB: `cp -r /snap/zig/current/lib ~/.cache/chibio/zig-lib`).
+
+```bash
+deploy/build.sh                              # all release binaries for armv7
+deploy/deploy.sh                             # build + copy to chibio:/root/chibio/dev/<branch>/bin/
+deploy/deploy.sh --no-build --dest /root/chibio/bin   # the location the systemd units use
+deploy/device-test.sh -p chibio-api          # cross-build test binaries, copy, run on the device
+CHIBIO_TEST_WRAP="flock -w 600 /tmp/chibio-hw.lock" deploy/device-test.sh -p chibio-hal -- --ignored
+```
+Env overrides: `CHIBIO_HOST` (default `chibio`), `CHIBIO_DEVICE_DIR` (default
+`/root/chibio/dev/<branch>`). The scripts refuse destinations outside
+`/root/chibio`. Hardware tests are `#[ignore]`d by default.
+
+Before replacing binaries that a running service uses, stop that service.
+
+## 7. Running the stack on the device
+**Ad hoc (development):** stop the legacy service, then run the supervisor;
+it spawns `chibio-hal` (which takes the lock and toggles the watchdog) and one
+`chibio-reactor` per device.
+```bash
+ssh chibio 'systemctl stop chibio; D=/root/chibio/dev/<branch>; \
+  $D/bin/chibio-supervisor --backend real --socket-dir /tmp/chibio \
+  --data-dir $D/data --script-dir $D/scripts'
+```
+Or the HAL alone: `chibio-hal --backend real --socket-dir /tmp/chibio`, with
+`chibio-hal-client` / `chibioctl hal …` against it. Keep socket paths short.
+
+**As services:** `deploy/chibio-control.service` (supervisor, sockets in
+`/run/chibio`, binaries from `/root/chibio/bin`, test safety profile, 
+`Conflicts=chibio.service`) and `deploy/chibio-web.service` (port 5000). They
+are installed but **disabled**; enabling them is cutover (WP 6.2) and needs
+permission because it goes with disabling the legacy unit.
+```bash
+scp deploy/chibio-*.service chibio:/etc/systemd/system/ && ssh chibio systemctl daemon-reload
+ssh chibio 'systemctl start chibio-control chibio-web'
+ssh chibio 'journalctl -u chibio-control -u chibio-web -f'
+```
+
+**Typical safe exercise** (no heating, no pumping):
+```bash
+chibioctl --socket-dir /run/chibio experiment create "test"
+chibioctl --socket-dir /run/chibio reactor M0 start --std --init thermostat.target=30 --init cycle.mode=off
+chibioctl --socket-dir /run/chibio reactor M0 records --tail --limit 20
+```
+A run with the std thermostat heats: §1 applies (target ≤ 35 °C, test
+profile, watch the temperature). Prefer `--init thermostat.target` at or
+below the ambient temperature unless regulation is the thing under test.
+
+## 8. Rebooting
+Only when nothing else helps (e.g. a wedged I2C bus or kernel driver).
+- **Before:** stop the new stack (heater and pumps off); don't leave anything
+  important only in `/tmp`.
+- **After:** ssh usually returns within ~1 minute, but can take much longer.
+  Retry for **at least 30 minutes** (every 30 s at first, then every few
+  minutes) before reporting the device as unreachable.
+- **Once back:** the legacy `chibio` service has started again — stop it. The
+  clock may be wrong until NTP syncs.
+
+## 9. When you finish
+- Stop everything you started (stack, monitors, `journalctl -f`, test loops)
+  unless the user asked for it to keep running. Leave the heater, stirrer and
+  pumps off.
+- Leave the legacy service stopped, and the clock NTP-synchronised.
+- Report what ran where (host or device), and anything that looked wrong.

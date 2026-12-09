@@ -241,7 +241,7 @@ These are recorded in project memory. Writes are only allowed inside
 `/etc/systemd/system/`, plus changing the system clock for tests (it must be
 restored afterwards). Every other change, including other systemd units,
 `/run` and the rest of `/etc`, needs explicit permission for that change.
-`CLAUDE.md` holds the authoritative list.
+The `deploy-and-run-on-device` skill (`.claude/skills/`) holds the authoritative list.
 
 **Any I2C access from new code requires stopping the legacy `chibio.service`
 first.** Two processes switching the multiplexer at the same time would corrupt

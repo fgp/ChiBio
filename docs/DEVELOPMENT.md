@@ -2,7 +2,8 @@
 
 How to build, test and deploy the Rust stack described in
 [REFACTORING.md](REFACTORING.md). Device rules (heater safety, actuator
-envelope, permissions, hardware lock) are in [`CLAUDE.md`](../CLAUDE.md) and
+envelope, permissions, hardware lock) are in the `deploy-and-run-on-device` skill
+([.claude/skills/deploy-and-run-on-device/SKILL.md](../.claude/skills/deploy-and-run-on-device/SKILL.md), summarised in [`CLAUDE.md`](../CLAUDE.md)) and
 take precedence over anything here.
 
 ## Layout
