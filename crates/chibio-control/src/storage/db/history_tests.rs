@@ -303,3 +303,28 @@ fn truncating_the_wal_tolerates_a_busy_result_and_succeeds_once_the_reader_is_go
     assert!(!r.busy, "{r:?}");
     assert_eq!(sup.wal_bytes(), 0);
 }
+
+/// A flush between the read of the database's highest `seq` and the chunk
+/// queries must not make a sample count twice: the reader counts only what
+/// is at or below that `seq`, the caller adds the rest from memory.
+#[test]
+fn records_flushed_between_the_two_reads_are_not_counted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (p, _s) = new_db(tmp.path());
+    let first: Vec<Record> = (0..10u64).map(|i| s(i + 1, i as f64, i as f64, 0, false)).collect();
+    write(&p, DEV_A, &first);
+    let a = dev(DEV_A);
+    let mut b = chibio_store_read::Buckets::new(&names(&["cycle.od"]), 0.0, 100.0, 1).unwrap();
+    let (db_last, _) = chibio_store_read::history_buckets_with(&p, &a, &mut b, &ReadLimits::default(), &[], || {
+        // The reactor flushes ten more records right here.
+        let more: Vec<Record> = (10..20u64).map(|i| s(i + 1, i as f64, i as f64, 0, false)).collect();
+        write(&p, DEV_A, &more);
+    })
+    .unwrap();
+    let h = b.finish(db_last);
+    assert_eq!(db_last, 10);
+    assert_eq!(total_n(&h, 0), 10, "the late flush belongs to the memory tail, not to this read");
+    // A read after the flush sees all twenty.
+    let h = history_range(&p, &a, &names(&["cycle.od"]), 0.0, 100.0, 1).unwrap();
+    assert_eq!((h.last_seq, total_n(&h, 0)), (20, 20));
+}

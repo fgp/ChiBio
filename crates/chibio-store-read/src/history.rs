@@ -238,6 +238,22 @@ pub fn history_buckets(
     limits: &ReadLimits,
     extra: &[chibio_api::data::Record],
 ) -> Result<(u64, ClockCorrections)> {
+    history_buckets_with(db_path, device, buckets, limits, extra, || {})
+}
+
+/// [`history_buckets`] with a test seam: `after_last_seq` runs after the
+/// database's highest `seq` was read and before the chunk queries, where a
+/// flush by the reactor can land. Records above that `seq` are never counted
+/// here (the caller adds them from memory).
+#[doc(hidden)]
+pub fn history_buckets_with(
+    db_path: &Path,
+    device: &DeviceId,
+    buckets: &mut Buckets,
+    limits: &ReadLimits,
+    extra: &[chibio_api::data::Record],
+    after_last_seq: impl FnOnce(),
+) -> Result<(u64, ClockCorrections)> {
     let names = buckets.names.clone();
     let (from_t_exp, to_t_exp) = (buckets.from, buckets.to);
     let conn = open_ro(db_path)?;
@@ -249,6 +265,7 @@ pub fn history_buckets(
         return Ok((0, c));
     };
     let db_last_seq = guarded(&conn, lim, || last_seq(&conn, dev))?;
+    after_last_seq();
     let mut corrections = ClockCorrections::from_segments(&guarded(&conn, lim, || read_segments(&conn, dev))?);
     extra.iter().for_each(|r| corrections.add(r));
     if names.is_empty() {
@@ -292,10 +309,11 @@ pub fn history_buckets(
             let mut st = conn.prepare_cached(
                 "SELECT seq, t_exp, t_tentative, segment FROM records
                  WHERE dev = ?1 AND kind = 0 AND (t_exp, seq) > (?2, ?3) AND t_exp <= ?4
+                 AND seq <= ?6
                  ORDER BY t_exp, seq LIMIT ?5",
             )?;
             let rows = st
-                .query_map(params![dev, cur_t, cur_seq, hi, chunk], |r| {
+                .query_map(params![dev, cur_t, cur_seq, hi, chunk, db_last_seq as i64], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
                 })?
                 .collect::<std::result::Result<Vec<_>, _>>()?;

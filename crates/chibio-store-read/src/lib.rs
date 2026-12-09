@@ -40,7 +40,7 @@ pub use convert::{
 pub use checkpoint::{CheckpointData, StoredCheckpoint, decode_checkpoint, encode_checkpoint, read_checkpoint};
 pub use corrections::{ClockCorrections, CorrectedTime, TimeState};
 pub use history::{
-    Buckets, HistoryRange, RangePoint, RangeSeries, ReadLimits, history_buckets, history_range, history_range_with,
+    Buckets, HistoryRange, RangePoint, RangeSeries, ReadLimits, history_buckets, history_buckets_with, history_range, history_range_with,
     last_sample_t_exp,
 };
 pub use read::{
