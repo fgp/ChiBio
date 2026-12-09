@@ -26,11 +26,15 @@ and follow it. The non-negotiable core, in case you read nothing else:
   only one stack drives the bus at a time.
 
 ## Design assumptions
+- **No compatibility, for now.** This is new software with no installed
+  base: don't spend effort on forward or backward compatibility of
+  anything (database schemas and migrations, checkpoints, RPC and HTTP
+  APIs, config files, scripts written for an older version). Change
+  formats freely; old data and old experiments may become unreadable.
+  This will change once the software is in production use.
 - **No software upgrades during an experiment.** The software is updated
-  only between experiments. Don't spend effort on compatibility of
-  in-flight state across versions (checkpoints, timers, script state of a
-  running experiment written by an older build). Ended experiments must
-  stay readable (schema migrations, `chibio-store-read`).
+  only between experiments, so in-flight state (checkpoints, timers, script
+  state) never needs to survive a version change, even later.
 
 ## Branching
 - `rust` is the integration branch. Do each work package on its own branch
