@@ -208,16 +208,15 @@ day, zoom) need:
   points (min/max or mean per bucket) from the experiment database
   (`sample_values`), with clock corrections applied (STATE.md §6.3).
 * **Not in the reactor process** (decided, user 2026-12-09): a long query
-  must never block it. Proposal: **`chibio-web` reads the experiment
-  database itself, read-only**, on its blocking thread pool, with the path
+  must never block it. **`chibio-web` reads the experiment database
+  itself, read-only** (decided, user 2026-12-09), on its blocking thread pool, with the path
   from the supervisor's `ExperimentInfo` (no path building). It reads in
   bounded chunks with short transactions (WAL growth, STATE.md §2) and
   applies the clock corrections from the `segments` table, with the same
   read code as the CSV export (`chibio-control::storage`, shared, not
   copied). This relaxes the rule that the web service only talks RPC: it
   may also open experiment databases read-only (docs/ARCHITECTURE notes and
-  REFACTORING.md G1 to be updated). Alternative: a separate small reader
-  process behind its own RPC.
+  REFACTORING.md G1 to be updated).
 
 ## B5. Script library and dry-run validation
 
