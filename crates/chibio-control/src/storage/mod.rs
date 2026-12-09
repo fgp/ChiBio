@@ -36,6 +36,7 @@
 
 pub mod checkpoint;
 pub mod corrections;
+pub mod db;
 pub mod experiment;
 pub mod export;
 pub mod io;
