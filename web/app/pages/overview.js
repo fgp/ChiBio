@@ -6,14 +6,14 @@ import { StateBadges, scriptStates } from '../states.js';
 import { num, reactorName, words } from '../format.js';
 import { href } from '../main.js';
 
-/** Tiny inline SVG polyline of variable `name` over the sample records. */
-function Spark({ records, name, color }) {
+/** Tiny inline SVG polyline of the first of `name` that has recent values. */
+function Spark({ updates, name, color }) {
   const names = Array.isArray(name) ? name : [name];
+  const has = (k) => (updates || []).some((u) => u.name === k && typeof u.value === 'number');
+  const k = names.find(has);
   const pts = [];
-  for (const rec of records || []) {
-    if (rec.kind !== 'sample') continue;
-    const v = names.map((k) => rec.values?.[k]).find((x) => typeof x === 'number');
-    if (typeof v === 'number' && Number.isFinite(v)) pts.push([rec.t_exp ?? pts.length, v]);
+  for (const u of updates || []) {
+    if (u.name === k && typeof u.value === 'number' && Number.isFinite(u.value)) pts.push([u.t_exp, u.value]);
   }
   const W = 120, H = 30;
   if (pts.length < 2) return html`<svg class="spark" viewBox="0 0 ${W} ${H}" aria-hidden="true"></svg>`;
@@ -48,9 +48,9 @@ function ReactorCard({ r }) {
           ${gr != null && html`<${Metric} label="Growth rate" value=${num(gr, 3)} unit="1/h" />`}
           ${od == null && ir == null && gr == null && html`<span class="muted">No measurements yet</span>`}
         </div>
-        ${(r.records || []).some((x) => x.kind === 'sample') && html`<div class="ov-sparks">
-          <div><${Spark} records=${r.records} name="cycle.od" color="var(--accent)" /><span class="muted">OD</span></div>
-          <div><${Spark} records=${r.records} name=${['temp.ir', 'cycle.temp_ir']} color="var(--warn)" /><span class="muted">IR temp</span></div>
+        ${(r.updates || []).length > 0 && html`<div class="ov-sparks">
+          <div><${Spark} updates=${r.updates} name="cycle.od" color="var(--accent)" /><span class="muted">OD</span></div>
+          <div><${Spark} updates=${r.updates} name=${['temp.ir', 'cycle.temp_ir']} color="var(--warn)" /><span class="muted">IR temp</span></div>
         </div>`}`}
       ${ctl.length > 0 && html`<div class="row ov-ctl">${ctl.map((c) => html`
         <span class="ov-dot-label" title=${c.failed ? (c.error || 'failed') : words(c.state || '')}>

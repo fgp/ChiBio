@@ -27,33 +27,12 @@ const CHARTS = [
   ] },
 ];
 
-function numeric(values) {
-  const o = {};
-  for (const [k, v] of Object.entries(values || {})) if (typeof v === 'number') o[k] = v;
-  return o;
-}
-
 const NAMES = [...new Set(CHARTS.flatMap((c) => c.series.flatMap((x) => x.names)))];
 const RANGES = [['1h', 'Last hour', 3600], ['6h', 'Last 6 h', 6 * 3600], ['24h', 'Last 24 h', 24 * 3600], ['all', 'Whole run', Infinity]];
 
-/** Rows (t in hours) from the in-memory history path (fallback). */
-function buildRows(points, records) {
-  const rows = (points || []).map((p) => ({
-    t: p.t_exp / 3600, values: p.values || {}, seg: p.segment, tent: !!p.t_tentative,
-  }));
-  let last = rows.length ? rows[rows.length - 1].t : -Infinity;
-  for (const r of records) {
-    if (r.kind !== 'sample' || typeof r.t_exp !== 'number') continue;
-    const t = r.t_exp / 3600;
-    if (t <= last) continue;
-    rows.push({ t, values: numeric(r.values), seg: r.segment, tent: !!r.t_tentative });
-    last = t;
-  }
-  return rows;
-}
-
-/** Long-range history (bucket means) + live samples newer than the database. */
-function buildRangeRows(hist, records, from, to) {
+/** Rows (t in hours): the history's bucket means, then the live updates
+ *  after its `last_seq` (UI-BACKEND.md B9). */
+function buildRows(hist, updates, from, to) {
   const byT = new Map();
   for (const s of hist.series) {
     for (const p of s.points) {
@@ -64,10 +43,14 @@ function buildRangeRows(hist, records, from, to) {
     }
   }
   const rows = [...byT.values()].sort((x, y) => x.t - y.t);
-  for (const r of records) {
-    if (r.kind !== 'sample' || typeof r.t_exp !== 'number' || r.seq <= hist.db_last_seq) continue;
-    if (r.t_exp < from || r.t_exp > to) continue;
-    rows.push({ t: r.t_exp / 3600, values: numeric(r.values), seg: r.segment, tent: !!r.t_tentative });
+  const want = new Set(NAMES);
+  let row = null;
+  for (const u of updates) {
+    if (u.seq <= hist.last_seq || !want.has(u.name) || typeof u.value !== 'number') continue;
+    if (u.t_exp < from || u.t_exp > to) continue;
+    // Values recorded together (one sample record) share a row.
+    if (!row || row.seq !== u.seq) rows.push((row = { t: u.t_exp / 3600, values: {}, seg: 0, tent: !!u.t_tentative, seq: u.seq }));
+    row.values[u.name] = u.value;
   }
   return rows;
 }
@@ -84,7 +67,7 @@ export function Dashboard({ r }) {
   const expKey = exp ? exp.folder || exp.name : '';
   const [rangeKey, setRangeKey] = useState('6h');
   const [zoom, setZoom] = useState(null); // [from, to] in s, or null
-  const [hist, setHist] = useState(null); // {from, to, series, db_last_seq} | {fallback: points}
+  const [hist, setHist] = useState(null); // HistoryRange + {from, to, follow, key}
   const [err, setErr] = useState(null);
   const width = useRef(800);
   const t = tExpNow(r);
@@ -98,11 +81,12 @@ export function Dashboard({ r }) {
 
   // What the loaded data covers; reload when the window changes, or when a
   // following window has slid by more than 5 %.
-  const loaded = hist && !hist.fallback ? hist : null;
+  const loaded = hist && !hist.error ? hist : null;
   const stale = follow
     ? !loaded || loaded.follow !== true || loaded.key !== rangeKey || from - loaded.from > 0.05 * span || to - loaded.to > 0.05 * span
     : !loaded || loaded.from !== from || loaded.to !== to;
-  const reqKey = `${r.id}|${expKey}|${rangeKey}|${zoom ? zoom.join(',') : ''}`;
+  // A new updates epoch: the live values restarted, reload the history.
+  const reqKey = `${r.id}|${expKey}|${rangeKey}|${zoom ? zoom.join(',') : ''}|${r.updatesEpoch}`;
   const lastReq = useRef('');
   const pending = useRef(0);
   const windowRef = useRef();
@@ -115,19 +99,18 @@ export function Dashboard({ r }) {
     lastReq.current = reqKey;
     const id = ++pending.current;
     const pts = Math.min(1000, Math.max(100, Math.round(width.current)));
-    const q = `/experiments/current/history?device=${encodeURIComponent(r.id)}&names=${NAMES.join(',')}&from=${w.from}&to=${w.to}&points=${pts}`;
-    (exp ? get(q) : Promise.reject(new Error('no current experiment')))
+    // Following: no `to`, the backend answers up to its newest value.
+    const q = `/experiments/current/history?device=${encodeURIComponent(r.id)}&names=${NAMES.join(',')}&from=${w.from}${w.follow ? '' : `&to=${w.to}`}&points=${pts}`;
+    if (!exp) { setErr(null); setHist({ error: true, series: [], last_seq: 0 }); return; }
+    get(q)
       .then((h) => { if (id === pending.current) { setErr(null); setHist({ ...h, from: w.from, to: w.to, follow: w.follow, key: rangeKey }); } })
-      .catch((e) => get(`/reactors/${encodeURIComponent(r.id)}/history`)
-        .then((h) => { if (id === pending.current) { setErr(exp ? describe(e) : null); setHist({ fallback: h.points || [], key: expKey + rangeKey + String(zoom) }); } })
-        .catch((e2) => { if (id === pending.current) { setErr(describe(e2)); setHist({ fallback: [], key: expKey + rangeKey + String(zoom) }); } }));
+      .catch((e) => { if (id === pending.current) { setErr(describe(e)); setHist({ error: true, series: [], last_seq: 0 }); } });
   }, [needLoad, reqKey]);
 
   const rows = useMemo(() => {
-    if (!hist) return [];
-    if (hist.fallback) return buildRows(hist.fallback, r.records);
-    return buildRangeRows(hist, r.records, hist.from, follow ? Infinity : hist.to);
-  }, [hist, r.records]);
+    if (!hist || hist.error) return [];
+    return buildRows(hist, r.updates, hist.from, follow ? Infinity : hist.to);
+  }, [hist, r.updates]);
   const xRange = useMemo(() => [from / 3600, to / 3600], [Math.round(from), Math.round(to)]);
   const charts = CHARTS.map((c) => ({ ...c, resolved: resolveSeries(c.series, rows) })).filter((c) => c.resolved.length);
   const tentative = rows.some((x) => x.tent);
@@ -154,13 +137,13 @@ export function Dashboard({ r }) {
       <${Metric} label="Stirring" value=${num(stir, 2)} />
       <${Metric} label="Experiment time" value=${t == null ? '–' : duration(t)} />
     </div></div>
-    ${tentative && html`<${Banner} tone="warn">Some times are provisional: the clock was not confirmed. They are corrected once it is. Dashed lines mark restarts.<//>`}
+    ${tentative && html`<${Banner} tone="warn">Some times are provisional: the clock was not confirmed. They are corrected once it is.<//>`}
     <div class="row rp-range">
       ${RANGES.map(([k, label]) => html`<button key=${k} class=${'btn' + (k === rangeKey ? ' primary' : '')} onClick=${() => { setRangeKey(k); setZoom(null); }}>${label}</button>`)}
       ${zoom && html`<button class="btn" onClick=${() => setZoom(null)}>Reset zoom</button>`}
       <span class="muted">${zoom ? 'Zoomed: ' : ''}${duration(from)} – ${duration(to)}${follow ? ' (following)' : ''}. Drag on a chart to zoom.</span>
     </div>
-    ${err && html`<${Banner} tone="warn">${hist?.fallback ? 'Long-range history not available, showing the latest data kept in memory: ' : 'History not available: '}${err}<//>`}
+    ${err && html`<${Banner} tone="warn">History not available: ${err}<//>`}
     ${hist === null && html`<p class="muted">Loading history…</p>`}
     ${hist !== null && !charts.length && html`<p class="muted">No recorded data in this range. Charts appear when the reactor has recorded samples.</p>`}
     <div class="rp-charts" ref=${(el) => { if (el && el.clientWidth) width.current = el.clientWidth / 2; }}>

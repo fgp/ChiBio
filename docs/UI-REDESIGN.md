@@ -345,7 +345,7 @@ status, variables only when `VarSnapshot.version` changed) and fans out:
 | `system` | `SystemHealth` (on change) |
 | `reactor` | `{device_id, status}` (on change) |
 | `vars` | `{device_id, version, changed: [VarEntry]}` (deltas; full snapshot on connect) |
-| `records` | `{device_id, records: [Record]}` (new events and samples, via `records(after_seq)`) |
+| `updates` | `{device, updates: [{seq, t_exp, t_tentative, name, value}], last_seq, reset}` (new recorded values, via `variable_updates(after_seq)`, UI-BACKEND.md B9; they continue a history's `last_seq`; `reset`: reload the history). The UI reads no records. |
 | `gone` | `{device_id}` |
 
 The browser keeps a local model; reconnects get a fresh full state. SSE over
@@ -359,9 +359,11 @@ Mostly v1 regrouped, plus:
 * `POST /api/v2/reactors/{id}/join` (`RunConfig`: add to the experiment),
   `POST /api/v2/reactors/{id}/scripts/{name}/activate`, `/deactivate`,
   `POST /api/v2/reactors/{id}/all_off` (UI-BACKEND.md B1).
-* `GET /api/v2/reactors/{id}/history?names=&from_t_exp=&to_t_exp=&max_points=`
-  — chart data at any range (B4).
-* `GET /api/v2/reactors/{id}/events?before_seq=&kinds=` — paged events (B6).
+* `GET /api/v2/experiments/{folder|current}/history?device=&names=&from=&to=&points=`
+  — chart data at any range, everything up to now (committed or not), through
+  the supervisor's `experiment_history` (B9). The charts load it once per
+  window and append the stream's `updates` after its `last_seq`.
+* Events per reactor: removed (a backend log API is a todo, §3.9).
 * `GET /api/v2/library` — the script library with declarations (B5).
 * `POST /api/v2/reactors/{id}/config:validate` — dry run of `join` (B5).
 * `PUT /api/v2/reactors/{id}/variables` — several variables in one request
@@ -461,7 +463,7 @@ Decided (user, 2026-12-09):
 | Q16 | Events for an inactive controller | dropped |
 | Q17 | The old one-shot OD calibration (`od.zero`, `calibrate_od`) | removed with B2 |
 | Q18 | LEDF OD path | dropped for now |
-| Q19 | Long-range history | read by `chibio-web` directly from the experiment database, read-only (UI-BACKEND.md B4) |
+| Q19 | Long-range history | ~~read by `chibio-web` directly from the experiment database~~ superseded by B9: one `experiment_history` call through the supervisor, then live `updates`; `chibio-web` does not read the database |
 | Q13 | Run start/stop | removed: reactors are added to the experiment once; controllers are switched individually (UI-BACKEND.md B1) |
 | Q7 | Bulk actions (O4) | not now; a small change later |
 | Q12 | Multi-point calibration (K7) | no: calibration is on empty medium, then inoculate |

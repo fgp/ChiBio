@@ -2,7 +2,10 @@
 //
 // `reactors.value` maps device ID → reactor:
 //   { id, entry, status, status_error, vars: {name: {meta, value, updated}},
-//     varsVersion, records: [...], lastSeq, t_exp }
+//     varsVersion, updates: [{seq, t_exp, t_tentative, name, value}], lastSeq,
+//     updatesEpoch, t_exp }
+// `updates` are the recorded values after a history's `last_seq` (B9);
+// `updatesEpoch` changes when they start again (then reload the history).
 // Each change replaces the reactor object (and the map), so components that
 // read a signal re-render.
 
@@ -25,8 +28,8 @@ export const manualSession = signal(null);
 /** Device ID → { held: [namespace], error } from the `manual` events. */
 export const manualHeld = signal({});
 
-/** Records kept per reactor in the browser. */
-const KEEP_RECORDS = 1000;
+/** Variable updates kept per reactor in the browser. */
+const KEEP_UPDATES = 5000;
 
 export const experiment = computed(() => health.value?.experiment ?? null);
 export const timeStatus = computed(() => health.value?.time ?? null);
@@ -42,6 +45,8 @@ function varsMap(snapshot) {
   return m;
 }
 
+let epochs = 0;
+
 function fromSnap(id, r) {
   return {
     id,
@@ -50,8 +55,10 @@ function fromSnap(id, r) {
     status_error: r.status_error,
     vars: varsMap(r.vars),
     varsVersion: r.vars?.version ?? 0,
-    records: r.records || [],
+    updates: r.updates || [],
     lastSeq: r.last_seq || 0,
+    // A snapshot (or resync) may follow a gap: a new epoch, reload histories.
+    updatesEpoch: ++epochs,
     t_exp: r.status?.t_exp ?? null,
     t_exp_at: performance.now(),
   };
@@ -110,12 +117,11 @@ const handlers = {
       return { ...r, vars, varsVersion: d.version };
     });
   },
-  records(d) {
+  updates(d) {
     update(d.device, (r) => {
-      const old = d.reset ? [] : r.records;
-      const records = old.concat(d.records).slice(-KEEP_RECORDS);
-      const lastSeq = d.records.length ? d.records[d.records.length - 1].seq : (d.reset ? 0 : r.lastSeq);
-      return { ...r, records, lastSeq };
+      const old = d.reset ? [] : r.updates;
+      const updates = old.concat(d.updates).slice(-KEEP_UPDATES);
+      return { ...r, updates, lastSeq: d.last_seq, updatesEpoch: d.reset ? ++epochs : r.updatesEpoch };
     });
   },
   gone(d) {
