@@ -103,19 +103,26 @@ resources.
   falling back up to 15 min is acceptable) is to be revisited separately.
 * Variables of inactive scripts exist (declared at the join); options and
   writable exports remain writable.
-* **Values that reset on deactivation** (decided, user 2026-12-09): an
-  export may declare `reset: true` in its meta map; a `state` field may be
-  declared with `state.x = reset(default);` (`reset(..)` only in top-level
-  declarations). When the script is deactivated (by the user, itself,
-  failure, `deactivate_all` or the experiment end, in every reactor state),
-  the runtime sets these back to their declared defaults; export changes
-  are recorded like any other write, so the UI sees them at once. All
-  other exports and `state` fields keep their values across deactivation.
-  Uses: status and progress exports (`thermostat.thermalized`,
-  `od_calibration.status` and its progress values), and per-activation
-  bookkeeping in `state` (in `cycle`: `start_t`, `cycle_ended`,
-  `mixed_since`, `delay_warned`, `started`, `dt_ok`, `ev_dt`,
-  `ev_dt_reliable`).
+* **Script memory: `persist` and `state`** (decided, user 2026-12-09).
+  A script has two private maps, both declared at the top level by their
+  defaults and both checkpointed and restored on resume:
+  * `persist.x = default;` keeps its value for the whole experiment,
+    across deactivation and re-activation (today's `state`: controller
+    integrals, histories, counters).
+  * `state.x = default;` is set back to its defaults whenever the script is
+    deactivated (by the user, itself, failure, `deactivate_all` or the
+    experiment end, in every reactor state): per-activation bookkeeping,
+    e.g. in `cycle` `start_t`, `cycle_ended`, `mixed_since`,
+    `delay_warned`, `started`, `dt_ok`, `ev_dt`, `ev_dt_reliable`.
+  The rules of SCRIPTING.md §6 (declaration, types, transactions) apply to
+  both. Existing std scripts move their long-lived fields to `persist`.
+* **Exports with `persist: false`** (the existing meta key, default
+  `true`): not saved in checkpoints, and set back to their default when the
+  script is deactivated (and on resume). The change is recorded like any
+  other write, so the UI sees it at once. Uses: status and progress
+  exports (`thermostat.thermalized`, `od_calibration.status` and its
+  progress values). Exports with `persist: true` keep their values across
+  deactivation.
 * Later, scripts might activate others (`activate("cycle")`); not needed
   now.
 * Relation to script events (docs/EVENTS.md): the
@@ -172,7 +179,7 @@ Workflow: UI-REDESIGN.md §3.7a. Backend parts:
   `thermostat.target` for a hold time (thermostat options, e.g. 0.5 °C and
   5 min); false after a target change, on a blind run (no usable reading)
   or when the temperature leaves the tolerance. Declared with
-  `reset: true`, so it is false while the thermostat is inactive.
+  `persist: false`, so it is false while the thermostat is inactive.
 * `od_calibration` exports: `zero` (persisted), `calibrated` (bool,
   persisted), `status` (`waiting_temperature` / `measuring` / `settled`),
   progress values (readings, mean, standard error,
