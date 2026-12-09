@@ -1085,6 +1085,11 @@ fn run_handler(
         // with this commit for `snapshot`.
         let me = all.iter().position(|s| std::ptr::eq(&**s, slot));
         let publish = !effects.emits.is_empty() && me.is_some();
+        // The failed flags are read BEFORE any `timers` lock is taken: `failed()`
+        // locks `status`, and `status` is ordered before `timers` (`status()`
+        // takes them in that order; the reverse is an AB-BA deadlock).
+        let failed: Vec<bool> =
+            if publish { all.iter().map(|s| s.failed()).collect() } else { Vec::new() };
         let mut ts: Vec<MutexGuard<'_, Timers>> = if publish {
             all.iter().map(|s| lock(&s.timers)).collect()
         } else {
@@ -1103,7 +1108,7 @@ fn run_handler(
             for (name, d, at) in &effects.emits {
                 let time = exp - (mono - *at).as_secs_f64() + d;
                 for (k, target) in all.iter().enumerate() {
-                    if target.failed() {
+                    if failed[k] {
                         continue;
                     }
                     if deliver_into(&mut ts[k], target, name, time) {

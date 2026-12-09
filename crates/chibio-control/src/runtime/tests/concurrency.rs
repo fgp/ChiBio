@@ -117,6 +117,49 @@ fn snapshot_is_atomic_with_commit_and_after_timers() {
     });
 }
 
+// ---- review A1: lock order status -> timers ----------------------------------
+
+/// A commit with `emit` (which takes every script's `timers` lock and must
+/// read the `failed` flags, i.e. `status`, only before that) against
+/// concurrent `status()` calls (`status` then `timers`). The old order was an
+/// AB-BA deadlock. A watchdog (real time, generous) turns a hang into a
+/// failure; the workload runs on its own thread so that the hung threads do
+/// not block the test.
+#[test]
+fn commit_with_emit_does_not_deadlock_against_status() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let h = harness();
+        h.run(&[
+            (
+                "src",
+                r#"on(every(1.0), "run"); state.n = 0;
+                   fn run(ev) { state.n += 1; emit("a"); emit("b"); emit("c"); }"#,
+            ),
+            ("sub", r#"on(event("src.a"), "h"); state.n = 0; fn h(ev) { state.n += 1; }"#),
+            ("idle", r#"on(every(1000.0), "h"); fn h(ev) {}"#),
+        ]);
+        let stop = AtomicBool::new(false);
+        thread::scope(|sc| {
+            for _ in 0..3 {
+                sc.spawn(|| {
+                    while !stop.load(Ordering::SeqCst) {
+                        let _ = h.host.status();
+                    }
+                });
+            }
+            let _end = OnDrop(|| stop.store(true, Ordering::SeqCst));
+            for _ in 0..3000 {
+                h.adv(1.0);
+            }
+        });
+        assert_eq!(h.state("src")["n"], 3001);
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(Duration::from_secs(60))
+        .expect("deadlock: commits with emit against status() hung (or the run failed)");
+}
+
 // ---- C7 -----------------------------------------------------------------------
 
 const SLOW: &str = r#"on(every(1.0), "run"); fn run(ev) { measure_od(16); }"#;
