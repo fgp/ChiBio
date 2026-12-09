@@ -1142,35 +1142,139 @@ fn od_settling_test() {
     assert!(v["why"].as_str().unwrap().contains("no light"), "{v}");
 }
 
-#[test]
-fn thermal_step_rules() {
-    let mut t = Pure::new("thermostat");
-    let step = |t: &mut Pure, ir: J, usable: bool, target: f64, seen: f64, since: f64, now: f64| {
-        t.call(
+/// Drives the pure `thermal_step` over a series of readings 30 s apart,
+/// the way `handle_tick` does. Keeps (smooth, since, have).
+struct Thermal {
+    t: Pure,
+    smooth: f64,
+    since: f64,
+    have: bool,
+    now: f64,
+    tol: f64,
+    hold: f64,
+    tau: f64,
+}
+
+impl Thermal {
+    fn new(tau: f64, hold: f64) -> Self {
+        Thermal { t: Pure::new("thermostat"), smooth: 0.0, since: -1.0, have: false, now: 0.0, tol: 0.5, hold, tau }
+    }
+    /// One run `dt` s after the previous one (`ir` None: unusable).
+    fn run(&mut self, ir: Option<f64>, target: f64, dt: f64) -> bool {
+        self.now += dt;
+        let r = self.t.call(
             "thermal_step",
-            &json!({"ir": ir, "usable": usable, "target": target, "seen_target": seen,
-                    "since": since, "now": now, "tol": 0.5, "hold": 300.0}),
-        )
-    };
-    // The first run after an activation (no previous target): false, the hold starts.
-    let r = step(&mut t, json!(30.1), true, 30.0, -1000.0, -1.0, 100.0);
-    assert_eq!((r["thermalized"].clone(), r["since"].as_f64()), (json!(false), Some(100.0)));
-    // Within the tolerance, the hold not over: false; over: true (the hold is inclusive).
-    let r = step(&mut t, json!(30.4), true, 30.0, 30.0, 100.0, 399.0);
-    assert_eq!((r["thermalized"].clone(), r["since"].as_f64()), (json!(false), Some(100.0)));
-    let r = step(&mut t, json!(30.4), true, 30.0, 30.0, 100.0, 400.0);
-    assert_eq!(r["thermalized"], true);
-    // Leaving the tolerance: false, the hold is lost.
-    let r = step(&mut t, json!(30.6), true, 30.0, 30.0, 100.0, 500.0);
-    assert_eq!((r["thermalized"].clone(), r["since"].as_f64()), (json!(false), Some(-1.0)));
-    // A target change: false at that run even if long within the tolerance, the hold restarts.
-    let r = step(&mut t, json!(30.2), true, 30.3, 30.0, 100.0, 500.0);
-    assert_eq!((r["thermalized"].clone(), r["since"].as_f64()), (json!(false), Some(500.0)));
-    // A blind run (no usable reading): false, no hold.
-    let r = step(&mut t, J::Null, false, 30.0, 30.0, 100.0, 500.0);
-    assert_eq!((r["thermalized"].clone(), r["since"].as_f64()), (json!(false), Some(-1.0)));
-    let r = step(&mut t, json!(30.0), false, 30.0, 30.0, 100.0, 500.0);
-    assert_eq!(r["thermalized"], false);
+            &json!({"ir": ir, "usable": ir.is_some(), "have": self.have, "smooth": self.smooth,
+                    "dt": dt, "target": target, "since": self.since, "now": self.now,
+                    "tol": self.tol, "hold": self.hold, "tau": self.tau}),
+        );
+        self.smooth = r["smooth"].as_f64().unwrap();
+        self.since = r["since"].as_f64().unwrap();
+        self.have = self.have || ir.is_some();
+        r["thermalized"].as_bool().unwrap()
+    }
+    /// n runs at the same reading; the last result.
+    fn runs(&mut self, n: usize, ir: f64, target: f64) -> bool {
+        let mut r = false;
+        for _ in 0..n {
+            r = self.run(Some(ir), target, 30.0);
+        }
+        r
+    }
+}
+
+#[test]
+fn thermal_step_hold_and_init() {
+    let mut t = Thermal::new(120.0, 300.0);
+    // The first usable reading initialises the filter and starts the hold.
+    assert!(!t.run(Some(30.1), 30.0, 30.0));
+    assert_eq!(t.smooth, 30.1);
+    assert_eq!(t.since, 30.0);
+    // The hold is respected (inclusive): 300 s after the start.
+    assert!(!t.runs(9, 30.1, 30.0)); // now = 300
+    assert!(t.run(Some(30.1), 30.0, 30.0)); // now = 330, held 300 s
+    // Hold 0: true at once.
+    let mut z = Thermal::new(120.0, 0.0);
+    assert!(z.run(Some(30.0), 30.0, 30.0));
+}
+
+#[test]
+fn thermal_step_survives_single_outliers() {
+    for outlier in [1.0, -1.0] {
+        let mut t = Thermal::new(120.0, 300.0);
+        assert!(t.runs(15, 30.0, 30.0));
+        // One reading 1 deg C off: a = 1 - exp(-30/120) = 0.22, smooth moves 0.22 < tol.
+        assert!(t.run(Some(30.0 + outlier), 30.0, 30.0), "outlier {outlier}");
+        assert!((t.smooth - 30.0).abs() < 0.25);
+        assert!(t.runs(1, 30.0, 30.0));
+        // Two in a row (0.22 + 0.17 = 0.39) are still within 0.5.
+        assert!(t.run(Some(30.0 + outlier), 30.0, 30.0));
+        assert!(t.run(Some(30.0 + outlier), 30.0, 30.0));
+    }
+}
+
+#[test]
+fn thermal_step_sustained_offset_clears_it() {
+    let mut t = Thermal::new(120.0, 300.0);
+    assert!(t.runs(15, 30.0, 30.0));
+    // +1 deg C for good: smooth goes 30 -> 30.22 -> 30.39 -> 30.52; the lag
+    // keeps it true for two runs.
+    assert!(t.run(Some(31.0), 30.0, 30.0));
+    assert!(t.run(Some(31.0), 30.0, 30.0));
+    assert!(!t.run(Some(31.0), 30.0, 30.0));
+    assert_eq!(t.since, -1.0);
+    // Back at the target: false until smooth is within the tolerance again
+    // and has then held for the hold time.
+    let mut n = 0;
+    while !t.run(Some(30.0), 30.0, 30.0) {
+        n += 1;
+        assert!(n < 40, "never recovers");
+    }
+    assert!(n >= 10, "recovered after {n} runs, the hold is 10 runs");
+}
+
+#[test]
+fn thermal_step_target_change() {
+    let mut t = Thermal::new(120.0, 300.0);
+    assert!(t.runs(15, 30.0, 30.0));
+    // Target 33 while the temperature is still 30: false at once, and the
+    // temperature rising to 33 takes the filter's lag plus the hold.
+    assert!(!t.run(Some(30.0), 33.0, 30.0));
+    let mut ir = 30.0;
+    let mut first_in = None;
+    for k in 0..60 {
+        ir = (ir + 0.5_f64).min(33.0);
+        let th = t.run(Some(ir), 33.0, 30.0);
+        if (t.smooth - 33.0).abs() <= 0.5 && first_in.is_none() {
+            first_in = Some(k);
+            assert!(!th, "not yet held");
+        }
+        if th {
+            assert!(k >= first_in.unwrap() + 10, "k {k}, first {first_in:?}");
+            assert!((t.smooth - 33.0).abs() <= 0.5);
+            return;
+        }
+    }
+    panic!("never thermalized at the new target");
+}
+
+#[test]
+fn thermal_step_blind_run() {
+    let mut t = Thermal::new(120.0, 300.0);
+    assert!(t.runs(15, 30.0, 30.0));
+    // A blind run: false, hold restarts, the filter is not touched.
+    assert!(!t.run(None, 30.0, 30.0));
+    assert_eq!((t.smooth, t.since), (30.0, -1.0));
+    // An unusable reading with a value is ignored the same way.
+    let r = t.t.call(
+        "thermal_step",
+        &json!({"ir": 99.0, "usable": false, "have": true, "smooth": 30.0, "dt": 30.0, "target": 30.0,
+                "since": 100.0, "now": 500.0, "tol": 0.5, "hold": 300.0, "tau": 120.0}),
+    );
+    assert_eq!((r["thermalized"].clone(), r["smooth"].as_f64()), (json!(false), Some(30.0)));
+    // The hold restarts with the next usable reading.
+    assert!(!t.run(Some(30.0), 30.0, 30.0));
+    assert!(t.runs(10, 30.0, 30.0));
 }
 
 #[test]
@@ -1192,13 +1296,10 @@ fn thermalized_in_the_simulation() {
     assert!(!th(&s));
     s.run_for(30.0);
     assert!(th(&s), "held for 60 s");
-    // A target change within the tolerance restarts the hold; false at once at the next run.
+    // A target change within the tolerance needs no new hold: the smoothed
+    // temperature is still at the target.
     s.store.write("thermostat.target", Value::Float(30.2), Writer::Api).unwrap();
-    s.run_for(20.0); // t = 95: the run at 90 saw the change
-    assert!(!th(&s));
-    s.run_for(30.0); // t = 125: run at 120, 30 s into the new hold
-    assert!(!th(&s));
-    s.run_for(45.0); // t = 170: run at 150 saw 60 s
+    s.run_for(45.0);
     assert!(th(&s));
     // Deactivation: false at once (not persisted) and the first run after the
     // next activation starts from false although the temperature is fine.

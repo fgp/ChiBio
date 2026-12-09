@@ -14,14 +14,15 @@
 //            thermostat.ir_faults (record) consecutive control runs without a
 //              usable IR reading (0 = sensor fine).
 //            thermostat.thermalized (read-only, not persisted) true once the
-//              IR temperature has been within `thermalized_tol` of the target
-//              for `thermalized_hold_s` (see below); `od_calibration` waits for it.
+//              smoothed IR temperature has been within `thermalized_tol` of
+//              the target for `thermalized_hold_s` (see below);
+//              `od_calibration` waits for it.
 // Options:   thermalized_tol (deg C, default 0.5), thermalized_hold_s (s,
 //              default 300).
 // Reads:     temp.external, pump1.rate (the MPC term; written by `cycle`).
 // Memory:    persist: integral, last_target.
 //            state (reset at a deactivation): last_good_ir, last_good_t, faults,
-//              seen_target, in_since.
+//              ir_smooth, in_since.
 //
 // Behaviour (legacy constants):
 //   e = target - IR; |e| < 2: P = 0.25 e, I += 0.0005 * 30 * e;  else P = 0.5 e
@@ -57,17 +58,30 @@
 //   * The HAL keeps its over-temperature cut-off (three usable readings in a
 //     row above the cut-off) and the heater TTL.
 //
-// Thermalized (`thermal_step`, a pure function): `thermostat.thermalized` is
-// true when the IR temperature has been within `thermalized_tol` of
-// `thermostat.target` for `thermalized_hold_s`, measured at the control runs
-// (every 30 s). It is false
+// Thermalized (`thermal_step`, a pure function): the IR reading jumps by
+// about +-1 deg C now and then, so `thermalized` is judged on a smoothed
+// temperature, a first-order IIR filter (one float, `state.ir_smooth`, no
+// buffer): the first usable reading after an activation initialises it, then
+// on every usable reading
+//   ir_smooth += a * (ir - ir_smooth),  a = 1 - exp(-dt / tau)
+// with dt the time since the previous usable reading and tau =
+// THERMALIZED_TAU_S (a script constant, 120 s; the pure function takes tau as
+// a parameter, tau = 0 would switch the filter off, a = 1). `thermostat.thermalized` is true
+// when |ir_smooth - target| <= `thermalized_tol` has held for
+// `thermalized_hold_s`, measured at the control runs (every 30 s). A single
+// outlier of d deg C moves ir_smooth by at most a * d (about 0.2 d at the
+// default tau); a sustained offset shows up after a lag of about tau. The
+// smoothed value is a temperature, so a target change needs no special
+// handling: the new target is simply far from ir_smooth (or, if within the
+// tolerance, the temperature is at the new target anyway). It is false
 //   * while the thermostat is inactive (the export is not persisted: it goes
-//     back to false at every deactivation and at a resume; the first run after
-//     an activation starts from false),
-//   * after a target change (the hold starts afresh; at the change run itself
-//     it stays false),
-//   * on a blind run (no usable IR reading), and when `enabled` is false,
-//   * as soon as the temperature leaves the tolerance.
+//     back to false at every deactivation and at a resume; the filter state
+//     is reset too, and the first run after an activation starts the hold),
+//   * on a blind run (no usable IR reading) and when `enabled` is false: the
+//     filter is not updated, the hold restarts (the temperature is unknown,
+//     so it cannot be claimed to be held; the next usable reading continues
+//     from the old ir_smooth, with dt covering the gap),
+//   * as soon as the smoothed temperature leaves the tolerance.
 //
 // Intended deviations from legacy:
 //   * The MPC pumping factor is `pump1.rate` instead of
@@ -107,13 +121,14 @@ option("thermalized_tol", #{ unit: "°C", min: 0.0, max: 10.0, default: 0.5,
                              description: "tolerance around the target for `thermalized`" });
 option("thermalized_hold_s", #{ unit: "s", min: 0.0, max: 86400.0, default: 300.0,
                                 label: "At-target hold time", group: "At target",
-                                description: "how long the temperature stays within the tolerance for `thermalized`" });
+                                description: "how long the smoothed temperature stays within the tolerance for `thermalized`" });
 
 const PERIOD = 30.0;
 const IR_MIN = 0.0;          // plausible IR range, deg C
 const IR_MAX = 80.0;
 const IR_MAX_JUMP = 5.0;     // vs. the last usable reading, plus ...
 const IR_MAX_DRIFT = 2.0 / 60.0;  // ... this per second since it (deg C/s)
+const THERMALIZED_TAU_S = 120.0;  // time constant of the IR filter behind `thermalized`, s
 const BLIND_DECAY = 0.02;    // integral decrease per run without a usable reading
 on(every(PERIOD), "handle_tick");
 
@@ -122,8 +137,8 @@ persist.last_target = -1.0;
 state.last_good_ir = 0.0;
 state.last_good_t = -1.0;    // experiment time of the last usable reading (< 0: none)
 state.faults = 0;
-state.seen_target = -1000.0; // the target of the previous run (a change restarts `thermalized`)
-state.in_since = -1.0;       // experiment time since which the IR was within the tolerance (< 0: not)
+state.ir_smooth = 0.0;       // the filtered IR temperature (valid once last_good_t >= 0)
+state.in_since = -1.0;       // experiment time since which ir_smooth was within the tolerance (< 0: not)
 
 // i: #{ target, last, integral, dt, ir, external, pumping }
 // -> #{ duty, on, integral, last }
@@ -159,16 +174,24 @@ fn thermostat_step(i) {
     #{ duty: u, on: on, integral: integral, last: i.target }
 }
 
-// i: #{ ir (float or () if blind), usable, target, seen_target, since, now,
-//       tol, hold } -> #{ since, thermalized }
-// `since`: when the IR entered the tolerance (< 0: it is not within).
+// i: #{ ir (float or () if blind), usable, have (ir_smooth is valid), smooth,
+//       dt (s since the last usable reading), target, since, now, tol, hold,
+//       tau } -> #{ smooth, since, thermalized }
+// `since`: when ir_smooth entered the tolerance (< 0: it is not within).
 fn thermal_step(i) {
-    if !i.usable || i.ir == () { return #{ since: -1.0, thermalized: false }; }
-    let changed = (i.target - i.seen_target).abs() > 1.0e-9;
-    if (i.ir - i.target).abs() > i.tol { return #{ since: -1.0, thermalized: false }; }
+    let smooth = i.smooth;
+    if !i.usable || i.ir == () { return #{ smooth: smooth, since: -1.0, thermalized: false }; }
+    if !i.have {
+        smooth = i.ir;
+    } else {
+        let a = 1.0;
+        if i.tau > 0.0 { a = 1.0 - (-i.dt / i.tau).exp(); }
+        smooth += a * (i.ir - smooth);
+    }
+    if (smooth - i.target).abs() > i.tol { return #{ smooth: smooth, since: -1.0, thermalized: false }; }
     let since = i.since;
-    if since < 0.0 || changed { since = i.now; }
-    #{ since: since, thermalized: !changed && i.now - since >= i.hold }
+    if since < 0.0 { since = i.now; }
+    #{ smooth: smooth, since: since, thermalized: i.now - since >= i.hold }
 }
 
 // i: #{ ir (float or ()), have_last, last, age } -> bool
@@ -232,11 +255,11 @@ fn handle_tick(ev) {
         thermostat.duty = duty;
         thermostat.thermalized = false;
         state.in_since = -1.0;
-        state.seen_target = thermostat.target;
         return;
     }
     state.faults = 0;
     thermostat.ir_faults = 0;
+    let gap = now() - state.last_good_t;
     state.last_good_ir = t.ir;
     state.last_good_t = now();
     let r = thermostat_step(#{
@@ -253,11 +276,12 @@ fn handle_tick(ev) {
     heater.duty = r.duty;
     thermostat.duty = r.duty;
     let th = thermal_step(#{
-        ir: t.ir, usable: true, target: thermostat.target, seen_target: state.seen_target,
-        since: state.in_since, now: now(),
+        ir: t.ir, usable: true, have: have_last, smooth: state.ir_smooth, dt: gap,
+        target: thermostat.target, since: state.in_since, now: now(),
         tol: thermostat.thermalized_tol, hold: thermostat.thermalized_hold_s,
+        tau: THERMALIZED_TAU_S,
     });
+    state.ir_smooth = th.smooth;
     state.in_since = th.since;
-    state.seen_target = thermostat.target;
     thermostat.thermalized = th.thermalized;
 }
