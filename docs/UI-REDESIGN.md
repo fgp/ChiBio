@@ -84,7 +84,7 @@ whether the old page had it. ⚠ marks a point that needs a decision.
 | O1 | One card per reactor: name, slot, run state, OD, IR temperature, growth rate, setpoints, script health, alerts | M | no (one device at a time) |
 | O2 | Sparklines of OD and temperature on the card | M | no |
 | O3 | Empty / absent / faulted slots shown as such | M | partly |
-| O4 | Bulk actions: select several reactor cards and apply one action to all (start/stop run, switch a controller, Calibrate, set one value such as the OD target on all) ⚠ | ? | no |
+| O4 | Bulk actions: select several reactor cards and apply one action to all (start/stop run, switch a controller, Calibrate, set one value) | L (decided; a small change later) | no |
 
 ### 3.4 Run setup (before the first start in an experiment)
 | ID | Feature | Prio | Legacy |
@@ -200,9 +200,9 @@ script, the raw measurement and the cycle changes are UI-BACKEND.md B2.
 | K1 | **Start calibration** per reactor (true OD, default 0); live progress; result or failure reason | M | manual one-shot |
 | K2 | Calibration shown: `od_calibration.zero`, when and against what OD it was calibrated (from the recorded calibration result, UI-BACKEND.md B2) | M | no |
 | K3 | Cancel a running calibration (deactivates `od_calibration`) | M | — |
-| K4 | Start calibration on several reactors at once (same blank medium) | M ⚠ | no |
+| K4 | Start calibration on several reactors at once (part of bulk actions, O4) | L | no |
 | K4a | Settling parameters (EW factor, tolerance, n_min, interval, temperature tolerance and hold time) as `od_calibration` options with sensible defaults | M | — |
-| K4b | **Start cycle** per reactor (and for several): activates `cycle`; refused with the cycle script's own error if the OD is not calibrated | M | — |
+| K4b | **Start cycle** per reactor: activates `cycle`; refused with the cycle script's own error if the OD is not calibrated | M | — |
 | K5 | Calibration history per reactor (all recorded calibration results of the experiment) | L | no |
 | K6 | Edit `od.cal_a` / `od.cal_b` (advanced; e.g. per-device fit) | L | no |
 | K7 | Multi-point calibration: calibrate with several samples of known OD (e.g. 0, 0.5, 1.0) and fit the curve constants `a`, `b` per device, instead of the fixed legacy constants and only adjusting the zero ⚠ | L | no |
@@ -273,8 +273,7 @@ with the next action (Start run → Calibrate → Start cycle).
 │
 ├ Overview            one card per reactor: name, slot, phase + next action,
 │                     OD / IR temperature / growth rate with sparklines,
-│                     controller dots (on / off / failed), alerts;
-│                     select several → Calibrate / Start cycle / Start / Stop
+│                     controller dots (on / off / failed), alerts
 ├ Reactor <name>      header: phase, run Start/Stop, controller switches
 │   ├ Dashboard       charts (OD + target, growth rate, temperatures +
 │   │                 setpoint, pumps, FP), key values, calibration status
@@ -303,12 +302,10 @@ Each browser keeps its own selection (URL routes such as
 ### 4.3 Key flows
 
 1. **Prepare.** New experiment (name; confirm the time if needed). For each
-   reactor (or several): Setup → preset, optional light or custom program,
+   reactor: Setup → preset, optional light or custom program,
    initial values, validate → **Start run**. Nothing is switched on yet.
-2. **Warm up.** Switch the thermostat on (several reactors at once from the
-   overview).
-3. **Calibrate.** **Calibrate** (true OD, default 0) on one or several
-   reactors. The calibration waits for the temperature, measures until it has
+2. **Warm up.** Switch the thermostat on.
+3. **Calibrate.** **Calibrate** (true OD, default 0). The calibration waits for the temperature, measures until it has
    settled and switches itself off; the phase becomes *Calibrated*. Cancel is
    always possible; the settling criteria are options set before starting.
 4. **Inoculate, then Start cycle.** Switching the cycle on before
@@ -421,14 +418,14 @@ already gone (U0).
 
 | WP | Content | Done when |
 |---|---|---|
-| U5 | **Controllers and calibration**: run phases (§4.1), controller switches (C0) on the reactor page and the overview, activate / deactivate endpoints, **Calibration** tab (K1–K4b), refusal messages shown as is, multi-reactor Calibrate / Start cycle from the overview | on the simulator: start run → thermostat on → calibrate (waits for temperature, settles, switches itself off) → Start cycle; cycle refused before calibration; cancel keeps the previous zero; light and custom programs switch on and off during a run |
+| U5 | **Controllers and calibration**: run phases (§4.1), controller switches (C0) on the reactor page and the overview, activate / deactivate endpoints, **Calibration** tab (K1–K3, K4a, K4b), refusal messages shown as is | on the simulator: start run → thermostat on → calibrate (waits for temperature, settles, switches itself off) → Start cycle; cycle refused before calibration; cancel keeps the previous zero; light and custom programs switch on and off during a run |
 
 ### Phase 3 — generated controls, setup tools, history (needs B3–B6)
 
 | WP | Content | Done when |
 |---|---|---|
 | U6 | **Generated controls** from metadata (C8) with labels, choices, groups, steps; curated layouts refined (needs B3) | a custom script's options appear with proper controls without UI code |
-| U7 | **Setup tools**: library browser with declarations, validation before start (R3), copy setup to other reactors (R4) (needs B5) | errors with script line before start; a setup copied to several reactors |
+| U7 | **Setup tools**: library browser with declarations, validation before start (R3) (needs B5) | errors with script line before start |
 | U8 | **History and events**: chart time ranges and zoom (D2) (needs B4); Events page with filters and paging (E2 full) (needs B6); script status details (E3) | 24 h and whole-run charts without loading all records; events paged backwards |
 
 ### Phase 4 — device and retirement
@@ -451,12 +448,12 @@ Decided (user, 2026-12-09):
 | Q9 | Inline custom scripts (R6) | later |
 | Q10 | Manual heater (H4), authentication (Z5) | no; but manual pumps and stirring for filling and cleaning (H1a), disabled while a controller owns them |
 | Q11 | Experiment notes (X6) | first version (U4, B7) |
+| Q7 | Bulk actions (O4) | not now; a small change later |
 
 Open:
 
 | # | Question | Proposal |
 |---|---|---|
-| Q7 | Bulk actions (O4): select several reactors on the overview and apply one action to all | first version for start/stop run, switching a controller and Calibrate (setting up 8 reactors one by one is slow); "set one value on all" later |
 | Q12 | Multi-point calibration (K7): fit the OD curve constants from several standards | later |
 
 Backend questions (metadata contract, where long-range history is read,
