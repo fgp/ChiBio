@@ -75,8 +75,8 @@ mechanism); **remove**. "Spurious cost" is what a false firing does.
 | T6 | `max_pump_run` | 300 s | `safety.rs:252` | pump running on after its client died | loose: ≈ one vessel volume (I) | none (it is a cap) | **keep** |
 | T7 | Interlock read interval / stale rule | 2 s / 6 s (hard caps) | `safety.rs:104-106,242-243`; `interlock.rs:181-214` | heating without a working IR sensor | far tighter than the physics needs, but cheap | heater locked ≥ 6 s (3 good reads) | **keep** the times; see T8 |
 | T8 | Heater latch | 3 trips in 30 min → manual reset | `safety.rs:249`; `interlock.rs:244-268` | a heater that keeps tripping | policy | **no heating until a person resets it** | **restructure**: stale-reading trips should not count (needs sign-off) |
-| T9 | `safety_tick` | 250 ms | `hal.rs:499` | enforcement latency of TTL/lease/pump stops | arbitrary, sensible | none | **keep** |
-| T10 | Stirrer spin-up | 1.5 s, 0.75 s, 0.75 s | `safety.rs:38-48` | stir bar not catching | legacy | none | **keep** |
+| T9 | `safety_tick` | 250 ms | `hal.rs:499` | enforcement latency of TTL/lease expiry; backstop for pump stops and spin-up steps | arbitrary, sensible | none | **keep** as backstop. **Changed** (branch `rust-wp-hal-precise-timing`): pump stops and spin-up steps no longer wait for it, see §2.1 |
+| T10 | Stirrer spin-up | 1.5 s, 0.75 s, 0.75 s | `safety.rs:38-48` | stir bar not catching | legacy | none | **keep**; each hold now timed from its own write, no step skipped |
 | T11 | `executor_stuck_after` | 5 s in one job | `hal.rs:501`; `lib.rs:532-547` | hung I2C call: TTLs cannot be enforced on that slot | a legitimate job can take ≈ 3.7 s (REVIEW D6) | **all reactors power-cycled** | **restructure**: progress heartbeat per burst; until then 10 s |
 | T12 | `bus_fault_after` / recover interval | 10 s / 1 s | `hal.rs:502`; `lib.rs:148` | unusable bus | arbitrary, sensible | all reactors power-cycled | **keep** |
 | T13 | Failure count, I2C retries, mux reset pulse | 5 failures; 10/20/40 ms; 100 ms + 100 ms | `hal.rs:500`; `bus.rs:66-68` | dead chips, glitches | legacy / plan | one reactor Faulted until the next scan | **keep** |
@@ -197,6 +197,24 @@ HAL deadline (≤ 250 ms plus one job). The spin-up steps are applied on ticks,
 so the legacy 1.5 s kick is 1.5–1.75 s on the device. No hazard, no failure
 path. The tests that assert these windows are the problem, not the constraint
 (§5).
+
+*Update (branch `rust-wp-hal-precise-timing`, after this review).* For pump
+runs the tick was not harmless after all: realistic chemostat doses are
+0.03–1.3 s (docs/SCRIPT-SLEEPS.md §4), so "≤ 250 ms plus one job" meant
+over-doses of 100 % and more. Now:
+- the safety thread sleeps until the earliest pump end or spin-up step (and
+  is woken when a new one is recorded) and fires it at once; the 250 ms tick
+  remains for lease/TTL expiry and as the backstop for these deadlines;
+- a pump run is timed from the end of the write that switched it on; each
+  spin-up hold is timed from the end of its own write, one step per firing,
+  so no level is skipped when the executor is late;
+- queued safety passes run between the shots of a multi-shot spectrum job.
+Stop latency: a few ms normally (exact in virtual time,
+`tests/precise_timing.rs`); during a multi-shot spectrum at most one shot;
+**inside a single shot still up to its remainder (≈ 0.9 s at 255 steps)**.
+OD and FP readings are single shots, so this last case needs a
+`SlotBackend` change (urgent writes during the integration wait, or a
+start/collect split), which is open. docs/SAFETY.md §2 has the details.
 
 **T11 Stuck executor (V).** `gate()` fails when any executor has been inside
 one job for more than 5 s; the watchdog then stops and every reactor loses
