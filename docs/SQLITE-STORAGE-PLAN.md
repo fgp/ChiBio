@@ -59,9 +59,10 @@ Writes: **one fsync per minute for the whole experiment** (user decision,
 commits durable once a minute (§4). No single-writer process: every reactor
 keeps writing its own rows directly.
 
-Ownership by rows, not files: a reactor writes only rows with its
-`device_id`; the supervisor writes the `experiment` and `devices` rows
-(join list, names, `ended`). The single-process-per-device rule is enforced
+Ownership by rows, not files: a reactor writes only rows with its `dev`
+(and inserts its own `devices` row at its first start, which is the join
+list); the supervisor writes the `experiment` row (`ended`) and the
+`devices.name` column. The single-process-per-device rule is enforced
 by the reactor pid lock (`chibio_rpc::reactor_lock`, b743b99).
 
 ## 3. Schema (version 1)
