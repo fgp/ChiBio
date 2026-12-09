@@ -553,9 +553,12 @@ impl Sim {
     }
 }
 
+/// The standard scripts hold OD and temperature. Starts near the OD target
+/// (growth from a low OD only costs simulation time) and runs 4 h; the
+/// 48 h run of the whole coordinator is `coordinator::tests::standard`.
 #[test]
-fn standard_experiment_48h_holds_od_and_temperature() {
-    let s = sim(PhysicsParams::default(), 0.05, 11);
+fn standard_experiment_holds_od_and_temperature() {
+    let s = sim(PhysicsParams::default(), 0.4, 11);
     // Test profile: the set-point is also capped at 35 °C by the store.
     s.start(
         &["thermostat", "cycle", "light"],
@@ -564,18 +567,18 @@ fn standard_experiment_48h_holds_od_and_temperature() {
     let mut max_temp: f64 = 0.0;
     let mut ods = Vec::new();
     let mut temps_late = Vec::new();
-    let chunk = 600.0;
-    let total = 48.0 * 3600.0;
+    let chunk = 300.0;
+    let total = 4.0 * 3600.0;
     let mut t = 0.0;
     while t < total {
         s.run_for(chunk);
         t += chunk;
         let snap = s.sim.snapshot(Slot::M0).unwrap();
         max_temp = max_temp.max(snap.temp_c);
-        if t > 6.0 * 3600.0 {
+        if t > 1.5 * 3600.0 {
             temps_late.push(snap.temp_c);
         }
-        if t > 12.0 * 3600.0 {
+        if t > 1.0 * 3600.0 {
             ods.push(snap.od);
         }
         // Heating must never run away: stop the test early if it does.
@@ -584,15 +587,15 @@ fn standard_experiment_48h_holds_od_and_temperature() {
     s.assert_healthy();
     assert!(max_temp <= 35.5, "max temperature {max_temp}");
     let (tmin, tmax) = temps_late.iter().fold((f64::MAX, f64::MIN), |a, x| (a.0.min(*x), a.1.max(*x)));
-    assert!(tmin > 33.0 && tmax < 35.2, "regulated temperature range [{tmin}, {tmax}]");
     let mean = ods.iter().sum::<f64>() / ods.len() as f64;
     let (omin, omax) = ods.iter().fold((f64::MAX, f64::MIN), |a, x| (a.0.min(*x), a.1.max(*x)));
     eprintln!("OD mean {mean:.3} range [{omin:.3}, {omax:.3}]; temp [{tmin:.2}, {tmax:.2}]");
+    assert!(tmin > 33.0 && tmax < 35.2, "regulated temperature range [{tmin}, {tmax}]");
     assert!((mean - 0.5).abs() < 0.1, "mean OD {mean}");
     assert!(omin > 0.25 && omax < 0.8, "OD range [{omin}, {omax}]");
     let st = s.host.script_state("cycle").unwrap();
-    assert!(st["cycles"].as_i64().unwrap() >= 2870, "{st:?}");
-    assert!(s.rec.samples().len() >= 2870);
+    assert!(st["cycles"].as_i64().unwrap() >= 235, "{st:?}");
+    assert!(s.rec.samples().len() >= 235);
     s.finish();
 }
 
