@@ -54,6 +54,30 @@ fn hung_handler_fails_at_its_deadline() {
     assert_eq!(h.state("good")["n"], 14);
 }
 
+/// A handler blocked while the run is paused (HAL down) is not failed for
+/// overrunning; its deadline moves out by the length of the pause. Fails on
+/// the old code (failed at 30 s, in the middle of the pause).
+#[test]
+fn handler_deadlines_are_suspended_while_paused() {
+    let h = harness();
+    h.run(&[(
+        "hung",
+        r#"own(["heater"]); on(every(30.0), "run"); state.x = 0;
+           fn run(ev) { heater.duty = 0.2; state.x = 1; sleep(3600.0); }"#,
+    )]);
+    h.adv(10.0);
+    h.host.pause();
+    h.adv(100.0);
+    assert!(!h.failed("hung"), "{:?}", h.status("hung").state);
+    h.host.resume();
+    h.settle();
+    // 20 s of the 30 s were left when the pause began: they run from here.
+    h.adv(19.0);
+    assert!(!h.failed("hung"));
+    h.adv(1.0);
+    assert_failed_and_released(&h, "hung", "heater", "exceeded its deadline of 30 s");
+}
+
 #[test]
 fn try_catch_cannot_swallow_termination() {
     let h = harness();

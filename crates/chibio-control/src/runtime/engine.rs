@@ -235,7 +235,13 @@ impl ScriptCtx {
     }
 
     /// The current run's deadline message, if it is exceeded.
+    /// Not while the run is paused: the host suspends handler deadlines
+    /// meanwhile and extends them by the length of the pause on resume
+    /// (TIMING-REVIEW T22, K4).
     fn deadline_exceeded(&self) -> Option<String> {
+        if self.env.paused.load(Ordering::SeqCst) {
+            return None;
+        }
         let r = lock(&self.run);
         let d = r.deadline?;
         (self.env.clock.now() >= d).then(|| {
@@ -659,13 +665,23 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
         }
         let clock = &c.env.clock;
         let end = clock.now() + Duration::from_secs_f64(secs);
-        let deadline = lock(&c.run).deadline;
-        let target = deadline.map_or(end, |d| d.min(end));
-        let outcome = clock.wait_until(Some(target), Some(&c.stop_sig));
-        if outcome == WaitOutcome::Signalled {
-            return Err(terminated("script stopped"));
+        loop {
+            // Wake at the deadline to fail the run, except while paused
+            // (the deadline is suspended; the monitor fails the run if it
+            // is exceeded after the resume).
+            let deadline = lock(&c.run)
+                .deadline
+                .filter(|_| !c.env.paused.load(Ordering::SeqCst));
+            let target = deadline.map_or(end, |d| d.min(end));
+            let outcome = clock.wait_until(Some(target), Some(&c.stop_sig));
+            if outcome == WaitOutcome::Signalled {
+                return Err(terminated("script stopped"));
+            }
+            c.after_blocking()?;
+            if clock.now() >= end {
+                return Ok(());
+            }
         }
-        c.after_blocking()
     }
     let c = ctx.clone();
     engine.register_fn("sleep", move |s: f64| sleep(&c, s));

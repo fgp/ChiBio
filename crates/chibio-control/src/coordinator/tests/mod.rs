@@ -5,6 +5,7 @@
 
 mod api;
 mod concurrency;
+mod hal_poll;
 mod lifecycle;
 mod resume;
 mod standard;
