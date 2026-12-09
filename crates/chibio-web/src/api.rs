@@ -100,13 +100,13 @@ fn ok() -> Json<Json_> {
 // --- supervisor -----------------------------------------------------------
 
 async fn health(State(s): S) -> ApiResult<Json<SystemHealth>> {
-    let h = s.backend.sup().await.health().await?;
+    let h = s.backend.sup().await?.health().await?;
     s.backend.remember_entries(&h.reactors);
     Ok(Json(h))
 }
 
 async fn rescan(State(s): S) -> ApiResult<Json<chibio_api::hal::ScanResult>> {
-    let r = s.backend.sup().await.rescan().await?;
+    let r = s.backend.sup().await?.rescan().await?;
     s.backend.forget_entries();
     Ok(Json(r))
 }
@@ -120,8 +120,11 @@ struct ReactorView {
 }
 
 async fn view(s: &AppState, entry: ReactorEntry) -> ReactorView {
-    let r = s.backend.reactor_at(&entry.socket).await;
-    let (status, status_error) = match r.status().await {
+    let res = match s.backend.reactor_at(&entry.socket).await {
+        Ok(r) => r.status().await,
+        Err(e) => Err(e),
+    };
+    let (status, status_error) = match res {
         Ok(st) => (Some(st), None),
         Err(e) => (None, Some(e)),
     };
@@ -129,7 +132,7 @@ async fn view(s: &AppState, entry: ReactorEntry) -> ReactorView {
 }
 
 async fn list_reactors(State(s): S) -> ApiResult<Json<Vec<ReactorView>>> {
-    let entries = s.backend.sup().await.list_reactors().await?;
+    let entries = s.backend.sup().await?.list_reactors().await?;
     s.backend.remember_entries(&entries);
     // One call per reactor, each on its own connection.
     let views = join_all(entries.into_iter().map(|e| view(&s, e))).await;
@@ -142,7 +145,7 @@ async fn get_reactor(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Reac
 }
 
 async fn time_status(State(s): S) -> ApiResult<Json<TimeStatus>> {
-    Ok(Json(s.backend.sup().await.time_status().await?))
+    Ok(Json(s.backend.sup().await?.time_status().await?))
 }
 
 #[derive(Deserialize)]
@@ -152,28 +155,28 @@ struct ConfirmTime {
 }
 
 async fn confirm_time(State(s): S, Json(b): Json<ConfirmTime>) -> ApiResult<Json<TimeStatus>> {
-    Ok(Json(s.backend.sup().await.confirm_time(b.now).await?))
+    Ok(Json(s.backend.sup().await?.confirm_time(b.now).await?))
 }
 
 async fn list_experiments(State(s): S) -> ApiResult<Json<Vec<ExperimentInfo>>> {
-    Ok(Json(s.backend.sup().await.list_experiments().await?))
+    Ok(Json(s.backend.sup().await?.list_experiments().await?))
 }
 
 async fn current_experiment(State(s): S) -> ApiResult<Json<Option<ExperimentInfo>>> {
-    Ok(Json(s.backend.sup().await.current_experiment().await?))
+    Ok(Json(s.backend.sup().await?.current_experiment().await?))
 }
 
 async fn create_experiment(State(s): S, Json(b): Json<CreateExperiment>) -> ApiResult<(StatusCode, Json<ExperimentInfo>)> {
-    let e = s.backend.sup().await.create_experiment(b).await?;
+    let e = s.backend.sup().await?.create_experiment(b).await?;
     Ok((StatusCode::CREATED, Json(e)))
 }
 
 async fn end_experiment(State(s): S) -> ApiResult<Json<ExperimentInfo>> {
-    Ok(Json(s.backend.sup().await.end_experiment().await?))
+    Ok(Json(s.backend.sup().await?.end_experiment().await?))
 }
 
 async fn export(State(s): S, Json(b): Json<ExportRequest>) -> ApiResult<Json<ExportResult>> {
-    Ok(Json(s.backend.sup().await.export_csv(b).await?))
+    Ok(Json(s.backend.sup().await?.export_csv(b).await?))
 }
 
 #[derive(Deserialize)]
@@ -185,7 +188,7 @@ struct ExportQuery {
 
 /// The folder of `{folder}` (`current` = the current experiment).
 async fn experiment_info(s: &AppState, folder: &str) -> ApiResult<ExperimentInfo> {
-    let sup = s.backend.sup().await;
+    let sup = s.backend.sup().await?;
     if folder == "current" {
         return sup.current_experiment().await?.ok_or(ControlError::NoExperiment.into());
     }
@@ -226,7 +229,7 @@ async fn export_csv_download(
         None => None,
     };
     let req = ExportRequest { experiment: Some(info.file.folder.clone()), devices, include_unresolved: q.include_unresolved };
-    let res = s.backend.sup().await.export_csv(req).await?;
+    let res = s.backend.sup().await?.export_csv(req).await?;
     match res.files.as_slice() {
         [one] => send_file(std::path::Path::new(one)).await,
         [] => Err(ApiError::not_found("the export produced no files")),
@@ -252,7 +255,7 @@ async fn export_file(
     }
     let info = experiment_info(&s, &folder).await?;
     let req = ExportRequest { experiment: Some(info.file.folder.clone()), devices: None, include_unresolved: q.include_unresolved };
-    let res = s.backend.sup().await.export_csv(req).await?;
+    let res = s.backend.sup().await?.export_csv(req).await?;
     let path = res
         .files
         .iter()
@@ -285,7 +288,7 @@ async fn set_variable(
 }
 
 async fn release_manual(State(s): S, Path((id, resource)): Path<(String, String)>) -> ApiResult<Json<Json_>> {
-    let r = s.backend.reactor(&device_id(&id)?).await?;
+    let r = s.backend.reactor_urgent(&device_id(&id)?).await?;
     r.release_manual(resource).await?;
     Ok(ok())
 }
@@ -316,7 +319,7 @@ async fn start(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Json_>> {
 }
 
 async fn stop(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Json_>> {
-    let r = s.backend.reactor(&device_id(&id)?).await?;
+    let r = s.backend.reactor_urgent(&device_id(&id)?).await?;
     r.stop().await?;
     Ok(ok())
 }
@@ -327,7 +330,7 @@ struct SetName {
 }
 
 async fn set_name(State(s): S, Path(id): Path<String>, Json(b): Json<SetName>) -> ApiResult<Json<Json_>> {
-    s.backend.sup().await.set_reactor_name(device_id(&id)?, b.name).await?;
+    s.backend.sup().await?.set_reactor_name(device_id(&id)?, b.name).await?;
     s.backend.forget_entries();
     Ok(ok())
 }
@@ -386,17 +389,17 @@ async fn calibrate_od(State(s): S, Path(id): Path<String>, Json(c): Json<Calibra
 }
 
 async fn restart(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Json_>> {
-    s.backend.sup().await.restart_reactor(device_id(&id)?).await?;
+    s.backend.sup().await?.restart_reactor(device_id(&id)?).await?;
     s.backend.forget_entries();
     Ok(ok())
 }
 
 async fn reset_fault(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Json_>> {
-    s.backend.sup().await.reset_fault(device_id(&id)?).await?;
+    s.backend.sup().await?.reset_fault(device_id(&id)?).await?;
     Ok(ok())
 }
 
 async fn reset_heater_lock(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Json_>> {
-    s.backend.sup().await.reset_heater_lock(device_id(&id)?).await?;
+    s.backend.sup().await?.reset_heater_lock(device_id(&id)?).await?;
     Ok(ok())
 }

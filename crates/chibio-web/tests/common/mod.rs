@@ -61,6 +61,8 @@ pub struct ReactorState_ {
     pub record_queries: Vec<RecordQuery>,
     pub configured: Option<RunConfig>,
     pub delay: Duration,
+    /// `status` takes this long.
+    pub status_delay: Duration,
     pub history: Vec<HistoryPoint>,
     /// The scripts of the run were loaded (first start done).
     pub started_once: bool,
@@ -184,6 +186,7 @@ impl FakeReactor {
                 record_queries: vec![],
                 configured: None,
                 delay: Duration::ZERO,
+                status_delay: Duration::ZERO,
                 history,
                 started_once: false,
                 clock_unconfirmed: false,
@@ -293,7 +296,11 @@ impl ReactorControl for FakeReactor {
         Ok(PingInfo { device_id: Some(self.id.clone()), pid: 1, version: "0.1.0".into(), uptime_s: 1.0 })
     }
     fn status(&self) -> ControlResult<ReactorStatus> {
-        Ok(self.status_of())
+        // The answer is read first, then delayed: a slow reply is stale.
+        let d = self.st.lock().unwrap().status_delay;
+        let st = self.status_of();
+        std::thread::sleep(d);
+        Ok(st)
     }
     fn variables(&self) -> ControlResult<VarSnapshot> {
         let d = self.st.lock().unwrap().delay;

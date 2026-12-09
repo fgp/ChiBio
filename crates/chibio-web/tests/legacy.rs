@@ -799,3 +799,17 @@ async fn lifecycle_states_alerts_and_scripts_in_the_extension() {
     assert_eq!(sc[1]["source"], "library:std/cycle.rhai");
     assert_eq!(sc[1]["state"]["state"], "idle");
 }
+
+/// Two configuration edits at once (read-modify-write of the run
+/// configuration) must both survive.
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_config_edits_are_serialised() {
+    let s = Stack::new();
+    s.a.unload();
+    s.a.st.lock().unwrap().status_delay = std::time::Duration::from_millis(300);
+    let (l, c) = tokio::join!(s.post("/SetLightActuation/LEDE", None), s.post("/SetCustom/C2/1.5", None));
+    assert_eq!((l.0, c.0), (StatusCode::NO_CONTENT, StatusCode::NO_CONTENT), "{l:?} {c:?}");
+    let scripts = configured_scripts(&s.a);
+    assert!(scripts.contains(&"light".to_string()), "{scripts:?}");
+    assert!(scripts.contains(&"c2".to_string()), "{scripts:?}");
+}
