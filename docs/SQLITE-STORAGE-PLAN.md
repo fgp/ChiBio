@@ -154,6 +154,8 @@ CREATE TABLE sample_values (
 ) STRICT, WITHOUT ROWID;
 
 -- Controller checkpoints per device (replaces ckpt-*/); newest two kept.
+-- (Schema 1 and 2. Schema 3 has one row per device with one compressed
+-- BLOB: §16.)
 CREATE TABLE checkpoints (
   dev INTEGER NOT NULL REFERENCES devices,
   seq INTEGER NOT NULL,
@@ -225,7 +227,8 @@ Design choices:
   coordinator code and the serde types unchanged; SHA-256 manifests go away
   (SQLite page checksums in the WAL + the transaction replace them). Two
   checkpoints per device are kept so that one that deserialises badly (a
-  bug, not corruption) still has a fallback (`checkpoint_fallback` stays).
+  bug, not corruption) still has a fallback (`checkpoint_fallback` stays;
+  superseded by §16: one row per device, no fallback).
 * `STRICT` tables catch type mistakes at insert time; `foreign_keys = ON`.
 * Schema creation and migrations run in the supervisor at
   `create_experiment` / start-up; a reactor refuses an `application_id` or
@@ -239,10 +242,9 @@ Design choices:
   data is in the page cache).
 * **Reactor commit** (every 60 s, at lifecycle changes, at shutdown): one
   `BEGIN IMMEDIATE … COMMIT` with the buffered records, the checkpoint row
-  (if due or forced) and the deletion of checkpoints older than the two
-  newest. The writer stays the single owner thread in the coordinator (the
+  (if dirty; §16: an in-place upsert of the device's one row). The writer stays the single owner thread in the coordinator (the
   sink's `writer` slot holds the DB writer instead of `RecordWriter`).
-* **Durability tick (supervisor):** once per minute,
+* **Durability tick (supervisor):** once per minute (every 15 min since §16),
   `PRAGMA wal_checkpoint(PASSIVE)` on its connection (`synchronous=NORMAL`):
   SQLite fsyncs the WAL, copies the committed frames into the database and
   fsyncs the database. This is the experiment's one sync per minute. Also
@@ -505,3 +507,76 @@ own syncs. Levers, not decided (user: later): commit records less often
 experiment (the supervisor commits all reactors' records together), or
 ext4 mount options (`commit=`, `lazytime`; outside `/root/chibio`, needs
 permission).
+
+## 16. Checkpoint in every commit, one row per device, WAL checkpoint every 15 min (schema 3)
+Decided by the user, 2026-12-09, after §14/§15 (the volume is per commit and
+per page, not per byte). Spec: STATE.md §2, §5.
+
+**Decisions**
+1. **One checkpoint row per device, overwritten in place.** `checkpoints`
+   has `dev` (primary key), `written_at`, `last_record_seq` and one BLOB
+   `data`: the zlib (deflate) compression of the JSON of the whole
+   `CheckpointData` (run, vars and script state in one object). Written with
+   `INSERT … ON CONFLICT (dev) DO UPDATE`. `CHECKPOINTS_KEPT` and the
+   fallback to an older checkpoint are gone: inside a transaction the row is
+   all or nothing; an undecodable blob is a clear error
+   (`DbError::BadCheckpoint`) and the run does not resume. Compression:
+   `flate2` with the pure-Rust `miniz_oxide` backend (no C dependency;
+   `deploy/build.sh` for armv7 musl builds). The migration 2 → 3 converts the
+   newest checkpoint per device; `chibio-store-read` reads schemas 1, 2 and 3.
+2. **The controller checkpoint is in every reactor commit** (when dirty). The
+   records flush is every 60 s; `checkpoint_interval_s` is gone.
+3. **WAL checkpoint (`PASSIVE`) every 15 min** instead of every minute
+   (`StorageConfig.wal_checkpoint_interval_s`, supervisor
+   `--wal-checkpoint-interval`); the reactor's own fallback follows the same
+   interval. `TRUNCATE` at the end of an experiment and at shutdown is
+   unchanged, as is the 64 MB WAL alert.
+4. **Tooling:** `chibioctl checkpoint <device>` prints the decoded
+   checkpoint JSON (the database shows only a blob now). The CSV export does
+   not read checkpoints; the clock-trust scan (`newest_commit_wall`) decodes
+   them in `chibio-store-read`.
+
+**Measurement** (host, `cargo run --release --example sqlite_bench -- pages`;
+the `pages` subcommand reads the WAL file: frames = pages written to the
+WAL, 4096 + 24 bytes each; a WAL checkpoint writes each distinct page of the
+WAL once to the database file). Four reactors, 6 h of simulated time (the
+first hour not counted), the standard script's data rate (20 records and 165
+sample values per reactor per minute, one event every 10 min), a checkpoint
+of 3.2 KB JSON / 1.3 KB compressed, the real schema and indexes:
+
+| | frames per reactor commit | frames in the WAL per WAL checkpoint | distinct pages written to the database per WAL checkpoint | pages per reactor-hour (WAL + database) |
+|---|---|---|---|---|
+| **Before:** checkpoint in every 15th commit (insert + delete of text rows), WAL checkpoint every minute | 12.27 without, 18.20 with a checkpoint (mean 12.66) | 50.7 (1 min) | 43.8 (1 min) | **1417** (760 + 658) |
+| old layout, WAL checkpoint every 15 min | same | 759.8 (15 min) | 126.0 (15 min) | 886 (760 + 126) |
+| new layout, no checkpoint at all, WAL checkpoint every 15 min | 12.26 | 735.5 | 117.0 | 853 (736 + 117) |
+| **After:** checkpoint in every commit (blob upsert), WAL checkpoint every 15 min | **13.26** (+1 page: the checkpoint's) | 795.5 (15 min) | 119.0 (15 min) | **915** (796 + 119) |
+
+(The real `ReactorDb::commit` gives exactly the same numbers as the raw-SQL
+replay: 13.26 / 795.5 / 119.0.) Where the 13.26 frames go (per commit):
+`sample_values` 5.1, `records` 4.0, `records_t_exp` 2.5, `checkpoints` 1.0,
+page 1 (`sqlite_schema`: file size and change counter) 0.9. In the old layout
+a commit with a checkpoint cost 18.2 frames (the new row, the deleted one,
+the freelist and its index), and the four reactors interleave their appends
+in the same B-trees, so each commit splits and fills its own leaf pages.
+
+Reading the table:
+* The checkpoint now costs **one page per commit** (+8 %, +29 pages per
+  reactor-hour against no checkpoint), because the compressed row fits in
+  one page and an overwrite dirties only that page.
+* Writing the database file every 15 min instead of every minute collapses
+  repeated writes of the same pages: 119 pages per 15 min for four reactors
+  against 15 × 43.8 = 657. That is where the saving is: **915 against 1417
+  pages per reactor-hour, 35 % less**, of which the WAL itself is now 87 %
+  (the WAL frames are the same per commit and cannot be collapsed).
+* The WAL after 15 min is 795 frames ≈ 3.3 MB for four reactors, 5 % of the
+  64 MB alert; the supervisor's alert measures the live part after the
+  checkpoint, which is back to 0.
+* Costs: a power cut now loses up to 15 min of records and checkpoints
+  (was ≈ 1 min); a crash of a process still loses at most one flush (≤ 1 min)
+  because commits are in the WAL regardless. After a power cut the resume
+  rolls back to the last tick, and records and controller state stay
+  consistent with each other.
+* This is page counts at the SQLite level; the device's eMMC and ext4
+  journal add their own per-sync and per-commit overhead (§15). The S5-style
+  soak on the device (not run for this change) is what gives MB/day.
+
