@@ -3,7 +3,7 @@
 //! separate processes in a temporary socket and data directory, driven over
 //! RPC like the web service or `chibioctl` would.
 //!
-//! * `kill_tests`: an experiment with M0, M2 joining later (std thermostat at
+//! * `kill_tests`: an experiment with M0, M2 joining later (a stub thermostat at
 //!   30 °C + std cycle with `mode = off` + a 1 s probe script); kill -9 of a
 //!   reactor (others unaffected, respawned, resumes), of the HAL (reactors
 //!   keep their processes and state, HAL respawned, outputs re-applied), of
@@ -38,6 +38,16 @@ export("n", #{ default: 0, record: true });
 on(every(1.0), "tick");
 state.n = 0;
 fn tick(ev) { state.n += 1; probe.n = state.n; }
+"#;
+
+/// Stands in for the std thermostat: this test is about kill / restart, not
+/// regulation. Always "at target", so that the OD calibration starts at once;
+/// it owns the heater (like the real one) but never heats.
+const THERMOSTAT_STUB: &str = r#"
+own(["heater"]);
+export("target", #{ default: 30.0, min: 0.0, max: 50.0, writable: true, record: true,
+                    role: "temperature_setpoint" });
+export("thermalized", #{ default: true, persist: false });
 "#;
 
 fn bin_dir() -> PathBuf {
@@ -313,7 +323,10 @@ fn run_config() -> RunConfig {
     };
     RunConfig {
         scripts: vec![
-            lib("thermostat"),
+            ScriptSpec {
+                name: "thermostat".into(),
+                source: ScriptSource::Inline { code: THERMOSTAT_STUB.into() },
+            },
             lib("od_calibration"),
             lib("cycle"),
             ScriptSpec {
@@ -337,13 +350,10 @@ fn set(r: &ReactorClient, name: &str, v: Value) {
     r.set_variable(&VarName::new(name).unwrap(), v).unwrap();
 }
 
-/// Runs a real, fast OD calibration in the simulator (the thermostat is
-/// active; tolerance wide and hold 0 so that it counts as thermalized at its
-/// first run; 3 readings 6 s apart) and then activates `cycle`, which refuses
+/// Runs a real, fast OD calibration in the simulator (the stub thermostat
+/// is always thermalized; 3 readings 6 s apart) and then activates `cycle`, which refuses
 /// to start before.
 fn calibrate_and_activate_cycle(r: &ReactorClient) {
-    set(r, "thermostat.thermalized_tol", Value::Float(10.0));
-    set(r, "thermostat.thermalized_hold_s", Value::Float(0.0));
     set(r, "od_calibration.n_min", Value::Int(3));
     set(r, "od_calibration.interval_s", Value::Float(6.0));
     set(r, "od_calibration.rel_tol", Value::Float(0.2));

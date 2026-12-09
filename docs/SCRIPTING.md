@@ -380,7 +380,7 @@ Available in handlers and helpers (not at the top level, except `every`,
 | `measure_spectrum(bands, gain, steps, illumination)` | map | `illumination` = `#{LEDD: 0.1}` (LEDA…LEDI, LASER650); always `exclusive_optics` |
 | `measure_fp(led, bands, gain)` | map | legacy `MeasureFP`: `led` like `"LEDD"` at 0.1, `bands` = `[base, emit1, emit2]` (1–3), 255 steps; returns `#{base: b, emit: [e1/b, e2/b]}` (ratios; raw counts if `b == 0`) |
 | `measure_fp(led, bands, gain, level)` | map | same with an explicit LED level |
-| `read_temperatures()` | map | fresh read: `#{internal, external, ir}` (missing ones are `()`); also updates `temp.*` |
+| `read_temperatures()` | map | fresh read: `#{internal, external, ir, ir_glitch}` (missing ones are `()`; `ir_glitch` is true if the HAL's glitch filter replaced a raw IR reading above 100 °C by the previous value); also updates `temp.*` |
 | `record(map)` | () | add a sample record with keys `<script>.<key>`; values must be numbers, bools or strings; written when the run commits (§3.4) |
 | `log(msg)`, `log_warn(msg)`, `log_error(msg)` | () | process log; warn/error also become `script_log` events and UI alerts. Pass a string: `log(x)` with a *number* is Rhai's logarithm |
 | `pump_run(ns, seconds)`, `pump_run(ns, seconds, opts)` | () | HAL-timed pump run (§5.1); `opts`: `dir` (1 / −1), `done` |
@@ -534,7 +534,6 @@ duration does not depend on the script, the runtime or the RPC latency.
 export("target", #{ unit: "°C", min: 0.0, max: 50.0, default: 37.0,
                     writable: true, record: true, role: "temperature_setpoint",
                     description: "Culture temperature setpoint" });
-export("enabled", #{ default: true, writable: true, record: true });
 own(["heater"]);
 on(every(30.0), "handle_tick");
 
@@ -544,10 +543,6 @@ persist.last_target = -1.0;
 const MPC_GAIN = 2.5;
 
 fn handle_tick(ev) {
-    if !thermostat.enabled {
-        heater.duty = 0.0;
-        return;
-    }
     let t = read_temperatures();
     // Simplified: std/thermostat.rhai instead keeps heating with a decaying
     // integral only (no P, no MPC) while the IR reading is missing or
@@ -732,12 +727,12 @@ attaches `thermostat`, `od_calibration`, `cycle` and (optionally) `light`; `cycl
 `tests/fixtures/vectors/*.json`, 48 h simulation).
 
 Algorithm math lives in **pure functions** (map in, map out) inside the
-scripts (`thermostat_step`, `regulate_od`, `zigzag_step`, `c1_step` …); the
+scripts (`regulate_od`, `zigzag_step`, `c1_step` …); the
 tests call them through the runtime's engine.
 
 | Script | Owns | Variables (E = export, O = option) |
 |---|---|---|
-| `thermostat` | `heater` | E `target` (writable, `temperature_setpoint`, default 37 → capped), E `enabled`, E `duty`. Every 30 s; reads `temp.external`, `pump1.rate`. Without a usable IR reading its duty is the integral term alone, decaying by 0.02 per run (0 within 50 runs, 25 min), until one returns; E `ir_faults` counts the consecutive runs. E `thermalized` (read-only, `persist: false`): true once the IR temperature has been within O `thermalized_tol` (0.5 °C) of `target` for O `thermalized_hold_s` (300 s); false after a target change, on a blind run, outside the tolerance, and after every (de)activation |
+| `thermostat` | `heater` | E `target` (writable, `temperature_setpoint`, default 37 → capped); the legacy on/off switch is the activation, the duty is `heater.duty`. Every 30 s; reads `temp.external`, `pump1.rate`. Without a usable IR reading (none, or `ir_glitch`) its duty is the integral term alone, decaying by 0.02 per run (0 within 50 runs, 25 min), until one returns. E `thermalized` (read-only, `persist: false`): true once the smoothed IR temperature (first-order IIR filter, time constant 120 s; one outlier of ±1 °C does not matter) has been within 0.5 °C of `target` for 300 s (script constants, not options); a target change needs no special handling (the smoothed temperature must reach the new target); false on a blind run (filter not updated, hold restarts), outside the tolerance, and after every (de)activation (filter reset) |
 | `od_calibration` | `stir` | the OD calibration of the experiment (docs/UI-BACKEND.md B2). O `true_od` (0), `rel_tol` (0.003), `n_min` (10, window), `interval_s` (30), `stir_level` (0.5); E `zero`, `calibrated`, `calibrated_at` (experiment time in s, `now()`, of the last accepted calibration; -1 before; all three persisted for the experiment), E `status` (`idle`/`waiting_temperature`/`measuring`; reset to `idle` by the self-deactivation, a finished calibration shows in `calibrated`), `readings`, `mean`, `std_error`, `slope`, `message` (`persist: false`). Waits for `thermostat.thermalized`, measures every `interval_s` (stirrer off 5 s, 4 laser readings), settles when the last `n_min` readings have `sd/√n ≤ rel_tol·mean` and a drift over the window `≤ rel_tol·mean`; then computes `zero` by the inverse of the OD formula, writes `record(#{zero, raw, true_od})`, emits `settled` and deactivates itself. A zero outside 0 … 100000 is rejected (the script keeps measuring and warns once). No timeout: the user cancels by deactivating |
 | `cycle` | `stir`, `pump1`, `pump2` | O `mode` (`turbidostat`/`chemostat`/`off`), E `od_target` (writable), O `chemostat_p1`, O `zigzag`, `zigzag_width`, O `volume_ml`, O `stir_on`, `stir_level`, O `min_mix_s`, O `pump1_direction`, `pump2_direction`, O `fp1_*`, `fp2_*`, `fp3_*` (`enabled`, `led`, `base_band`, `emit1_band`, `emit2_band` (`"OFF"` = unused), `gain`), E `od`, `growth_rate`, `fpN_base`/`fpN_emit1`/`fpN_emit2`, E `cycles`. Every 60 s, later if the previous cycle's pump-out has not ended or the culture has not been stirred for `min_mix_s` since (checked on a 5 s tick); one `record()` row per cycle. Emits `started`, `measured`, `pumped_out` |
 | `light` | `led_a`…`led_g`, `laser` | O `enabled`, `led` (`"LEDA"`…`"LEDG"`, `"LASER650"`), `level`; E `active`. Needs `cycle`: on at `cycle.measured`, off at `cycle.started` (or 60 s after the last `measured`) |

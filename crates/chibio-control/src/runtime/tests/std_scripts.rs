@@ -270,12 +270,91 @@ fn zigzag_growth_estimate_scales_with_dt_and_skips_when_unknown() {
     assert_eq!(c, 1.0); // skipped: dt unknown / a large gap
 }
 
+// ---------------------------------------------------------------------------
+// The thermostat script itself on the mock reactor: one control run per step,
+// the IR and external temperature set per run.
+// ---------------------------------------------------------------------------
+
+struct Rig {
+    h: H,
+    runs: u32,
+    external: f64,
+}
+
+impl Rig {
+    /// `integral` / `last_target`: the persisted controller state before the
+    /// first run (the declared defaults of the script are replaced). The
+    /// target is 30 unless changed.
+    fn new(integral: f64, last_target: f64) -> Rig {
+        // The production profile: legacy vectors have set-points above the
+        // test profile's 35 deg C cap (the mock reactor heats nothing).
+        let h = harness_full(Limits::default(), true, |rec, _| rec, SafetyConfig::production());
+        let code = THERMOSTAT
+            .replace("persist.integral = 0.0;", &format!("persist.integral = {integral:?};"))
+            .replace("persist.last_target = -1.0;", &format!("persist.last_target = {last_target:?};"));
+        assert!(code != THERMOSTAT || (integral == 0.0 && last_target == -1.0));
+        h.load(&[("thermostat", &code)]).unwrap();
+        h.host.start(StartOptions::default()).unwrap();
+        let r = Rig { h, runs: 0, external: 24.0 };
+        assert!(r.api("thermostat.target", 30.0));
+        r
+    }
+
+    /// Writes an option / export through the API; false if it is rejected.
+    fn api(&self, name: &str, v: f64) -> bool {
+        crate::adapters::testutil::api_write(&self.h.store, name, Value::Float(v)).is_ok()
+    }
+
+    /// One control run with the IR reading `ir` (None: no answer): the first
+    /// at the activation, the others 30 s later. Returns `thermalized`.
+    fn step(&mut self, ir: Option<f64>) -> bool {
+        self.step_g(ir, false)
+    }
+
+    /// Like `step`; `glitch`: the HAL's glitch filter replaced the reading
+    /// (`ir` is then the previous good value).
+    fn step_g(&mut self, ir: Option<f64>, glitch: bool) -> bool {
+        self.h.reactor.set_temps(chibio_api::hal::Temperatures {
+            internal: Some(25.0),
+            external: Some(self.external),
+            ir,
+            ir_glitch: glitch,
+        });
+        if self.runs == 0 {
+            self.h.activate("thermostat");
+        } else {
+            self.h.adv(30.0);
+        }
+        self.runs += 1;
+        self.thermalized()
+    }
+
+    fn thermalized(&self) -> bool {
+        self.h.get("thermostat.thermalized") == Value::Bool(true)
+    }
+    fn duty(&self) -> f64 {
+        self.h.f("heater.duty")
+    }
+    fn mem(&self, key: &str) -> f64 {
+        self.h.state("thermostat")[key].as_f64().unwrap()
+    }
+    /// Consecutive runs without a usable reading.
+    fn faults(&self) -> f64 {
+        self.mem("faults")
+    }
+}
+
+/// Replays the legacy vectors (tests/fixtures/vectors/thermostat.json)
+/// through the handler: one run from the persisted integral / last target.
+/// Steps that the handler cannot be given are counted, with the reason:
+/// a control period other than 30 s (the period is a constant), a pump factor
+/// range (the API rejects it). `Heat.ON` is not compared: the handler writes
+/// the duty only (the HAL derives the switch).
 #[test]
 fn thermostat_matches_legacy_vectors() {
     let v = vectors("thermostat");
-    let mut s = Pure::new("thermostat");
     let mut errs = Vec::new();
-    let mut steps = 0;
+    let (mut steps, mut skipped) = (0, std::collections::BTreeMap::<&str, u32>::new());
     // These cases test the legacy thread supersede / stop logic, which the
     // runtime replaces (docs: thermostat.rhai header).
     let skip = ["thermostat_off_at_entry", "switched_off_during_sleep", "superseded_during_sleep"];
@@ -289,24 +368,182 @@ fn thermostat_matches_legacy_vectors() {
             let (i, want) = (&st["input"], &st["output"]);
             assert!(want["exception"].is_null(), "{ctx}");
             let f = |k: &str| i[k].as_f64().unwrap();
-            let r = s.call(
-                "thermostat_step",
-                &json!({
-                    "target": i["Thermostat.target"], "last": i["Thermostat.last"],
-                    "integral": i["Thermostat.Integral"], "dt": i["Thermostat.cycleTime"],
-                    "ir": i["ir_measurement"], "external": i["ThermometerExternal.current"],
-                    "pumping": f("Pump1.target") * f("Pump1.ON") * f("OD.ON"),
-                }),
-            );
+            let (ir, ext) = (f("ir_measurement"), f("ThermometerExternal.current"));
+            let pumping = f("Pump1.target") * f("Pump1.ON") * f("OD.ON");
+            if f("Thermostat.cycleTime") != 30.0 {
+                *skipped.entry("cycleTime != 30 s").or_default() += 1;
+                continue;
+            }
+            let mut r = Rig::new(f("Thermostat.Integral"), f("Thermostat.last"));
+            r.external = ext;
+            if !r.api("thermostat.target", f("Thermostat.target")) {
+                *skipped.entry("target rejected (cap)").or_default() += 1;
+                continue;
+            }
+            if !r.api("pump1.rate", pumping) {
+                *skipped.entry("pump1.rate rejected").or_default() += 1;
+                continue;
+            }
+            r.step(Some(ir));
+            assert_eq!(r.faults(), 0.0, "{ctx}: the reading was taken as unusable");
             steps += 1;
-            cmp(&mut errs, &ctx, "Heat.target", &r["duty"], &want["Heat.target"]);
-            cmp(&mut errs, &ctx, "Heat.ON", &json!(i64::from(r["on"].as_bool().unwrap())), &want["Heat.ON"]);
-            cmp(&mut errs, &ctx, "Thermostat.Integral", &r["integral"], &want["Thermostat.Integral"]);
-            cmp(&mut errs, &ctx, "Thermostat.last", &r["last"], &want["Thermostat.last"]);
+            cmp(&mut errs, &ctx, "Heat.target", &json!(r.duty()), &want["Heat.target"]);
+            cmp(&mut errs, &ctx, "Thermostat.Integral", &json!(r.mem("integral")), &want["Thermostat.Integral"]);
+            cmp(&mut errs, &ctx, "Thermostat.last", &json!(r.mem("last_target")), &want["Thermostat.last"]);
         }
     }
     assert!(errs.is_empty(), "{} mismatches:\n{}", errs.len(), errs.join("\n"));
-    assert_eq!(steps, 307 - 3);
+    assert_eq!((steps, skipped), (304 - 2, [("cycleTime != 30 s", 2)].into_iter().collect()));
+}
+
+#[test]
+fn thermostat_blind_runs_and_usable_readings() {
+    // A reading is usable if present and not a glitch; any value is (the
+    // HAL filters the glitches, the legacy rule). `faults` counts the
+    // consecutive blind runs.
+    let mut r = Rig::new(0.0, -1.0);
+    r.step(Some(34.0));
+    assert_eq!(r.faults(), 0.0);
+    r.step(None); // no answer
+    assert_eq!(r.faults(), 1.0);
+    r.step_g(Some(34.0), true); // glitch: the previous value, flagged
+    assert_eq!(r.faults(), 2.0);
+    r.step(Some(-1.0)); // far from the last one, but a real reading
+    assert_eq!(r.faults(), 0.0);
+    r.step(Some(60.0));
+    assert_eq!(r.faults(), 0.0);
+    // A glitch or a missing reading at the very first run: blind, duty 0.
+    let mut r = Rig::new(0.5, 30.0);
+    r.step_g(Some(30.0), true);
+    assert_eq!((r.faults(), r.duty(), r.mem("integral")), (1.0, 0.0, 0.5));
+    let mut r = Rig::new(0.0, -1.0);
+    r.step(None);
+    assert_eq!((r.faults(), r.duty()), (1.0, 0.0));
+
+    // Flying blind: P and MPC dropped, the duty is the integral, which
+    // decays by 0.02 per run (also with pumping and a large IR - external).
+    let blind = |integral: f64, external: f64, pump: f64| {
+        let mut r = Rig::new(integral, 30.0);
+        r.external = external;
+        assert!(r.api("pump1.rate", pump));
+        r.step(Some(30.0)); // e = 0: the integral is unchanged
+        let first = (r.duty(), r.mem("integral"));
+        r.step(None);
+        (first, r.duty(), r.mem("integral"))
+    };
+    let (_, d, i) = blind(0.05, 0.0, 0.0);
+    assert!(close(d, 0.03) && close(i, 0.03), "{d} {i}");
+    let (_, d, i) = blind(0.01, 0.0, 0.0);
+    assert!(close(d, 0.0) && close(i, 0.0), "{d} {i}");
+    let (first, d, _) = blind(0.1, 26.0, 0.02);
+    assert!(close(first.0, 0.1 + 2.5 * 4.0 * 0.02), "MPC when sighted: {first:?}");
+    assert!(close(d, 0.08), "no MPC when blind: {d}");
+}
+
+/// `thermalized` (the IIR-smoothed temperature within 0.5 deg C of the
+/// target for 300 s; tau 120 s), runs 30 s apart. The target is 30.
+#[test]
+fn thermalized_hold_time_is_respected() {
+    let mut r = Rig::new(0.0, -1.0);
+    // The first usable reading initialises the filter and starts the hold.
+    assert!(!r.step(Some(30.1)));
+    assert_eq!(r.mem("ir_smooth"), 30.1);
+    for _ in 0..9 {
+        assert!(!r.step(Some(30.1))); // 30 .. 270 s
+    }
+    assert!(r.step(Some(30.1))); // 300 s: the hold is inclusive
+    assert!(r.step(Some(30.1)));
+}
+
+#[test]
+fn thermalized_survives_single_outliers() {
+    for outlier in [1.0, -1.0] {
+        let mut r = Rig::new(0.0, -1.0);
+        for _ in 0..15 {
+            r.step(Some(30.0));
+        }
+        assert!(r.thermalized());
+        // One reading 1 deg C off: a = 1 - exp(-30/120) = 0.22, smooth moves 0.22 < tol.
+        assert!(r.step(Some(30.0 + outlier)), "outlier {outlier}");
+        assert!((r.mem("ir_smooth") - 30.0).abs() < 0.25);
+        assert!(r.step(Some(30.0)));
+        // Two in a row (0.22 + 0.17 = 0.39) are still within 0.5.
+        assert!(r.step(Some(30.0 + outlier)));
+        assert!(r.step(Some(30.0 + outlier)));
+    }
+}
+
+#[test]
+fn thermalized_sustained_offset_clears_it() {
+    let mut r = Rig::new(0.0, -1.0);
+    for _ in 0..15 {
+        r.step(Some(30.0));
+    }
+    assert!(r.thermalized());
+    // +1 deg C for good: smooth goes 30 -> 30.22 -> 30.39 -> 30.52; the lag
+    // keeps it true for two runs.
+    assert!(r.step(Some(31.0)));
+    assert!(r.step(Some(31.0)));
+    assert!(!r.step(Some(31.0)));
+    assert_eq!(r.mem("in_since"), -1.0);
+    // Back at the target: false until smooth is within the tolerance again
+    // and has then held for the hold time.
+    let mut n = 0;
+    while !r.step(Some(30.0)) {
+        n += 1;
+        assert!(n < 40, "never recovers");
+    }
+    assert!(n >= 10, "recovered after {n} runs, the hold is 10 runs");
+}
+
+#[test]
+fn thermalized_after_a_target_change_needs_the_temperature_to_arrive() {
+    let mut r = Rig::new(0.0, -1.0);
+    for _ in 0..15 {
+        r.step(Some(30.0));
+    }
+    assert!(r.thermalized());
+    // Target 33 while the temperature is still 30: false at once, and the
+    // temperature rising to 33 takes the filter's lag plus the hold.
+    assert!(r.api("thermostat.target", 33.0));
+    assert!(!r.step(Some(30.0)));
+    let mut ir = 30.0;
+    let mut first_in = None;
+    for k in 0..60 {
+        ir = (ir + 0.5_f64).min(33.0);
+        let th = r.step(Some(ir));
+        if (r.mem("ir_smooth") - 33.0).abs() <= 0.5 && first_in.is_none() {
+            first_in = Some(k);
+            assert!(!th, "not yet held");
+        }
+        if th {
+            assert!(k >= first_in.unwrap() + 10, "k {k}, first {first_in:?}");
+            assert!((r.mem("ir_smooth") - 33.0).abs() <= 0.5);
+            return;
+        }
+    }
+    panic!("never thermalized at the new target");
+}
+
+#[test]
+fn thermalized_on_a_blind_run() {
+    let mut r = Rig::new(0.0, -1.0);
+    for _ in 0..15 {
+        r.step(Some(30.0));
+    }
+    assert!(r.thermalized());
+    // A blind run: false, the hold restarts, the filter is not touched.
+    assert!(!r.step(None));
+    assert_eq!((r.mem("ir_smooth"), r.mem("in_since")), (30.0, -1.0));
+    // A glitch (the HAL's replacement value) is ignored the same way.
+    assert!(!r.step_g(Some(30.0), true));
+    assert_eq!((r.mem("ir_smooth"), r.faults()), (30.0, 2.0));
+    // The hold restarts with the next usable reading.
+    assert!(!r.step(Some(30.0)));
+    for _ in 0..9 {
+        assert!(!r.step(Some(30.0)));
+    }
+    assert!(r.step(Some(30.0)));
 }
 
 #[test]
@@ -766,34 +1003,6 @@ fn custom_uv_program_and_dosing_run_on_top_of_the_cycle() {
     s.finish();
 }
 
-#[test]
-fn thermostat_ir_usable_and_blind_step() {
-    let mut s = Pure::new("thermostat");
-    let usable = |s: &mut Pure, ir: J, have_last: bool, last: f64, age: f64| {
-        s.call("ir_usable", &json!({ "ir": ir, "have_last": have_last, "last": last, "age": age }))
-            .as_bool()
-            .unwrap()
-    };
-    assert!(usable(&mut s, json!(34.0), false, 0.0, 0.0));
-    assert!(!usable(&mut s, J::Null, true, 34.0, 30.0)); // no answer
-    assert!(!usable(&mut s, json!(-1.0), false, 0.0, 0.0)); // below range
-    assert!(!usable(&mut s, json!(81.0), false, 0.0, 0.0)); // above range
-    assert!(!usable(&mut s, json!(40.5), true, 34.0, 30.0)); // 6.5 > 5 + 1 after 30 s
-    assert!(usable(&mut s, json!(40.0), true, 34.0, 60.0)); // 6 <= 5 + 2 after 60 s
-    assert!(!usable(&mut s, json!(60.0), true, 34.0, 600.0)); // 26 > 5 + 20 after 10 min
-    assert!(usable(&mut s, json!(38.5), true, 34.0, 30.0)); // within 5
-
-    // Flying blind: P and MPC dropped, the duty is the integral, which
-    // decays by 0.02 per run (also with pumping and a large IR - external).
-    let b = s.call("blind_step", &json!({ "integral": 0.05, "ir": 34.0, "external": 0.0, "pumping": 0.0 }));
-    assert!(close(b["integral"].as_f64().unwrap(), 0.03), "{b}");
-    assert!(close(b["duty"].as_f64().unwrap(), 0.03), "{b}");
-    let b = s.call("blind_step", &json!({ "integral": 0.01, "ir": 34.0, "external": 0.0, "pumping": 0.0 }));
-    assert!(close(b["integral"].as_f64().unwrap(), 0.0), "{b}");
-    let b = s.call("blind_step", &json!({ "integral": 0.1, "ir": 34.0, "external": 20.0, "pumping": 0.02 }));
-    assert!(close(b["duty"].as_f64().unwrap(), 0.08), "no MPC when blind: {b}");
-}
-
 /// A regulated reactor whose IR thermometer fails (no answer, then garbage):
 /// the thermostat keeps heating with a decaying duty instead of switching
 /// off, never runs away, and resumes normal control when the sensor is back.
@@ -809,10 +1018,11 @@ fn thermostat_flies_blind_while_the_ir_thermometer_fails() {
         &[("thermostat.target", Value::Float(34.0)), ("pump1.rate", Value::Float(0.02))],
     );
     s.run_for(3.0 * 3600.0); // settle at the set-point
-    let steady = s.f("thermostat.duty");
+    let steady = s.f("heater.duty");
     assert!(steady > 0.0, "no steady heating ({steady})");
 
     let integral = || s.host.script_state("thermostat").unwrap()["integral"].as_f64().unwrap();
+    let faults = || s.host.script_state("thermostat").unwrap()["faults"].as_f64().unwrap();
 
     // No answer: every blind run's duty is the decaying integral alone (no
     // MPC, although MPC alone would be ~0.38 here), 0 within 50 runs, and it
@@ -822,12 +1032,12 @@ fn thermostat_flies_blind_while_the_ir_thermometer_fails() {
     let mut runs_seen = 0.0;
     for _ in 0..(60 * 60) {
         s.run_for(1.0);
-        let n = s.f("thermostat.ir_faults");
+        let n = faults();
         if n == runs_seen {
             continue;
         }
         runs_seen = n;
-        let (d, i) = (s.f("thermostat.duty"), integral());
+        let (d, i) = (s.f("heater.duty"), integral());
         assert!(
             (d - (i_prev - 0.02).max(0.0)).abs() < 1e-9 && (d - i).abs() < 1e-9,
             "run {n}: duty {d}, integral {i_prev} -> {i} (steady duty {steady})"
@@ -839,9 +1049,9 @@ fn thermostat_flies_blind_while_the_ir_thermometer_fails() {
         }
     }
     assert!(runs_seen >= 51.0, "only {runs_seen} blind runs");
-    assert_eq!(s.f("thermostat.duty"), 0.0, "duty not 0 after 51 blind runs");
+    assert_eq!(s.f("heater.duty"), 0.0, "duty not 0 after 51 blind runs");
     s.run_for(600.0);
-    assert_eq!(s.f("thermostat.duty"), 0.0, "heater came back on while still blind");
+    assert_eq!(s.f("heater.duty"), 0.0, "heater came back on while still blind");
     // One warning at the first blind run, at most one when the duty reached 0,
     // none per run.
     let logs = format!("{:?}", s.rec.events("script_log"));
@@ -849,22 +1059,22 @@ fn thermostat_flies_blind_while_the_ir_thermometer_fails() {
     assert!(logs.matches("has decayed to 0").count() <= 1, "{logs}");
     assert!(s.sim.snapshot(Slot::M0).unwrap().temp_c < 36.0);
 
-    // Sensor back for a while, then garbage in the plausible range but far
-    // from the last reading: rejected the same way.
+    // Sensor back for a while, then garbage above 100 deg C: the HAL's glitch
+    // filter flags it, handled like a missing reading.
     s.sim.set_sensor_fault(Slot::M0, TempSensor::Ir, None);
     s.run_for(600.0);
-    assert_eq!(s.f("thermostat.ir_faults"), 0.0);
-    assert!(s.f("thermostat.duty") > 0.0, "heater stayed off after the readings returned");
-    s.sim.set_sensor_fault(Slot::M0, TempSensor::Ir, Some(SensorFault::Fixed(60.0)));
+    assert_eq!(faults(), 0.0);
+    assert!(s.f("heater.duty") > 0.0, "heater stayed off after the readings returned");
+    s.sim.set_sensor_fault(Slot::M0, TempSensor::Ir, Some(SensorFault::Fixed(120.0)));
     s.run_for(120.0);
-    assert!(s.f("thermostat.ir_faults") >= 3.0);
-    assert!(s.f("thermostat.duty") <= 0.1, "garbage raised the duty: {}", s.f("thermostat.duty"));
+    assert!(faults() >= 3.0);
+    assert!(s.f("heater.duty") <= 0.1, "garbage raised the duty: {}", s.f("heater.duty"));
     assert!(s.sim.snapshot(Slot::M0).unwrap().temp_c < 36.0);
 
     // Sensor back: normal control resumes and holds the set-point again.
     s.sim.set_sensor_fault(Slot::M0, TempSensor::Ir, None);
     s.run_for(2.0 * 3600.0);
-    assert_eq!(s.f("thermostat.ir_faults"), 0.0);
+    assert_eq!(faults(), 0.0);
     let t = s.sim.snapshot(Slot::M0).unwrap().temp_c;
     assert!((t - 34.0).abs() < 1.0, "not back at the set-point: {t}");
     s.assert_healthy();
@@ -1143,37 +1353,6 @@ fn od_settling_test() {
 }
 
 #[test]
-fn thermal_step_rules() {
-    let mut t = Pure::new("thermostat");
-    let step = |t: &mut Pure, ir: J, usable: bool, target: f64, seen: f64, since: f64, now: f64| {
-        t.call(
-            "thermal_step",
-            &json!({"ir": ir, "usable": usable, "target": target, "seen_target": seen,
-                    "since": since, "now": now, "tol": 0.5, "hold": 300.0}),
-        )
-    };
-    // The first run after an activation (no previous target): false, the hold starts.
-    let r = step(&mut t, json!(30.1), true, 30.0, -1000.0, -1.0, 100.0);
-    assert_eq!((r["thermalized"].clone(), r["since"].as_f64()), (json!(false), Some(100.0)));
-    // Within the tolerance, the hold not over: false; over: true (the hold is inclusive).
-    let r = step(&mut t, json!(30.4), true, 30.0, 30.0, 100.0, 399.0);
-    assert_eq!((r["thermalized"].clone(), r["since"].as_f64()), (json!(false), Some(100.0)));
-    let r = step(&mut t, json!(30.4), true, 30.0, 30.0, 100.0, 400.0);
-    assert_eq!(r["thermalized"], true);
-    // Leaving the tolerance: false, the hold is lost.
-    let r = step(&mut t, json!(30.6), true, 30.0, 30.0, 100.0, 500.0);
-    assert_eq!((r["thermalized"].clone(), r["since"].as_f64()), (json!(false), Some(-1.0)));
-    // A target change: false at that run even if long within the tolerance, the hold restarts.
-    let r = step(&mut t, json!(30.2), true, 30.3, 30.0, 100.0, 500.0);
-    assert_eq!((r["thermalized"].clone(), r["since"].as_f64()), (json!(false), Some(500.0)));
-    // A blind run (no usable reading): false, no hold.
-    let r = step(&mut t, J::Null, false, 30.0, 30.0, 100.0, 500.0);
-    assert_eq!((r["thermalized"].clone(), r["since"].as_f64()), (json!(false), Some(-1.0)));
-    let r = step(&mut t, json!(30.0), false, 30.0, 30.0, 100.0, 500.0);
-    assert_eq!(r["thermalized"], false);
-}
-
-#[test]
 fn thermalized_in_the_simulation() {
     let s = sim(PhysicsParams::default(), 0.0, 5);
     s.sim.set_temp(Slot::M0, 30.0);
@@ -1181,25 +1360,15 @@ fn thermalized_in_the_simulation() {
         &["thermostat"],
         &[
             ("thermostat.target", Value::Float(30.0)),
-            ("thermostat.thermalized_hold_s", Value::Float(60.0)),
-            ("thermostat.thermalized_tol", Value::Float(3.0)), // the vial cools a little at first
         ],
         false,
     );
     let th = |s: &Sim| s.store.get("thermostat.thermalized").unwrap() == Value::Bool(true);
-    // Runs at 0 (starts false), 30, 60 (30 s, 60 s within the tolerance).
-    s.run_for(45.0);
+    // The hold is 300 s: runs at 0 (starts false) ... 300.
+    s.run_for(250.0);
     assert!(!th(&s));
-    s.run_for(30.0);
-    assert!(th(&s), "held for 60 s");
-    // A target change within the tolerance restarts the hold; false at once at the next run.
-    s.store.write("thermostat.target", Value::Float(30.2), Writer::Api).unwrap();
-    s.run_for(20.0); // t = 95: the run at 90 saw the change
-    assert!(!th(&s));
-    s.run_for(30.0); // t = 125: run at 120, 30 s into the new hold
-    assert!(!th(&s));
-    s.run_for(45.0); // t = 170: run at 150 saw 60 s
-    assert!(th(&s));
+    s.run_for(100.0);
+    assert!(th(&s), "held for 300 s");
     // Deactivation: false at once (not persisted) and the first run after the
     // next activation starts from false although the temperature is fine.
     s.host.deactivate("thermostat", "user").unwrap();
@@ -1343,18 +1512,16 @@ fn od_calibration_in_the_simulation() {
         &["thermostat", "od_calibration"],
         &[
             ("thermostat.target", Value::Float(30.0)),
-            ("thermostat.thermalized_hold_s", Value::Float(60.0)),
-            ("thermostat.thermalized_tol", Value::Float(3.0)), // the vial cools a little at first
             ("od_calibration.n_min", Value::Int(3)),
             ("od_calibration.interval_s", Value::Float(6.0)),
             ("od_calibration.rel_tol", Value::Float(0.05)),
         ],
         false,
     );
-    // Waits for the thermostat first (thermalized from t = 60).
-    s.run_for(50.0);
+    // Waits for the thermostat first (thermalized from t = 300).
+    s.run_for(250.0);
     assert_eq!(s.store.get("od_calibration.status").unwrap(), Value::from("waiting_temperature"));
-    s.run_for(150.0);
+    s.run_for(200.0);
     s.assert_healthy();
     assert_eq!(s.store.get("od_calibration.calibrated").unwrap(), Value::Bool(true));
     // The blank of the simulated optics (`od0_counts` x laser 0.5 = 20000, noise).
