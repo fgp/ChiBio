@@ -362,3 +362,22 @@ async fn many_concurrent_requests_stay_under_the_rpc_limit() {
         assert_eq!(st, StatusCode::OK, "{body}");
     }
 }
+
+/// Ten slow requests hold every ordinary guard of the reactor connection: a
+/// manual stop still goes through at once (urgent lane).
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_does_not_queue_behind_slow_requests() {
+    let s = Stack::new();
+    s.a.st.lock().unwrap().delay = std::time::Duration::from_millis(1500);
+    let uri = format!("/api/v1/reactors/{A}/variables");
+    let slow = futures::future::join_all((0..10).map(|_| s.get(&uri)));
+    let stop = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let t0 = std::time::Instant::now();
+        let r = s.post(&format!("/api/v1/reactors/{A}/stop"), None).await;
+        (r, t0.elapsed())
+    };
+    let (_, ((st, _), took)) = tokio::join!(slow, stop);
+    assert_eq!(st, StatusCode::OK);
+    assert!(took < std::time::Duration::from_millis(800), "stop took {took:?}");
+}

@@ -29,7 +29,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use chibio_api::control::{
@@ -56,6 +57,37 @@ const TICK: Duration = Duration::from_millis(250);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Serialises runs of an expensive operation and lets callers that queued
+/// behind a run share the result of the next run that *started* after they
+/// arrived (N rescan clicks cost at most two bus scans, not N).
+struct Coalescer<T> {
+    started: AtomicU64,
+    last: Mutex<Option<(u64, T)>>,
+}
+
+impl<T: Clone> Coalescer<T> {
+    fn new() -> Self {
+        Coalescer {
+            started: AtomicU64::new(0),
+            last: Mutex::new(None),
+        }
+    }
+
+    fn run<E>(&self, f: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        let ticket = self.started.load(Ordering::SeqCst);
+        let mut last = lock(&self.last);
+        if let Some((seq, v)) = &*last {
+            if *seq > ticket {
+                return Ok(v.clone());
+            }
+        }
+        let seq = self.started.fetch_add(1, Ordering::SeqCst) + 1;
+        let v = f()?;
+        *last = Some((seq, v.clone()));
+        Ok(v)
+    }
 }
 
 /// Settings (from the command line).
@@ -86,6 +118,9 @@ pub struct Config {
     pub hal_ready_timeout: Duration,
     pub reactor_ready_timeout: Duration,
     pub max_backoff: Duration,
+    /// Time a reactor process gets to exit after SIGTERM (restart) before
+    /// SIGKILL.
+    pub stop_grace: Duration,
 }
 
 struct HalChild {
@@ -132,7 +167,7 @@ pub struct Supervisor {
     trust: Mutex<TrustTracker>,
     hal_child: Mutex<HalChild>,
     hal_op: Mutex<()>,
-    scan_op: Mutex<()>,
+    scan_op: Coalescer<ScanResult>,
     rescan_requested: AtomicBool,
     hal_devices: Mutex<BTreeMap<DeviceId, ReactorInfo>>,
     reactors: Mutex<BTreeMap<DeviceId, Arc<ReactorChild>>>,
@@ -227,7 +262,7 @@ impl Supervisor {
             ntp,
             trust: Mutex::new(tracker),
             hal_op: Mutex::new(()),
-            scan_op: Mutex::new(()),
+            scan_op: Coalescer::new(),
             rescan_requested: AtomicBool::new(false),
             hal_devices: Mutex::new(BTreeMap::new()),
             reactors: Mutex::new(BTreeMap::new()),
@@ -456,10 +491,11 @@ impl Supervisor {
     }
 
     fn do_rescan(self: &Arc<Self>) -> Result<ScanResult, HalError> {
-        let _g = lock(&self.scan_op);
-        let r = self.hal.scan()?;
-        self.ensure_reactors(&r.devices);
-        Ok(r)
+        self.scan_op.run(|| {
+            let r = self.hal.scan()?;
+            self.ensure_reactors(&r.devices);
+            Ok(r)
+        })
     }
 
     /// Records the HAL's device list and starts a reactor process for every
@@ -680,7 +716,7 @@ impl Supervisor {
                 self.note_joined(&e.folder, &r.device);
             }
         }
-        let Ok(_g) = self.exp_op.try_read() else {
+        let Some(_g) = self.exp_read() else {
             return;
         };
         let current = lock(&self.current).clone();
@@ -698,6 +734,17 @@ impl Supervisor {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The read side of `exp_op`, or `None` while `create_experiment` /
+    /// `end_experiment` runs. A poisoned lock (a panicked writer) still
+    /// guards nothing, so it is not "busy".
+    fn exp_read(&self) -> Option<RwLockReadGuard<'_, ()>> {
+        match self.exp_op.try_read() {
+            Ok(g) => Some(g),
+            Err(TryLockError::Poisoned(p)) => Some(p.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
         }
     }
 
@@ -1029,10 +1076,28 @@ impl ControlService for Served {
         let old = lock(&r.inner).proc.take();
         if let Some(mut p) = old {
             tracing::info!(device = %device, pid = p.pid(), "restart requested: stopping the reactor process");
-            let d = p.terminate(Duration::from_secs(8));
-            tracing::info!(device = %device, "reactor process stopped ({d})");
+            let d = p.terminate(s.cfg.stop_grace);
+            if p.try_exited().is_some() {
+                tracing::info!(device = %device, "reactor process stopped ({d})");
+            } else {
+                // Never a second process for the device: keep watching this
+                // one (the poll loop handles its eventual exit).
+                let pid = p.pid();
+                lock(&r.inner).proc = Some(p);
+                return Err(ControlError::Internal {
+                    message: format!("reactor process {pid} did not exit ({d}); not restarted"),
+                });
+            }
         }
-        let res = s.spawn_reactor(&r);
+        // The lock is still held by a process we do not own, or by
+        // something the old process left behind: do not adopt or duplicate.
+        let lock_path = chibio_rpc::reactor_lock(&s.cfg.socket_dir, device);
+        let res = match chibio_rpc::pidlock::holder(&lock_path) {
+            Some(pid) => Err(std::io::Error::other(format!(
+                "the reactor lock is still held (pid {pid})"
+            ))),
+            None => s.spawn_reactor(&r),
+        };
         let mut i = lock(&r.inner);
         i.backoff.reset();
         match res {
@@ -1053,7 +1118,7 @@ impl ControlService for Served {
                     last_exit: format!("spawn failed: {e}"),
                 };
                 Err(ControlError::Internal {
-                    message: format!("spawning chibio-reactor: {e}"),
+                    message: format!("restarting chibio-reactor: {e}"),
                 })
             }
         }
@@ -1180,12 +1245,30 @@ impl ControlService for Served {
         // list, mark the experiment ended, clear the pointer.
         *lock(&s.current) = Some(cur.experiment.clone());
         s.sync_devices(&cur.folder);
-        let ended = s
-            .store
-            .end_experiment(&cur.folder, s.clock.wall())
-            .map_err(io_err)?;
-        s.store.clear_current().map_err(io_err)?;
-        *lock(&s.current) = None;
+        // `current` guards every write of experiment.json: a concurrent
+        // name change cannot write the file back without `ended`.
+        let ended = {
+            let mut g = lock(&s.current);
+            let ended = s
+                .store
+                .end_experiment(&cur.folder, s.clock.wall())
+                .map_err(io_err)?;
+            s.store.clear_current().map_err(io_err)?;
+            *g = None;
+            ended
+        };
+        // A reactor process that (re)started meanwhile may have read the
+        // pointer before it was cleared: leave once more (best effort; the
+        // reconciliation poll catches the rest).
+        std::thread::scope(|sc| {
+            for rc in s.running_reactors() {
+                sc.spawn(move || {
+                    if let Err(e) = rc.client.with_deadline(Duration::from_secs(5)).leave_experiment() {
+                        tracing::debug!(device = %rc.device, "leave_experiment after the end: {e}");
+                    }
+                });
+            }
+        });
         tracing::info!(folder = %ended.folder, devices = ended.devices.len(), "experiment ended");
         Ok(s.info(ended, false))
     }
@@ -1218,4 +1301,165 @@ impl ControlService for Served {
 /// Absolute path helper for callers.
 pub fn absolute(p: &Path) -> PathBuf {
     std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    fn test_config(dir: &Path) -> Config {
+        Config {
+            backend: "sim".into(),
+            hal_config: None,
+            hal_args: Vec::new(),
+            socket_dir: dir.join("sock"),
+            data_dir: dir.join("data"),
+            bin_dir: dir.join("bin"),
+            script_dir: None,
+            ntp_flag: dir.join("ntp"),
+            timedatectl: false,
+            set_system_clock: false,
+            rescan_interval: Duration::from_secs(3600),
+            ping_interval: Duration::from_secs(3600),
+            max_poll_failures: 3,
+            hal_ready_timeout: Duration::from_secs(5),
+            reactor_ready_timeout: Duration::from_secs(5),
+            max_backoff: Duration::from_secs(1),
+            stop_grace: Duration::from_secs(2),
+        }
+    }
+
+    fn test_supervisor(dir: &Path, rt: &tokio::runtime::Runtime) -> Arc<Supervisor> {
+        for d in ["sock", "data", "bin"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        Supervisor::new(
+            test_config(dir),
+            chibio_clock::SystemClock::shared(),
+            rt.handle().clone(),
+        )
+        .unwrap()
+    }
+
+    fn add_reactor(s: &Arc<Supervisor>, device: &DeviceId) -> Arc<ReactorChild> {
+        let socket = chibio_rpc::reactor_socket(&s.cfg.socket_dir, device);
+        let now = Instant::now();
+        let r = Arc::new(ReactorChild {
+            device: device.clone(),
+            client: ReactorClient::with_runtime(&socket, s.rt.clone()),
+            socket,
+            op: Mutex::new(()),
+            inner: Mutex::new(ReactorInner {
+                proc: None,
+                state: ProcessState::Stopped,
+                backoff: Backoff::new(s.cfg.max_backoff),
+                next_spawn: now,
+                spawned_at: now,
+                failures: 0,
+                last_poll: None,
+                last_status: None,
+                version_checked: false,
+            }),
+        });
+        lock(&s.reactors).insert(device.clone(), r.clone());
+        r
+    }
+
+    #[test]
+    fn coalescer_shares_one_run_between_queued_callers() {
+        let c = Coalescer::<u32>::new();
+        let runs = AtomicUsize::new(0);
+        std::thread::scope(|sc| {
+            for _ in 0..8 {
+                sc.spawn(|| {
+                    let v = c.run::<()>(|| {
+                        std::thread::sleep(Duration::from_millis(400));
+                        Ok(runs.fetch_add(1, Ordering::SeqCst) as u32)
+                    });
+                    assert!(v.is_ok());
+                });
+            }
+        });
+        // The first run serves everybody who arrived before it started; a
+        // thread that arrived just after it started gets one more.
+        let n = runs.load(Ordering::SeqCst);
+        assert!((1..=3).contains(&n), "{n} runs for 8 callers");
+        // A later caller gets a fresh run.
+        assert!(c.run::<()>(|| Ok(99)).is_ok_and(|v| v == 99));
+        // Errors are not cached.
+        assert!(c.run::<&str>(|| Err("x")).is_err());
+        assert!(c.run::<&str>(|| Ok(7)).is_ok_and(|v| v == 7));
+    }
+
+    #[test]
+    fn a_poisoned_exp_op_is_not_busy() {
+        let d = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let s = test_supervisor(d.path(), &rt);
+        assert!(s.exp_read().is_some());
+        {
+            let _w = s.exp_op.write().unwrap();
+            assert!(s.exp_read().is_none(), "a running operation is busy");
+        }
+        let s2 = s.clone();
+        let _ = std::thread::spawn(move || {
+            let _w = s2.exp_op.write().unwrap();
+            panic!("poison exp_op");
+        })
+        .join();
+        assert!(s.exp_op.is_poisoned());
+        assert!(s.exp_read().is_some(), "reconciliation must keep running");
+    }
+
+    /// A fake `chibio-reactor` takes the pid lock, records each start, and
+    /// leaves a lock-holding orphan behind when it is terminated.
+    #[test]
+    fn restart_fails_while_the_reactor_lock_is_still_held() {
+        let d = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let s = test_supervisor(d.path(), &rt);
+        let dev = DeviceId::new("M0-test0001").unwrap();
+        let lock_path = chibio_rpc::reactor_lock(&s.cfg.socket_dir, &dev);
+        let starts = d.path().join("starts");
+        let orphan = d.path().join("orphan.pid");
+        let script = format!(
+            "#!/bin/bash\n\
+             echo started >> {starts}\n\
+             exec 9>>{lock}\n\
+             flock -n 9 || exit 1\n\
+             echo $$ > {lock}\n\
+             (trap '' TERM; exec sleep 300) &\n\
+             echo $! > {orphan}\n\
+             wait\n",
+            starts = starts.display(),
+            lock = lock_path.display(),
+            orphan = orphan.display(),
+        );
+        let bin = s.cfg.bin_dir.join("chibio-reactor");
+        std::fs::write(&bin, script).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let r = add_reactor(&s, &dev);
+        let p = s.spawn_reactor(&r).unwrap();
+        lock(&r.inner).proc = Some(p);
+        let t0 = Instant::now();
+        while std::fs::read_to_string(&orphan).unwrap_or_default().trim().is_empty() {
+            assert!(t0.elapsed() < Duration::from_secs(10), "fake reactor did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let orphan_pid: u32 = std::fs::read_to_string(&orphan).unwrap().trim().parse().unwrap();
+
+        let res = Served(s.clone()).restart_reactor(&dev);
+
+        // SAFETY: kill(2) on the orphan this test started (cleanup first,
+        // so a failing assertion leaves nothing behind).
+        unsafe { libc::kill(orphan_pid as libc::pid_t, libc::SIGKILL) };
+        assert!(res.is_err(), "restart must fail while the lock is held");
+        let n = std::fs::read_to_string(&starts).unwrap().lines().count();
+        assert_eq!(n, 1, "no second process may be started");
+        assert!(lock(&r.inner).proc.is_none());
+    }
 }

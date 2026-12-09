@@ -163,6 +163,7 @@ fn main() -> anyhow::Result<()> {
         hal_ready_timeout: secs(args.hal_ready_timeout),
         reactor_ready_timeout: secs(args.reactor_ready_timeout),
         max_backoff: secs(args.max_backoff),
+        stop_grace: Duration::from_secs(8),
     };
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),

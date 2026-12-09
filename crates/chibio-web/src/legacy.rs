@@ -34,7 +34,7 @@ use chibio_api::vars::{VarName, VarSnapshot, Value};
 use serde_json::{Map, Value as Json, json};
 
 use crate::AppState;
-use crate::backend::Reactor;
+use crate::backend::{Lane, Reactor};
 use crate::error::{ApiError, ApiResult};
 use crate::legacy_map::{self as map, Item, OnSpec};
 
@@ -236,7 +236,11 @@ impl Target {
 
 /// The device in the slot `m` (`"0"` = the UI device, `"M3"` = slot M3).
 async fn target(s: &AppState, m: &str) -> ApiResult<Target> {
-    let entries = s.backend.entries().await?;
+    target_in(s, m, Lane::Normal).await
+}
+
+async fn target_in(s: &AppState, m: &str, lane: Lane) -> ApiResult<Target> {
+    let entries = s.backend.entries_in(lane).await?;
     let slot = if m == "0" || m.is_empty() {
         s.legacy.effective_slot(&entries)
     } else {
@@ -246,7 +250,7 @@ async fn target(s: &AppState, m: &str) -> ApiResult<Target> {
         .into_iter()
         .find(|e| e.slot == Some(slot))
         .ok_or_else(|| ApiError::not_found(format!("no reactor in {slot}")))?;
-    let r = s.backend.reactor_at(&entry.socket).await;
+    let r = s.backend.reactor_at_in(&entry.socket, lane).await?;
     Ok(Target { entry, r })
 }
 
@@ -395,6 +399,7 @@ async fn write_many(r: &Reactor, vars: Vec<(String, Value)>) -> ApiResult<()> {
     if pending.is_empty() {
         return Ok(());
     }
+    let _edit = r.serialise().await;
     let mut cfg = config_of(&r.status().await?);
     for (var, v) in pending {
         let ns = var.split('.').next().unwrap_or("");
@@ -416,6 +421,8 @@ async fn write(r: &Reactor, var: &str, v: Value) -> ApiResult<()> {
 /// possible until the first start in the experiment; the reactor answers
 /// `invalid_state` afterwards.
 async fn edit_config(r: &Reactor, f: impl FnOnce(&mut RunConfig)) -> ApiResult<()> {
+    // Read-modify-write: serialised per device, or concurrent edits lose one.
+    let _edit = r.serialise().await;
     let mut cfg = config_of(&r.status().await?);
     f(&mut cfg);
     r.configure(cfg).await?;
@@ -452,7 +459,7 @@ async fn change_device(State(s): S, Path(m): Path<String>) -> ApiResult<StatusCo
 }
 
 async fn scan_devices(State(s): S, Path(_which): Path<String>) -> ApiResult<StatusCode> {
-    s.backend.sup().await.rescan().await?;
+    s.backend.sup().await?.rescan().await?;
     s.backend.forget_entries();
     Ok(StatusCode::NO_CONTENT)
 }
@@ -809,21 +816,21 @@ async fn set_custom(State(s): S, Path((program, status)): Path<(String, String)>
     }
     let t = target(&s, "0").await?;
     let res = async {
-        let ld = load(&t).await?;
-        let v = ld.v();
-        let attached: Vec<&'static map::Custom> = map::CUSTOMS.iter().filter(|c| v.attached(c.script)).collect();
-        if !attached.is_empty() {
-            // Legacy: the switch turns a running program off.
-            edit_config(&t.r, |cfg| attached.iter().for_each(|a| detach(cfg, a.script))).await
-        } else {
-            edit_config(&t.r, |cfg| {
+        // Decided on the configuration as it is under the edit lock.
+        edit_config(&t.r, |cfg| {
+            let attached: Vec<&'static map::Custom> =
+                map::CUSTOMS.iter().filter(|c| cfg.scripts.iter().any(|s| s.name == c.script)).collect();
+            if !attached.is_empty() {
+                // Legacy: the switch turns a running program off.
+                attached.iter().for_each(|a| detach(cfg, a.script));
+            } else {
                 attach(cfg, map::CYCLE_SCRIPT);
                 attach(cfg, c.script);
                 let name = VarName::new(c.var(c.status_set)).expect("valid variable name");
                 cfg.initial_values.insert(name, Value::Float(status));
-            })
-            .await
-        }
+            }
+        })
+        .await
     }
     .await;
     done(&s, &t, res)
@@ -843,7 +850,8 @@ async fn unsupported_characterise(Path(_): Path<(String, String)>) -> ApiError {
 
 async fn experiment(State(s): S, Path((value, m)): Path<(String, String)>) -> ApiResult<StatusCode> {
     let value: i32 = value.parse().map_err(|_| ApiError::bad_request(format!("bad value {value:?}")))?;
-    let t = target(&s, &m).await?;
+    // A stop must not wait behind ordinary requests.
+    let t = target_in(&s, &m, if value == 0 { Lane::Urgent } else { Lane::Normal }).await?;
     let res = async {
         if value != 0 {
             t.r.start().await?;
@@ -862,7 +870,7 @@ async fn experiment(State(s): S, Path((value, m)): Path<(String, String)>) -> Ap
 /// their safe value) and forget the adapter's per-device state. It does not end
 /// the experiment (use `POST /api/v1/experiments/current/end`).
 async fn experiment_reset(State(s): S) -> ApiResult<StatusCode> {
-    let t = target(&s, "0").await?;
+    let t = target_in(&s, "0", Lane::Urgent).await?;
     let res = async {
         for (ns, _) in RAW_RESOURCES {
             t.r.release_manual(ns.to_string()).await?;
@@ -882,7 +890,7 @@ async fn experiment_reset(State(s): S) -> ApiResult<StatusCode> {
 // ---------------------------------------------------------------------------
 
 async fn get_sysdata(State(s): S) -> ApiResult<AxJson<Json>> {
-    let health = s.backend.sup().await.health().await?;
+    let health = s.backend.sup().await?.health().await?;
     s.backend.remember_entries(&health.reactors);
     let slot = s.legacy.effective_slot(&health.reactors);
     let entry = health.reactors.iter().find(|e| e.slot == Some(slot));
@@ -896,18 +904,23 @@ async fn get_sysdata(State(s): S) -> ApiResult<AxJson<Json>> {
             v.dedup();
             v
         };
-        // Three concurrent calls on one connection (backend::MAX_FAN_OUT).
-        let (a, b, c) = futures::join!(
-            r.status(),
-            r.variables(),
-            r.history(HistoryQuery { since_t_exp: None, names: Some(names) })
-        );
-        match a {
-            Ok(x) => status = Some(x),
+        match r {
+            Ok(r) => {
+                // Three concurrent calls on one connection (backend::MAX_FAN_OUT).
+                let (a, b, c) = futures::join!(
+                    r.status(),
+                    r.variables(),
+                    r.history(HistoryQuery { since_t_exp: None, names: Some(names) })
+                );
+                match a {
+                    Ok(x) => status = Some(x),
+                    Err(e) => reactor_error = Some(e.to_string()),
+                }
+                vars = b.ok();
+                hist = c.ok();
+            }
             Err(e) => reactor_error = Some(e.to_string()),
         }
-        vars = b.ok();
-        hist = c.ok();
     }
     let ui = entry.map(|e| s.legacy.snapshot(&e.device_id)).unwrap_or_default();
     let inp = Inputs {
