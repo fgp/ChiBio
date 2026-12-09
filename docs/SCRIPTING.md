@@ -208,6 +208,14 @@ on(event("cycle.measured"), "handle_measured");
   nothing; the events wait for the next start.
 * `on(after(d), "h")` is the simpler form for a script's own steps: it calls
   one handler of the same script and is invisible to others.
+* **Rule: every event chain starts at a timer and is finite.** A script must
+  not rely on a chain of events (or one-shots) to keep itself running:
+  something periodic (`on(every(..))`) starts each chain, and the chain
+  ends. Events and one-shots can be lost in rare cases (a reactor process
+  restart while an actuation is in flight, a full queue, a failed run that
+  consumes its event); the next timer tick must bring the script back to
+  normal operation. E.g. the cycle starts at its 60 s timer; if a
+  `pumped_out` is lost, the stirrer stays off until the next cycle's.
 
 ---
 
