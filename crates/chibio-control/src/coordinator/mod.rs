@@ -468,11 +468,6 @@ impl Coordinator {
         self.inner.start_by(Some(by))
     }
 
-    /// Like [`start_by`](Self::start_by) for `stop`.
-    pub fn stop_by(&self, by: Instant) -> ControlResult<()> {
-        self.inner.stop_by("user", Some(by))
-    }
-
     /// Like [`start_by`](Self::start_by) for `configure`.
     pub fn configure_by(&self, config: RunConfig, by: Instant) -> ControlResult<()> {
         self.inner.configure_by(config, Some(by))
@@ -483,10 +478,6 @@ impl Coordinator {
         self.inner.join_by(r, Some(by))
     }
 
-    /// Like [`start_by`](Self::start_by) for `leave_experiment`.
-    pub fn leave_by(&self, by: Instant) -> ControlResult<()> {
-        self.inner.leave_by(Some(by))
-    }
 
     fn stop_threads(&self) {
         let (mh, adt) = {

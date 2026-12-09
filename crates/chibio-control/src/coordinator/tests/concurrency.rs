@@ -310,19 +310,17 @@ fn expired_lifecycle_calls_do_nothing() {
     c.start_by(Instant::now() + Duration::from_secs(600)).unwrap();
     rig.settle();
     assert!(running(&c));
-    // And an expired stop leaves the run alone.
+    // A stop is never dropped, however long it waited (CONC-FIX review M2).
     let guard = c.inner.life.lock().unwrap();
-    let by = Instant::now() + Duration::from_millis(50);
     let res = std::thread::scope(|s| {
-        let t = s.spawn(|| c.stop_by(by));
-        while Instant::now() < by {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let t = s.spawn(|| ReactorControl::stop(&*c));
+        std::thread::sleep(Duration::from_millis(100));
         drop(guard);
         t.join().unwrap()
     });
-    assert!(matches!(res, Err(ControlError::Timeout { .. })), "{res:?}");
-    assert!(running(&c));
+    assert!(res.is_ok(), "{res:?}");
+    rig.settle();
+    assert!(!running(&c));
 }
 
 // ---- C17 ----------------------------------------------------------------------

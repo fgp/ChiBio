@@ -163,7 +163,11 @@ fn main() -> anyhow::Result<()> {
         hal_ready_timeout: secs(args.hal_ready_timeout),
         reactor_ready_timeout: secs(args.reactor_ready_timeout),
         max_backoff: secs(args.max_backoff),
-        stop_grace: Duration::from_secs(8),
+        // Longer than the reactor's own bounded shutdown (25 s,
+        // chibio-control main.rs `SHUTDOWN_BOUND`), so a restart lets it
+        // finish its final checkpoint and release (CONC-FIX review M3); the
+        // same 30 s as the supervisor's own shutdown.
+        stop_grace: Duration::from_secs(30),
     };
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),

@@ -85,9 +85,11 @@ impl ReactorControl for Served {
         let by = by(deadlines::DEFAULT);
         self.off_runtime(move |c| c.start_by(by))
     }
+    // `stop` and `leave` switch things off: never dropped because the
+    // caller gave up while they waited for the lifecycle lock (CONC-FIX
+    // review M2). Only calls that start something carry a deadline (C14).
     fn stop(&self) -> ControlResult<()> {
-        let by = by(deadlines::STOP);
-        self.off_runtime(move |c| c.stop_by(by))
+        self.off_runtime(ReactorControl::stop)
     }
     fn history(&self, query: HistoryQuery) -> ControlResult<History> {
         self.0.history(query)
@@ -106,7 +108,6 @@ impl ReactorControl for Served {
         self.off_runtime(move |c| c.join_by(experiment, by))
     }
     fn leave_experiment(&self) -> ControlResult<()> {
-        let by = by(deadlines::STOP);
-        self.off_runtime(move |c| c.leave_by(by))
+        self.off_runtime(ReactorControl::leave_experiment)
     }
 }

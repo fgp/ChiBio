@@ -216,3 +216,29 @@ fn reprobe_that_reinitialises_a_hot_jammed_slot_cancels_the_power_cycle() {
     std::thread::sleep(ms(1200));
     assert_eq!(power_cycles(&r), 0);
 }
+
+#[test]
+fn all_off_queued_behind_a_job_that_jams_a_hot_slot_escalates() {
+    // CONC-FIX review M4: the admin all-off drops the bookkeeping when it is
+    // submitted; the job ahead of it then jams the slot and the jam path sees
+    // nothing on. The skipped all-off must not report success, and the
+    // heater that was on must be covered by the power cycle.
+    let r = two();
+    heat_on(&r, Duration::from_secs(5));
+    r.w().r(Slot::M0).slow = Some(ms(150));
+    std::thread::scope(|s| {
+        let rx = r.hal.reactor(&id(ID0));
+        let a = s.spawn(move || rx.read_temperatures());
+        std::thread::sleep(ms(50));
+        let b = s.spawn(|| r.hal.all_off(&id(ID0)));
+        std::thread::sleep(ms(30));
+        r.w().r(Slot::M0).jam = true;
+        assert!(a.join().unwrap().is_err());
+        let res = b.join().unwrap();
+        assert!(res.is_err(), "the all-off did not run but reported {res:?}");
+    });
+    assert!(
+        eventually(ms(8000), || power_cycles(&r) == 1),
+        "the heater that was on must be covered by a power cycle"
+    );
+}

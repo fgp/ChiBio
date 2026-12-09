@@ -535,3 +535,34 @@ fn safety_requests_do_not_wait_for_the_blocking_pool() {
     srv.shutdown();
     drop(rt);
 }
+
+#[test]
+fn off_writes_queued_past_their_deadline_still_run() {
+    // CONC-FIX review M1: heater off (`set_outputs` with all levels 0) and a
+    // pump stop (`run_pump` with duration 0) are safety operations.
+    let h = Harness::new();
+    let hal = FakeHal::new();
+    let (rt, srv) = start_hal_one_blocking_thread(&h, &hal);
+    let client = HalClient::with_runtime(h.hal_path(), h.rt.handle());
+    hal.beh.set_delay(Duration::from_millis(800));
+    let c2 = client.clone();
+    let busy = std::thread::spawn(move || c2.reactor(&m0()).info());
+    assert!(wait_for(Duration::from_secs(3), || hal.beh.entered.load(Ordering::SeqCst) == 1));
+    hal.beh.set_delay(Duration::ZERO);
+
+    let fast = client.with_deadline(Duration::from_millis(200));
+    let off = [OutputLevel { output: chibio_api::ids::Output::Heat, level: 0.0 }];
+    let _ = fast.reactor(&m0()).set_outputs(LeaseId(1), &off, None);
+    let _ = fast.reactor(&m0()).run_pump(LeaseId(1), PumpId::P1, Direction::Forward, Duration::ZERO);
+    assert!(busy.join().unwrap().is_ok());
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            let calls = hal.beh.calls();
+            calls.iter().any(|c| c.starts_with("set_outputs")) && calls.iter().any(|c| c.starts_with("run_pump"))
+        }),
+        "an off-write was dropped: {:?}",
+        hal.beh.calls()
+    );
+    srv.shutdown();
+    drop(rt);
+}

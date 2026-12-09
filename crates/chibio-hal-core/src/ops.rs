@@ -839,6 +839,21 @@ impl<B: Backend> Inner<B> {
             // Quarantined meanwhile (a job ahead of this one jammed the
             // slot): do not select it again; the jam path covers it (C16).
             if inner.slot_jammed(slot) {
+                // The jam path saw only the bookkeeping left after this
+                // all-off dropped it, so it may have judged the slot cold.
+                // Outputs that were on are unconfirmed: keep the slot hot and
+                // escalate (SAFETY.md §6.7; CONC-FIX review M4).
+                if let Some(g) = hazard {
+                    let now = inner.now();
+                    let mut st = inner.lock();
+                    if let Some(crate::state::SlotKind::Jammed { hot, .. }) = st.slots.get_mut(&slot) {
+                        *hot = true;
+                    }
+                    st.mark_unconfirmed(slot, now, Some(g), "all-off skipped: the slot jammed meanwhile");
+                    return Err(HalError::Bus {
+                        message: "the slot jammed before the all-off ran; outputs may be on (power cycle scheduled unless an off succeeds)".into(),
+                    });
+                }
                 return Ok(());
             }
             let r = sb.all_off();

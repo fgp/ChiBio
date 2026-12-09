@@ -199,7 +199,11 @@ impl HalService for HalServer {
         levels: Vec<OutputLevel>,
         ttl: Option<std::time::Duration>,
     ) -> HalResult<()> {
-        blocking(&ctx, Run::Mutate, move || self.controller.reactor(&device).set_outputs(lease, &levels, ttl)).await
+        // Switching outputs off is a safety operation: never dropped for an
+        // expired deadline (CONC-FIX review M1). Anything that switches
+        // something on may be repeated by the client, so it is.
+        let run = if levels.iter().all(|l| l.level == 0.0) { Run::Safety } else { Run::Mutate };
+        blocking(&ctx, run, move || self.controller.reactor(&device).set_outputs(lease, &levels, ttl)).await
     }
     async fn run_pump(
         self,
@@ -210,8 +214,9 @@ impl HalService for HalServer {
         direction: Direction,
         duration: std::time::Duration,
     ) -> HalResult<()> {
-        blocking(&ctx, Run::Mutate, move || self.controller.reactor(&device).run_pump(lease, pump, direction, duration))
-            .await
+        // `run_pump(.., 0)` stops the pump: a safety operation (M1).
+        let run = if duration.is_zero() { Run::Safety } else { Run::Mutate };
+        blocking(&ctx, run, move || self.controller.reactor(&device).run_pump(lease, pump, direction, duration)).await
     }
     async fn stop_pumps(self, ctx: Context, device: DeviceId, lease: LeaseId) -> HalResult<()> {
         blocking(&ctx, Run::Safety, move || self.controller.reactor(&device).stop_pumps(lease)).await
