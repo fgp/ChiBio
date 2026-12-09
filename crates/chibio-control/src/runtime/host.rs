@@ -851,11 +851,6 @@ impl ScriptHost {
         }
     }
 
-    /// Whether the run is paused.
-    pub fn is_paused(&self) -> bool {
-        self.env.paused.load(Ordering::SeqCst)
-    }
-
     /// Experiment time now (valid while running; frozen semantics are up to
     /// the coordinator otherwise).
     pub fn t_exp(&self) -> f64 {

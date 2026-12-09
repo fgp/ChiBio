@@ -28,10 +28,6 @@ impl Layout {
     pub fn experiment_dir(&self, folder: &str) -> PathBuf {
         self.experiments_dir().join(folder)
     }
-    /// `experiments/<folder>/experiment.sqlite`.
-    pub fn experiment_db(&self, folder: &str) -> PathBuf {
-        super::db::db_path(&self.experiment_dir(folder))
-    }
     pub fn export_dir(&self, folder: &str) -> PathBuf {
         self.experiment_dir(folder).join("export")
     }

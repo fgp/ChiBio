@@ -75,7 +75,6 @@ fn experiment_file(r: &DbReader) -> Result<ExperimentFile> {
     let m = r.experiment()?;
     let devs = r.devices()?;
     Ok(ExperimentFile {
-        schema: SCHEMA_VERSION,
         name: m.name,
         folder: m.folder,
         created: m.created,
@@ -195,12 +194,6 @@ impl ExperimentStore {
             .collect();
         v.sort_by(|a, b| (a.created, &a.folder).cmp(&(b.created, &b.folder)));
         v
-    }
-
-    /// The experiment, with `device` in its join list if it has joined. A
-    /// device joins by its reactor process's first commit; this only re-reads.
-    pub fn add_device(&self, folder: &str, _device: &DeviceId) -> Result<ExperimentFile> {
-        self.read_experiment(folder)
     }
 
     /// Sets (or with `None` removes) the readable name of a reactor.

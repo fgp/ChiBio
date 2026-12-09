@@ -77,8 +77,8 @@
 //! # Recording (§5.4.11, STATE.md §6.2)
 //! Every successfully completed handler run writes one `sample` (source: the
 //! script) with every `record`-flagged variable and marks the checkpoint
-//! dirty. Events: `joined`, `script_activated`, `script_deactivated`, `resume`, `checkpoint_fallback`,
-//! `data_fallback`, script errors/failures (from the runtime),
+//! dirty. Events: `joined`, `script_activated`, `script_deactivated`, `resume`,
+//! script errors/failures (from the runtime),
 //! `ownership_changed` (store hook), `device_unavailable`, `device_ready`,
 //! `slot_changed`, `outputs_reapplied`, `heater_locked/unlocked`,
 //! `variable_set`, `od_calibrated`. Every record carries the slot from the
@@ -223,7 +223,7 @@ struct Base {
 /// A reactor run in the experiment database (this device in the current
 /// experiment).
 struct Run {
-    /// The run configuration (scripts, initial values): `None` until the
+    /// The run configuration (scripts): `None` until the
     /// first start.
     config: Option<DbRunConfig>,
     /// `config` is not committed yet (it goes into the first start's commit).
@@ -236,8 +236,6 @@ struct Run {
     max_segment: Option<u32>,
     /// `last_seq` found in the database when the run was opened.
     data_seq: u64,
-    /// Events to write as soon as the stream is live (fallbacks).
-    pending: Vec<(String, serde_json::Value)>,
     unresolved: Vec<u32>,
     last_ckpt_mono: Option<MonoTime>,
     /// Last time this process made its commits durable itself.
@@ -449,11 +447,6 @@ impl Coordinator {
     /// The script runtime (tests, diagnostics).
     pub fn host(&self) -> &ScriptHost {
         &self.inner.host
-    }
-
-    /// Wakes the maintenance thread (poll the HAL and the clock now).
-    pub fn poke(&self) {
-        self.inner.wake.raise();
     }
 
     /// Joins the current experiment as recorded on disk
@@ -1079,8 +1072,6 @@ impl Inner {
         }
         let last_rec = tail.back().cloned();
 
-        let pending = Vec::new();
-
         let cp = loaded.checkpoint;
         let (base, unresolved) = match &cp {
             Some(cp) => (
@@ -1125,7 +1116,6 @@ impl Inner {
             base,
             max_segment,
             data_seq: loaded.last_seq,
-            pending,
             unresolved,
             last_ckpt_mono: None,
             last_self_tick: self.clock.now(),
@@ -1150,7 +1140,6 @@ impl Inner {
             base: None,
             max_segment,
             data_seq: loaded.last_seq,
-            pending: Vec::new(),
             unresolved: Vec::new(),
             last_ckpt_mono: None,
             last_self_tick: self.clock.now(),
@@ -1282,9 +1271,6 @@ impl Inner {
         if let Some(s) = unresolved_now {
             self.sink.unresolved(s);
         }
-        for (ev, data) in std::mem::take(&mut run.pending) {
-            self.sink.event("runtime", &ev, data);
-        }
         (gap, unconfirmed)
     }
 
@@ -1342,7 +1328,7 @@ impl Inner {
         self.sink.event(
             "runtime",
             events::RESUME,
-            json!({"checkpoint_seq": cp_seq, "data_seq": data_seq, "gap_s": gap, "fallback": false}),
+            json!({"checkpoint_seq": cp_seq, "data_seq": data_seq, "gap_s": gap}),
         );
         if let Some(cp) = &cp {
             self.reclaim_manual(cp);

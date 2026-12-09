@@ -168,10 +168,6 @@ impl DataSink {
         w.take()
     }
 
-    pub fn is_attached(&self) -> bool {
-        lock(&self.fast).attached
-    }
-
     /// Discards everything produced since the last flush and the live
     /// stream (a failed first start: nothing was committed). The tail and
     /// history lose the discarded records too.
@@ -428,11 +424,6 @@ impl DataSink {
                 Err(e)
             }
         }
-    }
-
-    /// Size of the database's WAL (0 without a writer).
-    pub fn wal_bytes(&self) -> u64 {
-        lock(&self.writer).as_ref().map(|d| d.wal_bytes()).unwrap_or(0)
     }
 
     /// Makes the commits durable without the supervisor's tick

@@ -96,8 +96,7 @@ fn standard_experiment_48h() {
     // The database has every record (plus the end-of-experiment ones).
     assert!(db_records(&rig).starts_with(&recs));
 
-    // CSV export (the supervisor adds joined devices to experiment.json).
-    rig.exps.add_device(&rig.exp.folder, &rig.id).unwrap();
+    // CSV export (joined devices are listed in the experiment database).
     rig.exps
         .set_reactor_name(&rig.exp.folder, &rig.id, Some("R1"))
         .unwrap();

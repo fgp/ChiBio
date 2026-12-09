@@ -383,11 +383,6 @@ impl RawAdapters {
         })
     }
 
-    /// The signal that wakes the adapter thread; raise it to force a `step`.
-    pub fn wake_signal(&self) -> Signal {
-        self.wake.clone()
-    }
-
     /// Current status.
     pub fn status(&self) -> AdapterStatus {
         let (leases, errors) = {

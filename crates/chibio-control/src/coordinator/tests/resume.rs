@@ -47,7 +47,6 @@ fn resume_after_crash_with_trusted_clock() {
     // The crash lost at most a minute of controller state.
     assert!((3600.0..3600.0 + 61.0).contains(&gap), "gap {gap}");
     assert!(d["checkpoint_seq"].as_u64().unwrap() >= 1); // its last_record_seq
-    assert_eq!(d["fallback"], false);
     // The first run after the resume sees the downtime.
     let s = samples(&recs, "probe");
     let first = s.iter().find(|r| r.segment == 1).unwrap();
@@ -174,7 +173,6 @@ fn resume_with_unconfirmed_clock_and_later_correction() {
     // The CSV export applies the correction: corrected rows are not tentative
     // and their times line up with the final ones.
     rig.stop(&c);
-    rig.exps.add_device(&rig.exp.folder, &rig.id).unwrap();
     let res = export_csv(
         &rig.exps,
         &ExportRequest {

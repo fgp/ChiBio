@@ -101,7 +101,7 @@ fn experiment_folders_and_metadata() {
     assert!(s.read_experiment(&a.folder).unwrap().devices.is_empty());
     write_dev(&s, &a.folder, &dev("D1"), vec![]);
     write_dev(&s, &a.folder, &dev("D2"), vec![event("start", 0.0)]);
-    let e = s.add_device(&a.folder, &dev("D2")).unwrap();
+    let e = s.read_experiment(&a.folder).unwrap();
     assert_eq!(e.devices, [dev("D1"), dev("D2")]);
     s.set_reactor_name(&a.folder, &dev("D2"), Some("Second")).unwrap();
     let e = s.end_experiment(&a.folder, EpochMs(T0.0 + 5)).unwrap();
