@@ -42,6 +42,7 @@ mod timers;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -96,6 +97,43 @@ impl Default for Limits {
 pub struct Hardware {
     pub measure: Measure,
     pub adapters: Arc<RawAdapters>,
+    pub reactor: Arc<dyn Reactor>,
+    /// Timed actions in flight (`pump_run` / `pulse`), by tag.
+    pub(crate) actions: Mutex<Actions>,
+}
+
+/// The timed actions this process started and not yet saw end
+/// (docs/SCRIPTING.md §5.1). Not persisted: after a reactor process restart
+/// their completions are not delivered (the HAL still stops them).
+#[derive(Default)]
+pub(crate) struct Actions {
+    pub next_tag: u64,
+    pub pending: HashMap<u64, PendingAction>,
+    /// The HAL's `instance_id` and the last completion `seq` seen.
+    pub instance: Option<u64>,
+    pub last_seq: u64,
+}
+
+pub(crate) struct PendingAction {
+    pub script: String,
+    /// The resource namespace (`pump2`, `led_d`, `uv`, …).
+    pub ns: String,
+    /// The event to emit when it ends (`<script>.<done>`).
+    pub done: Option<String>,
+}
+
+impl Actions {
+    pub fn register(&mut self, a: PendingAction) -> u64 {
+        self.next_tag += 1;
+        let t = self.next_tag;
+        self.pending.insert(t, a);
+        t
+    }
+
+    /// Whether another action on `ns` is still in flight.
+    pub fn busy(&self, ns: &str) -> bool {
+        self.pending.values().any(|p| p.ns == ns)
+    }
 }
 
 impl Hardware {
@@ -108,9 +146,14 @@ impl Hardware {
         adapters: Arc<RawAdapters>,
     ) -> Arc<Hardware> {
         let a = adapters.clone();
-        let measure = Measure::new(reactor, store, clock)
+        let measure = Measure::new(reactor.clone(), store, clock)
             .with_epoch_observer(Arc::new(move |e| a.observe_boot_epoch(e)));
-        Arc::new(Hardware { measure, adapters })
+        Arc::new(Hardware {
+            measure,
+            adapters,
+            reactor,
+            actions: Mutex::new(Actions::default()),
+        })
     }
 }
 

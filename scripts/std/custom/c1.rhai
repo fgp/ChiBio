@@ -23,8 +23,8 @@
 // Exports: green, red (fractions of 30 s, record), integral (record).
 // State: integral (legacy Custom.param3).
 //
-// Intended deviations: the LEDs are switched with one-shot timers instead of
-// sleeping threads; `green` is not clamped for the display (legacy printed it
+// Intended deviations: the LEDs are switched with HAL-timed pulses instead
+// of sleeping threads; `green` is not clamped for the display (legacy printed it
 // unclamped) but the on-time is.
 
 own(["led_d", "led_f"]);
@@ -71,17 +71,7 @@ fn handle_measured(ev) {
     log("C1 green=" + r.green + " red=" + r.red + " integral=" + r.integral);
     let g = clamp(r.green, 0.0, 1.0) * 30.0;
     let rd = clamp(r.red, 0.0, 1.0) * 30.0;
-    led_d.level = 0.0;
-    led_f.level = 0.0;
-    if g > 0.0 {
-        led_d.level = c1.green_level;
-        on(after(g), "handle_green_done");
-    }
-    if rd > 0.0 {
-        led_f.level = c1.red_level;
-        on(after(rd), "handle_red_done");
-    }
+    // HAL-timed pulses (a new one replaces the previous cycle's).
+    if g > 0.0 && c1.green_level > 0.0 { pulse("led_d", c1.green_level, g); }
+    if rd > 0.0 && c1.red_level > 0.0 { pulse("led_f", c1.red_level, rd); }
 }
-
-fn handle_green_done(ev) { led_d.level = 0.0; }
-fn handle_red_done(ev) { led_f.level = 0.0; }

@@ -4,7 +4,7 @@
 // a dose of `dose0 * 2^(t / 300)` seconds at full power (a dose below 30 s is
 // given as 30 s at power dose/30). The dose starts after pump2's on-time of
 // the current cycle (legacy: sleep(Pump2Ontime) before the check) and runs
-// for its duration; no thread sleeps: one-shot timers do the work.
+// for its duration; no thread sleeps: a HAL-timed UV pulse does the work.
 //
 // Requires `std/cycle.rhai`. Runs once per cycle (event `cycle.pumped_out`).
 // Owns: uv.
@@ -30,6 +30,7 @@ export("dose_s", #{ default: 0.0, unit: "s" });
 const TIMELENGTH = 300;     // minutes between doses
 const MAX_ITERS = 1000000;  // no cap on the doubling (C6 caps at 3)
 on(event("cycle.pumped_out"), "handle_pumped_out");
+on(event("c5.dose_done"), "handle_dose_done");
 
 state.n = 0;
 state.timept = 0;
@@ -60,13 +61,12 @@ fn handle_pumped_out(ev) {
     let d = r.duration;
     if d > c5.max_dose_s { d = c5.max_dose_s; }
     log("C5 dose " + d + " s at power " + r.level + ", iteration " + r.iters);
-    uv.level = r.level;
+    if r.level <= 0.0 || d <= 0.0 { return; }
+    pulse("uv", r.level, d, #{ done: "dose_done" });   // HAL-timed
     c5.uv_level = r.level;
     c5.dose_s = d;
-    on(after(d), "handle_dose_done");
 }
 
 fn handle_dose_done(ev) {
-    uv.level = 0.0;
     c5.uv_level = 0.0;
 }

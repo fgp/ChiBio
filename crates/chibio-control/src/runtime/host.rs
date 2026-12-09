@@ -175,6 +175,8 @@ struct Inner {
     running: bool,
     /// What this host declared in the store, per script namespace.
     declared: HashMap<String, Vec<VarMeta>>,
+    /// The completion poller's stop flag and wake signal (with hardware).
+    poller: Option<(Arc<AtomicBool>, Signal)>,
 }
 
 /// The script runtime of one reactor. See the module docs.
@@ -208,7 +210,7 @@ fn sha256_hex(s: &str) -> String {
 
 fn namespaces(names: &[String]) -> Arc<HashSet<String>> {
     let mut s: HashSet<String> = RAW_RESOURCES.iter().map(|(n, _)| n.to_string()).collect();
-    for n in ["temp", "od", "device"] {
+    for n in ["temp", "od", "device", "actions"] {
         s.insert(n.to_string());
     }
     s.extend(names.iter().cloned());
@@ -489,6 +491,18 @@ impl ScriptHost {
         for _ in 0..=spawned {
             let _ = reg_rx.recv();
         }
+        if self.env.hardware.is_some() {
+            // Detached: it ends after its current long poll once stopped.
+            let (stop, sig) = (Arc::new(AtomicBool::new(false)), Signal::new());
+            let (env, all, st, sg) = (self.env.clone(), all.clone(), stop.clone(), sig.clone());
+            match std::thread::Builder::new()
+                .name("script-completions".into())
+                .spawn(move || completion_thread(env, all, st, sg))
+            {
+                Ok(_) => g.poller = Some((stop, sig)),
+                Err(e) => tracing::error!("spawning the completion thread: {e}"),
+            }
+        }
         g.slots = slots;
         g.threads = threads;
         g.monitor = Some((monitor, mh));
@@ -513,6 +527,10 @@ impl ScriptHost {
                 return;
             }
             g.running = false;
+            if let Some((stop, sig)) = g.poller.take() {
+                stop.store(true, Ordering::SeqCst);
+                sig.raise();
+            }
             // Each script's ownership is released as soon as it is told to
             // stop, not after the joins: a slow script must not keep another
             // script's heater at its last value (CONCURRENCY-REVIEW.md C7).
@@ -885,6 +903,151 @@ fn ev_map(f: &Fire) -> Map {
     m
 }
 
+/// Queues event `name` (full name) at experiment time `time` for each of
+/// `target`'s handlers subscribed to it; whether there was one.
+fn deliver_into(t: &mut Timers, target: &Slot, name: &str, time: f64) -> bool {
+    let mut any = false;
+    for (spec, h) in &target.ctx.decl_events() {
+        if matches!(spec, EventSpec::Event(n) if n == name) {
+            if t.queued_events() >= MAX_QUEUED_EVENTS {
+                if let Some(old) = t.drop_oldest_event() {
+                    tracing::warn!(script = %target.info.name, "event queue full: dropped {old}");
+                    target.ctx.log_warn_now(&format!(
+                        "event queue full ({MAX_QUEUED_EVENTS}): dropped the oldest event {old}"
+                    ));
+                }
+            }
+            t.add_event(h, name, time);
+            any = true;
+        }
+    }
+    any
+}
+
+/// Publishes event `name` outside a script's commit (completion events):
+/// each subscriber's queue is updated on its own.
+fn publish(all: &[Arc<Slot>], name: &str, time: f64) {
+    for target in all {
+        if target.failed() || target.ctx.stopped() {
+            continue;
+        }
+        let any = deliver_into(&mut lock(&target.timers), target, name, time);
+        if any {
+            target.ctx.wake.raise();
+        }
+    }
+}
+
+/// Issues a committed run's `pump_run` / `pulse` calls (docs/SCRIPTING.md
+/// §5.1). A call the HAL rejects ends at once with reason `error` (and its
+/// `done` event), so the script's chain continues.
+fn start_actions(env: &Env, slot: &Slot, all: &[Arc<Slot>], actions: Vec<super::engine::ActionReq>) {
+    let Some(hw) = &env.hardware else { return };
+    let script = &slot.info.name;
+    for a in actions {
+        let tag = lock(&hw.actions).register(super::PendingAction {
+            script: script.clone(),
+            ns: a.ns.clone(),
+            done: a.done.clone(),
+        });
+        let _ = env.store.write(&format!("actions.{}_running", a.ns), Value::Bool(true), Writer::Runtime);
+        if let Err(e) = hw.adapters.start_action(&slot.ctx.owner, &a.action, a.duration, tag) {
+            let busy = {
+                let mut acts = lock(&hw.actions);
+                acts.pending.remove(&tag);
+                acts.busy(&a.ns)
+            };
+            slot.ctx.log_error_now(&format!("{} on {}: {e}", if matches!(a.action, chibio_api::hal::TimedAction::Pump { .. }) { "pump_run" } else { "pulse" }, a.ns));
+            finish_action(env, all, script, &a.ns, a.done.as_deref(), busy, "error", 0.0, env.timeline.exp_now());
+        }
+    }
+}
+
+/// Records the end of a timed action in its status variables, then emits its
+/// `done` event.
+#[allow(clippy::too_many_arguments)]
+fn finish_action(
+    env: &Env,
+    all: &[Arc<Slot>],
+    script: &str,
+    ns: &str,
+    done: Option<&str>,
+    still_busy: bool,
+    reason: &str,
+    ran: f64,
+    time: f64,
+) {
+    let _ = env.store.write_many(
+        vec![
+            (format!("actions.{ns}_running"), Value::Bool(still_busy)),
+            (format!("actions.{ns}_last_ran"), Value::Float(ran)),
+            (format!("actions.{ns}_last_reason"), Value::String(reason.to_string())),
+        ],
+        Writer::Runtime,
+    );
+    if let Some(d) = done {
+        publish(all, &format!("{script}.{d}"), time);
+    }
+}
+
+/// How long one `wait_events` long poll may block.
+const POLL_WAIT: Duration = Duration::from_secs(2);
+
+/// Delivers the HAL's completions of this process's timed actions
+/// (docs/EVENTS.md §5): long-polls `wait_events` until stopped.
+fn completion_thread(env: Arc<Env>, all: Arc<Vec<Arc<Slot>>>, stop: Arc<AtomicBool>, sig: Signal) {
+    let Some(hw) = env.hardware.clone() else { return };
+    while !stop.load(Ordering::SeqCst) {
+        let after = lock(&hw.actions).last_seq;
+        let r = match hw.reactor.wait_events(after, POLL_WAIT) {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::debug!("wait_events: {e}");
+                let at = env.clock.now() + Duration::from_secs(1);
+                env.clock.wait_until(Some(at), Some(&sig));
+                continue;
+            }
+        };
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let now = env.timeline.exp_now();
+        let mut ended = Vec::new();
+        {
+            let mut a = lock(&hw.actions);
+            if a.instance.is_some_and(|i| i != r.instance_id) {
+                // The HAL restarted: it switched everything off; what was in
+                // flight has ended. Its new buffer starts over.
+                for (_, p) in a.pending.drain() {
+                    ended.push((p, "hal_restart".to_string(), 0.0, now));
+                }
+                a.last_seq = 0;
+                a.instance = Some(r.instance_id);
+            } else {
+                a.instance = Some(r.instance_id);
+                if r.truncated {
+                    tracing::warn!("completion events were lost (HAL buffer overflow)");
+                }
+                for e in r.events {
+                    a.last_seq = a.last_seq.max(e.seq);
+                    if let Some(p) = a.pending.remove(&e.tag) {
+                        let reason = serde_json::to_value(e.reason)
+                            .ok()
+                            .and_then(|v| v.as_str().map(str::to_string))
+                            .unwrap_or_default();
+                        ended.push((p, reason, e.ran.as_secs_f64(), now - e.age.as_secs_f64()));
+                    }
+                }
+            }
+            let busy: Vec<bool> = ended.iter().map(|(p, ..)| a.busy(&p.ns)).collect();
+            drop(a);
+            for ((p, reason, ran, time), busy) in ended.into_iter().zip(busy) {
+                finish_action(&env, &all, &p.script, &p.ns, p.done.as_deref(), busy, &reason, ran, time);
+            }
+        }
+    }
+}
+
 fn run_handler(
     env: &Env,
     slot: &Slot,
@@ -955,19 +1118,8 @@ fn run_handler(
                     if target.failed() {
                         continue;
                     }
-                    for (spec, h) in &target.ctx.decl_events() {
-                        if matches!(spec, EventSpec::Event(n) if n == name) {
-                            if ts[k].queued_events() >= MAX_QUEUED_EVENTS {
-                                if let Some(old) = ts[k].drop_oldest_event() {
-                                    tracing::warn!(script = %target.info.name, "event queue full: dropped {old}");
-                                    target.ctx.log_warn_now(&format!(
-                                        "event queue full ({MAX_QUEUED_EVENTS}): dropped the oldest event {old}"
-                                    ));
-                                }
-                            }
-                            ts[k].add_event(h, name, time);
-                            woken.push(k);
-                        }
+                    if deliver_into(&mut ts[k], target, name, time) {
+                        woken.push(k);
                     }
                 }
             }
@@ -982,6 +1134,9 @@ fn run_handler(
         Ok(())
     });
     let ok = res.is_ok();
+    if ok && !effects.actions.is_empty() {
+        start_actions(env, slot, all, effects.actions);
+    }
     let duration_s = (env.clock.now() - start).as_secs_f64();
     match res {
         Ok(()) => {

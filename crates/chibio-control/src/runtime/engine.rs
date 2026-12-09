@@ -110,6 +110,8 @@ pub(crate) struct RunInfo {
     /// `emit` / `emit_after` calls of this run: `(full name, delay s, when
     /// called)`. Published when the run commits.
     pub pending_emits: Vec<(String, f64, MonoTime)>,
+    /// `pump_run` / `pulse` calls of this run, issued when it commits.
+    pub pending_actions: Vec<ActionReq>,
     /// The "effects before a blocking call" warning was given in this run.
     pub warned_blocking: bool,
 }
@@ -121,6 +123,18 @@ pub(crate) struct RunEffects {
     pub writes: Vec<(String, Value)>,
     pub records: Vec<BTreeMap<String, Value>>,
     pub emits: Vec<(String, f64, MonoTime)>,
+    pub actions: Vec<ActionReq>,
+}
+
+/// A `pump_run` / `pulse` call (docs/SCRIPTING.md §5.1).
+#[derive(Clone, Debug)]
+pub(crate) struct ActionReq {
+    /// The resource namespace (`pump2`, `led_d`, `uv`, …).
+    pub ns: String,
+    pub action: chibio_api::hal::TimedAction,
+    pub duration: Duration,
+    /// The completion event's name (without the script prefix).
+    pub done: Option<String>,
 }
 
 /// State shared between a script's engine (native functions) and its
@@ -251,6 +265,7 @@ impl ScriptCtx {
         r.pending_writes.clear();
         r.pending_records.clear();
         r.pending_emits.clear();
+        r.pending_actions.clear();
         r.warned_blocking = false;
     }
 
@@ -264,6 +279,7 @@ impl ScriptCtx {
             writes: std::mem::take(&mut r.pending_writes),
             records: std::mem::take(&mut r.pending_records),
             emits: std::mem::take(&mut r.pending_emits),
+            actions: std::mem::take(&mut r.pending_actions),
         }
     }
 
@@ -277,6 +293,11 @@ impl ScriptCtx {
         self.log("warn", msg);
     }
 
+    /// An error in this script's log (also outside its runs).
+    pub fn log_error_now(&self, msg: &str) {
+        self.log("error", msg);
+    }
+
     /// Before a blocking call: warns (once per run) if the run has effects
     /// pending, since they take effect only when the handler returns, i.e.
     /// after this call.
@@ -286,7 +307,8 @@ impl ScriptCtx {
             let p = !r.warned_blocking
                 && (!r.pending_writes.is_empty()
                     || !r.pending_after.is_empty()
-                    || !r.pending_emits.is_empty());
+                    || !r.pending_emits.is_empty()
+                    || !r.pending_actions.is_empty());
             if p {
                 r.warned_blocking = true;
             }
@@ -296,6 +318,7 @@ impl ScriptCtx {
                     .map(|(n, _)| n.as_str())
                     .chain(r.pending_after.iter().map(|_| "on(after(..))"))
                     .chain(r.pending_emits.iter().map(|_| "emit(..)"))
+                    .chain(r.pending_actions.iter().map(|_| "pump_run / pulse(..)"))
                     .collect::<Vec<_>>()
                     .join(", ")
             })
@@ -762,6 +785,113 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
     }
     let c = ctx.clone();
     engine.register_fn("emit", move |name: &str| emit(&c, "emit", 0.0, name));
+
+    // ---- timed actions (HAL-timed; docs/SCRIPTING.md §5.1) ----
+    fn action(
+        c: &ScriptCtx,
+        what: &str,
+        ns: &str,
+        level: Option<Dynamic>,
+        secs: Dynamic,
+        opts: Option<Map>,
+    ) -> RResult<()> {
+        use chibio_api::hal::TimedAction;
+        use chibio_api::ids::{Direction, PumpId};
+        c.runtime_call(what)?;
+        c.hw()?;
+        let pump = what == "pump_run";
+        let target: Option<TimedAction> = if pump {
+            match ns {
+                "pump1" => Some(PumpId::P1),
+                "pump2" => Some(PumpId::P2),
+                "pump3" => Some(PumpId::P3),
+                "pump4" => Some(PumpId::P4),
+                _ => None,
+            }
+            .map(|p| TimedAction::Pump { pump: p, direction: Direction::Forward })
+        } else {
+            let o: Option<Output> = match ns {
+                "uv" => Some(Output::Uv),
+                "laser" => Some(Output::Laser650),
+                _ => ns
+                    .strip_prefix("led_")
+                    .filter(|l| l.len() == 1 && ("a"..="i").contains(l))
+                    .and_then(|l| format!("LED{}", l.to_ascii_uppercase()).parse().ok()),
+            };
+            o.map(|o| TimedAction::Pulse { output: o, level: 0.0 })
+        };
+        let Some(mut act) = target else {
+            let ok = if pump { "pump1..pump4" } else { "led_a..led_i, uv or laser" };
+            return Err(rt(format!("{what}: '{ns}' is not a timed resource ({ok})")));
+        };
+        if c.env.store.owner_of(ns) != Some(c.owner.clone()) {
+            return Err(rt(format!("{what}: '{ns}' is not owned by this script (own([\"{ns}\"]))")));
+        }
+        let var = if pump { format!("{ns}.rate") } else { format!("{ns}.level") };
+        let cur = match pending_write(c, &var) {
+            Some(v) => v,
+            None => c.env.store.get(&var).map_err(|e| rt(var_error(&e)))?,
+        };
+        if cur.as_f64().is_some_and(|x| x != 0.0) {
+            return Err(rt(format!(
+                "{what}: {var} must be 0 (a timed action and the {} would fight over {ns})",
+                if pump { "rate's PWM" } else { "level" }
+            )));
+        }
+        let d = num(&secs)
+            .filter(|d| d.is_finite() && *d > 0.0 && *d <= MAX_EMIT_DELAY_S)
+            .ok_or_else(|| rt(format!("{what}: seconds must be a number in (0, 86400], got {secs}")))?;
+        if let (TimedAction::Pulse { level: l, .. }, Some(v)) = (&mut act, &level) {
+            *l = num(v)
+                .filter(|x| x.is_finite() && *x > 0.0 && *x <= 1.0)
+                .ok_or_else(|| rt(format!("pulse: level must be in (0, 1], got {v}")))?;
+        }
+        let mut done = None;
+        for (k, v) in opts.unwrap_or_default() {
+            match (k.as_str(), &mut act) {
+                ("dir", TimedAction::Pump { direction, .. }) => {
+                    *direction = match num(&v) {
+                        Some(1.0) => Direction::Forward,
+                        Some(-1.0) => Direction::Reverse,
+                        _ => return Err(rt(format!("pump_run: dir must be 1 or -1, got {v}"))),
+                    }
+                }
+                ("done", _) => {
+                    let n = v.clone().into_string().map_err(|_| rt(format!("{what}: done must be a string")))?;
+                    if !is_identifier(&n) || RESERVED_EVENTS.contains(&n.as_str()) {
+                        return Err(rt(format!("{what}: '{n}' is not a valid event name")));
+                    }
+                    done = Some(n);
+                }
+                _ => return Err(rt(format!("{what}: unknown option '{k}'"))),
+            }
+        }
+        let mut r = lock(&c.run);
+        if r.pending_actions.len() + r.pending_emits.len() >= MAX_EMITS_PER_RUN {
+            return Err(rt(format!("more than {MAX_EMITS_PER_RUN} events / actions in one run")));
+        }
+        r.pending_actions.push(ActionReq {
+            ns: ns.to_string(),
+            action: act,
+            duration: Duration::from_secs_f64(d),
+            done,
+        });
+        Ok(())
+    }
+    let c = ctx.clone();
+    engine.register_fn("pump_run", move |ns: &str, s: Dynamic| action(&c, "pump_run", ns, None, s, None));
+    let c = ctx.clone();
+    engine.register_fn("pump_run", move |ns: &str, s: Dynamic, o: Map| {
+        action(&c, "pump_run", ns, None, s, Some(o))
+    });
+    let c = ctx.clone();
+    engine.register_fn("pulse", move |ns: &str, l: Dynamic, s: Dynamic| {
+        action(&c, "pulse", ns, Some(l), s, None)
+    });
+    let c = ctx.clone();
+    engine.register_fn("pulse", move |ns: &str, l: Dynamic, s: Dynamic, o: Map| {
+        action(&c, "pulse", ns, Some(l), s, Some(o))
+    });
     let c = ctx.clone();
     engine.register_fn("emit_after", move |d: Dynamic, name: &str| -> RResult<()> {
         let x = num(&d).ok_or_else(|| rt(format!("emit_after(d, ..): d must be a number, got {d}")))?;

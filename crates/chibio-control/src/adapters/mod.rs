@@ -625,6 +625,69 @@ impl RawAdapters {
         v.errors.insert(key.to_string(), msg);
     }
 
+    /// Starts a tagged timed action for `owner` under its lease
+    /// (`pump_run` / `pulse` of a script, docs/SCRIPTING.md §5.1): a pump run
+    /// or a pulse of an output, stopped by the HAL at its deadline, whose end
+    /// the HAL reports with `tag`.
+    ///
+    /// The caller has checked that the pump's rate / the output's level is
+    /// 0, so the PWM loop and the output reconciliation leave it alone; the
+    /// believed state is set to "stopped / 0" accordingly (the action replaces
+    /// whatever ran). Fails with the HAL's error, `NotLeased` if no lease of
+    /// `owner` covers the resource yet, or `InvalidArgument` for an unhealthy
+    /// owner.
+    pub fn start_action(
+        &self,
+        owner: &Owner,
+        action: &chibio_api::hal::TimedAction,
+        duration: Duration,
+        tag: chibio_api::hal::ActionTag,
+    ) -> HalResult<()> {
+        use chibio_api::hal::TimedAction;
+        if !self.healthy(owner) {
+            return Err(HalError::InvalidArgument {
+                message: format!("{owner} is not healthy: no new actions"),
+            });
+        }
+        let resource = match action {
+            TimedAction::Pump { pump, .. } => Resource::Pump(*pump),
+            TimedAction::Pulse { output, .. } => Resource::Output(*output),
+        };
+        let mut st = self.lock_st();
+        let Some(id) = st
+            .leases
+            .iter()
+            .find(|l| &l.owner == owner && l.resources.contains(&resource))
+            .map(|l| l.id)
+        else {
+            return Err(HalError::InvalidArgument {
+                message: format!("no lease of {owner} covers {resource} yet"),
+            });
+        };
+        let r = match action {
+            TimedAction::Pump { pump, direction } => {
+                let r = self.reactor.run_pump(id, *pump, *direction, duration, Some(tag));
+                st.pumps.insert(*pump, PumpState::default());
+                r
+            }
+            TimedAction::Pulse { output, level } => {
+                let r = self.reactor.pulse(id, *output, *level, duration, Some(tag));
+                st.applied.insert(*output, 0.0);
+                r
+            }
+        };
+        if let Err(e) = &r {
+            self.note(&resource.to_string(), e);
+            match classify(e) {
+                ErrClass::LeaseGone => self.drop_lease(&mut st, id),
+                ErrClass::DeviceGone => self.device_gone(&mut st),
+                _ => {}
+            }
+            self.wake.raise();
+        }
+        r
+    }
+
     fn drop_lease(&self, st: &mut State, id: LeaseId) {
         if let Some(pos) = st.leases.iter().position(|l| l.id == id) {
             let rec = st.leases.remove(pos);

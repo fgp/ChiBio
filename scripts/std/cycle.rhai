@@ -10,8 +10,10 @@
 //              2. regulation (mode turbidostat / chemostat): pump1 / pump2
 //                 rates
 //              3. emit `measured` (the light and custom programs react)
-//              4. continue in `handle_pumped_out` after pump2's on-time + 0.5 s (no
-//                 stirring while pumping out)
+//              4. pump2 pumps out for its on-time (`pump_run`, timed by
+//                 the HAL); no stirring while pumping out
+//   `handle_pumpout_done` (pump2's completion): continue in
+//              `handle_pumped_out` 0.5 s later (legacy)
 //   `handle_pumped_out`: emit `pumped_out`; stir back on, unless a newer
 //              cycle has started meanwhile (pump2's on-time can exceed the
 //              period; then the new cycle's stir-off stands).
@@ -20,7 +22,7 @@
 //   cycle.started     the stirrer goes off for settling and measuring
 //   cycle.measured    measurement and regulation done; cycle.od, cycle.fp*,
 //                     cycle.growth_rate and cycle.cycles are this cycle's
-//   cycle.pumped_out  pump2's on-time of this cycle (+ 0.5 s) is over
+//   cycle.pumped_out  pump2's run of this cycle has ended (+ 0.5 s)
 // (not emitted for a cycle whose measurement failed).
 //
 // Owns: stir, pump1, pump2.
@@ -79,6 +81,7 @@
 // characterisation tests replay tests/fixtures/vectors against them.
 
 own(["stir", "pump1", "pump2"]);
+on(event("cycle.pumpout_done"), "handle_pumpout_done");
 
 const PERIOD = 60.0;
 const SETTLE_S = 5.0;
@@ -383,8 +386,8 @@ fn handle_settled(ev) {
     } else if mode != "off" {
         log_warn("cycle.mode must be turbidostat, chemostat or off; treated as off");
     }
-    pump1.rate = p1;
-    pump2.rate = p2;
+    pump1.rate = p1;                         // slow PWM, continuous (legacy)
+    pump2.rate = 0.0;                        // pump2: one timed run per cycle
     state.p1_hist.push(p1);
     if state.p1_hist.len() > 10 { state.p1_hist.remove(0); }
 
@@ -395,8 +398,19 @@ fn handle_settled(ev) {
     state.cycles = n;
 
     emit("measured");                        // light, custom programs
-    // No stirring while pump2 pumps out.
-    on(after(pump2.period * p2.abs() + 0.5), "handle_pumped_out");
+    // Pump out (no stirring meanwhile); the HAL reports the end.
+    let t2 = pump2.period * p2.abs();
+    if t2 > 0.0 {
+        let dir = 1;
+        if p2 < 0.0 { dir = -1; }
+        pump_run("pump2", t2, #{ dir: dir, done: "pumpout_done" });
+    } else {
+        on(after(0.5), "handle_pumped_out");
+    }
+}
+
+fn handle_pumpout_done(ev) {
+    on(after(0.5), "handle_pumped_out");     // legacy +0.5 s before stirring again
 }
 
 fn handle_pumped_out(ev) {

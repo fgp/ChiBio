@@ -12,7 +12,7 @@
 //   default 0), max_dose_s (NEW safety limit, default 3600 s).
 // Exports: uv_level (record), timept, dose_s.
 // State: n, timept.
-// Deviation: as C5 (`max_dose_s`, one-shot timers instead of sleeping).
+// Deviation: as C5 (`max_dose_s`, HAL-timed UV pulses instead of sleeping).
 
 own(["uv"]);
 
@@ -26,6 +26,7 @@ export("dose_s", #{ default: 0.0, unit: "s" });
 const TIMELENGTH = 300;     // minutes between doses
 const MAX_ITERS = 3;
 on(event("cycle.pumped_out"), "handle_pumped_out");
+on(event("c6.dose_done"), "handle_dose_done");
 
 state.n = 0;
 state.timept = 0;
@@ -56,13 +57,12 @@ fn handle_pumped_out(ev) {
     let d = r.duration;
     if d > c6.max_dose_s { d = c6.max_dose_s; }
     log("C6 dose " + d + " s at power " + r.level + ", iteration " + r.iters);
-    uv.level = r.level;
+    if r.level <= 0.0 || d <= 0.0 { return; }
+    pulse("uv", r.level, d, #{ done: "dose_done" });   // HAL-timed
     c6.uv_level = r.level;
     c6.dose_s = d;
-    on(after(d), "handle_dose_done");
 }
 
 fn handle_dose_done(ev) {
-    uv.level = 0.0;
     c6.uv_level = 0.0;
 }

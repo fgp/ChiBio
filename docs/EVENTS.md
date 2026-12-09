@@ -2,9 +2,11 @@
 
 Status: **partly implemented.** Script events (`emit`, `emit_after`,
 `on(event(..))`, §3.1 and §4) are implemented and documented in
-SCRIPTING.md §3.6; `cancel_event` was dropped (decision E-8). Not yet
-implemented: HAL-timed actuations with completion events (§3.2, §5),
-runtime events (§6), variable-change events (§7). Contract changes (§10)
+SCRIPTING.md §3.6; `cancel_event` was dropped (decision E-8). HAL-timed
+actuations with completion events (`pump_run`, `pulse`, §3.2, §5) are
+implemented, simplified (see the note in §3.2) and documented in
+SCRIPTING.md §5.1. Deferred: runtime events (§6), variable-change events
+(§7). Contract changes (§10)
 need the user's sign-off. It builds on
 [SCRIPT-SLEEPS.md](SCRIPT-SLEEPS.md), whose §6 (variable-change events only)
 it replaces. Precise actuation timing in the HAL is a prerequisite and is
@@ -126,6 +128,15 @@ emit_after(5.0, "settled");          // → "cycle.settled", 5 s from now
   ...) do not apply.
 
 ### 3.2 Actuations with a completion event
+
+> **As implemented** (SCRIPTING.md §5.1): the status variables live in the
+> runtime's namespace `actions` (`actions.pump2_running`, `_last_ran`,
+> `_last_reason`), because a resource namespace is owned as a whole; there
+> are no `last_started` / `last_stopped` / `last_requested` / `last_dir` /
+> `last_level` variables (the `done` event's `ev.time` is the stop time) and
+> no completion records yet. A call the HAL rejects ends at once with
+> reason `error` (and its `done` event). `stir_set` is not implemented.
+> The rate / level of the resource must be 0 (checked at the call).
 
 ```rhai
 pump_run("pump2", 5.7, #{ dir: 1, done: "pumpout_done" });
@@ -288,6 +299,8 @@ the sketch below, all decided with the user's contract sign-off:
 ---
 
 ## 6. Runtime events
+
+> **Deferred** (the user, 2026-12): not needed for now.
 
 | Event | When | Details readable as |
 |---|---|---|
@@ -462,11 +475,12 @@ Notes:
 ## 12. Implementation order
 
 1. HAL precise timing (in progress).
-2. HAL: tags, completion ring buffer, `wait_events`, `pulse`; reactor-side
-   event thread and conversion to `t_exp`.
+2. HAL: tags, completion ring buffer, `wait_events`, `pulse` (done);
+   reactor-side event thread and conversion to `t_exp` (done).
 3. Runtime: per-script event queues, `emit`, `emit_after`, `on(event(..))` (done), runtime
    events, persistence in checkpoints, limits.
-4. Natives `pump_run` and `pulse` with `done`; completion records.
+4. Natives `pump_run` and `pulse` with `done` (done; completion records
+   not yet).
 5. Standard scripts per §8 (with the SCRIPT-SLEEPS decisions). Tests: 48 h
    simulations in turbidostat and chemostat, with nominal latency; checks
    that the stirrer is never on during pump-out, no measurement during

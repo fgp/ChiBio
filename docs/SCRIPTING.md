@@ -241,11 +241,12 @@ inside its scope.
 | `temp` | sensors (read-only) | runtime |
 | `od` | OD calibration | API / calibration action |
 | `device` | device info (read-only) | runtime |
+| `actions` | status of timed actions (`pump_run`, `pulse`; §5.1), read-only | runtime |
 | `<script>` | that script's exports and options | the script |
 | `state` | the running script's own persistent fields (§6) | the script |
 
 Reserved (not usable as script names): all of the above plus `ev`,
-`manual`, `runtime`, `hal`, `global`, `experiment`
+`manual`, `runtime`, `hal`, `global`, `experiment`, `actions`
 (`chibio_api::RESERVED_NAMESPACES`).
 
 ### 4.2 Raw variables
@@ -319,10 +320,46 @@ Available in handlers and helpers (not at the top level, except `every`,
 | `read_temperatures()` | map | fresh read: `#{internal, external, ir}` (missing ones are `()`); also updates `temp.*` |
 | `record(map)` | () | add a sample record with keys `<script>.<key>`; values must be numbers, bools or strings; written when the run commits (§3.4) |
 | `log(msg)`, `log_warn(msg)`, `log_error(msg)` | () | process log; warn/error also become `script_log` events and UI alerts. Pass a string: `log(x)` with a *number* is Rhai's logarithm |
+| `pump_run(ns, seconds)`, `pump_run(ns, seconds, opts)` | () | HAL-timed pump run (§5.1); `opts`: `dir` (1 / −1), `done` |
+| `pulse(ns, level, seconds)`, `pulse(ns, level, seconds, opts)` | () | HAL-timed pulse of an LED, `uv` or `laser` (§5.1); `opts`: `done` |
 | `clamp(x, lo, hi)` | float | convenience |
 
 Measurements are atomic HAL operations; they never see another script's
 lights. They take time (an OD reading ≈ 1 s); only this script waits.
+
+### 5.1 Timed actions: `pump_run` and `pulse`
+
+```rhai
+pump_run("pump2", 5.7, #{ dir: 1, done: "pumpout_done" });  // pump2 for 5.7 s
+pulse("led_d", 0.1, 12.0);                                   // LEDD at 0.1 for 12 s
+on(event("cycle.pumpout_done"), "handle_pumpout_done");      // (top level)
+```
+
+The HAL switches the resource on and, at the deadline, off again: the
+duration does not depend on the script, the runtime or the RPC latency.
+* **Issued when the run commits** (§3.4), in call order; a failed run
+  starts nothing.
+* The script must own `ns`: `pump1` … `pump4` for `pump_run`; `led_a` …
+  `led_i`, `uv`, `laser` for `pulse` (not `led_v`, `stir`, `heater`).
+  `0 < seconds ≤ 86 400`; the HAL's own limits apply on top (pumps
+  `max_pump_run`, 300 s; pulses `max_pulse`, 3600 s). `pulse` level in
+  (0, 1].
+* The resource's `pumpN.rate` / `<ns>.level` must be 0 (else the slow PWM
+  or the output reconciliation would fight the action); it stays 0 while
+  the action runs. A new action on the same resource replaces the running
+  one.
+* `done: "x"`: when the action ends, for whatever reason, the event
+  `<script>.x` is emitted (§3.6; subscribe with
+  `on(event("<script>.x"), ..)`), with `ev.time` = when it stopped.
+* The end is recorded in `actions.<ns>_running` (bool),
+  `actions.<ns>_last_ran` (actual on-time, s) and
+  `actions.<ns>_last_reason`: `completed`, `replaced`, `stopped`,
+  `lease_lost`, `fault` (device faulted / absent, emergency off),
+  `hal_restart`, or `error` (the HAL rejected the call; the error is in the
+  script's log). These are written *before* the `done` event is queued.
+* Not delivered after a **reactor process** restart: actions in flight then
+  end without a `done` event (the HAL still stops them on time). Hence
+  the rule of §3.6: a chain of events must start at a timer.
 
 ---
 
@@ -498,8 +535,18 @@ fn handle_settled(ev) {
 
     state.last_od = od;
     state.cycles += 1;
-    // No stirring while pumping out (pump2.rate reads this run's write).
-    on(after(pump2.period * pump2.rate.abs() + 0.5), "handle_pumped_out");
+    // Pump out as one HAL-timed run (no stirring meanwhile, stir is 0).
+    let t2 = pump2.period * pump2.rate.abs();
+    pump2.rate = 0.0;                              // pump_run needs rate 0
+    if t2 > 0.0 {
+        pump_run("pump2", t2, #{ done: "pumpout_done" });
+    } else {
+        on(after(0.5), "handle_pumped_out");
+    }
+}
+
+fn handle_pumpout_done(ev) {                       // on(event("cycle.pumpout_done"), ..)
+    on(after(0.5), "handle_pumped_out");
 }
 
 fn handle_pumped_out(ev) {
@@ -605,7 +652,7 @@ variables:
   `cycle.started`.
 * `c1`–`c4` run once per cycle at `cycle.measured` (reading `cycle.fp1_emit1`,
   `cycle.growth_rate`, …); `c5`, `c6` at `cycle.pumped_out` (legacy: after
-  pump2's on-time). The custom programs replace the legacy
+  pump2's on-time), i.e. 0.5 s after pump2's timed run has ended. The custom programs replace the legacy
   `InputParameters_M?.csv` by options (`kp`, `ki`, …) that can be changed
   through the API at any time.
 
@@ -614,6 +661,6 @@ Notes for script authors learnt while writing the library:
   builds: keep handlers shallow (helper functions instead of nested loops).
 * Map keys `switch`, `if` … cannot be used unquoted (`#{ switch: 1 }` is a
   syntax error); `default` and `export` work (§10).
-* There is no `sleep`: the cycle's settle time and pump-out wait, the
-  light's off-time and the custom programs' LED / UV on-times are
-  `on(after(..))` one-shots (§3.3).
+* There is no `sleep`: the cycle's settle time and the light's off-time
+  are `on(after(..))` one-shots (§3.3); the cycle's pump-out and the custom
+  programs' LED / UV on-times are HAL-timed `pump_run` / `pulse` (§5.1).

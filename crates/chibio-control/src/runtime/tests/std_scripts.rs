@@ -67,7 +67,7 @@ impl Pure {
             .iter()
             .map(|(n, _)| n.to_string())
             .collect();
-        for n in ["temp", "od", "device", "cycle", "thermostat", "light"] {
+        for n in ["temp", "od", "device", "actions", "cycle", "thermostat", "light"] {
             ns.insert(n.into());
         }
         let c = load(name, src(name), &env, &Arc::new(ns))
@@ -625,11 +625,19 @@ fn chemostat_mode_pumps_at_the_set_rate() {
             ("cycle.chemostat_p1", Value::Float(0.01)),
         ],
     );
+    // pump2 runs once per cycle as a HAL-timed run (pump_run) of
+    // |p2| x pump2.period; its completion is reported back.
+    let reason = |s: &Sim| s.store.get("actions.pump2_last_reason").unwrap();
     s.run_for(30.0); // first cycle (cycle 1: flush with 0.25) done
     assert!((s.f("pump1.rate") - 0.01).abs() < 1e-12);
-    assert!((s.f("pump2.rate") - 0.25).abs() < 1e-12, "cycle 1 flushes");
+    assert_eq!(s.f("pump2.rate"), 0.0);
+    assert_eq!(reason(&s), Value::String("completed".into()));
+    let ran = s.f("actions.pump2_last_ran");
+    assert!((ran - 0.25 * 63.0).abs() < 0.2, "cycle 1 flushes: ran {ran}");
     s.run_for(60.0); // cycle 2: 4 * 0.01 + 0.07
-    assert!((s.f("pump2.rate") - 0.11).abs() < 1e-12, "{}", s.f("pump2.rate"));
+    let ran = s.f("actions.pump2_last_ran");
+    assert!((ran - 0.11 * 63.0).abs() < 0.2, "cycle 2: ran {ran}");
+    assert_eq!(s.store.get("actions.pump2_running").unwrap(), Value::Bool(false));
     // The chemostat pumps in every cycle, also after cycle 15.
     s.run_for(20.0 * 60.0);
     assert!((s.f("pump1.rate") - 0.01).abs() < 1e-12);
@@ -788,4 +796,68 @@ fn thermostat_flies_blind_while_the_ir_thermometer_fails() {
     assert!((t - 34.0).abs() < 1.0, "not back at the set-point: {t}");
     s.assert_healthy();
     s.finish();
+}
+
+/// `pulse` / `pump_run` (SCRIPTING.md §5.1) on the simulated HAL: HAL-timed,
+/// a `done` event when they end, status in `actions.*`, and errors.
+#[test]
+fn timed_actions_report_their_end() {
+    let s = sim(PhysicsParams::default(), 0.3, 21);
+    let src = r#"
+        own(["led_d", "uv", "pump3"]);
+        export("log", #{ default: "" });
+        on(every(1000.0), "handle_tick");
+        on(event("t.lit"), "handle_lit");
+        on(event("t.dosed"), "handle_dosed");
+        on(event("t.bad"), "handle_bad");
+        fn handle_tick(ev) {
+            pulse("led_d", 0.2, 3.0, #{ done: "lit" });
+            pump_run("pump3", 2.0, #{ dir: -1, done: "dosed" });
+            pulse("uv", 0.5, 5000.0, #{ done: "bad" });   // > max_pulse (3600 s): the HAL rejects it
+        }
+        fn handle_lit(ev)   { t.log += "lit@" + ev.time + ";"; }
+        fn handle_dosed(ev) { t.log += "dosed;"; }
+        fn handle_bad(ev)   { t.log += "bad:" + actions.uv_last_reason + ";"; }
+    "#;
+    s.host.load(&[("t".to_string(), src.to_string())]).unwrap();
+    s.host.start(StartOptions::default()).unwrap();
+    s.run_for(1.0);
+    let lvl = s.sim.output_level(Slot::M0, Output::Led(Led::D)).unwrap();
+    assert!((lvl - 0.2).abs() < 1e-3, "{lvl}");
+    assert_eq!(s.store.get("actions.led_d_running").unwrap(), Value::Bool(true));
+    assert_eq!(s.store.get("t.log").unwrap(), Value::String("bad:error;".into()));
+    s.run_for(4.0);
+    assert_eq!(s.sim.output_level(Slot::M0, Output::Led(Led::D)), Some(0.0));
+    let log = s.store.get("t.log").unwrap().to_string();
+    assert!(log.contains("lit@3") && log.contains("dosed;"), "{log}");
+    assert_eq!(s.store.get("actions.led_d_last_reason").unwrap(), Value::String("completed".into()));
+    assert!((s.f("actions.led_d_last_ran") - 3.0).abs() < 0.1);
+    assert!((s.f("actions.pump3_last_ran") - 2.0).abs() < 0.1);
+    // led_d.level stayed 0 throughout: the pulse is the HAL's.
+    assert_eq!(s.f("led_d.level"), 0.0);
+    s.finish();
+}
+
+#[test]
+fn timed_action_arguments_are_checked() {
+    let h = super::harness();
+    for (body, err) in [
+        (r#"pulse("led_e", 0.2, 3.0);"#, "not owned by this script"),
+        (r#"pulse("stir", 0.2, 3.0);"#, "not a timed resource"),
+        (r#"pulse("led_d", 0.0, 3.0);"#, "level must be in (0, 1]"),
+        (r#"pulse("led_d", 0.2, 0.0);"#, "seconds must be"),
+        (r#"led_d.level = 0.1; pulse("led_d", 0.2, 3.0);"#, "led_d.level must be 0"),
+        (r#"pump_run("pump1", 2.0, #{ dir: 2 });"#, "dir must be 1 or -1"),
+        (r#"pump_run("pump1", 2.0, #{ speed: 1 });"#, "unknown option"),
+    ] {
+        let h2 = super::harness();
+        let src = format!(
+            r#"own(["led_d", "pump1"]); on(every(100.0), "handle_tick"); fn handle_tick(ev) {{ {body} }}"#
+        );
+        h2.run(&[("x", &src)]);
+        h2.adv(1.0);
+        let e = h2.errors("x");
+        assert!(e.first().is_some_and(|m| m.contains(err)), "{body}: {e:?}");
+    }
+    drop(h);
 }
