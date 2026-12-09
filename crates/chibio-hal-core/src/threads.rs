@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chibio_api::backend::Backend;
-use chibio_api::hal::BusState;
+use chibio_api::hal::{BusState, CompletionReason};
 use chibio_api::{DeviceId, Output, PumpId, Resource, Slot};
 use chibio_clock::{MonoTime, WaitOutcome};
 
@@ -65,20 +65,21 @@ impl<B: Backend> Inner<B> {
         }
     }
 
-    /// The earliest pump end or spin-up step over all devices.
+    /// The earliest pump end, pulse end or spin-up step over all devices.
     fn next_timer(&self) -> Option<MonoTime> {
         let st = self.lock();
         st.devices
             .values()
             .flat_map(|d| {
                 let pumps = d.pumps.values().map(|p| p.until);
+                let pulses = d.outputs.values().filter_map(|s| s.pulse.as_ref().map(|p| p.until));
                 let spin = d
                     .outputs
                     .get(&Output::Stir)
                     .and_then(|s| s.spinup.as_ref())
                     .filter(|sp| !sp.awaiting_write)
                     .map(|sp| sp.step_until);
-                pumps.chain(spin)
+                pumps.chain(pulses).chain(spin)
             })
             .min()
     }
@@ -96,6 +97,7 @@ impl<B: Backend> Inner<B> {
             fire_timers(d, now);
             if !d.is_ready() {
                 d.dirty.clear();
+                d.complete_pending(None, now);
                 continue;
             }
             if !d.dirty.is_empty() {
@@ -133,11 +135,12 @@ impl<B: Backend> Inner<B> {
                 .collect();
             for o in ttl_out {
                 tracing::debug!(device = %id, output = %o, "TTL expired");
-                d.safe_resource(Resource::Output(o));
+                d.safe_resource(Resource::Output(o), CompletionReason::Completed);
             }
             fire_timers(d, now);
             if !d.is_ready() {
                 d.dirty.clear();
+                d.complete_pending(None, now);
                 continue;
             }
             let due = d.interlock.read_due(cfg, &self.tuning, now, d.heating());
@@ -409,7 +412,7 @@ impl<B: Backend> Inner<B> {
     }
 }
 
-/// Pump runs that ended and spin-up steps that are due at `now`: the pump is
+/// Pump runs and pulses that ended and spin-up steps that are due at `now`: the pump is
 /// safed (dirty), the spin-up advances by one step (dirty); the hold of that
 /// step is timed from the end of its write, so no step is skipped.
 fn fire_timers(d: &mut crate::state::Device, now: MonoTime) {
@@ -421,7 +424,17 @@ fn fire_timers(d: &mut crate::state::Device, now: MonoTime) {
         .collect();
     for p in done {
         tracing::debug!(device = %d.id, pump = %p, "pump run ended: stopping");
-        d.safe_resource(Resource::Pump(p));
+        d.safe_resource(Resource::Pump(p), CompletionReason::Completed);
+    }
+    let pulses_done: Vec<Output> = d
+        .outputs
+        .iter()
+        .filter(|(_, s)| s.pulse.as_ref().is_some_and(|p| p.until <= now))
+        .map(|(o, _)| *o)
+        .collect();
+    for o in pulses_done {
+        tracing::debug!(device = %d.id, output = %o, "pulse ended: switching off");
+        d.safe_resource(Resource::Output(o), CompletionReason::Completed);
     }
     let mut advanced = false;
     if let Some(s) = d.outputs.get_mut(&Output::Stir) {

@@ -187,7 +187,16 @@ impl<C: Connect, E: RpcErrorKind> Link<C, E> {
         Fut: Future<Output = Result<Result<T, E>, RpcError>>,
     {
         let total = self.opts.deadline_for(method, default);
-        let deadline = Instant::now() + total;
+        self.call_total(method, total, f).await
+    }
+
+    /// [`call`](Self::call) with the total deadline given (for calls that
+    /// are meant to take long, like long polls).
+    async fn call_total<T, F, Fut>(&self, method: &'static str, total: Duration, f: F) -> Result<T, E>
+    where
+        F: FnOnce(C, tarpc::context::Context) -> Fut,
+        Fut: Future<Output = Result<Result<T, E>, RpcError>>,
+    {        let deadline = Instant::now() + total;
         let (client, generation) = self.client(deadline).await?;
         let mut ctx = tarpc::context::current();
         ctx.deadline = deadline;
@@ -274,7 +283,8 @@ async_client! {
     renew(device: DeviceId, lease: LeaseId, duration: Duration) -> LeaseGrant = DEFAULT;
     release(device: DeviceId, lease: LeaseId) -> () = DEFAULT;
     set_outputs(device: DeviceId, lease: LeaseId, levels: Vec<OutputLevel>, ttl: Option<Duration>) -> () = DEFAULT;
-    run_pump(device: DeviceId, lease: LeaseId, pump: PumpId, direction: Direction, duration: Duration) -> () = DEFAULT;
+    run_pump(device: DeviceId, lease: LeaseId, pump: PumpId, direction: Direction, duration: Duration, tag: Option<ActionTag>) -> () = DEFAULT;
+    pulse(device: DeviceId, lease: LeaseId, output: Output, level: f64, duration: Duration, tag: Option<ActionTag>) -> () = DEFAULT;
     stop_pumps(device: DeviceId, lease: LeaseId) -> () = DEFAULT;
     read_temperatures(device: DeviceId) -> Temperatures = DEFAULT;
     measure_spectrum(device: DeviceId, request: SpectrumRequest) -> Spectrum = DEFAULT;
@@ -284,6 +294,18 @@ async_client! {
     reset_fault(device: DeviceId) -> ReactorInfo = SCAN;
     reset_heater_lock(device: DeviceId) -> () = DEFAULT;
     reprobe_slot(slot: Slot) -> SlotStatus = SCAN;
+}
+
+impl AsyncHalClient {
+    /// `Reactor::wait_events`, a long poll: the call's deadline is
+    /// `max_wait` plus a margin (`deadlines::EVENT_WAIT_MARGIN`, or the
+    /// margin set by `with_deadline` / `method_deadlines["wait_events"]`).
+    pub async fn wait_events(&self, device: DeviceId, after_seq: u64, max_wait: Duration) -> Result<ActionEvents, HalError> {
+        let total = max_wait + self.link.opts.deadline_for("wait_events", EVENT_WAIT_MARGIN);
+        self.link
+            .call_total("wait_events", total, move |c, ctx| async move { c.wait_events(ctx, device, after_seq, max_wait).await })
+            .await
+    }
 }
 
 async_client! {
@@ -514,8 +536,21 @@ impl Reactor for HalClientReactor {
         let levels = levels.to_vec();
         self.run(|c, d| async move { c.set_outputs(d, lease, levels, ttl).await })
     }
-    fn run_pump(&self, lease: LeaseId, pump: PumpId, direction: Direction, duration: Duration) -> HalResult<()> {
-        self.run(|c, d| async move { c.run_pump(d, lease, pump, direction, duration).await })
+    fn run_pump(
+        &self,
+        lease: LeaseId,
+        pump: PumpId,
+        direction: Direction,
+        duration: Duration,
+        tag: Option<ActionTag>,
+    ) -> HalResult<()> {
+        self.run(|c, d| async move { c.run_pump(d, lease, pump, direction, duration, tag).await })
+    }
+    fn pulse(&self, lease: LeaseId, output: Output, level: f64, duration: Duration, tag: Option<ActionTag>) -> HalResult<()> {
+        self.run(|c, d| async move { c.pulse(d, lease, output, level, duration, tag).await })
+    }
+    fn wait_events(&self, after_seq: u64, max_wait: Duration) -> HalResult<ActionEvents> {
+        self.run(|c, d| async move { c.wait_events(d, after_seq, max_wait).await })
     }
     fn stop_pumps(&self, lease: LeaseId) -> HalResult<()> {
         self.run(|c, d| async move { c.stop_pumps(d, lease).await })

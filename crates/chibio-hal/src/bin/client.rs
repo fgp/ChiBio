@@ -181,7 +181,7 @@ fn main() -> Result<()> {
             };
             let r = client.device(&resolve(&client, &device)?);
             let lease = r.acquire("hal-client/pump", &[Resource::Pump(pump)], Duration::from_secs(10)).map_err(e)?.lease;
-            let res = r.run_pump(lease, pump, direction, Duration::from_secs_f64(secs));
+            let res = r.run_pump(lease, pump, direction, Duration::from_secs_f64(secs), None);
             println!("pump started: {res:?}");
             let t0 = Instant::now();
             while t0.elapsed() < Duration::from_secs_f64(secs + 0.7) {

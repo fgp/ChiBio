@@ -255,10 +255,13 @@ impl<B: Backend> Inner<B> {
                                         && d.consecutive_failures >= self.cfg.fault_after_failures
                                     {
                                         let hazard = d
-                                            .fault(FaultReason::OperationFailures {
-                                                consecutive: d.consecutive_failures,
-                                                last_error: e.to_string(),
-                                            })
+                                            .fault(
+                                                FaultReason::OperationFailures {
+                                                    consecutive: d.consecutive_failures,
+                                                    last_error: e.to_string(),
+                                                },
+                                                now,
+                                            )
                                             .hazard(now, &self.cfg.safety);
                                         if let Some(g) = hazard {
                                             st.mark_unconfirmed(s, now, Some(g), "probe failures");
@@ -287,7 +290,7 @@ impl<B: Backend> Inner<B> {
                 let d = st
                     .devices
                     .entry(id.clone())
-                    .or_insert_with(|| Device::new(id.clone()));
+                    .or_insert_with(|| Device::new(id.clone(), self.hub.clone()));
                 let reason = FaultReason::DuplicateId {
                     slots: slots.clone(),
                 };
@@ -297,7 +300,7 @@ impl<B: Backend> Inner<B> {
                         reason: reason.clone(),
                     })
                 {
-                    hazard = d.fault(reason).hazard(now, &self.cfg.safety).zip(d.slot);
+                    hazard = d.fault(reason, now).hazard(now, &self.cfg.safety).zip(d.slot);
                 }
                 d.slot = None;
                 d.init_pending = false;
@@ -318,6 +321,7 @@ impl<B: Backend> Inner<B> {
                         d.state = ReactorState::Absent;
                         d.slot = None;
                         gone.push((s, d.reset_outputs().hazard(now, &self.cfg.safety)));
+                        d.complete_pending(None, now);
                         d.init_pending = false;
                         d.pass_pending = false;
                     }
@@ -341,7 +345,7 @@ impl<B: Backend> Inner<B> {
                 let d = st
                     .devices
                     .entry(id.clone())
-                    .or_insert_with(|| Device::new(id.clone()));
+                    .or_insert_with(|| Device::new(id.clone(), self.hub.clone()));
                 let needs = !d.is_ready() || d.slot != Some(s) || req.force_reinit;
                 if d.slot.is_some_and(|old| old != s) {
                     tracing::info!(device = %id, from = ?d.slot, to = %s, "reactor moved");

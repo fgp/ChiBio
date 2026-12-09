@@ -8,15 +8,16 @@ use chibio_api::backend::{
     Backend, BackendError, PumpDrive, SlotBackend, SpectrumShot, TempSensor,
 };
 use chibio_api::hal::{
-    BandReading, FaultReason, HalError, HalResult, LeaseGrant, OutputLevel, Reactor, ReactorInfo,
-    ReactorState, Spectrum, SpectrumRequest, Temperatures,
+    ActionEvents, ActionTag, BandReading, CompletionReason, FaultReason, HalError, HalResult,
+    LeaseGrant, OutputLevel, Reactor, ReactorInfo, ReactorState, Spectrum, SpectrumRequest,
+    Temperatures, TimedAction,
 };
 use chibio_api::safety::stir_spinup;
 use chibio_api::{DeviceId, Direction, LeaseId, Output, PumpId, Resource, Slot};
 
 use crate::executor::Beat;
 use crate::interlock::Reading;
-use crate::state::{Lease, OutState, Spinup, State, drive};
+use crate::state::{Lease, OutState, PulseState, Spinup, State, Tagged, drive};
 use crate::{Inner, OpError, envelope, scan};
 
 /// A [`Reactor`] handle: routes every call by device ID.
@@ -215,7 +216,7 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                 {
                     d.interlock.heater_allowed()?;
                     if d.interlock.check_before_heating(cfg, &inner.tuning, now, wall) {
-                        d.safe_resource(Resource::Output(Output::Heat));
+                        d.safe_resource(Resource::Output(Output::Heat), CompletionReason::Fault);
                         let e = d.interlock.heater_allowed().unwrap_err();
                         inner.request_pass(&mut st, &id);
                         return Err(e.into());
@@ -309,24 +310,31 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                     spinning |= p.spinup.is_some();
                     if p.output == Output::Heat && p.level > 0.0 {
                         if let Err(e) = d.interlock.heater_allowed() {
-                            d.safe_resource(Resource::Output(Output::Heat));
+                            d.safe_resource(Resource::Output(Output::Heat), CompletionReason::Fault);
                             heat_blocked = Some(e);
                             continue;
                         }
                     }
                     if p.level > 0.0 {
                         let ttl = ttl.map(|t| now + t);
+                        // A pulse on this output is replaced.
+                        d.retire_pulse(p.output, CompletionReason::Replaced);
                         d.outputs.insert(
                             p.output,
                             OutState {
                                 level: p.level,
                                 ttl,
                                 spinup: p.spinup,
+                                pulse: None,
                             },
                         );
                     } else {
-                        d.safe_resource(Resource::Output(p.output));
+                        d.safe_resource(Resource::Output(p.output), CompletionReason::Stopped);
                         d.dirty.remove(&Resource::Output(p.output));
+                    }
+                    // The write that replaced / stopped the pulse returned.
+                    if let Some(t) = p.written_at {
+                        d.complete_pending(Some(Resource::Output(p.output)), t);
                     }
                 }
                 if err.is_some() {
@@ -367,6 +375,7 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
         pump: PumpId,
         direction: Direction,
         duration: Duration,
+        tag: Option<ActionTag>,
     ) -> HalResult<()> {
         let i = &self.inner;
         envelope::pump_duration(&i.cfg.safety, duration)?;
@@ -390,21 +399,45 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
             let mut st = inner.lock();
             let paused = st.paused;
             let d = st.device_mut(&id)?;
+            let tagged = tag.map(|tag| Tagged {
+                tag,
+                action: TimedAction::Pump { pump, direction },
+                requested: duration,
+                started: t_on,
+            });
             if r.is_ok() && d.is_ready() && !paused && d.live_lease(lease, now).is_ok() {
                 if duration.is_zero() {
-                    d.pumps.remove(&pump);
+                    d.retire_pump(pump, CompletionReason::Stopped);
                 } else {
+                    d.retire_pump(pump, CompletionReason::Replaced);
                     d.pumps.insert(
                         pump,
                         crate::state::PumpState {
                             dir: direction,
                             until: t_on + duration,
+                            tagged,
                         },
                     );
                     tracing::debug!(device = %id, %pump, ?direction, ?duration, "pump on");
                     inner.wake.raise();
                 }
+                // The write that stopped / replaced the old run returned.
+                d.complete_pending(Some(Resource::Pump(pump)), t_on);
             } else {
+                if r.is_ok() && !duration.is_zero() {
+                    // Started, but the bookkeeping cannot take it (the lease
+                    // was lost during the write, or the device is gone): the
+                    // safety pass switches it off again; the action ends
+                    // when that write returns.
+                    if let Some(t) = tagged {
+                        let why = if d.is_ready() && !paused {
+                            CompletionReason::LeaseLost
+                        } else {
+                            CompletionReason::Fault
+                        };
+                        d.push_pending(Resource::Pump(pump), t, why);
+                    }
+                }
                 d.dirty.insert(Resource::Pump(pump));
                 if paused && !duration.is_zero() {
                     // As in `set_outputs` (C11).
@@ -414,6 +447,115 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
             }
             r.map_err(OpError::from)
         })
+    }
+
+    fn pulse(
+        &self,
+        lease: LeaseId,
+        output: Output,
+        level: f64,
+        duration: Duration,
+        tag: Option<ActionTag>,
+    ) -> HalResult<()> {
+        let i = &self.inner;
+        envelope::pulse(&i.cfg.safety, output, level, duration)?;
+        let id = self.id.clone();
+        i.device_op(&self.id, "pulse", move |inner, sb, slot| {
+            let now = inner.now();
+            {
+                let st = inner.lock();
+                let l = st.device(&id)?.live_lease(lease, now)?;
+                covers(l, lease, Resource::Output(output))?;
+            }
+            let r = sb.set_output(output, level);
+            // The pulse is timed from the end of the write that switched the
+            // output on, not from the arrival of the request.
+            let t_on = inner.now();
+            let mut st = inner.lock();
+            let paused = st.paused;
+            let d = st.device_mut(&id)?;
+            let tagged = tag.map(|tag| Tagged {
+                tag,
+                action: TimedAction::Pulse { output, level },
+                requested: duration,
+                started: t_on,
+            });
+            if r.is_ok() && d.is_ready() && !paused && d.live_lease(lease, now).is_ok() {
+                d.retire_pulse(output, CompletionReason::Replaced);
+                d.outputs.insert(
+                    output,
+                    OutState {
+                        level,
+                        ttl: None,
+                        spinup: None,
+                        pulse: Some(PulseState { until: t_on + duration, tagged }),
+                    },
+                );
+                // The write that replaced the old pulse returned.
+                d.complete_pending(Some(Resource::Output(output)), t_on);
+                tracing::debug!(device = %id, %output, level, ?duration, "pulse on");
+                inner.wake.raise();
+            } else {
+                if r.is_ok() {
+                    // As in `run_pump`: switched on, but not recorded.
+                    if let Some(t) = tagged {
+                        let why = if d.is_ready() && !paused {
+                            CompletionReason::LeaseLost
+                        } else {
+                            CompletionReason::Fault
+                        };
+                        d.push_pending(Resource::Output(output), t, why);
+                    }
+                }
+                d.dirty.insert(Resource::Output(output));
+                if paused && output == Output::Uv {
+                    inner.unconfirmed_after_paused_write(&mut st, slot);
+                }
+                inner.request_pass(&mut st, &id);
+            }
+            r.map_err(OpError::from)
+        })
+    }
+
+    fn wait_events(&self, after_seq: u64, max_wait: Duration) -> HalResult<ActionEvents> {
+        let i = &self.inner;
+        envelope::event_wait(max_wait)?;
+        i.check_running()?;
+        let deadline = i.now() + max_wait;
+        // Registered before the first check: a completion in between raises
+        // the signal, so none is missed.
+        let sig = i.hub.register();
+        let r = (|| loop {
+            sig.take();
+            {
+                let now = i.now();
+                let st = i.lock();
+                let d = st.device(&self.id)?;
+                let (events, truncated) = d.events_after(after_seq, now);
+                if !events.is_empty() {
+                    return Ok(ActionEvents {
+                        instance_id: i.hub.instance_id,
+                        events,
+                        truncated,
+                    });
+                }
+                if st.shutting_down {
+                    return Err(HalError::Unavailable {
+                        message: "HAL is shutting down".into(),
+                    });
+                }
+                if now >= deadline {
+                    return Ok(ActionEvents {
+                        instance_id: i.hub.instance_id,
+                        events,
+                        truncated: false,
+                    });
+                }
+            }
+            i.clock.wait_until(Some(deadline), Some(&sig));
+        })();
+        i.hub.unregister(&sig);
+        r
     }
 
     fn stop_pumps(&self, lease: LeaseId) -> HalResult<()> {
@@ -448,10 +590,13 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                     };
                     let mut st = inner.lock();
                     let d = st.device_mut(&id)?;
-                    d.pumps.remove(&p);
+                    d.retire_pump(p, CompletionReason::Stopped);
                     if jammed {
                         d.dirty.insert(Resource::Pump(p));
                         continue;
+                    }
+                    if r.is_ok() {
+                        d.complete_pending(Some(Resource::Pump(p)), inner.now());
                     }
                     if let Err(e) = r {
                         d.dirty.insert(Resource::Pump(p));
@@ -644,7 +789,7 @@ impl<B: Backend> Inner<B> {
             d.interlock
                 .on_read(&self.cfg.safety, raw, now, wall, heating);
         if tripped {
-            d.safe_resource(Resource::Output(Output::Heat));
+            d.safe_resource(Resource::Output(Output::Heat), CompletionReason::Fault);
             self.request_pass(&mut st, id);
         }
         (r, prev)
@@ -742,6 +887,13 @@ impl<B: Backend> Inner<B> {
                     }
                     return Err(e.into());
                 }
+                // A tagged action whose stop was just written ends now.
+                {
+                    let t = self.now();
+                    if let Some(d) = self.lock().devices.get_mut(id) {
+                        d.complete_pending(Some(next.0), t);
+                    }
+                }
                 // A spin-up step's hold counts from the end of its write.
                 if let (Some(idx), Resource::Output(o)) = (step_idx, next.0) {
                     let t = self.now();
@@ -812,6 +964,7 @@ impl<B: Backend> Inner<B> {
                     d.led_version = Some(si.led_version);
                     // `init` set every channel to 0.
                     d.reset_outputs().handled();
+                    d.complete_pending(None, self.now());
                     d.consecutive_failures = 0;
                     d.last_ok = Some(wall);
                     d.init_pending = false;
@@ -841,7 +994,7 @@ impl<B: Backend> Inner<B> {
                     }
                     st.devices.get_mut(id).and_then(|d| {
                         d.init_pending = false;
-                        d.fault(reason.clone()).hazard(now, &self.cfg.safety)
+                        d.fault(reason.clone(), now).hazard(now, &self.cfg.safety)
                     })
                 };
                 // (The scan that queued the init marked a hazardous slot
@@ -977,10 +1130,17 @@ impl<B: Backend> Inner<B> {
                 _ => None,
             }
         };
-        match job {
+        let r = match job {
             Some(j) => self.wait(&j),
             None => Ok(()),
+        };
+        // The all-off was applied (or could not be; nothing more can be done
+        // for the actions it dropped).
+        let t = self.now();
+        if let Ok(d) = self.lock().device_mut(id) {
+            d.complete_pending(None, t);
         }
+        r
     }
 
     pub(crate) fn all_off_everywhere(self: &Arc<Self>) -> HalResult<()> {
@@ -1026,6 +1186,10 @@ impl<B: Backend> Inner<B> {
                     first = Err(e);
                 }
             }
+        }
+        let t = self.now();
+        for d in self.lock().devices.values_mut() {
+            d.complete_pending(None, t);
         }
         first
     }

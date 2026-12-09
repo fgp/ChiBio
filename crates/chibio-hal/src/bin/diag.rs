@@ -559,7 +559,7 @@ fn core_test(be: Arc<RealBackend>, slot: Slot) -> Result<()> {
         }
         r.set_outputs(lease, &[OutputLevel::new(Output::Stir, 0.0)], None).map_err(e)?;
 
-        r.run_pump(lease, PumpId::P1, Direction::Forward, Duration::from_secs(1)).map_err(e)?;
+        r.run_pump(lease, PumpId::P1, Direction::Forward, Duration::from_secs(1), None).map_err(e)?;
         println!("pump: {:?}", r.info().map(|i| i.pumps));
         std::thread::sleep(Duration::from_millis(1500));
         println!("pump after 1.5 s: {:?}", r.info().map(|i| i.pumps));

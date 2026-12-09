@@ -14,7 +14,7 @@
 //! | Thread | Job |
 //! |---|---|
 //! | `hal-exec-Mx` (one per slot) | owns the slot's `SlotBackend`, runs jobs FIFO (safety jobs at the front) |
-//! | `hal-safety` | at every pump / spin-up deadline (within ms): pump stops, spin-up steps; every `safety_tick` (backstop): lease expiry, TTLs, the same deadlines, the stale-IR rule; queues safety passes / interlock reads; never touches the bus |
+//! | `hal-safety` | at every pump / pulse / spin-up deadline (within ms): pump stops, pulse ends, spin-up steps; every `safety_tick` (backstop): lease expiry, TTLs, the same deadlines, the stale-IR rule; queues safety passes / interlock reads; never touches the bus |
 //! | `hal-maint` | bus recovery (`recover_bus` ≤ 1/s while unusable), backed-off re-probes of quarantined slots, auto-scan, re-initialisation after the watchdog was stopped |
 //! | `hal-watchdog` | toggles the watchdog pin with the legacy timing while [`HalHealth::healthy`] |
 //!
@@ -99,7 +99,7 @@ use chibio_clock::{Clock, EpochMs, MonoTime, Signal};
 use crate::executor::{Beat, Exec};
 use crate::interlock::InterlockTuning;
 use crate::oneshot::{OneShot, Reply};
-use crate::state::State;
+use crate::state::{EventHub, State};
 
 pub use crate::ops::ReactorHandle;
 
@@ -199,6 +199,8 @@ pub(crate) struct Inner<B: Backend> {
     /// (possibly) earlier deadline was recorded, or the HAL is stopping.
     pub wake: Signal,
     pub watchdog: Mutex<WatchdogStatus>,
+    /// Wakes `wait_events` callers; holds the instance id.
+    pub hub: Arc<EventHub>,
     pub started_at: EpochMs,
     pub started_mono: MonoTime,
 }
@@ -401,7 +403,7 @@ impl<B: Backend> Inner<B> {
                     let mut st = self.lock();
                     st.devices
                         .get_mut(id)
-                        .and_then(|d| d.fault(reason.clone()).hazard(now, &self.cfg.safety))
+                        .and_then(|d| d.fault(reason.clone(), now).hazard(now, &self.cfg.safety))
                 };
                 let _ = self.off_or_escalate(sb, slot, hazard, "device fault");
                 Err(HalError::Faulted {
@@ -448,10 +450,13 @@ impl<B: Backend> Inner<B> {
                         d.consecutive_failures += 1;
                         tracing::debug!(device = %id, n = d.consecutive_failures, error = %msg, "operation failed");
                         if d.is_ready() && d.consecutive_failures >= self.cfg.fault_after_failures {
-                            let dropped = d.fault(FaultReason::OperationFailures {
-                                consecutive: d.consecutive_failures,
-                                last_error: msg.clone(),
-                            });
+                            let dropped = d.fault(
+                                FaultReason::OperationFailures {
+                                    consecutive: d.consecutive_failures,
+                                    last_error: msg.clone(),
+                                },
+                                now,
+                            );
                             off = Some(dropped.hazard(now, &self.cfg.safety));
                         }
                     }
@@ -689,6 +694,7 @@ impl<B: Backend> HalCore<B> {
             execs,
             stop: Signal::new(),
             wake: Signal::new(),
+            hub: Arc::new(EventHub::new(random_seed() | 1)),
             watchdog: Mutex::new(WatchdogStatus {
                 enabled: cfg.watchdog.enabled,
                 kicking: false,
@@ -768,6 +774,8 @@ impl<B: Backend> HalCore<B> {
         // First: no operation may start (and switch an output) after the
         // all-off below has run.
         self.inner.lock().shutting_down = true;
+        // Long polls return (with `Unavailable`) instead of waiting out.
+        self.inner.hub.notify();
         if let Err(e) = self.inner.all_off_everywhere() {
             tracing::warn!(error = %e, "all-off on shutdown incomplete");
         }

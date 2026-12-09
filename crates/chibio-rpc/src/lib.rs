@@ -105,6 +105,9 @@ pub mod deadlines {
     pub const STOP: Duration = Duration::from_secs(120);
     /// `end_experiment`, `export_csv`.
     pub const LONG: Duration = Duration::from_secs(120);
+    /// Added to `max_wait` for the deadline of the long poll
+    /// `Reactor::wait_events` (the call is expected to take up to `max_wait`).
+    pub const EVENT_WAIT_MARGIN: Duration = Duration::from_secs(10);
     /// Liveness polls of the supervisor (HAL `health`, reactor `status`):
     /// a hung child is detected after `max_poll_failures` of these.
     pub const LIVENESS: Duration = Duration::from_secs(10);

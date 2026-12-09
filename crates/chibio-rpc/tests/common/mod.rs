@@ -77,6 +77,7 @@ pub fn full_info(id: &DeviceId) -> ReactorInfo {
             OutputState { output: Output::Led(Led::A), level: 0.0, ttl_remaining: None, spinning_up: false },
         ],
         pumps: vec![PumpRun { pump: PumpId::P2, direction: Direction::Reverse, remaining: Duration::from_millis(2500) }],
+        pulses: vec![PulseRun { output: Output::Led(Led::D), level: 0.1, remaining: Duration::from_millis(11_500) }],
         heater_lock: Some(heater_locks().remove(0)),
         consecutive_failures: 2,
         last_ok: Some(EpochMs(1_796_743_800_123)),
@@ -93,6 +94,7 @@ pub fn bare_info(id: &DeviceId, state: ReactorState) -> ReactorInfo {
         leases: vec![],
         outputs: vec![],
         pumps: vec![],
+        pulses: vec![],
         heater_lock: None,
         consecutive_failures: 0,
         last_ok: None,
@@ -148,6 +150,34 @@ pub fn hal_health() -> HalHealth {
         watchdog: WatchdogStatus { enabled: true, kicking: true, kicks: 123_456, stopped_reason: None },
         slots: slot_statuses(),
         executors: vec![ExecutorStatus { slot: Slot::M0, current_op: Some("measure_spectrum".into()), busy_for: Duration::from_millis(1500), queue_len: 2, stuck: false }],
+    }
+}
+
+pub fn action_events() -> ActionEvents {
+    ActionEvents {
+        // Above 2^53: must survive the JSON round trip exactly.
+        instance_id: 0xFEED_FACE_CAFE_BEEF,
+        events: vec![
+            ActionCompletion {
+                seq: 4,
+                tag: u64::MAX - 1,
+                action: TimedAction::Pump { pump: PumpId::P2, direction: Direction::Reverse },
+                requested: Duration::from_millis(2500),
+                ran: Duration::from_millis(2503),
+                age: Duration::from_millis(12),
+                reason: CompletionReason::Completed,
+            },
+            ActionCompletion {
+                seq: 5,
+                tag: 7,
+                action: TimedAction::Pulse { output: Output::Led(Led::D), level: 0.1 + 0.2 },
+                requested: Duration::from_secs(12),
+                ran: Duration::from_millis(3001),
+                age: Duration::ZERO,
+                reason: CompletionReason::LeaseLost,
+            },
+        ],
+        truncated: true,
     }
 }
 
@@ -542,8 +572,21 @@ impl Reactor for FakeReactor {
     fn set_outputs(&self, lease: LeaseId, levels: &[OutputLevel], ttl: Option<Duration>) -> HalResult<()> {
         self.beh.enter(format!("set_outputs {} {lease:?} {levels:?} {ttl:?}", self.id))
     }
-    fn run_pump(&self, lease: LeaseId, pump: PumpId, direction: Direction, duration: Duration) -> HalResult<()> {
-        self.beh.enter(format!("run_pump {} {lease:?} {pump:?} {direction:?} {duration:?}", self.id))
+    fn run_pump(&self, lease: LeaseId, pump: PumpId, direction: Direction, duration: Duration, tag: Option<ActionTag>) -> HalResult<()> {
+        self.beh.enter(format!("run_pump {} {lease:?} {pump:?} {direction:?} {duration:?} {tag:?}", self.id))
+    }
+    fn pulse(&self, lease: LeaseId, output: Output, level: f64, duration: Duration, tag: Option<ActionTag>) -> HalResult<()> {
+        self.beh.enter(format!("pulse {} {lease:?} {output:?} {level:?} {duration:?} {tag:?}", self.id))
+    }
+    fn wait_events(&self, after_seq: u64, max_wait: Duration) -> HalResult<ActionEvents> {
+        self.beh.enter(format!("wait_events {} {after_seq} {max_wait:?}", self.id))?;
+        if after_seq == 0 {
+            // Events are pending: a long poll that returns at once.
+            return Ok(action_events());
+        }
+        // Nothing happens: the poll runs out its time.
+        std::thread::sleep(max_wait);
+        Ok(ActionEvents { instance_id: 0xFEED_FACE_CAFE_BEEF, events: vec![], truncated: false })
     }
     fn stop_pumps(&self, lease: LeaseId) -> HalResult<()> {
         self.beh.enter(format!("stop_pumps {} {lease:?}", self.id))

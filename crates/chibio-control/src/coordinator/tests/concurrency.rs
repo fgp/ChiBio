@@ -109,8 +109,28 @@ impl Reactor for GatedReactor {
     ) -> HalResult<()> {
         self.inner.set_outputs(l, v, t)
     }
-    fn run_pump(&self, l: LeaseId, p: PumpId, d: Direction, t: Duration) -> HalResult<()> {
-        self.inner.run_pump(l, p, d, t)
+    fn run_pump(
+        &self,
+        l: LeaseId,
+        p: PumpId,
+        d: Direction,
+        t: Duration,
+        tag: Option<chibio_api::hal::ActionTag>,
+    ) -> HalResult<()> {
+        self.inner.run_pump(l, p, d, t, tag)
+    }
+    fn pulse(
+        &self,
+        l: LeaseId,
+        o: chibio_api::Output,
+        level: f64,
+        t: Duration,
+        tag: Option<chibio_api::hal::ActionTag>,
+    ) -> HalResult<()> {
+        self.inner.pulse(l, o, level, t, tag)
+    }
+    fn wait_events(&self, after_seq: u64, max_wait: Duration) -> HalResult<chibio_api::hal::ActionEvents> {
+        self.inner.wait_events(after_seq, max_wait)
     }
     fn stop_pumps(&self, l: LeaseId) -> HalResult<()> {
         self.inner.stop_pumps(l)

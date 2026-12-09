@@ -976,7 +976,7 @@ impl RawAdapters {
                         continue;
                     }
                     self.reactor
-                        .run_pump(rec.id, *p, Direction::Forward, Duration::ZERO)
+                        .run_pump(rec.id, *p, Direction::Forward, Duration::ZERO, None)
                         .map(|()| {
                             ps.rate = 0.0;
                             ps.next_due = None;
@@ -1008,7 +1008,7 @@ impl RawAdapters {
                     } else {
                         period
                     };
-                    self.reactor.run_pump(rec.id, *p, dir, run).map(|()| {
+                    self.reactor.run_pump(rec.id, *p, dir, run, None).map(|()| {
                         ps.rate = rate;
                         ps.period = period;
                         ps.next_due = Some(base + Duration::from_secs_f64(step));

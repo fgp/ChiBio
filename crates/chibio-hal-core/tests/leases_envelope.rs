@@ -80,7 +80,7 @@ fn lease_expiry_safes_outputs_and_pumps() {
         g.lease,
         PumpId::P2,
         Direction::Reverse,
-        Duration::from_secs(10),
+        Duration::from_secs(10), None,
     )
     .unwrap();
     assert_eq!(r.w().r(Slot::M0).out(LEDA), 0.5);
@@ -284,12 +284,12 @@ fn envelope_rejects_out_of_range_and_unleased() {
             g.lease,
             PumpId::P1,
             Direction::Forward,
-            Duration::from_secs(301)
+            Duration::from_secs(301), None
         ),
         Err(HalError::InvalidArgument { .. })
     ));
     assert!(matches!(
-        rx.run_pump(g.lease, PumpId::P1, Direction::Forward, ms(100)),
+        rx.run_pump(g.lease, PumpId::P1, Direction::Forward, ms(100), None),
         Err(HalError::NotLeased { .. })
     ));
 }
@@ -306,7 +306,7 @@ fn pump_runs_for_duration_and_stops() {
         )
         .unwrap();
     let t0 = Instant::now();
-    rx.run_pump(g.lease, PumpId::P1, Direction::Forward, ms(200))
+    rx.run_pump(g.lease, PumpId::P1, Direction::Forward, ms(200), None)
         .unwrap();
     assert_eq!(r.w().r(Slot::M0).pump(PumpId::P1), PumpDrive::Forward);
     assert_eq!(rx.info().unwrap().pumps.len(), 1);
@@ -318,18 +318,18 @@ fn pump_runs_for_duration_and_stops() {
         g.lease,
         PumpId::P1,
         Direction::Forward,
-        Duration::from_secs(5),
+        Duration::from_secs(5), None,
     )
     .unwrap();
     rx.run_pump(
         g.lease,
         PumpId::P1,
         Direction::Reverse,
-        Duration::from_secs(5),
+        Duration::from_secs(5), None,
     )
     .unwrap();
     assert_eq!(r.w().r(Slot::M0).pump(PumpId::P1), PumpDrive::Reverse);
-    rx.run_pump(g.lease, PumpId::P1, Direction::Reverse, Duration::ZERO)
+    rx.run_pump(g.lease, PumpId::P1, Direction::Reverse, Duration::ZERO, None)
         .unwrap();
     assert_eq!(r.w().r(Slot::M0).pump(PumpId::P1), PumpDrive::Off);
     // stop_pumps stops every pump of the lease.
@@ -337,14 +337,14 @@ fn pump_runs_for_duration_and_stops() {
         g.lease,
         PumpId::P1,
         Direction::Forward,
-        Duration::from_secs(5),
+        Duration::from_secs(5), None,
     )
     .unwrap();
     rx.run_pump(
         g.lease,
         PumpId::P3,
         Direction::Forward,
-        Duration::from_secs(5),
+        Duration::from_secs(5), None,
     )
     .unwrap();
     rx.stop_pumps(g.lease).unwrap();

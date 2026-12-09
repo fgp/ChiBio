@@ -204,6 +204,16 @@ pub struct PumpRun {
     pub remaining: Duration,
 }
 
+/// A running pulse, as reported in [`ReactorInfo`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PulseRun {
+    pub output: Output,
+    pub level: f64,
+    /// Time left until the HAL switches it off (seconds in JSON).
+    #[serde(with = "secs")]
+    pub remaining: Duration,
+}
+
 /// Everything the HAL knows about one device.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReactorInfo {
@@ -225,6 +235,9 @@ pub struct ReactorInfo {
     pub outputs: Vec<OutputState>,
     /// Pumps that are currently running.
     pub pumps: Vec<PumpRun>,
+    /// Pulses (`Reactor::pulse`) that are currently running.
+    #[serde(default)]
+    pub pulses: Vec<PulseRun>,
     /// The heater lock, if the thermal interlock has locked the heater.
     pub heater_lock: Option<HeaterLock>,
     /// Consecutive failed operations (reset by any success).
@@ -246,6 +259,73 @@ impl OutputLevel {
         OutputLevel { output, level }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Timed actions and their completions (docs/EVENTS.md §5)
+// ---------------------------------------------------------------------------
+
+/// Chosen by the client for a timed action; echoed in its completion.
+pub type ActionTag = u64;
+
+/// What a timed action did.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TimedAction {
+    Pump { pump: PumpId, direction: Direction },
+    Pulse { output: Output, level: f64 },
+}
+
+/// Why a timed action ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompletionReason {
+    /// Ran to its deadline.
+    Completed,
+    /// A new `run_pump` / `pulse` / `set_outputs` of the same pump / output.
+    Replaced,
+    /// `run_pump(.., 0, ..)`, `stop_pumps`, `set_outputs(level 0)`.
+    Stopped,
+    /// The lease expired or was released.
+    LeaseLost,
+    /// The device became `Faulted` / `Absent`, or a HAL safety action
+    /// (`all_off`, emergency off, watchdog pause, re-initialisation).
+    Fault,
+}
+
+/// The end of a tagged timed action, recorded after the stop was applied.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ActionCompletion {
+    /// Per device, from 1, +1 each.
+    pub seq: u64,
+    pub tag: ActionTag,
+    pub action: TimedAction,
+    /// The duration that was asked for.
+    #[serde(with = "secs")]
+    pub requested: Duration,
+    /// Actual on-time: from the end of the start write to the end of the
+    /// stop write.
+    #[serde(with = "secs")]
+    pub ran: Duration,
+    /// Time since it stopped, at the moment the reply was built.
+    #[serde(with = "secs")]
+    pub age: Duration,
+    pub reason: CompletionReason,
+}
+
+/// Result of [`Reactor::wait_events`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ActionEvents {
+    /// Random per HAL process (changes on HAL restart).
+    pub instance_id: u64,
+    /// In `seq` order, all with `seq > after_seq` that are still buffered.
+    pub events: Vec<ActionCompletion>,
+    /// `true` if some events after `after_seq` were already dropped from the
+    /// buffer.
+    pub truncated: bool,
+}
+
+/// Longest `max_wait` of [`Reactor::wait_events`].
+pub const MAX_EVENT_WAIT: Duration = Duration::from_secs(30);
 
 // ---------------------------------------------------------------------------
 // Sensors
@@ -662,7 +742,47 @@ pub trait Reactor: Send + Sync {
     /// then stops it on the HAL's timer. Returns once the pump is started.
     /// A new call for a running pump replaces its direction and remaining
     /// time; `duration == 0` stops it. Needs a lease covering the pump.
-    fn run_pump(&self, lease: LeaseId, pump: PumpId, direction: Direction, duration: Duration) -> HalResult<()>;
+    ///
+    /// With a `tag`, the end of the run is recorded as an
+    /// [`ActionCompletion`] (see [`wait_events`](Self::wait_events)). A
+    /// `tag` with `duration == 0` is accepted and ignored.
+    fn run_pump(
+        &self,
+        lease: LeaseId,
+        pump: PumpId,
+        direction: Direction,
+        duration: Duration,
+        tag: Option<ActionTag>,
+    ) -> HalResult<()>;
+
+    /// Sets `output` to `level` now and back to 0 after `duration`, on the
+    /// HAL's precise timer (as pump stops, docs/SAFETY.md §2). Returns once
+    /// the output is on.
+    ///
+    /// * Allowed outputs: `LEDA`..`LEDI`, `UV`, `LASER650` (not `STIR`, not
+    ///   `HEAT`: `InvalidArgument`).
+    /// * `0 < duration ≤ max_pulse`, `level` in `(0, 1]`, finite.
+    /// * Needs a lease covering the output. A pulse is **not** subject to
+    ///   `max_uv_ttl` (its own deadline bounds it); losing the lease still
+    ///   switches it off.
+    /// * A later `set_outputs` or `pulse` of the same output replaces it (the
+    ///   old one completes with `Replaced`; level 0 via `set_outputs` →
+    ///   `Stopped`).
+    fn pulse(
+        &self,
+        lease: LeaseId,
+        output: Output,
+        level: f64,
+        duration: Duration,
+        tag: Option<ActionTag>,
+    ) -> HalResult<()>;
+
+    /// Long poll for the completions of tagged timed actions: returns as soon
+    /// as this device has completions with `seq > after_seq`, or after
+    /// `max_wait` (≤ [`MAX_EVENT_WAIT`] = 30 s, else `InvalidArgument`) with
+    /// none. Needs no lease; works for any known device (also `Absent` /
+    /// `Faulted`). Over RPC, `max_wait` extends the call's deadline.
+    fn wait_events(&self, after_seq: u64, max_wait: Duration) -> HalResult<ActionEvents>;
 
     /// Stops every pump covered by `lease` at once.
     fn stop_pumps(&self, lease: LeaseId) -> HalResult<()>;
