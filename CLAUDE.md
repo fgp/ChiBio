@@ -32,6 +32,12 @@ and follow it. The non-negotiable core, in case you read nothing else:
   APIs, config files, scripts written for an older version). Change
   formats freely; old data and old experiments may become unreadable.
   This will change once the software is in production use.
+- **No compatibility shims between components or sessions either.** When
+  your change breaks another component that someone else works on (e.g.
+  `chibio-web` for the web UI), don't add adapters, deprecated aliases or
+  stub fixes for it: make the change, and tell the session or agent that
+  owns it what broke and what to change. When someone else's change breaks
+  your work, adapt your side.
 - **No software upgrades during an experiment.** The software is updated
   only between experiments, so in-flight state (checkpoints, timers, script
   state) never needs to survive a version change, even later.
