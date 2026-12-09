@@ -44,7 +44,9 @@ use chibio_api::ids::{Band, Output};
 use chibio_api::vars::{
     Owner, Value, VarKind, VarMeta, VarName, VarRole, VarType, is_identifier,
 };
-use chibio_clock::{MonoTime, Signal, WaitOutcome};
+#[cfg(test)]
+use chibio_clock::WaitOutcome;
+use chibio_clock::{MonoTime, Signal};
 use rhai::packages::{
     BasicArrayPackage, BasicMapPackage, BasicMathPackage, BitFieldPackage, CorePackage,
     LogicPackage, MoreStringPackage, Package,
@@ -90,6 +92,21 @@ pub(crate) struct RunInfo {
     /// The due experiment time is computed when the run commits, so a time
     /// shift in between cannot make it early.
     pub pending_after: Vec<(String, f64, MonoTime)>,
+    /// Device-variable writes of this run (checked, coerced), in the order
+    /// of their last write. Applied all at once when the run commits.
+    pub pending_writes: Vec<(String, Value)>,
+    /// `record()` rows of this run, written when the run commits.
+    pub pending_records: Vec<BTreeMap<String, Value>>,
+    /// The "effects before a blocking call" warning was given in this run.
+    pub warned_blocking: bool,
+}
+
+/// The effects of a handler run, applied together when it commits.
+#[derive(Default)]
+pub(crate) struct RunEffects {
+    pub afters: Vec<(String, f64, MonoTime)>,
+    pub writes: Vec<(String, Value)>,
+    pub records: Vec<BTreeMap<String, Value>>,
 }
 
 /// State shared between a script's engine (native functions) and its
@@ -217,13 +234,53 @@ impl ScriptCtx {
         r.deadline_len = deadline.map(|d| d.1).unwrap_or_default();
         r.handler = handler.to_string();
         r.pending_after.clear();
+        r.pending_writes.clear();
+        r.pending_records.clear();
+        r.warned_blocking = false;
     }
 
-    /// Ends a run; returns its `on(after(..))` calls.
-    pub fn end_run(&self) -> Vec<(String, f64, MonoTime)> {
+    /// Ends a run; returns its effects (`on(after(..))` calls, device
+    /// variable writes, records), to be applied if the run commits.
+    pub fn end_run(&self) -> RunEffects {
         let mut r = lock(&self.run);
         r.deadline = None;
-        std::mem::take(&mut r.pending_after)
+        RunEffects {
+            afters: std::mem::take(&mut r.pending_after),
+            writes: std::mem::take(&mut r.pending_writes),
+            records: std::mem::take(&mut r.pending_records),
+        }
+    }
+
+    /// Before a blocking call: warns (once per run) if the run has effects
+    /// pending, since they take effect only when the handler returns, i.e.
+    /// after this call.
+    fn warn_pending_effects(&self, what: &str) {
+        let pending = {
+            let mut r = lock(&self.run);
+            let p = !r.warned_blocking
+                && (!r.pending_writes.is_empty() || !r.pending_after.is_empty());
+            if p {
+                r.warned_blocking = true;
+            }
+            p.then(|| {
+                r.pending_writes
+                    .iter()
+                    .map(|(n, _)| n.as_str())
+                    .chain(r.pending_after.iter().map(|_| "on(after(..))"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+        };
+        if let Some(list) = pending {
+            self.log(
+                "warn",
+                &format!(
+                    "{what}() after {list} in the same handler: writes and timers take \
+                     effect only when the handler returns, i.e. after {what}(); end the \
+                     handler and continue with on(after(s), ..) instead"
+                ),
+            );
+        }
     }
 
     fn check_stop(&self) -> RResult<()> {
@@ -342,6 +399,9 @@ const SAMPLED: [&str; 3] = ["internal", "external", "ir"];
 fn ns_get(h: &mut NsHandle, key: &str) -> RResult<Dynamic> {
     h.ctx.check_stop()?;
     let full = format!("{}.{key}", h.ns);
+    if let Some(v) = pending_write(&h.ctx, &full) {
+        return Ok(value_to_dynamic(&v));
+    }
     let (v, updated) = h
         .ctx
         .env
@@ -370,12 +430,26 @@ fn ns_set(h: &mut NsHandle, key: &str, value: Dynamic) -> RResult<()> {
             type_name(&value)
         ))
     })?;
-    h.ctx
+    // Checked now (errors at this line); applied when the run commits.
+    let v = h
+        .ctx
         .env
         .store
-        .write(&full, v, crate::store::Writer::Script(&h.ctx.name))
+        .check_write(&full, v, crate::store::Writer::Script(&h.ctx.name))
         .map_err(|e| rt(var_error(&e)))?;
+    let mut r = lock(&h.ctx.run);
+    r.pending_writes.retain(|(n, _)| *n != full);
+    r.pending_writes.push((full, v));
     Ok(())
+}
+
+/// The value this run has written to `full` (not yet committed), if any.
+fn pending_write(c: &ScriptCtx, full: &str) -> Option<Value> {
+    lock(&c.run)
+        .pending_writes
+        .iter()
+        .find(|(n, _)| n == full)
+        .map(|(_, v)| v.clone())
 }
 
 fn state_get(h: &mut StateHandle, key: &str) -> RResult<Dynamic> {
@@ -655,38 +729,47 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
     }
 
     // ---- time ----
-    // `sleep` exists in Rhai's core package (a real thread sleep) with exact
-    // `f64` / `i64` signatures: ours must match them exactly to win.
-    fn sleep(c: &ScriptCtx, secs: f64) -> RResult<()> {
-        c.runtime_call("sleep")?;
-        let max = c.env.limits.max_sleep_s;
-        if !(secs.is_finite() && (0.0..=max).contains(&secs)) {
-            return Err(rt(format!("sleep(s): s must be in [0, {max}], got {secs}")));
-        }
-        let clock = &c.env.clock;
-        let end = clock.now() + Duration::from_secs_f64(secs);
-        loop {
-            // Wake at the deadline to fail the run, except while paused
-            // (the deadline is suspended; the monitor fails the run if it
-            // is exceeded after the resume).
-            let deadline = lock(&c.run)
-                .deadline
-                .filter(|_| !c.env.paused.load(Ordering::SeqCst));
-            let target = deadline.map_or(end, |d| d.min(end));
-            let outcome = clock.wait_until(Some(target), Some(&c.stop_sig));
-            if outcome == WaitOutcome::Signalled {
-                return Err(terminated("script stopped"));
-            }
-            c.after_blocking()?;
-            if clock.now() >= end {
-                return Ok(());
-            }
-        }
+    // There is no `sleep`: a handler that must wait ends and continues in
+    // another handler (`on(after(s), "next")`). Rhai's core package has a
+    // `sleep` (a real thread sleep) with exact `f64` / `i64` signatures; these
+    // replace it with an error.
+    fn no_sleep(c: &ScriptCtx) -> RResult<()> {
+        c.check_stop()?;
+        Err(rt(
+            "sleep() is not available: end the handler and continue with \
+             on(after(s), \"next_handler\") (state carries the data)",
+        ))
     }
     let c = ctx.clone();
-    engine.register_fn("sleep", move |s: f64| sleep(&c, s));
+    engine.register_fn("sleep", move |_s: f64| no_sleep(&c));
     let c = ctx.clone();
-    engine.register_fn("sleep", move |s: i64| sleep(&c, s as f64));
+    engine.register_fn("sleep", move |_s: i64| no_sleep(&c));
+    #[cfg(test)]
+    {
+        // Tests only: a blocking call of `secs` (stands in for a long
+        // measurement in deadline / stop tests).
+        fn test_block(c: &ScriptCtx, secs: f64) -> RResult<()> {
+            c.runtime_call("test_block")?;
+            let clock = &c.env.clock;
+            let end = clock.now() + Duration::from_secs_f64(secs);
+            loop {
+                let deadline = lock(&c.run)
+                    .deadline
+                    .filter(|_| !c.env.paused.load(Ordering::SeqCst));
+                let target = deadline.map_or(end, |d| d.min(end));
+                let outcome = clock.wait_until(Some(target), Some(&c.stop_sig));
+                if outcome == WaitOutcome::Signalled {
+                    return Err(terminated("script stopped"));
+                }
+                c.after_blocking()?;
+                if clock.now() >= end {
+                    return Ok(());
+                }
+            }
+        }
+        let c = ctx.clone();
+        engine.register_fn("test_block", move |s: f64| test_block(&c, s));
+    }
     let c = ctx.clone();
     engine.register_fn("now", move || -> RResult<f64> {
         c.runtime_call("now")?;
@@ -714,6 +797,7 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
     engine.register_fn("measure_od", move |n: i64| -> RResult<f64> {
         c.runtime_call("measure_od")?;
         let hw = c.hw()?;
+        c.warn_pending_effects("measure_od");
         let n = u32::try_from(n).map_err(|_| rt(format!("measure_od: n = {n} not in 1..=16")))?;
         let r = hw.measure.measure_od(n);
         c.after_blocking()?;
@@ -728,6 +812,7 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
     ) -> RResult<Map> {
         c.runtime_call("measure_spectrum")?;
         let hw = c.hw()?;
+        c.warn_pending_effects("measure_spectrum");
         let bands = bands_of(&bands)?;
         let mut levels = Vec::new();
         for (k, v) in illum.unwrap_or_default() {
@@ -766,6 +851,7 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
     fn fp(c: &ScriptCtx, led: &str, bands: Array, gain: i64, level: Option<Dynamic>) -> RResult<Map> {
         c.runtime_call("measure_fp")?;
         let hw = c.hw()?;
+        c.warn_pending_effects("measure_fp");
         let o: Output = led
             .parse()
             .map_err(|_| rt(format!("measure_fp: unknown LED '{led}'")))?;
@@ -798,6 +884,7 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
     engine.register_fn("read_temperatures", move || -> RResult<Map> {
         c.runtime_call("read_temperatures")?;
         let hw = c.hw()?;
+        c.warn_pending_effects("read_temperatures");
         let r = hw.adapters.read_temperatures();
         c.after_blocking()?;
         let t = r.map_err(|e| hal_error("read_temperatures", &e))?;
@@ -827,7 +914,8 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
                 })?;
             out.insert(format!("{}.{k}", c.name), val);
         }
-        c.env.recorder.sample(&c.name, out);
+        // Written when the run commits (a failed run records nothing).
+        lock(&c.run).pending_records.push(out);
         Ok(())
     });
 }

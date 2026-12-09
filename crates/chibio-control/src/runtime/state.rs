@@ -154,6 +154,19 @@ impl StateStore {
         self.working = self.committed.clone();
     }
 
+    /// Whether the working copy fits `max_bytes` serialised (the check of
+    /// [`commit`](Self::commit), without committing).
+    pub fn check_size(&self, max_bytes: usize) -> Result<(), String> {
+        let json = serde_json::to_vec(&self.map_json(&self.working)).unwrap_or_default();
+        if json.len() > max_bytes {
+            return Err(format!(
+                "state is {} bytes serialised, more than the limit of {max_bytes}",
+                json.len()
+            ));
+        }
+        Ok(())
+    }
+
     /// Completes a run: the working copy becomes the committed state, unless
     /// it exceeds `max_bytes` serialised (then it is discarded, error).
     pub fn commit(&mut self, max_bytes: usize) -> Result<(), String> {

@@ -73,8 +73,6 @@ pub struct Limits {
     pub after_deadline: Duration,
     /// Consecutive failed runs before the script is `Failed`.
     pub max_failures: u32,
-    /// Longest `sleep(s)`.
-    pub max_sleep_s: f64,
     /// Shortest `every(p)`.
     pub min_period_s: f64,
 }
@@ -89,7 +87,6 @@ impl Default for Limits {
             max_state_bytes: 256 * 1024,
             after_deadline: Duration::from_secs(600),
             max_failures: 3,
-            max_sleep_s: 3600.0,
             min_period_s: 1.0,
         }
     }

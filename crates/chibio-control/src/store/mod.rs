@@ -486,90 +486,125 @@ impl Store {
     /// script owns), `TypeMismatch`, `OutOfRange`, `InvalidArgument`
     /// (non-finite).
     pub fn write(&self, name: &str, value: Value, writer: Writer<'_>) -> ControlResult<Value> {
+        let mut out = self.write_many(vec![(name.to_string(), value)], writer)?;
+        Ok(out.pop().expect("one write"))
+    }
+
+    /// Checks a write without performing it (the checks of [`write`](Self::write)).
+    /// Returns the value as it would be stored (coerced).
+    pub fn check_write(&self, name: &str, value: Value, writer: Writer<'_>) -> ControlResult<Value> {
         let n = Self::parse(name)?;
+        let g = self.lock();
+        Self::check_locked(&g, &n, name, value, writer).map(|(v, _)| v)
+    }
+
+    /// Several writes by one writer, all or nothing: every write is checked
+    /// first; if one fails, none is applied. The values change in one step
+    /// (one version increment, one batch of events). Returns the stored values.
+    pub fn write_many(&self, writes: Vec<(String, Value)>, writer: Writer<'_>) -> ControlResult<Vec<Value>> {
         let mut events = Vec::new();
-        let stored;
+        let mut stored = Vec::with_capacity(writes.len());
         {
             let mut g = self.lock();
-            let slot = g.vars.get(&n).ok_or_else(|| Self::unknown(name))?;
-            let meta = &slot.meta;
-            let ro = |reason: String| ControlError::ReadOnly {
-                name: name.to_string(),
-                reason,
-            };
-            let mut claim_ns = false;
-            match writer {
-                Writer::Runtime => {}
-                Writer::Script(s) => match meta.kind {
-                    VarKind::Raw | VarKind::RawConfig | VarKind::Exported => {
-                        if meta.owner != Owner::Script(s.to_string()) {
-                            return Err(ro(format!(
-                                "not owned by this script (owner: {})",
-                                meta.owner
-                            )));
-                        }
-                    }
-                    VarKind::Option => {
-                        return Err(ro("an option and read-only for the script".into()));
-                    }
-                    VarKind::Sensor => return Err(ro("a sensor".into())),
-                    VarKind::Info => return Err(ro("device information".into())),
-                    VarKind::Calibration => {
-                        return Err(ro("calibration, written through the API".into()));
-                    }
-                },
-                Writer::Api => match meta.kind {
-                    VarKind::Sensor => return Err(ro("a sensor".into())),
-                    VarKind::Info => return Err(ro("device information".into())),
-                    VarKind::Raw | VarKind::RawConfig => {
-                        if !meta.writable {
-                            return Err(ro("not writable".into()));
-                        }
-                        match &meta.owner {
-                            Owner::Script(_) => {
-                                return Err(ControlError::ResourceBusy {
-                                    resource: n.namespace().to_string(),
-                                    owner: meta.owner.to_string(),
-                                });
-                            }
-                            Owner::Manual => {}
-                            Owner::None | Owner::Runtime => claim_ns = true,
-                        }
-                    }
-                    VarKind::Exported => {
-                        if !meta.writable {
-                            return Err(ro("an export that is not writable".into()));
-                        }
-                    }
-                    VarKind::Option | VarKind::Calibration => {}
-                },
+            let mut checked = Vec::with_capacity(writes.len());
+            let mut claims: Vec<String> = Vec::new();
+            for (name, value) in writes {
+                let n = Self::parse(&name)?;
+                let (v, claim_ns) = Self::check_locked(&g, &n, &name, value, writer)?;
+                if claim_ns && !claims.iter().any(|c| c == n.namespace()) {
+                    claims.push(n.namespace().to_string());
+                }
+                checked.push((n, v));
             }
-            let v = validate(meta, value)?;
-            if claim_ns {
-                // All checks passed: manual takes the namespace (and the
-                // companions of led_v), atomically with the write.
-                self.claim_locked(
-                    &mut g,
-                    &[n.namespace().to_string()],
-                    &Owner::Manual,
-                    &mut events,
-                    true,
-                )?;
+            if checked.is_empty() {
+                return Ok(stored);
+            }
+            if !claims.is_empty() {
+                // All checks passed: manual takes the namespaces (and the
+                // companions of led_v), atomically with the writes.
+                self.claim_locked(&mut g, &claims, &Owner::Manual, &mut events, true)?;
             }
             let now = self.clock.wall();
-            let slot = g.vars.get_mut(&n).expect("checked above");
-            let old = std::mem::replace(&mut slot.value, v.clone());
-            slot.updated = Some(now);
-            events.push(StoreEvent::Value {
-                name: n.clone(),
-                old,
-                new: v.clone(),
-            });
+            for (n, v) in checked {
+                let slot = g.vars.get_mut(&n).expect("checked above");
+                let old = std::mem::replace(&mut slot.value, v.clone());
+                slot.updated = Some(now);
+                events.push(StoreEvent::Value {
+                    name: n,
+                    old,
+                    new: v.clone(),
+                });
+                stored.push(v);
+            }
             g.version += 1;
-            stored = v;
         }
         self.emit(events);
         Ok(stored)
+    }
+
+    /// The checks of a write: returns the coerced value and whether the
+    /// writer (the API) takes the namespace with it.
+    fn check_locked(
+        g: &Inner,
+        n: &VarName,
+        name: &str,
+        value: Value,
+        writer: Writer<'_>,
+    ) -> ControlResult<(Value, bool)> {
+        let slot = g.vars.get(n).ok_or_else(|| Self::unknown(name))?;
+        let meta = &slot.meta;
+        let ro = |reason: String| ControlError::ReadOnly {
+            name: name.to_string(),
+            reason,
+        };
+        let mut claim_ns = false;
+        match writer {
+            Writer::Runtime => {}
+            Writer::Script(s) => match meta.kind {
+                VarKind::Raw | VarKind::RawConfig | VarKind::Exported => {
+                    if meta.owner != Owner::Script(s.to_string()) {
+                        return Err(ro(format!(
+                            "not owned by this script (owner: {})",
+                            meta.owner
+                        )));
+                    }
+                }
+                VarKind::Option => {
+                    return Err(ro("an option and read-only for the script".into()));
+                }
+                VarKind::Sensor => return Err(ro("a sensor".into())),
+                VarKind::Info => return Err(ro("device information".into())),
+                VarKind::Calibration => {
+                    return Err(ro("calibration, written through the API".into()));
+                }
+            },
+            Writer::Api => match meta.kind {
+                VarKind::Sensor => return Err(ro("a sensor".into())),
+                VarKind::Info => return Err(ro("device information".into())),
+                VarKind::Raw | VarKind::RawConfig => {
+                    if !meta.writable {
+                        return Err(ro("not writable".into()));
+                    }
+                    match &meta.owner {
+                        Owner::Script(_) => {
+                            return Err(ControlError::ResourceBusy {
+                                resource: n.namespace().to_string(),
+                                owner: meta.owner.to_string(),
+                            });
+                        }
+                        Owner::Manual => {}
+                        Owner::None | Owner::Runtime => claim_ns = true,
+                    }
+                }
+                VarKind::Exported => {
+                    if !meta.writable {
+                        return Err(ro("an export that is not writable".into()));
+                    }
+                }
+                VarKind::Option | VarKind::Calibration => {}
+            },
+        }
+        Ok((validate(meta, value)?, claim_ns))
     }
 
     // ---- ownership ----------------------------------------------------------------

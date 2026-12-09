@@ -82,7 +82,7 @@ on(every(60.0), "cycle");
 state.cycles = 0;
 fn cycle(ev) {
     stir.level = 0.0;
-    sleep(5.0);
+    test_block(5.0);
     cycle.od = measure_od(4);
     pump1.rate = 0.05;
     pump2.rate = 0.27;

@@ -1,18 +1,20 @@
 // std/cycle.rhai -- the experiment cycle (legacy `runExperiment` + `RegulateOD`
 // + `Zigzag` + `MeasureOD` / `MeasureFP`) as ONE script (D17).
 //
-// Every 60 s (`PERIOD`):
-//   1. stir off, wait 5 s for the liquid to settle
-//   2. OD = mean of 4 laser readings (`measure_od(4)`), temperatures
-//   3. FP1..FP3 measurements for the enabled ones
-//   4. regulation (mode turbidostat / chemostat): pump1 / pump2 rates
-//   5. light window opens (`cycle.light_until`), custom programs are
-//      triggered (`cycle.cycles`)
-//   6. wait for pump2 to finish its on-time (no stirring while pumping out)
-//   7. stir back on
-// The handler must finish within its period (runtime deadline): unlike the
-// legacy thread it does not sleep out the rest of the cycle; the next run is
-// due on the 60 s grid.
+// Every 60 s (`PERIOD`), in three handlers (there is no sleep: a handler's
+// writes take effect when it returns, so each wait ends a handler):
+//   `cycle`:   stir off; continue in `measure` after 5 s (liquid settles)
+//   `measure`: 1. OD = mean of 4 laser readings (`measure_od(4)`),
+//                 temperatures, FP1..FP3 for the enabled ones
+//              2. regulation (mode turbidostat / chemostat): pump1 / pump2
+//                 rates
+//              3. light window opens (`cycle.light_until`), custom programs
+//                 are triggered (`cycle.cycles`)
+//              4. continue in `stir_on` after pump2's on-time + 0.5 s (no
+//                 stirring while pumping out)
+//   `stir_on`: stir back on, unless a newer cycle has started meanwhile
+//              (pump2's on-time can exceed the period; then the new cycle's
+//              stir-off stands).
 //
 // Owns: stir, pump1, pump2.
 //
@@ -37,7 +39,8 @@
 // Records (record()): od, od_target, growth_rate, temp_*, pump1 / pump2
 //   rates, fp values.
 // State: cycles, integral, integral2, last_od, have_last, p1_hist, zz_target,
-//   zz_switch.
+//   zz_switch; the running cycle: started (its number), ev_dt, ev_dt_reliable,
+//   ev_scheduled.
 //
 // Legacy quirks kept (see tests/fixtures/README.md):
 //   * pump1 is 0 in the first 3 cycles;  pump2 = 4 * pump1 + 0.07;
@@ -61,7 +64,9 @@
 //     exists (legacy IndexError); dt == 0 gives growth 0 (legacy caught the
 //     ZeroDivisionError the same way).
 //   * pump2 is clamped to [-1, 1] (chemostat_p1 near 1 would give > 1).
-//   * A failed measurement restores the stirrer, stops the pumps and rethrows.
+//   * A failed measurement restores the stirrer, stops the pumps, logs the
+//     error and skips the cycle's regulation (the run itself succeeds, so
+//     these writes apply; legacy crashed or exited).
 //   * Pump3/4, the `biofilm` spectra and the terminal text are not ported;
 //     `record()` replaces the legacy record lists / CSV.
 //
@@ -129,6 +134,10 @@ state.have_last = false;
 state.p1_hist = [];            // signed pump1 rates of the last 10 cycles, oldest first
 state.zz_target = 0.0;
 state.zz_switch = 0;
+state.started = 0;             // number of the cycle in progress
+state.ev_dt = 0.0;             // its event fields, for `measure`
+state.ev_dt_reliable = false;
+state.ev_scheduled = 0.0;
 
 // ---------------------------------------------------------------------------
 // Pure algorithm functions (legacy Zigzag / RegulateOD)
@@ -282,11 +291,11 @@ fn restore_stir() {
 
 // Regulation step of one cycle (legacy RegulateOD): applies the script's
 // state and returns the new pump rates #{ p1, p2 }.
-fn regulate_step(ev, n, od) {
+fn regulate_step(n, od) {
     // Time since the previous cycle: unknown on the first run, after an
     // unconfirmed-clock resume, or after a long gap -> no regulation step.
-    let dt = ev.dt;
-    if !state.have_last || !ev.dt_reliable || ev.dt <= 0.0 || ev.dt > 3.0 * PERIOD { dt = (); }
+    let dt = state.ev_dt;
+    if !state.have_last || !state.ev_dt_reliable || dt <= 0.0 || dt > 3.0 * PERIOD { dt = (); }
     let od_prev = ();
     if state.have_last { od_prev = state.last_od; }
     let mode = cycle.mode;
@@ -337,20 +346,28 @@ fn record_cycle(od, t, p1, p2) {
 }
 
 fn cycle(ev) {
-    let n = state.cycles + 1;                // this cycle's number (legacy: incremented first)
+    stir.level = 0.0;
+    state.started = state.cycles + 1;        // this cycle's number (legacy: incremented first)
+    state.ev_dt = ev.dt;
+    state.ev_dt_reliable = ev.dt_reliable;
+    state.ev_scheduled = ev.scheduled;
+    on(after(SETTLE_S), "measure");          // let the liquid settle
+}
+
+fn measure(ev) {
+    let n = state.started;
     let t = #{};
     let od = 0.0;
-    stir.level = 0.0;
     try {
-        sleep(SETTLE_S);                     // let the liquid settle
         od = measure_od(4);
         t = read_temperatures();
         measure_fps();
     } catch (e) {
+        log_error("cycle " + n + ": measurement failed, pumps stopped: " + e);
         pump1.rate = 0.0;
         pump2.rate = 0.0;
         restore_stir();
-        throw e;
+        return;
     }
     cycle.od = od;
 
@@ -358,7 +375,7 @@ fn cycle(ev) {
     let p2 = 0.0;
     let mode = cycle.mode;
     if mode == "turbidostat" || mode == "chemostat" {
-        let r = regulate_step(ev, n, od);
+        let r = regulate_step(n, od);
         p1 = r.p1;
         p2 = r.p2;
     } else if mode != "off" {
@@ -370,14 +387,17 @@ fn cycle(ev) {
     if state.p1_hist.len() > 10 { state.p1_hist.remove(0); }
 
     // Light window and custom programs.
-    cycle.light_until = ev.scheduled + PERIOD;
+    cycle.light_until = state.ev_scheduled + PERIOD;
     cycle.cycles = n;
     record_cycle(od, t, p1, p2);
-
-    // No stirring while pump2 pumps out.
-    sleep(pump2.period * p2.abs() + 0.5);
-    restore_stir();
     state.last_od = od;
     state.have_last = true;
     state.cycles = n;
+
+    // No stirring while pump2 pumps out.
+    on(after(pump2.period * p2.abs() + 0.5), "stir_on");
+}
+
+fn stir_on(ev) {
+    if state.started == state.cycles { restore_stir(); }
 }

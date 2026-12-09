@@ -86,9 +86,9 @@ fn helpers_see_state_and_device_variables_and_locals_shadow() {
         e[0].contains("state.ir is not declared (declared: x)"),
         "{e:?}"
     );
-    // The stir write of the failed run stays (device writes are not
-    // transactional), and helpers can write it.
-    assert_eq!(h.f("stir.level"), 0.5);
+    // Device writes are transactional too: the stir write (made in a
+    // helper) of the failed run is discarded.
+    assert_eq!(h.f("stir.level"), 0.0);
 
     let h = harness();
     h.run(&[(
@@ -193,7 +193,7 @@ fn top_level_rules() {
     let h = harness();
     let bad = [
         ("let x = 1;", "top-level `let` is not allowed (x)"),
-        ("sleep(1.0);", "sleep() is not available at the top level"),
+        ("sleep(1.0);", "sleep() is not available"),
         ("measure_od(4);", "measure_od() is not available at the top level"),
         ("record(#{a: 1});", "record() is not available at the top level"),
         ("heater.duty = 0.5;", "writing 'heater.duty' is not allowed at the top level"),
@@ -255,7 +255,7 @@ fn missed_runs_execute_once_while_busy() {
            on(every(100.0), "slow");
            state.log = [];
            fn fast(ev) { state.log.push([ev.now, ev.scheduled, ev.missed, ev.first]); }
-           fn slow(ev) { sleep(35.0); }"#,
+           fn slow(ev) { test_block(35.0); }"#,
     )]);
     h.adv(45.0);
     let log = h.state("m")["log"].clone();
@@ -272,7 +272,7 @@ fn sleep_blocks_only_its_own_script() {
     let h = harness();
     h.run(&[
         ("a", r#"on(every(100.0), "run"); state.done = false;
-                 fn run(ev) { sleep(50.0); state.done = true; }"#),
+                 fn run(ev) { test_block(50.0); state.done = true; }"#),
         ("b", r#"on(every(10.0), "run"); state.n = 0; fn run(ev) { state.n += 1; }"#),
     ]);
     h.adv(45.0);
@@ -385,4 +385,69 @@ fn pause_and_resume() {
     h.host.resume();
     h.settle();
     assert_eq!(h.state("p")["m"], serde_json::json!([0, 2]));
+}
+
+/// A run's writes, one-shots and records apply together when it returns
+/// (SCRIPTING.md §3.4): not before, and not at all if it fails.
+#[test]
+fn run_effects_apply_at_return() {
+    let h = harness();
+    h.run(&[(
+        "t",
+        r#"own(["stir", "heater"]);
+           on(every(100.0), "run");
+           state.seen = 0.0;
+           fn run(ev) {
+               stir.level = 0.3;
+               heater.duty = 0.1;
+               state.seen = stir.level;      // reads its own write
+               record(#{ x: 1 });
+               test_block(10.0);
+               if ev.first { return; }
+               stir.level = 0.9;
+               throw "fail";
+           }"#,
+    )]);
+    h.adv(5.0);
+    // In the run: nothing applied yet.
+    assert_eq!(h.f("stir.level"), 0.0);
+    assert_eq!(h.f("heater.duty"), 0.0);
+    assert!(h.rec.samples().is_empty());
+    h.adv(6.0);
+    assert_eq!(h.f("stir.level"), 0.3);
+    assert_eq!(h.f("heater.duty"), 0.1);
+    assert_eq!(h.state("t")["seen"], 0.3);
+    assert_eq!(h.rec.samples().len(), 1);
+    // The second run fails: none of its writes or records apply.
+    h.adv(100.0);
+    assert_eq!(h.errors("t").len(), 1);
+    assert_eq!(h.f("stir.level"), 0.3);
+    assert_eq!(h.rec.samples().len(), 1);
+}
+
+#[test]
+fn sleep_is_not_available_and_writes_before_a_measurement_warn() {
+    let h = harness();
+    h.run(&[(
+        "s",
+        r#"on(every(100.0), "run"); fn run(ev) { sleep(1.0); }"#,
+    )]);
+    h.adv(1.0);
+    assert!(h.errors("s")[0].contains("sleep() is not available"), "{:?}", h.errors("s"));
+
+    let h = harness();
+    h.run(&[(
+        "m",
+        r#"own(["stir"]); export("od", #{ default: 0.0 });
+           on(every(100.0), "run");
+           fn run(ev) { stir.level = 0.0; m.od = measure_od(1); }"#,
+    )]);
+    h.adv(5.0);
+    let warns: Vec<_> = h
+        .rec
+        .events(chibio_api::data::events::SCRIPT_LOG)
+        .into_iter()
+        .filter(|(s, d)| s == "m" && d["message"].as_str().unwrap().contains("measure_od() after stir.level"))
+        .collect();
+    assert_eq!(warns.len(), 1, "{:?}", h.rec.events(chibio_api::data::events::SCRIPT_LOG));
 }

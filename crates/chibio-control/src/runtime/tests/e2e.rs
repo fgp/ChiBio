@@ -33,7 +33,7 @@ state.cycles = 0;
 fn cycle(ev) {
     if cycle.fail { throw "asked to fail"; }
     stir.level = 0.0;
-    sleep(5.0);
+    test_block(5.0);
     cycle.od = measure_od(4);
     record(#{ od: cycle.od });
     pump1.rate = 0.05;

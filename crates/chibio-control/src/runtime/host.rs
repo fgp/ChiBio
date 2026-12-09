@@ -490,7 +490,7 @@ impl ScriptHost {
         Ok(())
     }
 
-    /// Stops the run: the stop flag ends `sleep` at once and makes every
+    /// Stops the run: the stop flag ends a blocking call at once and makes every
     /// runtime call fail, so handlers unwind (their uncommitted `state` is
     /// discarded); releases ownership (outputs go safe) at once, then waits
     /// for the threads. Committed state and timers stay available for
@@ -874,19 +874,34 @@ fn run_handler(env: &Env, slot: &Slot, c: &mut Compiled, f: Fire, monitor: &Moni
     slot.set_phase(Phase::Handler, monitor);
     let res = c.call(&f.handler, ev_map(&f));
     slot.set_phase(Phase::Busy(env.clock.now()), monitor);
-    let afters = ctx.end_run();
-    // The commit and the `after` timers are one critical section against
-    // `snapshot` and `shift_exp_time` (both take `timers` first). An `after`
-    // due time is computed here, in the timeline of the moment, from how long
-    // ago it was requested.
+    let effects = ctx.end_run();
+    // A run's effects apply together, and only if it succeeds: the state
+    // (checked first), the device-variable writes (all or nothing, one store
+    // step), the `after` timers and the records.
+    // The state commit and the `after` timers are one critical section
+    // against `snapshot` and `shift_exp_time` (both take `timers` first). An
+    // `after` due time is computed here, in the timeline of the moment, from
+    // how long ago it was requested.
     let res = res.and_then(|()| {
+        lock(&ctx.state)
+            .check_size(env.limits.max_state_bytes)
+            .map_err(ScriptError::plain)?;
+        if !ctx.stopped() {
+            env.store
+                .write_many(effects.writes, crate::store::Writer::Script(&ctx.name))
+                .map_err(|e| ScriptError::plain(format!("applying the run's writes: {e}")))?;
+        }
         let mut t = lock(&slot.timers);
         lock(&ctx.state)
             .commit(env.limits.max_state_bytes)
             .map_err(ScriptError::plain)?;
         let (exp, mono) = (env.timeline.exp_now(), env.clock.now());
-        for (h, d, at) in afters {
+        for (h, d, at) in effects.afters {
             t.add(&h, None, exp - (mono - at).as_secs_f64() + d);
+        }
+        drop(t);
+        for row in effects.records {
+            env.recorder.sample(&ctx.name, row);
         }
         Ok(())
     });

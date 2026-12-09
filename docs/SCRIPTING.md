@@ -61,7 +61,7 @@ Allowed at the top level, and nowhere else (except `on(after(..))`, §3.3):
 Rules (violations are load errors, shown in the UI and as `ControlError::Script`):
 * **No `let` at the top level.** Values there would silently not persist. Use
   `state.x = …` or `const`.
-* **No hardware or measurement calls at the top level.** `sleep`,
+* **No hardware or measurement calls at the top level.**
   `measure_*`, `read_temperatures`, `record` and writes to device variables
   are not available while loading.
 * Reading device variables at the top level is allowed but discouraged (they
@@ -112,7 +112,7 @@ experiment start/stop) will use the same `on(<event>, "<handler>")` form.
   (legacy: the cycle and the thermostat start at once); afterwards due at
   `t0 + k·p`. 
 * **Missed runs run once** (D19). If a handler is due while the script is
-  busy (another handler, `sleep`), or the process was down, it runs once when
+  busy (another handler, a long measurement), or the process was down, it runs once when
   possible; `ev.missed` says how many due times were skipped; the next due
   time stays on the `t0 + k·p` grid (the next grid point after now).
 * Due events of one script are run in due-time order (ties: declaration
@@ -122,11 +122,38 @@ experiment start/stop) will use the same `on(<event>, "<handler>")` form.
 
 ### 3.3 `after` inside handlers
 `on(after(d), "handler")` may also be called **inside a handler** to
-schedule a one-shot `d` seconds from now, e.g. to chain steps without
-blocking. Pending one-shots persist like timers. `on(every(..))` is
-top-level only.
+schedule a one-shot `d` seconds from now. Pending one-shots persist like
+timers. `on(every(..))` is top-level only.
 
-### 3.4 The event argument `ev`
+There is **no `sleep`**. A step that must wait (let the liquid settle, keep
+the stirrer off while a pump runs) ends the handler and continues in the
+handler of a one-shot; data for the next step goes into `state`
+(continuation style):
+```rhai
+fn cycle(ev)   { stir.level = 0.0; on(after(5.0), "measure"); }
+fn measure(ev) { cycle.od = measure_od(4); stir.level = 0.5; }
+```
+
+### 3.4 A run's effects apply when it returns
+A handler run is a transaction. Its **effects** — writes to device variables
+(§4), `state` changes (§6), `on(after(..))` one-shots and `record()` rows —
+take effect **together when the handler returns normally**. A run that ends
+with an error (a throw, a failed measurement, a deadline, a stop) has **no
+effects**. Only `log*` messages are written at once.
+* Within the run, reading a variable it has written returns the new value.
+* Writes are checked at the call (§4.5), so errors point at their line;
+  the values reach the store (and the hardware) only at the end, all in one
+  step: several outputs change together.
+* Consequence: **measurements first, effects last.** A write followed by a
+  measurement in the same handler takes effect *after* the measurement
+  (`stir.level = 0.0; measure_od(4)` measures while stirring). The runtime
+  logs a warning when a handler with pending writes or one-shots makes a
+  blocking call (`measure_*`, `read_temperatures`). Split the handler there.
+* Something that must happen even if a step fails is handled with
+  `try`/`catch` and a normal return (e.g. the cycle stops its pumps when a
+  measurement fails), not by writing and then throwing.
+
+### 3.5 The event argument `ev`
 | Field | Type | Meaning |
 |---|---|---|
 | `ev.handler` | string | the handler's name |
@@ -216,7 +243,7 @@ re-applied on resume and after a HAL `boot_epoch` change. They are
 | `device.boot_epoch` | int | HAL re-initialisation counter |
 
 ### 4.5 Writes are checked
-Every write checks ownership, type and range against the metadata, and
+Writes take effect when the handler returns (§3.4). Every write checks ownership, type and range against the metadata, and
 fails with an ordinary script error: *"'heater.duty' = 3 out of range [0,
 1]"*, *"unknown variable 'temp.irr'"*, *"'cycle.mode' is an option and
 read-only for the script"*. Ints are accepted for floats (`heater.duty = 1`);
@@ -231,7 +258,6 @@ Available in handlers and helpers (not at the top level, except `every`,
 
 | Function | Returns | Notes |
 |---|---|---|
-| `sleep(s)` | () | blocks this script only, `0 ≤ s ≤ 3600`; interrupted by stop (the handler then ends with a termination error) |
 | `now()` | float | current experiment time (s) |
 | `wall_now()` | int | wall clock, epoch ms (tentative while the clock is unconfirmed) |
 | `clock_confirmed()` | bool | whether wall time is trusted |
@@ -241,7 +267,7 @@ Available in handlers and helpers (not at the top level, except `every`,
 | `measure_fp(led, bands, gain)` | map | legacy `MeasureFP`: `led` like `"LEDD"` at 0.1, `bands` = `[base, emit1, emit2]` (1–3), 255 steps; returns `#{base: b, emit: [e1/b, e2/b]}` (ratios; raw counts if `b == 0`) |
 | `measure_fp(led, bands, gain, level)` | map | same with an explicit LED level |
 | `read_temperatures()` | map | fresh read: `#{internal, external, ir}` (missing ones are `()`); also updates `temp.*` |
-| `record(map)` | () | add a sample record with keys `<script>.<key>`; values must be numbers, bools or strings |
+| `record(map)` | () | add a sample record with keys `<script>.<key>`; values must be numbers, bools or strings; written when the run commits (§3.4) |
 | `log(msg)`, `log_warn(msg)`, `log_error(msg)` | () | process log; warn/error also become `script_log` events and UI alerts. Pass a string: `log(x)` with a *number* is Rhai's logarithm |
 | `clamp(x, lo, hi)` | float | convenience |
 
@@ -282,25 +308,25 @@ lights. They take time (an OD reading ≈ 1 s); only this script waits.
 
 | Limit | Value |
 |---|---|
-| Operations between two blocking runtime calls (`sleep`, `measure_*`, `read_temperatures`) | 1 000 000 (then "too many operations") |
+| Operations between two blocking runtime calls (`measure_*`, `read_temperatures`) | 1 000 000 (then "too many operations") |
 | Call depth | 32 |
 | String length | 64 KiB |
 | Array / map size | 10 000 elements |
 | Serialised `state` | 256 KiB |
-| Handler run duration (including `sleep` and measurements) | `every`: its period; `after`: 600 s |
+| Handler run duration (including measurements) | `every`: its period; `after`: 600 s |
 | Consecutive failures before `Failed` | 3 |
 
 * A **handler error** (any Rhai error, a failed check, a HAL error from a
-  measurement, a deadline) ends that run, discards its `state` changes, and
-  writes a `script_error` event. The script keeps running.
+  measurement, a deadline) ends that run, discards all its effects (§3.4),
+  and writes a `script_error` event. The script keeps running.
 * After **3 consecutive failed runs**, or a run exceeding its deadline, the
   script becomes **`Failed`**: its threads stop, its ownership is released
   (outputs go safe), a `script_failed` event is written, and the UI shows the
   error. Other scripts are unaffected — the thermostat keeps going when the
   cycle fails. A failed script stays failed across restarts until the run is
   stopped and started again.
-* **Stopping** a run sets a stop flag: `sleep` returns at once and every
-  runtime call fails with a termination error, so handlers unwind quickly.
+* **Stopping** a run sets a stop flag: a blocking call returns at once and
+  every runtime call fails with a termination error, so handlers unwind quickly.
 * Panics in native functions are caught and become script errors.
 * Scripts cannot access files, the network or the clock other than through
   the functions above.
@@ -394,14 +420,23 @@ state.integral = 0.0;
 state.integral2 = 0.0;
 state.last_od = -1.0;
 state.pump1_history = [];          // last 10 pump1 rates (pastpumping check)
+state.dt = 0.0;                    // the current cycle's ev.dt / ev.dt_reliable
+state.dt_reliable = false;
 
+// A handler's writes take effect when it returns, so every wait ends a
+// handler and the next step continues in another one (state carries data).
 fn cycle(ev) {
     stir.level = 0.0;
-    sleep(5.0);                                    // let the liquid settle
+    state.dt = ev.dt;
+    state.dt_reliable = ev.dt_reliable;
+    on(after(5.0), "measure");                     // let the liquid settle
+}
+
+fn measure(ev) {
     let od = measure_od(4);
     cycle.od = od;
 
-    let p1 = regulate(od, ev);
+    let p1 = regulate(od);
     pump1.rate = p1;
     pump2.rate = if state.cycles % 5 == 1 { 0.25 } else { p1 * 4.0 + 0.07 };
     if state.cycles > 15 && p1 == 0.0 && state.pump1_history.all(|x| x == 0.0) {
@@ -411,20 +446,24 @@ fn cycle(ev) {
     state.pump1_history.push(p1);
     if state.pump1_history.len() > 10 { state.pump1_history.remove(0); }
 
-    sleep(pump2.period * pump2.rate.abs() + 0.5);  // no stirring while pumping out
-    stir.level = cycle.stir_level;
     state.last_od = od;
     state.cycles += 1;
+    // No stirring while pumping out (pump2.rate reads this run's write).
+    on(after(pump2.period * pump2.rate.abs() + 0.5), "stir_on");
 }
 
-fn regulate(od, ev) {
+fn stir_on(ev) {
+    stir.level = cycle.stir_level;
+}
+
+fn regulate(od) {
     if cycle.mode == "off" { return 0.0; }
     if cycle.mode == "chemostat" { return cycle.chemostat_rate; }
-    if state.cycles < 3 || state.last_od < 0.0 || !ev.dt_reliable || ev.dt <= 0.0 { return 0.0; }
+    if state.cycles < 3 || state.last_od < 0.0 || !state.dt_reliable || state.dt <= 0.0 { return 0.0; }
 
     let target = if cycle.od_target <= 0.0 { 0.000001 } else { cycle.od_target };
     let percent_per_min = 4.0 * 60.0 / cycle.volume_ml;
-    let minutes = ev.dt / 60.0;
+    let minutes = state.dt / 60.0;
     let growth = if od > 0.0 { (target / od).ln() / minutes } else { 0.0 };
     let p1 = -growth / percent_per_min;
 
@@ -457,15 +496,14 @@ they refine the rules above.
   names but **not as function / handler names** (Rhai rejects them there).
 * **Modules, `eval`, time.** `import` resolves nothing and `eval` is
   disabled; Rhai's own `timestamp()` and its real-time `sleep` are not
-  available — use `now()`, `wall_now()` and `sleep(s)`.
+  available — use `now()`, `wall_now()` and `on(after(s), ..)`.
 * **Budgets.** The operation count is reset only
-  by *blocking* runtime calls (`sleep`, `measure_*`, `read_temperatures`);
+  by *blocking* runtime calls (`measure_*`, `read_temperatures`);
   reading or writing variables, `log`, `record` do not reset them. Stops,
   deadlines and budget overruns are termination errors: `try`/`catch` cannot
   catch them.
-* **Deadlines.** A run that reaches its deadline fails the script, so
-  `sleep(p)` inside an `every(p)` handler is too long (the run must *finish*
-  within the period). A wedged native call is detected by a monitor thread.
+* **Deadlines.** A run that reaches its deadline fails the script (the run
+  must *finish* within the period). A wedged native call is detected by a monitor thread.
 * **Constants** are visible directly in handlers and helpers, and as
   `global::NAME`.
 * **`state` types.** A field declared with an int default accepts floats only
@@ -524,7 +562,6 @@ Notes for script authors learnt while writing the library:
   builds: keep handlers shallow (helper functions instead of nested loops).
 * Map keys `switch`, `if` … cannot be used unquoted (`#{ switch: 1 }` is a
   syntax error); `default` and `export` work (§10).
-* Handlers must finish within their period: the cycle does not sleep out the
-  rest of the 60 s as the legacy thread did, and the light's off-time and the
-  custom programs' LED / UV on-times use `on(after(..))` one-shots instead of
-  sleeping.
+* There is no `sleep`: the cycle's settle time and pump-out wait, the
+  light's off-time and the custom programs' LED / UV on-times are
+  `on(after(..))` one-shots (§3.3).

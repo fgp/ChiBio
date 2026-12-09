@@ -40,7 +40,7 @@ fn hung_handler_fails_at_its_deadline() {
     let h = harness();
     h.run(&[
         ("hung", r#"own(["heater"]); on(every(30.0), "run"); state.x = 0;
-                    fn run(ev) { heater.duty = 0.2; state.x = 1; sleep(3600.0); }"#),
+                    fn run(ev) { heater.duty = 0.2; state.x = 1; test_block(3600.0); }"#),
         ("good", STEADY),
     ]);
     h.adv(29.0);
@@ -63,7 +63,7 @@ fn handler_deadlines_are_suspended_while_paused() {
     h.run(&[(
         "hung",
         r#"own(["heater"]); on(every(30.0), "run"); state.x = 0;
-           fn run(ev) { heater.duty = 0.2; state.x = 1; sleep(3600.0); }"#,
+           fn run(ev) { heater.duty = 0.2; state.x = 1; test_block(3600.0); }"#,
     )]);
     h.adv(10.0);
     h.host.pause();
@@ -84,7 +84,7 @@ fn try_catch_cannot_swallow_termination() {
     h.run(&[(
         "t",
         r#"on(every(10.0), "run"); state.caught = 0;
-           fn run(ev) { try { sleep(100.0); } catch { state.caught += 1; } state.caught += 10; }"#,
+           fn run(ev) { try { test_block(100.0); } catch { state.caught += 1; } state.caught += 10; }"#,
     )]);
     h.adv(10.0);
     assert!(h.failed("t"));
@@ -155,7 +155,7 @@ fn stop_interrupts_sleep_and_discards_uncommitted_state() {
     h.run(&[(
         "s",
         r#"own(["heater"]); on(every(100.0), "run"); state.n = 0;
-           fn run(ev) { state.n += 1; heater.duty = 0.3; if state.n > 0 { sleep(50.0); } }"#,
+           fn run(ev) { state.n += 1; heater.duty = 0.3; if state.n > 0 { test_block(50.0); } }"#,
     )]);
     h.adv(10.0);
     assert_eq!(h.state("s")["n"], 0); // still in the handler

@@ -22,7 +22,7 @@ fn c(ev) { stir.level = 0.5; }
 const SLEEPER: &str = r#"
 export("knob", #{ default: 1.0, min: 0.0, max: 10.0, writable: true, record: true });
 on(every(120.0), "s");
-fn s(ev) { sleeper.knob; sleep(100.0); }
+fn s(ev) { sleeper.knob; test_block(100.0); }
 "#;
 
 const MEASURER: &str = r#"
