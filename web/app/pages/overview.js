@@ -49,7 +49,7 @@ function ReactorCard({ r }) {
   const ctl = controllers(r);
   const od = val(r, 'cycle.od'), ir = val(r, 'temp.ir'), gr = val(r, 'cycle.growth_rate');
   const tt = val(r, 'thermostat.target'), odt = val(r, 'cycle.od_target');
-  return html`<a class="card ov-card ${ph.tone}" href=${href('reactor', r.id)}>
+  return html`<a class="card ov-card ${ph.tone}" href=${ph.key === 'not_added' ? href('reactor', r.id, 'setup') : href('reactor', r.id)}>
     <header>
       <h3>${reactorName(r)} <span class="muted ov-slot">${r.entry?.slot || ''}</span></h3>
       <${Badge} tone=${ph.tone} title=${ph.detail}>${ph.label}<//>
