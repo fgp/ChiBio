@@ -14,6 +14,13 @@
 //! calls is healthy; one hung call, or a job that keeps selecting a jammed
 //! slot (every call fails with `BusJam`/`Mux`/`Timeout`), is stuck.
 //!
+//! **Urgent work between backend calls.** A long job (a multi-shot spectrum)
+//! may call [`Beat::service_urgent`] at call boundaries: safety passes queued
+//! at the front (pump stops, spin-up steps, safe-offs) then run at once, on
+//! the executor thread, between two backend calls of the long job. Each
+//! backend call stays atomic and no bus lock is held across the boundary
+//! (REFACTORING.md §5.2.2).
+//!
 //! A panicking job is caught; its reply is dropped (→ `Unavailable`) and the
 //! executor carries on.
 
@@ -52,6 +59,33 @@ pub(crate) struct Beat<S> {
     inner: S,
     heart: Arc<Heart>,
     clock: Arc<dyn Clock>,
+    exec: Arc<Exec<S>>,
+}
+
+impl<S: SlotBackend> Beat<S> {
+    /// Runs the safety passes that are waiting at the front of the queue and
+    /// returns how many ran. Call only at a point where a backend write may
+    /// legally happen (between two backend calls of the running job).
+    pub(crate) fn service_urgent(&mut self) -> usize {
+        let exec = self.exec.clone();
+        let mut n = 0;
+        loop {
+            let q = {
+                let mut st = exec.state.lock().unwrap_or_else(|e| e.into_inner());
+                if st.stopped || !st.queue.front().is_some_and(|q| q.urgent) {
+                    break;
+                }
+                st.queue.pop_front()
+            };
+            let Some(q) = q else { break };
+            let job = q.job;
+            if catch_unwind(AssertUnwindSafe(|| job(self))).is_err() {
+                tracing::error!(slot = %exec.slot, op = q.name, "HAL executor job panicked");
+            }
+            n += 1;
+        }
+        n
+    }
 }
 
 impl<S> Beat<S> {
@@ -114,6 +148,8 @@ impl<S: SlotBackend> SlotBackend for Beat<S> {
 
 struct Queued<S> {
     name: &'static str,
+    /// May run between the backend calls of a long job.
+    urgent: bool,
     job: Job<S>,
 }
 
@@ -158,7 +194,8 @@ impl<S: SlotBackend> Exec<S> {
                 drop(job);
                 return false;
             }
-            let q = Queued { name, job };
+            let urgent = front && name == "safety_pass";
+            let q = Queued { name, urgent, job };
             if front {
                 st.queue.push_front(q)
             } else {
@@ -211,6 +248,7 @@ impl<S: SlotBackend> Exec<S> {
             inner: backend,
             heart: self.heart.clone(),
             clock: clock.clone(),
+            exec: self.clone(),
         };
         loop {
             self.signal.take();

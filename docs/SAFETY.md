@@ -71,10 +71,31 @@ at cutover (WP 6.2) selects `production`.
 (≤ 120 s, test ≤ 30 s); pumps run for at most their remaining duration
 (≤ 300 s); everything else goes off at lease expiry (≤ 120 s, typically 30 s).
 
-The safety thread ticks every `safety_tick` (250 ms). TTL, lease and pump
-deadlines are therefore enforced with ≤ 250 ms + one executor operation of
-latency. Safe-off operations are queued **at the front** of the slot's
-executor queue.
+**Timing of pump stops and spin-up steps.** A pump run is timed from the
+moment the HAL finished the write that switched the pump on; a stirrer
+spin-up step from the write of the previous step (the first from the kick
+write), as in the legacy code. The safety thread does not poll for these:
+it sleeps until the earliest pump end or spin-up step (a new run or spin-up
+wakes it) and queues the stop / next step as a safety pass at the **front**
+of the slot's executor queue. Normally the pump is therefore off a few
+milliseconds after its deadline (one executor wake-up plus the bus write).
+A long measurement does not delay it by a whole job: spectrum jobs run
+queued safety passes **between their backend calls** (shots). The worst
+case is thus the remainder of the *one* backend call in progress, i.e. one
+spectrum shot ((steps + 1) x 2.78 ms + about 0.2 s; about 0.9 s at 255
+steps, typically 0.2 to 0.4 s), plus a retry of that shot (AS7341 failed
+once) in the worst case. A shot cannot be interrupted: the backend sleeps
+for the integration outside the bus lock, but the trait gives the HAL no
+hook to run a write during that wait.
+
+**Backstop.** The safety thread also ticks every `safety_tick` (250 ms):
+lease expiry, TTLs (heater, UV, LEDs), the stale-IR rule and interlock reads
+are enforced with <= 250 ms + the executor latency above, and the tick
+repeats the pump / spin-up deadline check, so those cannot be missed even if
+a wake-up were lost. Safe-off operations are queued **at the front** of the
+slot's executor queue; only the queued *safety passes* (pump stops, spin-up
+steps, safe values of dirty resources) run inside a measurement, other front
+jobs (all-off, emergency off) wait for the end of the running job.
 
 ---
 

@@ -47,6 +47,8 @@ pub struct MockReactor {
     pub spectrum_fail: bool,
     /// Every operation takes this long (through the clock).
     pub slow: Option<Duration>,
+    /// Spectrum shots take this long instead of `slow`.
+    pub slow_spectrum: Option<Duration>,
     /// Heater writes (`set_output(Heat, _)`) take this long.
     pub slow_heat_write: Option<Duration>,
     /// The next `probe_nack_next` probes (not ID reads) see an empty slot.
@@ -76,6 +78,7 @@ impl MockReactor {
             },
             spectrum_fail: false,
             slow: None,
+            slow_spectrum: None,
             slow_heat_write: None,
             probe_nack_next: 0,
             power_lost: false,
@@ -103,6 +106,8 @@ pub struct World {
     pub recover_calls: u32,
     pub pin_log: Vec<(Instant, bool)>,
     pub log: Vec<(Instant, Slot, Call)>,
+    /// The same calls with the *clock's* time at entry (virtual-time tests).
+    pub tlog: Vec<(MonoTime, Slot, Call)>,
     pub bus: BusHealth,
     /// Watchdog power model: a pin gap longer than this cuts every reactor's
     /// power (outputs off, `power_lost`), like the real watchdog circuit.
@@ -143,6 +148,7 @@ impl MockBackend {
                 recover_calls: 0,
                 pin_log: Vec::new(),
                 log: Vec::new(),
+                tlog: Vec::new(),
                 bus: BusHealth::ok(),
                 wd_trip: None,
                 wd_power_losses: 0,
@@ -223,11 +229,14 @@ impl MockSlot {
         let is_probe = matches!(call, Call::Probe);
         let slow = {
             let heat = matches!(call, Call::SetOutput(Output::Heat, _));
+            let spec = matches!(call, Call::Spectrum(..));
             let mut w = self.world.lock().unwrap();
-            w.log.push((Instant::now(), self.slot, call));
-            w.reactors.get(&self.slot).and_then(|r| match heat {
-                true => r.slow_heat_write.or(r.slow),
-                false => r.slow,
+            w.log.push((Instant::now(), self.slot, call.clone()));
+            w.tlog.push((self.clock.now(), self.slot, call));
+            w.reactors.get(&self.slot).and_then(|r| match (heat, spec) {
+                (true, _) => r.slow_heat_write.or(r.slow),
+                (_, true) => r.slow_spectrum.or(r.slow),
+                _ => r.slow,
             })
         };
         if let Some(d) = slow {

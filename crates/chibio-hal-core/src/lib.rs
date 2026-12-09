@@ -14,7 +14,7 @@
 //! | Thread | Job |
 //! |---|---|
 //! | `hal-exec-Mx` (one per slot) | owns the slot's `SlotBackend`, runs jobs FIFO (safety jobs at the front) |
-//! | `hal-safety` | every `safety_tick`: lease expiry, TTLs, pump stops, spin-up steps, the stale-IR rule; queues safety passes / interlock reads; never touches the bus |
+//! | `hal-safety` | at every pump / spin-up deadline (within ms): pump stops, spin-up steps; every `safety_tick` (backstop): lease expiry, TTLs, the same deadlines, the stale-IR rule; queues safety passes / interlock reads; never touches the bus |
 //! | `hal-maint` | bus recovery (`recover_bus` ≤ 1/s while unusable), backed-off re-probes of quarantined slots, auto-scan, re-initialisation after the watchdog was stopped |
 //! | `hal-watchdog` | toggles the watchdog pin with the legacy timing while [`HalHealth::healthy`] |
 //!
@@ -196,6 +196,9 @@ pub(crate) struct Inner<B: Backend> {
     pub execs: BTreeMap<Slot, Arc<Exec<B::Slot>>>,
     /// Stops the safety, maintenance and watchdog threads.
     pub stop: Signal,
+    /// Wakes the safety thread early: a pump run or stirrer spin-up with a
+    /// (possibly) earlier deadline was recorded, or the HAL is stopping.
+    pub wake: Signal,
     pub watchdog: Mutex<WatchdogStatus>,
     pub started_at: EpochMs,
     pub started_mono: MonoTime,
@@ -686,6 +689,7 @@ impl<B: Backend> HalCore<B> {
             state: Mutex::new(State::new(&slots, random_seed())),
             execs,
             stop: Signal::new(),
+            wake: Signal::new(),
             watchdog: Mutex::new(WatchdogStatus {
                 enabled: cfg.watchdog.enabled,
                 kicking: false,
@@ -769,6 +773,7 @@ impl<B: Backend> HalCore<B> {
             tracing::warn!(error = %e, "all-off on shutdown incomplete");
         }
         self.inner.stop.raise();
+        self.inner.wake.raise();
         for h in self
             .threads
             .lock()

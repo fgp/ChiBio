@@ -30,10 +30,76 @@ impl<B: Backend> Inner<B> {
             if next < now {
                 next = now; // fell behind (e.g. suspended): don't burst
             }
-            if !self.sleep_until(next) {
-                return;
+            // Until the next tick, fire pump / spin-up deadlines as they
+            // fall due (the tick itself is only the backstop for them).
+            loop {
+                // Clear before computing the deadline: a wake raised after
+                // this point is seen by the wait below.
+                self.wake.take();
+                let target = self.next_timer().map_or(next, |t| t.min(next));
+                if target > self.now()
+                    && self.clock.wait_until(Some(target), Some(&self.wake))
+                        == WaitOutcome::Signalled
+                {
+                    if self.stop.is_raised() {
+                        return;
+                    }
+                    continue; // new deadline recorded: recompute
+                }
+                if self.stop.is_raised() {
+                    return;
+                }
+                if self.now() >= next {
+                    break;
+                }
+                self.timer_tick();
+                // A deadline that is still due (nothing could consume it)
+                // must not spin: retry in 1 ms.
+                if self.next_timer().is_some_and(|t| t <= self.now())
+                    && !self.sleep_until(self.now() + Duration::from_millis(1))
+                {
+                    return;
+                }
             }
             self.safety_tick();
+        }
+    }
+
+    /// The earliest pump end or spin-up step over all devices.
+    fn next_timer(&self) -> Option<MonoTime> {
+        let st = self.lock();
+        st.devices
+            .values()
+            .flat_map(|d| {
+                let pumps = d.pumps.values().map(|p| p.until);
+                let spin = d
+                    .outputs
+                    .get(&Output::Stir)
+                    .and_then(|s| s.spinup.as_ref())
+                    .map(|sp| sp.step_until);
+                pumps.chain(spin)
+            })
+            .min()
+    }
+
+    /// Fires the pump / spin-up deadlines that are due and queues the safety
+    /// passes that write them (at the front of the slot's executor).
+    pub(crate) fn timer_tick(self: &Arc<Self>) {
+        let now = self.now();
+        let mut st = self.lock();
+        let ids: Vec<DeviceId> = st.devices.keys().cloned().collect();
+        for id in ids {
+            let Some(d) = st.devices.get_mut(&id) else {
+                continue;
+            };
+            fire_timers(d, now);
+            if !d.is_ready() {
+                d.dirty.clear();
+                continue;
+            }
+            if !d.dirty.is_empty() {
+                self.request_pass(&mut st, &id);
+            }
         }
     }
 
@@ -69,27 +135,7 @@ impl<B: Backend> Inner<B> {
                 tracing::debug!(device = %id, output = %o, "TTL expired");
                 d.safe_resource(Resource::Output(o));
             }
-            let done: Vec<PumpId> = d
-                .pumps
-                .iter()
-                .filter(|(_, p)| p.until <= now)
-                .map(|(p, _)| *p)
-                .collect();
-            for p in done {
-                d.safe_resource(Resource::Pump(p));
-            }
-            if let Some(s) = d.outputs.get_mut(&Output::Stir) {
-                if let Some(sp) = &mut s.spinup {
-                    if sp.step_until <= now {
-                        sp.idx += 1;
-                        match sp.steps.get(sp.idx) {
-                            Some((_, hold)) => sp.step_until = sp.step_until + *hold,
-                            None => s.spinup = None,
-                        }
-                        d.dirty.insert(Resource::Output(Output::Stir));
-                    }
-                }
-            }
+            fire_timers(d, now);
             let heating = d.heating();
             if d.interlock.check_stale(cfg, now, wall, heating) {
                 d.safe_resource(Resource::Output(Output::Heat));
@@ -364,5 +410,40 @@ impl<B: Backend> Inner<B> {
         let mut w = self.watchdog.lock().unwrap_or_else(|e| e.into_inner());
         w.kicking = false;
         w.stopped_reason = Some("HAL shut down".into());
+    }
+}
+
+/// Pump runs that ended and spin-up steps that are due at `now`: the pump is
+/// safed (dirty), the spin-up advances (dirty). Step times chain from the
+/// previous step's deadline, not from `now`, so the legacy timing holds.
+fn fire_timers(d: &mut crate::state::Device, now: MonoTime) {
+    let done: Vec<PumpId> = d
+        .pumps
+        .iter()
+        .filter(|(_, p)| p.until <= now)
+        .map(|(p, _)| *p)
+        .collect();
+    for p in done {
+        tracing::debug!(device = %d.id, pump = %p, "pump run ended: stopping");
+        d.safe_resource(Resource::Pump(p));
+    }
+    let mut advanced = false;
+    if let Some(s) = d.outputs.get_mut(&Output::Stir) {
+        if let Some(sp) = &mut s.spinup {
+            while sp.step_until <= now {
+                advanced = true;
+                sp.idx += 1;
+                match sp.steps.get(sp.idx) {
+                    Some((_, hold)) => sp.step_until = sp.step_until + *hold,
+                    None => {
+                        s.spinup = None;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if advanced {
+        d.dirty.insert(Resource::Output(Output::Stir));
     }
 }

@@ -52,6 +52,8 @@ struct Planned {
     /// The value to write now (`None`: keep the current spin-up step).
     write: Option<f64>,
     spinup: Option<Spinup>,
+    /// When the write returned (a new spin-up is timed from it).
+    written_at: Option<chibio_clock::MonoTime>,
 }
 
 impl<B: Backend> Reactor for ReactorHandle<B> {
@@ -200,7 +202,7 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
             let wall = inner.clock.wall();
             let cfg = &inner.cfg.safety;
             // Validate against leases and the interlock; plan the writes.
-            let plan: Vec<Planned> = {
+            let mut plan: Vec<Planned> = {
                 let mut st = inner.lock();
                 let d = st.device_mut(&id)?;
                 let l = d.live_lease(lease, now)?;
@@ -265,6 +267,7 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                             level: lv.level,
                             write,
                             spinup,
+                            written_at: None,
                         }
                     })
                     .collect()
@@ -272,12 +275,13 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
             // Apply in order.
             let mut applied = 0;
             let mut err = None;
-            for p in &plan {
+            for p in plan.iter_mut() {
                 if let Some(v) = p.write {
                     if let Err(e) = sb.set_output(p.output, v) {
                         err = Some(e);
                         break;
                     }
+                    p.written_at = Some(inner.now());
                 }
                 applied += 1;
             }
@@ -291,7 +295,16 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                 // (e.g. the stale-reading rule): then the heater write must
                 // not be recorded; safing it makes the next pass write 0.
                 let mut heat_blocked = None;
-                for p in plan.into_iter().take(applied) {
+                let mut spinning = false;
+                for mut p in plan.into_iter().take(applied) {
+                    // A new spin-up: its first step starts when the kick
+                    // write returned, not when the request arrived.
+                    if let (Some(sp), Some(t), Some(_)) = (&mut p.spinup, p.written_at, p.write) {
+                        if sp.idx == 0 {
+                            sp.step_until = t + sp.steps[0].1;
+                        }
+                    }
+                    spinning |= p.spinup.is_some();
                     if p.output == Output::Heat && p.level > 0.0 {
                         if let Err(e) = d.interlock.heater_allowed() {
                             d.safe_resource(Resource::Output(Output::Heat));
@@ -319,6 +332,9 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                 }
                 if err.is_some() {
                     d.dirty.insert(Resource::Output(levels[applied].output));
+                }
+                if spinning {
+                    inner.wake.raise();
                 }
                 if let Some(e) = heat_blocked {
                     inner.request_pass(&mut st, &id);
@@ -369,6 +385,9 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                 drive(direction)
             };
             let r = sb.set_pump(pump, drv);
+            // The run is timed from the end of the write that switched the
+            // pump on, not from the arrival of the request.
+            let t_on = inner.now();
             let mut st = inner.lock();
             let paused = st.paused;
             let d = st.device_mut(&id)?;
@@ -380,9 +399,11 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                         pump,
                         crate::state::PumpState {
                             dir: direction,
-                            until: now + duration,
+                            until: t_on + duration,
                         },
                     );
+                    tracing::debug!(device = %id, %pump, ?direction, ?duration, "pump on");
+                    inner.wake.raise();
                 }
             } else {
                 d.dirty.insert(Resource::Pump(pump));
@@ -535,6 +556,20 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                 let mut counts = Vec::with_capacity(req.bands.len());
                 let mut saturated = false;
                 for chunk in req.bands.chunks(envelope::BANDS_PER_SHOT) {
+                    // Pump stops, spin-up steps and safe-offs queued meanwhile
+                    // run here, between two backend calls.
+                    if sb.service_urgent() > 0 {
+                        let st = inner.lock();
+                        let gone = st.device(&id).map_or(true, |d| !d.is_ready() || d.boot_epoch != boot_epoch)
+                            || st.paused
+                            || matches!(st.slots.get(&slot), Some(crate::state::SlotKind::Jammed { .. }));
+                        if gone {
+                            return Err(HalError::Unavailable {
+                                message: "reactor became unavailable during the measurement".into(),
+                            }
+                            .into());
+                        }
+                    }
                     let shot = SpectrumShot { bands: chunk.to_vec(), gain: req.gain, steps: req.steps };
                     let r = sb.read_spectrum(&shot)?;
                     if r.counts.len() != chunk.len() {
@@ -554,7 +589,8 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
             //    marked dirty for the safety pass, and the jam reaches `on_jam`
             //    through the returned error.
             let mut restore_err = None;
-            let mut jammed = matches!(&result, Err(OpError::Backend(e)) if stops_slot_use(e));
+            let mut jammed = matches!(&result, Err(OpError::Backend(e)) if stops_slot_use(e))
+                || inner.slot_jammed(slot);
             for o in touched {
                 if jammed {
                     if let Ok(d) = inner.lock().device_mut(&id) {
