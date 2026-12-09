@@ -163,11 +163,13 @@ impl<B: Backend> Inner<B> {
             for (s, p) in results {
                 match p {
                     Probe::Empty => {
+                        st.keep_hot_unconfirmed(s, now);
                         st.slots.insert(s, SlotKind::Empty);
                     }
                     Probe::Id(id) => found.entry(id).or_default().push(s),
                     Probe::Unidentified(detail) => {
                         tracing::warn!(slot = %s, detail, "unidentified reactor");
+                        st.keep_hot_unconfirmed(s, now);
                         st.slots.insert(s, SlotKind::Unidentified(detail));
                     }
                     Probe::Jam(_) => {
@@ -196,10 +198,15 @@ impl<B: Backend> Inner<B> {
                                     if d.is_ready()
                                         && d.consecutive_failures >= self.cfg.fault_after_failures
                                     {
-                                        d.fault(FaultReason::OperationFailures {
-                                            consecutive: d.consecutive_failures,
-                                            last_error: e.to_string(),
-                                        });
+                                        let hazard = d
+                                            .fault(FaultReason::OperationFailures {
+                                                consecutive: d.consecutive_failures,
+                                                last_error: e.to_string(),
+                                            })
+                                            .hazard(now, &self.cfg.safety);
+                                        if let Some(g) = hazard {
+                                            st.mark_unconfirmed(s, now, Some(g), "probe failures");
+                                        }
                                         waits.push(self.all_off_job(s));
                                     }
                                 }
@@ -228,27 +235,42 @@ impl<B: Backend> Inner<B> {
                 let reason = FaultReason::DuplicateId {
                     slots: slots.clone(),
                 };
+                let mut hazard = None;
                 if d.state
                     != (ReactorState::Faulted {
                         reason: reason.clone(),
                     })
                 {
-                    d.fault(reason);
+                    hazard = d.fault(reason).hazard(now, &self.cfg.safety).zip(d.slot);
                 }
                 d.slot = None;
                 d.init_pending = false;
+                // The all-off jobs above cover every slot involved.
+                if let Some((g, old)) = hazard {
+                    st.mark_unconfirmed(old, now, Some(g), "duplicate device id");
+                }
             }
-            // Devices no longer found → Absent (leases kept until they expire).
+            // Devices no longer found → Absent (leases kept until they
+            // expire). A probe can miss a powered reactor (NACKs, a dead ID
+            // chip): hazardous outputs need a confirmed off, else a power
+            // cycle (docs/SAFETY.md §6.7).
+            let mut gone = Vec::new();
             for d in st.devices.values_mut() {
                 if let Some(s) = d.slot {
                     if targets.contains(&s) && !kept.contains(&s) && !found.contains_key(&d.id) {
                         tracing::info!(device = %d.id, slot = %s, "reactor gone");
                         d.state = ReactorState::Absent;
                         d.slot = None;
-                        d.reset_outputs();
+                        gone.push((s, d.reset_outputs().hazard(now, &self.cfg.safety)));
                         d.init_pending = false;
                         d.pass_pending = false;
                     }
+                }
+            }
+            for (s, hazard) in gone {
+                if let Some(g) = hazard {
+                    st.mark_unconfirmed(s, now, Some(g), "reactor gone with outputs on");
+                    waits.push(self.all_off_job(s));
                 }
             }
             // Unique IDs: route; initialise if new, moved or not Ready. Jobs
@@ -271,7 +293,11 @@ impl<B: Backend> Inner<B> {
                 d.slot = Some(s);
                 if needs {
                     d.init_pending = true;
-                    d.reset_outputs();
+                    // `init` zeroes every channel and confirms the off; if it
+                    // fails, the fault path tries an all-off.
+                    if let Some(g) = d.reset_outputs().hazard(now, &self.cfg.safety) {
+                        st.mark_unconfirmed(s, now, Some(g), "re-initialisation");
+                    }
                     let id2 = id.clone();
                     waits.push(self.submit_slot(s, "init", false, move |inner, sb| {
                         inner.init_device(sb, s, &id2).map_err(|e| match e {
@@ -303,8 +329,9 @@ impl<B: Backend> Inner<B> {
     }
 
     fn all_off_job(self: &Arc<Self>, slot: Slot) -> Arc<OneShot<HalResult<()>>> {
-        self.submit_slot(slot, "all_off", true, move |_, sb| {
-            crate::best_effort_all_off(sb, slot);
+        // The caller marked a hazardous slot `unconfirmed_off` already.
+        self.submit_slot(slot, "all_off", true, move |inner, sb| {
+            let _ = inner.off_or_escalate(sb, slot, None, "scan");
             Ok(())
         })
     }

@@ -134,6 +134,69 @@ impl Device {
         self.outputs.contains_key(&Output::Heat)
     }
 
+    /// Whether a hazardous output (HEAT, UV or a pump) may be on in the
+    /// hardware, and if so how long it would have stayed on anyway: the
+    /// remaining TTL or pump run (capped by `cfg`); zero for a pending
+    /// safe-off write. Used whenever the bookkeeping is about to be dropped
+    /// without a confirmed off (docs/SAFETY.md §6.7).
+    pub fn hazard(&self, now: MonoTime, cfg: &chibio_api::safety::SafetyConfig) -> Option<Duration> {
+        hazard_of(&self.outputs, &self.pumps, &self.dirty, now, cfg)
+    }
+}
+
+/// Output bookkeeping dropped by [`Device::reset_outputs`] or
+/// [`Device::fault`]. The invariant (docs/SAFETY.md §6.7): bookkeeping of a
+/// hazardous output (HEAT, UV, pump) is only dropped together with a
+/// confirmed off — an init or all-off that succeeded, or the power loss of a
+/// pause or power cycle — otherwise the slot becomes `unconfirmed_off` and a
+/// controlled power cycle is scheduled.
+#[must_use = "dropped output bookkeeping: confirm an off or escalate (docs/SAFETY.md §6.7)"]
+pub(crate) struct Dropped {
+    outputs: BTreeMap<Output, OutState>,
+    pumps: BTreeMap<PumpId, PumpState>,
+    dirty: BTreeSet<Resource>,
+}
+
+impl Dropped {
+    /// See [`Device::hazard`].
+    pub fn hazard(&self, now: MonoTime, cfg: &chibio_api::safety::SafetyConfig) -> Option<Duration> {
+        hazard_of(&self.outputs, &self.pumps, &self.dirty, now, cfg)
+    }
+
+    /// The outputs are known to be off, or another path is responsible for
+    /// them (the caller says which in a comment).
+    pub fn handled(self) {}
+}
+
+fn hazard_of(
+    outputs: &BTreeMap<Output, OutState>,
+    pumps: &BTreeMap<PumpId, PumpState>,
+    dirty: &BTreeSet<Resource>,
+    now: MonoTime,
+    cfg: &chibio_api::safety::SafetyConfig,
+) -> Option<Duration> {
+    {
+        let mut grace: Option<Duration> = None;
+        let mut add = |left: Duration| grace = Some(grace.map_or(left, |g: Duration| g.max(left)));
+        for (o, cap) in [(Output::Heat, cfg.max_heat_ttl), (Output::Uv, cfg.max_uv_ttl)] {
+            match outputs.get(&o) {
+                Some(s) => add(s.ttl.map(|t| t - now).unwrap_or(cap).min(cap)),
+                None if dirty.contains(&Resource::Output(o)) => add(Duration::ZERO),
+                None => {}
+            }
+        }
+        for p in pumps.values() {
+            add((p.until - now).min(cfg.max_pump_run));
+        }
+        if dirty.iter().any(|r| matches!(r, Resource::Pump(_))) {
+            add(Duration::ZERO);
+        }
+        grace
+    }
+}
+
+impl Device {
+
     /// Sets a resource's desired value to safe (0 / off) and marks it dirty.
     pub fn safe_resource(&mut self, r: Resource) {
         match r {
@@ -172,22 +235,25 @@ impl Device {
     }
 
     /// Forgets all output/pump state: the chips were (re)initialised or are
-    /// unreachable. Leases are kept.
-    pub fn reset_outputs(&mut self) {
-        self.outputs.clear();
-        self.pumps.clear();
-        self.dirty.clear();
+    /// unreachable. Leases are kept. The caller must deal with what was
+    /// dropped (see [`Dropped`]).
+    pub fn reset_outputs(&mut self) -> Dropped {
         self.interlock.heat_on_since = None;
+        Dropped {
+            outputs: std::mem::take(&mut self.outputs),
+            pumps: std::mem::take(&mut self.pumps),
+            dirty: std::mem::take(&mut self.dirty),
+        }
     }
 
-    /// Enters `Faulted`: drops leases and output state. The caller performs
-    /// the best-effort `all_off` (except for a bus jam).
-    pub fn fault(&mut self, reason: FaultReason) {
+    /// Enters `Faulted`: drops leases and output state. The caller confirms
+    /// an off or escalates (see [`Dropped`]; a bus jam has its own path).
+    pub fn fault(&mut self, reason: FaultReason) -> Dropped {
         tracing::warn!(device = %self.id, slot = ?self.slot, %reason, "reactor faulted");
         self.state = ReactorState::Faulted { reason };
         self.leases.clear();
-        self.reset_outputs();
         self.pass_pending = false;
+        self.reset_outputs()
     }
 
     pub fn info(&self, now: MonoTime) -> ReactorInfo {
@@ -326,6 +392,11 @@ pub(crate) struct State {
     pub powercycle_until: Option<MonoTime>,
     /// Controlled power cycles done for each device (for rate limiting).
     pub powercycle_history: BTreeMap<DeviceId, Vec<MonoTime>>,
+    /// Slots where HEAT, UV or a pump may be on although the core no longer
+    /// tracks them (the bookkeeping was dropped without a confirmed off).
+    /// A successful all-off or init of the slot removes it; otherwise the
+    /// next controlled power cycle covers it (docs/SAFETY.md §6.7).
+    pub unconfirmed_off: BTreeSet<Slot>,
     pub shutting_down: bool,
 }
 
@@ -353,6 +424,7 @@ impl State {
             powercycle_at: None,
             powercycle_until: None,
             powercycle_history: BTreeMap::new(),
+            unconfirmed_off: BTreeSet::new(),
             shutting_down: false,
         }
     }
@@ -367,6 +439,37 @@ impl State {
         self.devices.get_mut(id).ok_or_else(|| HalError::Absent {
             device_id: id.clone(),
         })
+    }
+
+    /// Records that hazardous outputs may still be on in `slot` without a
+    /// confirmed off, and schedules a controlled power cycle `grace` from now
+    /// (`None`: keep an existing schedule, else now) unless the off is
+    /// confirmed first ([`confirm_off`](Self::confirm_off)).
+    pub fn mark_unconfirmed(&mut self, slot: Slot, now: MonoTime, grace: Option<Duration>, why: &str) {
+        let at = match grace {
+            Some(g) => self.powercycle_at.map_or(now + g, |t| t.min(now + g)),
+            None => self.powercycle_at.unwrap_or(now),
+        };
+        self.powercycle_at = Some(at);
+        if self.unconfirmed_off.insert(slot) {
+            tracing::error!(%slot, why, in_s = (at - now).as_secs_f64(),
+                "HEAT/UV/pump may be on without a confirmed off: controlled power cycle scheduled unless an off succeeds");
+        }
+    }
+
+    /// A re-probe replaces a quarantined slot that may still be heating
+    /// (`Jammed { hot: true }`): keep it covered by the pending power cycle.
+    pub fn keep_hot_unconfirmed(&mut self, slot: Slot, now: MonoTime) {
+        if matches!(self.slots.get(&slot), Some(SlotKind::Jammed { hot: true, .. })) {
+            self.mark_unconfirmed(slot, now, None, "jammed slot that may be heating re-probed");
+        }
+    }
+
+    /// An all-off or init of `slot` succeeded: its outputs are known off.
+    pub fn confirm_off(&mut self, slot: Slot) {
+        if self.unconfirmed_off.remove(&slot) {
+            tracing::info!(%slot, "off confirmed");
+        }
     }
 
     pub fn new_lease_id(&mut self) -> LeaseId {
@@ -398,23 +501,23 @@ impl State {
             None => (None, 0, false, false),
         };
         let mut grace: Option<Duration> = None;
+        let mut pumps = None;
         if let Some(d) = device.as_ref().and_then(|id| self.devices.get(id)) {
             if d.slot == Some(slot) {
-                for (o, cap) in [
-                    (Output::Heat, cfg.max_heat_ttl),
-                    (Output::Uv, cfg.max_uv_ttl),
-                ] {
-                    let left = match d.outputs.get(&o) {
-                        Some(s) => Some(s.ttl.map(|t| t - now).unwrap_or(cap).min(cap)),
-                        None if d.dirty.contains(&Resource::Output(o)) => Some(Duration::ZERO),
-                        None => None,
-                    };
-                    if let Some(left) = left {
-                        hot = true;
-                        grace = Some(grace.map_or(left, |g| g.max(left)));
-                    }
+                if let Some(g) = d.hazard(now, cfg) {
+                    hot = true;
+                    grace = Some(g);
+                }
+                // The emergency off writes only the reactor's PWM chip, not
+                // the pump board: a running pump needs a confirmed all-off
+                // (a later successful re-probe and init) or a power cycle.
+                if !d.pumps.is_empty() || d.dirty.iter().any(|r| matches!(r, Resource::Pump(_))) {
+                    pumps = grace;
                 }
             }
+        }
+        if let Some(g) = pumps {
+            self.mark_unconfirmed(slot, now, Some(g), "bus jam with a pump running");
         }
         let delay = backoff
             .get(attempts as usize)
@@ -431,9 +534,12 @@ impl State {
                             reason: FaultReason::BusJam { .. }
                         }
                     ) {
+                        // Handled by the jam path: `hot` / `pumps` above,
+                        // the emergency off and the power cycle.
                         d.fault(FaultReason::BusJam {
                             detail: detail.to_string(),
-                        });
+                        })
+                        .handled();
                     }
                     d.init_pending = false;
                 }
@@ -455,12 +561,25 @@ impl State {
     /// Enters the pause (the watchdog stopped: the reactors lose power).
     /// Output bookkeeping is reset (the chips are off after the power loss;
     /// clients re-apply after the `boot_epoch` bump). Leases are kept.
-    pub fn pause(&mut self) {
+    ///
+    /// The reactors lose power only ≈ 1.5–2 s after the last toggle, so a
+    /// short stop may leave outputs on: every slot with a hazardous output
+    /// stays unconfirmed until the re-initialisation (which zeroes all
+    /// channels) succeeds there, with at least `min_grace` before a power
+    /// cycle.
+    pub fn pause(&mut self, now: MonoTime, cfg: &chibio_api::safety::SafetyConfig, min_grace: Duration) {
         if !self.paused {
             self.paused = true;
+            let mut hazards = Vec::new();
             for d in self.devices.values_mut() {
-                d.reset_outputs();
+                let dropped = d.reset_outputs();
+                if let (Some(s), Some(g)) = (d.slot, dropped.hazard(now, cfg)) {
+                    hazards.push((s, g.max(min_grace)));
+                }
                 d.pass_pending = false;
+            }
+            for (s, g) in hazards {
+                self.mark_unconfirmed(s, now, Some(g), "watchdog pause");
             }
         }
     }

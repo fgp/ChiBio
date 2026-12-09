@@ -337,13 +337,14 @@ impl<B: Backend> Inner<B> {
             }
             Err(OpError::Hal(e)) => Err(e),
             Err(OpError::Fault(reason)) => {
-                {
+                let now = self.now();
+                let hazard = {
                     let mut st = self.lock();
-                    if let Some(d) = st.devices.get_mut(id) {
-                        d.fault(reason.clone());
-                    }
-                }
-                best_effort_all_off(sb, slot);
+                    st.devices
+                        .get_mut(id)
+                        .and_then(|d| d.fault(reason.clone()).hazard(now, &self.cfg.safety))
+                };
+                let _ = self.off_or_escalate(sb, slot, hazard, "device fault");
                 Err(HalError::Faulted {
                     device_id: id.clone(),
                     reason,
@@ -381,27 +382,53 @@ impl<B: Backend> Inner<B> {
             BackendError::NoDevice { .. }
             | BackendError::Bus { .. }
             | BackendError::Timeout { .. } => {
-                let mut off = false;
+                let mut off = None;
                 if let Some(id) = id {
                     let mut st = self.lock();
                     if let Some(d) = st.devices.get_mut(id) {
                         d.consecutive_failures += 1;
                         tracing::debug!(device = %id, n = d.consecutive_failures, error = %msg, "operation failed");
                         if d.is_ready() && d.consecutive_failures >= self.cfg.fault_after_failures {
-                            d.fault(FaultReason::OperationFailures {
+                            let dropped = d.fault(FaultReason::OperationFailures {
                                 consecutive: d.consecutive_failures,
                                 last_error: msg.clone(),
                             });
-                            off = true;
+                            off = Some(dropped.hazard(now, &self.cfg.safety));
                         }
                     }
                 }
-                if off {
-                    best_effort_all_off(sb, slot);
+                if let Some(hazard) = off {
+                    let _ = self.off_or_escalate(sb, slot, hazard, "operation failures");
                 }
                 HalError::Bus { message: msg }
             }
         }
+    }
+
+    /// All-off on `slot`'s executor (`sb`). Success confirms the off
+    /// ([`State::confirm_off`](state::State::confirm_off)); a failure with a
+    /// `hazard` (dropped HEAT/UV/pump bookkeeping, see [`state::Dropped`])
+    /// schedules a controlled power cycle (docs/SAFETY.md §6.7).
+    pub(crate) fn off_or_escalate(
+        &self,
+        sb: &mut B::Slot,
+        slot: Slot,
+        hazard: Option<std::time::Duration>,
+        why: &str,
+    ) -> Result<(), BackendError> {
+        let r = sb.all_off();
+        let now = self.now();
+        let mut st = self.lock();
+        match &r {
+            Ok(()) => st.confirm_off(slot),
+            Err(e) => {
+                tracing::warn!(%slot, error = %e, why, "all-off failed");
+                if let Some(g) = hazard {
+                    st.mark_unconfirmed(slot, now, Some(g), why);
+                }
+            }
+        }
+        r
     }
 
     /// A slot reported `BusJam` (on its executor, `sb` is its backend):
@@ -540,11 +567,6 @@ pub(crate) fn paused_error() -> HalError {
     }
 }
 
-pub(crate) fn best_effort_all_off<S: SlotBackend>(sb: &mut S, slot: Slot) {
-    if let Err(e) = sb.all_off() {
-        tracing::warn!(%slot, error = %e, "best-effort all-off failed");
-    }
-}
 
 /// The HAL core. See the crate docs.
 pub struct HalCore<B: Backend> {

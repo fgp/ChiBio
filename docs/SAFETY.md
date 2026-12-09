@@ -328,6 +328,33 @@ report a jam while the reactors are unpowered.
 
 ---
 
+### 6.7 Dropped output bookkeeping needs a confirmed off
+The core forgets a device's outputs on several paths: a scan no longer finds
+the reactor (three NACKs, or an unreadable ID chip, while its PWM chip may
+still drive the heater), a fault, a failed init, a duplicate ID, a watchdog
+pause. Forgetting them also ends the TTL, the lease and the interlock reads,
+so **bookkeeping of a hazardous output (HEAT, UV, a pump) is only dropped
+together with a confirmed off**:
+* a successful `init` or `all_off` of the slot, or
+* the power loss of a controlled power cycle.
+
+Otherwise the slot becomes *unconfirmed* (`State::unconfirmed_off`) and a
+controlled power cycle (§6.5) is scheduled after the outputs' remaining
+on-time (TTL or pump run, capped; zero for a pending safe-off write; at
+least `boot_wait` + 10 s for a watchdog pause, so the re-initialisation can
+confirm first). A later successful init or all-off of the slot cancels it.
+
+Consequences:
+* a running pump makes a jammed slot hazardous even if the emergency off
+  succeeds, because that burst writes only the reactor's PWM chip, not the
+  pump board;
+* a re-probe that finds a hot jammed slot empty or unidentified keeps the
+  pending power cycle.
+
+In code, `Device::reset_outputs` and `Device::fault` return a `#[must_use]`
+`Dropped` value: every call site either confirms an off, escalates, or says
+which path is responsible (`Dropped::handled`).
+
 ## 7. Watchdog (§5.2.6, D9)
 
 * **Timing (legacy, config `[watchdog]`):** P8_11 (gpio45) high 50 ms, low

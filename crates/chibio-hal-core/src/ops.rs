@@ -16,7 +16,7 @@ use chibio_api::{DeviceId, Direction, LeaseId, Output, PumpId, Resource, Slot};
 
 use crate::interlock::Reading;
 use crate::state::{Lease, OutState, Spinup, drive};
-use crate::{Inner, OpError, best_effort_all_off, envelope, scan};
+use crate::{Inner, OpError, envelope, scan};
 
 /// A [`Reactor`] handle: routes every call by device ID.
 pub struct ReactorHandle<B: Backend> {
@@ -279,7 +279,18 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
             let mut st = inner.lock();
             let d = st.device_mut(&id)?;
             if d.is_ready() && d.live_lease(lease, now).is_ok() {
+                // The interlock may have tripped during the unlocked write
+                // (e.g. the stale-reading rule): then the heater write must
+                // not be recorded; safing it makes the next pass write 0.
+                let mut heat_blocked = None;
                 for p in plan.into_iter().take(applied) {
+                    if p.output == Output::Heat && p.level > 0.0 {
+                        if let Err(e) = d.interlock.heater_allowed() {
+                            d.safe_resource(Resource::Output(Output::Heat));
+                            heat_blocked = Some(e);
+                            continue;
+                        }
+                    }
                     if p.level > 0.0 {
                         if p.output == Output::Heat && !d.heating() {
                             d.interlock.heat_on_since = Some(now);
@@ -300,6 +311,10 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                 }
                 if err.is_some() {
                     d.dirty.insert(Resource::Output(levels[applied].output));
+                }
+                if let Some(e) = heat_blocked {
+                    inner.request_pass(&mut st, &id);
+                    return Err(e.into());
                 }
             } else {
                 for lv in &levels {
@@ -641,11 +656,13 @@ impl<B: Backend> Inner<B> {
                 let wall = self.clock.wall();
                 let mut st = self.lock();
                 st.bus_unusable_since = None;
+                st.confirm_off(slot);
                 if let Some(d) = st.devices.get_mut(id) {
                     d.state = ReactorState::Ready;
                     d.boot_epoch += 1;
                     d.led_version = Some(si.led_version);
-                    d.reset_outputs();
+                    // `init` set every channel to 0.
+                    d.reset_outputs().handled();
                     d.consecutive_failures = 0;
                     d.last_ok = Some(wall);
                     d.init_pending = false;
@@ -667,18 +684,23 @@ impl<B: Backend> Inner<B> {
                 let reason = FaultReason::InitFailed {
                     detail: e.to_string(),
                 };
-                {
+                let now = self.now();
+                let hazard = {
                     let mut st = self.lock();
                     if matches!(e, BackendError::Mux { .. }) {
-                        st.bus_unusable_since.get_or_insert(self.now());
+                        st.bus_unusable_since.get_or_insert(now);
                     }
-                    if let Some(d) = st.devices.get_mut(id) {
-                        d.fault(reason.clone());
+                    st.devices.get_mut(id).and_then(|d| {
                         d.init_pending = false;
-                    }
-                }
+                        d.fault(reason.clone()).hazard(now, &self.cfg.safety)
+                    })
+                };
+                // (The scan that queued the init marked a hazardous slot
+                // `unconfirmed_off` already; a successful off confirms it.)
                 if !matches!(e, BackendError::Mux { .. }) {
-                    best_effort_all_off(sb, slot);
+                    let _ = self.off_or_escalate(sb, slot, hazard, "init failed");
+                } else if let Some(g) = hazard {
+                    self.lock().mark_unconfirmed(slot, now, Some(g), "init failed (bus unusable)");
                 }
                 Err(HalError::Faulted {
                     device_id: id.clone(),
@@ -722,7 +744,11 @@ impl<B: Backend> Inner<B> {
         slot: Slot,
     ) -> std::sync::Arc<crate::oneshot::OneShot<HalResult<()>>> {
         self.submit_slot(slot, "all_off", true, move |inner, sb| {
-            sb.all_off().map_err(|e| {
+            let r = sb.all_off();
+            if r.is_ok() {
+                inner.lock().confirm_off(slot);
+            }
+            r.map_err(|e| {
                 // Hardware state unknown: let the safety pass retry.
                 let mut st = inner.lock();
                 if let Some(id) = st.slots.get(&slot).and_then(|k| k.device()).cloned() {
@@ -742,7 +768,10 @@ impl<B: Backend> Inner<B> {
             let mut st = self.lock();
             let d = st.device_mut(id)?;
             d.leases.clear();
-            d.reset_outputs();
+            // A failed all-off below marks everything dirty again (the
+            // safety pass retries, and a later fault sees the hazard); a
+            // paused or jammed slot is covered by its own path.
+            d.reset_outputs().handled();
             let slot = d.slot;
             match slot {
                 // While paused the reactors are (being) powered down: off anyway.
@@ -769,7 +798,8 @@ impl<B: Backend> Inner<B> {
             let mut st = self.lock();
             for d in st.devices.values_mut() {
                 d.leases.clear();
-                d.reset_outputs();
+                // As in `all_off_device`.
+                d.reset_outputs().handled();
             }
             let paused = st.paused;
             let slots: Vec<Slot> = st

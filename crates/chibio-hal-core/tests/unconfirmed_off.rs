@@ -1,0 +1,181 @@
+//! The core never drops the bookkeeping of a hazardous output (HEAT, UV,
+//! pump) without a confirmed off; otherwise it escalates to a controlled
+//! power cycle (docs/SAFETY.md §6.7). Regression tests for REVIEW.md
+//! B1, B2, B3, B5.
+
+mod common;
+
+use std::time::Duration;
+
+use chibio_api::backend::{BackendError, PumpDrive};
+use chibio_api::hal::{Controller, HalAdmin, OutputLevel, ReactorState};
+use chibio_api::{Direction, Output, PumpId, Resource, Slot};
+use common::*;
+
+fn two() -> Rig {
+    let r = rig(vec![
+        (Slot::M0, MockReactor::new(ID0)),
+        (Slot::M1, MockReactor::new(ID1)),
+    ]);
+    // Watchdog power model: a pin gap > 150 ms cuts every reactor's power.
+    r.w().wd_trip = Some(ms(150));
+    r
+}
+
+fn heat_on(r: &Rig, ttl: Duration) {
+    let rx = r.hal.reactor(&id(ID0));
+    let g = rx
+        .acquire("dev/a", &[Resource::Output(Output::Heat)], Duration::from_secs(30))
+        .unwrap();
+    rx.set_outputs(g.lease, &[OutputLevel::new(Output::Heat, 0.3)], Some(ttl))
+        .unwrap();
+    assert_eq!(r.w().r(Slot::M0).out(Output::Heat), 0.3);
+}
+
+fn power_cycles(r: &Rig) -> u32 {
+    r.w().wd_power_losses
+}
+
+#[test]
+fn reactor_gone_with_heater_on_and_failed_off_is_power_cycled() {
+    // B1: the probe misses a reactor whose chips still drive the heater, and
+    // the all-off cannot reach it either.
+    let r = two();
+    heat_on(&r, ms(300));
+    r.w().r(Slot::M0).present = false; // NACKs: probe → Empty, all_off fails
+    r.hal.scan().unwrap();
+    assert_eq!(
+        r.hal.reactor(&id(ID0)).info().unwrap().state,
+        ReactorState::Absent
+    );
+    // (The mock keeps the "hardware" output while unreachable.)
+    assert_eq!(r.w().r(Slot::M0).out(Output::Heat), 0.3);
+    assert!(
+        eventually(ms(3000), || power_cycles(&r) == 1),
+        "a controlled power cycle must follow"
+    );
+    assert_eq!(r.w().r(Slot::M0).out(Output::Heat), 0.0);
+}
+
+#[test]
+fn unidentified_reactor_with_heater_on_gets_a_confirmed_all_off() {
+    // B1 variant: the ID chip is dead but the PWM chip answers: the all-off
+    // succeeds, so no power cycle is needed.
+    let r = two();
+    heat_on(&r, ms(300));
+    r.w().r(Slot::M0).id = None;
+    r.hal.scan().unwrap();
+    assert!(eventually(ms(500), || r.w().r(Slot::M0).out(Output::Heat) == 0.0));
+    std::thread::sleep(ms(800));
+    assert_eq!(power_cycles(&r), 0);
+    assert_eq!(r.hal.reactor(&id(ID1)).info().unwrap().boot_epoch, 1);
+}
+
+#[test]
+fn reactor_gone_without_hazardous_outputs_needs_no_power_cycle() {
+    let r = two();
+    r.w().r(Slot::M0).present = false;
+    r.hal.scan().unwrap();
+    std::thread::sleep(ms(800));
+    assert_eq!(power_cycles(&r), 0);
+}
+
+#[test]
+fn fault_with_failed_all_off_is_power_cycled() {
+    // B2: operations keep failing with the heater on; the device faults and
+    // its all-off fails too.
+    let r = two();
+    heat_on(&r, ms(300));
+    {
+        let mut w = r.w();
+        let m = w.r(Slot::M0);
+        m.fail_next = 1000;
+        m.fail_with = BackendError::Bus {
+            detail: "NACK".into(),
+        };
+    }
+    let rx = r.hal.reactor(&id(ID0));
+    for _ in 0..6 {
+        let _ = rx.read_temperatures();
+    }
+    assert!(matches!(
+        rx.info().unwrap().state,
+        ReactorState::Faulted { .. }
+    ));
+    assert!(eventually(ms(3000), || power_cycles(&r) == 1));
+    assert_eq!(r.w().r(Slot::M0).out(Output::Heat), 0.0);
+}
+
+#[test]
+fn jam_with_pump_running_is_power_cycled_although_emergency_off_succeeds() {
+    // B5: the emergency off writes only the reactor PWM chip, not the pump
+    // board, so a running pump needs a power cycle.
+    let r = two();
+    let rx = r.hal.reactor(&id(ID0));
+    let g = rx
+        .acquire("dev/a", &[Resource::Pump(PumpId::P1)], Duration::from_secs(30))
+        .unwrap();
+    rx.run_pump(g.lease, PumpId::P1, Direction::Forward, ms(300))
+        .unwrap();
+    assert_ne!(r.w().r(Slot::M0).pump(PumpId::P1), PumpDrive::Off);
+    {
+        let mut w = r.w();
+        let m = w.r(Slot::M0);
+        m.jam = true;
+        m.emergency_ok = true;
+    }
+    let _ = rx.read_temperatures();
+    assert_ne!(r.w().r(Slot::M0).pump(PumpId::P1), PumpDrive::Off);
+    assert!(eventually(ms(3000), || power_cycles(&r) == 1));
+    assert_eq!(r.w().r(Slot::M0).pump(PumpId::P1), PumpDrive::Off);
+}
+
+#[test]
+fn reprobe_of_a_hot_jammed_slot_does_not_cancel_the_power_cycle() {
+    // B3: a hot jammed slot with a failed emergency off has a power cycle
+    // pending; a re-probe that now finds the slot empty (or unidentified)
+    // must not drop it.
+    let r = two();
+    heat_on(&r, ms(500));
+    r.w().r(Slot::M0).jam = true;
+    let _ = r.hal.reactor(&id(ID0)).read_temperatures();
+    {
+        let mut w = r.w();
+        let m = w.r(Slot::M0);
+        m.jam = false;
+        m.present = false; // re-probe → Empty; the chips may still heat
+    }
+    let _ = r.hal.reprobe_slot(Slot::M0);
+    assert!(
+        eventually(ms(3000), || power_cycles(&r) == 1),
+        "the pending power cycle must still happen"
+    );
+    assert_eq!(r.w().r(Slot::M0).out(Output::Heat), 0.0);
+}
+
+#[test]
+fn interlock_trip_during_a_heater_write_is_not_undone() {
+    // B6: `set_outputs` checks the interlock, releases the state lock for
+    // the I2C write and records afterwards. A stale-reading trip during the
+    // write (the interlock reads queue behind it on the slot executor) must
+    // win: the heater ends up off and the caller gets `HeaterLocked`.
+    let r = two();
+    let rx = r.hal.reactor(&id(ID0));
+    let g = rx
+        .acquire("dev/b", &[Resource::Output(Output::Heat)], Duration::from_secs(30))
+        .unwrap();
+    rx.set_outputs(g.lease, &[OutputLevel::new(Output::Heat, 0.3)], Some(Duration::from_secs(5)))
+        .unwrap();
+    assert_eq!(r.w().r(Slot::M0).out(Output::Heat), 0.3);
+    // Longer than ir_stale_after (400 ms), shorter than executor_stuck_after.
+    r.w().r(Slot::M0).slow_heat_write = Some(ms(500));
+    let res = rx.set_outputs(g.lease, &[OutputLevel::new(Output::Heat, 0.3)], Some(Duration::from_secs(5)));
+    r.w().r(Slot::M0).slow_heat_write = None;
+    assert!(
+        matches!(res, Err(chibio_api::hal::HalError::HeaterLocked { .. })),
+        "{res:?}"
+    );
+    assert!(eventually(ms(1000), || r.w().r(Slot::M0).out(Output::Heat) == 0.0));
+    std::thread::sleep(ms(300));
+    assert_eq!(r.w().r(Slot::M0).out(Output::Heat), 0.0);
+}

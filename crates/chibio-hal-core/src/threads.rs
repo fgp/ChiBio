@@ -1,6 +1,7 @@
 //! The safety, maintenance and watchdog threads.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use chibio_api::backend::Backend;
 use chibio_api::hal::BusState;
@@ -229,7 +230,9 @@ impl<B: Backend> Inner<B> {
         let hot: Vec<(Slot, Option<DeviceId>)> = st
             .slots
             .iter()
-            .filter(|(_, k)| matches!(k, SlotKind::Jammed { hot: true, .. }))
+            .filter(|(s, k)| {
+                matches!(k, SlotKind::Jammed { hot: true, .. }) || st.unconfirmed_off.contains(s)
+            })
             .map(|(s, k)| (*s, k.device().cloned()))
             .collect();
         if hot.is_empty() {
@@ -254,6 +257,8 @@ impl<B: Backend> Inner<B> {
         }
         let off = self.cfg.safety.powercycle_off_s;
         st.powercycle_until = Some(now + off);
+        // Every output is off once the power is gone.
+        st.unconfirmed_off.clear();
         tracing::error!(
             ?hot,
             off_s = off.as_secs_f64(),
@@ -340,7 +345,9 @@ impl<B: Backend> Inner<B> {
                     {
                         let mut st = self.lock();
                         st.watchdog_stopped = true;
-                        st.pause();
+                        // Re-initialisation follows `boot_wait` after the
+                        // watchdog resumes; give it time before escalating.
+                        st.pause(now, &self.cfg.safety, wd.boot_wait + Duration::from_secs(10));
                     }
                     if !self.sleep_until(self.now() + wd.high + wd.low) {
                         break;

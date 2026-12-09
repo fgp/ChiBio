@@ -47,6 +47,8 @@ pub struct MockReactor {
     pub spectrum_fail: bool,
     /// Every operation takes this long (through the clock).
     pub slow: Option<Duration>,
+    /// Heater writes (`set_output(Heat, _)`) take this long.
+    pub slow_heat_write: Option<Duration>,
     pub power_lost: bool,
     pub inits: u32,
     pub init_fail: Option<BackendError>,
@@ -72,6 +74,7 @@ impl MockReactor {
             },
             spectrum_fail: false,
             slow: None,
+            slow_heat_write: None,
             power_lost: false,
             inits: 0,
             init_fail: None,
@@ -215,9 +218,13 @@ impl MockSlot {
     /// Common prologue: log, slow, mux, presence, jam, injected failures.
     fn enter(&mut self, call: Call, kind: Kind) -> Result<(), BackendError> {
         let slow = {
+            let heat = matches!(call, Call::SetOutput(Output::Heat, _));
             let mut w = self.world.lock().unwrap();
             w.log.push((Instant::now(), self.slot, call));
-            w.reactors.get(&self.slot).and_then(|r| r.slow)
+            w.reactors.get(&self.slot).and_then(|r| match heat {
+                true => r.slow_heat_write.or(r.slow),
+                false => r.slow,
+            })
         };
         if let Some(d) = slow {
             self.clock.sleep(d);

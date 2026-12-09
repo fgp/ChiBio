@@ -95,6 +95,8 @@ struct SlotStatus {
 struct Slot {
     info: ScriptInfo,
     ctx: Arc<ScriptCtx>,
+    /// Lock order: `status` may be held while taking `timers`, never the
+    /// reverse (an AB-BA deadlock froze the reactor process otherwise).
     timers: Mutex<Timers>,
     status: Mutex<SlotStatus>,
 }
@@ -725,10 +727,14 @@ fn run_handler(env: &Env, slot: &Slot, c: &mut Compiled, f: Fire, monitor: &Moni
     let duration_s = (env.clock.now() - start).as_secs_f64();
     match res {
         Ok(()) => {
-            let mut t = lock(&slot.timers);
-            for (h, due) in afters {
-                t.add(&h, None, due);
+            {
+                let mut t = lock(&slot.timers);
+                for (h, due) in afters {
+                    t.add(&h, None, due);
+                }
             }
+            // Lock order: `status` before `timers` (see `status()`); never
+            // take `status` while holding `timers`.
             lock(&slot.status).consecutive = 0;
         }
         Err(e) => {
