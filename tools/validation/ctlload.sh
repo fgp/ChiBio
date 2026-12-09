@@ -14,7 +14,7 @@ run() {
     t0=$(date +%s%N)
     "$CTL" --socket-dir "$SOCK" "$@" > /dev/null 2>> "$OUT.err"; rc=$?
     t1=$(date +%s%N)
-    echo "$l ${*// /_} $rc $(( (t1 - t0) / 1000000 ))" >> "$OUT"
+    local IFS=_; echo "$l $* $rc $(( (t1 - t0) / 1000000 ))" >> "$OUT"
 }
 for l in $(seq 1 "$LOOPS"); do
     (

@@ -65,6 +65,8 @@ HAL enforces these in code (REFACTORING.md §5.2.3a); `chibioctl` and
 - **Access:** `ssh chibio` logs in as root on the BeagleBone Black (Debian 10,
   armv7, 1 core, 483 MB RAM, no swap). `ssh -A chibio` forwards the agent for
   GitHub access. The login prints a banner; filter it out of parsed output.
+  `chibio` is only an SSH alias: for HTTP from the dev machine (web UI on port
+  5000, a dev `chibio-web` on another port) use the address **10.42.0.85**.
 - `/root/chibio` is a git checkout of fgp/ChiBio, initially on `master`. The
   legacy software runs from it through `chibio.service`
   (`/etc/systemd/system/chibio.service`, still **enabled**).
