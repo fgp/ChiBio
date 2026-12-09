@@ -210,9 +210,16 @@ async fn manual_session_per_connection() {
     drop(other);
 
     // Renewed while open; the page is told what the session holds.
-    let m = c.next_named("manual", Duration::from_secs(5)).await;
-    assert_eq!(m["device"], A);
-    assert_eq!(m["held"], serde_json::json!(["led_a"]));
+    // (A renewal may run between registering the session and the write
+    // landing: wait for one that reports the output.)
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let m = c.next_named("manual", deadline.saturating_duration_since(tokio::time::Instant::now())).await;
+        assert_eq!(m["device"], A);
+        if m["held"] == serde_json::json!(["led_a"]) {
+            break;
+        }
+    }
     let ka = format!("keepalive {}", c.session);
     assert!(s.a.log().contains(&ka));
 
