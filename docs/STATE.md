@@ -68,7 +68,10 @@ checkpoints off, `busy_timeout` 5 s, `foreign_keys` on):
   rollback journal, fully synced), then renames it into place and syncs the
   folder: a database either exists complete or not at all.
 * Opening: `application_id` must be `0x43484942` ('CHIB') and `user_version`
-  supported (migrations run in the supervisor, which opens first); the
+  supported (migrations run in the supervisor, which opens first: also for an
+  ended experiment, on its first `set_experiment_notes`; read-only readers and
+  reactors accept every version from 1 up to the current one and must not
+  assume the newer columns); the
   supervisor runs `quick_check` when it opens the current experiment.
 
 **Ownership by rows:** the **supervisor** writes the `experiment` row and
@@ -94,13 +97,15 @@ Written by `create_experiment`, deleted (then directory `fsync`) by
 `ended IS NULL`, uses it, rewrites the pointer and logs the fallback. No
 candidate → no current experiment.
 
-### 3.2 The experiment database (`experiment.sqlite`, schema version 1)
-The schema is `storage::db::schema::SCHEMA_V1` (commented SQL; tables
+### 3.2 The experiment database (`experiment.sqlite`, schema version 2)
+The schema is `storage::db::schema::SCHEMA_V1` plus `MIGRATIONS` (a new
+database is created as version 1 and migrated at once, so each later change
+is defined once; commented SQL; tables
 `STRICT`). In short:
 
 | Table | Content | Written by |
 |---|---|---|
-| `experiment` | one row: `folder`, `name`, `created`, `created_clock`, `ended` | supervisor |
+| `experiment` | one row: `folder`, `name`, `created`, `created_clock`, `ended`, `notes` (v2) | supervisor |
 | `devices` | `dev` (integer key), `device_id`, `name`, `joined_at` (`NULL` = named but never started) | reactor (join), supervisor (`name`) |
 | `run_config` | per device: `first_start`, `initial_values` (JSON) | reactor, once |
 | `scripts` | per device and script: `name`, `origin`, `sha256`, `source` | reactor, once |
@@ -109,6 +114,13 @@ The schema is `storage::db::schema::SCHEMA_V1` (commented SQL; tables
 | `sample_values` | one row per value of a sample record (`dev`, `seq`, `var`, `value`) | reactor |
 | `segments` | per segment: `tentative`, `gap_s`, `true_resume_wall`, `unresolved` (§6.3) | reactor |
 | `checkpoints` | controller checkpoints (§5): `seq`, `written_at`, `last_record_seq`, `run`, `vars`, `script_state` (JSON) | reactor |
+
+Schema history (`PRAGMA user_version`):
+* **1** — the initial schema.
+* **2** — `experiment.notes TEXT NOT NULL DEFAULT ''` (free text, at most
+  64 KiB of UTF-8, set by `ControlService::set_experiment_notes` while the
+  experiment is current and after it ended; docs/UI-BACKEND.md B7) and the
+  index `records_t_exp (dev, t_exp)` for range queries (B4).
 
 View for analysis: `samples` (one row per sample value with readable names
 and the clock corrections applied; unresolved segments left out).
@@ -317,6 +329,9 @@ from the database.
 
 ## 10. CSV export (`ControlService::export_csv`, `chibioctl export`)
 * Read from the database in one read transaction per export.
+* `<experiment>/export/notes.txt` holds the experiment's notes (UTF-8, empty if
+  there are none), written atomically with every export, so they travel with
+  the data.
 * One file per joined device: `<experiment>/export/<label>.csv`, where `<label>` is
   the readable name sanitised like folder names, or the device ID; written
   atomically. A second run overwrites it.

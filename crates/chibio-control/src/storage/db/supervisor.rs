@@ -21,6 +21,9 @@ pub struct ExperimentMeta {
     pub created: EpochMs,
     pub created_clock: ClockTrust,
     pub ended: Option<EpochMs>,
+    /// Free-text notes (schema 2; empty for a schema-1 database that was
+    /// opened read-only).
+    pub notes: String,
 }
 
 /// A `devices` row.
@@ -52,22 +55,30 @@ fn clock_str(c: ClockTrust) -> Result<String> {
     }
 }
 
-pub(crate) fn read_experiment(conn: &Connection) -> Result<ExperimentMeta> {
+/// Reads the `experiment` row; `version` is the database's `user_version`
+/// (the `notes` column exists from version 2).
+pub(crate) fn read_experiment(conn: &Connection, version: i32) -> Result<ExperimentMeta> {
+    let notes_col = if version >= 2 { "notes" } else { "''" };
     let row = conn
-        .query_row("SELECT folder, name, created, created_clock, ended FROM experiment WHERE id = 1", [], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, Option<i64>>(4)?,
-            ))
-        })
+        .query_row(
+            &format!("SELECT folder, name, created, created_clock, ended, {notes_col} FROM experiment WHERE id = 1"),
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            },
+        )
         .optional()?
         .ok_or_else(|| DbError::Invalid("the experiment row is missing".into()))?;
     let created_clock: ClockTrust =
         serde_json::from_value(serde_json::Value::String(row.3)).map_err(json_err("created_clock"))?;
-    Ok(ExperimentMeta { folder: row.0, name: row.1, created: EpochMs(row.2), created_clock, ended: row.4.map(EpochMs) })
+    Ok(ExperimentMeta { folder: row.0, name: row.1, created: EpochMs(row.2), created_clock, ended: row.4.map(EpochMs), notes: row.5 })
 }
 
 pub(crate) fn read_devices(conn: &Connection) -> Result<Vec<DeviceInfo>> {
@@ -122,6 +133,9 @@ impl SupervisorDb {
             conn.pragma_update(None, "synchronous", "FULL")?;
             let tx = conn.transaction()?;
             tx.execute_batch(schema::SCHEMA_V1)?;
+            for m in schema::MIGRATIONS {
+                tx.execute_batch(m)?;
+            }
             tx.execute(
                 "INSERT INTO experiment (id, folder, name, created, created_clock, ended) VALUES (1, ?1, ?2, ?3, ?4, ?5)",
                 params![meta.folder, meta.name, meta.created.0, clock_str(meta.created_clock)?, meta.ended.map(|e| e.0)],
@@ -166,7 +180,22 @@ impl SupervisorDb {
     }
 
     pub fn experiment(&self) -> Result<ExperimentMeta> {
-        read_experiment(&self.conn)
+        read_experiment(&self.conn, schema::SCHEMA_VERSION)
+    }
+
+    /// Sets the experiment's free-text notes (replacing them; at most
+    /// [`schema::MAX_NOTES_BYTES`] bytes). Allowed after the experiment
+    /// ended.
+    pub fn set_notes(&self, notes: &str) -> Result<()> {
+        if notes.len() > schema::MAX_NOTES_BYTES {
+            return Err(DbError::Invalid(format!(
+                "the notes are {} bytes; the limit is {}",
+                notes.len(),
+                schema::MAX_NOTES_BYTES
+            )));
+        }
+        self.conn.execute("UPDATE experiment SET notes = ?1 WHERE id = 1", [notes])?;
+        Ok(())
     }
 
     /// Devices, joined ones first in join order, then named-only ones.

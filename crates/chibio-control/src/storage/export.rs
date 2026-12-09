@@ -6,6 +6,8 @@
 //! read per device, safe while the reactors write), so the supervisor can
 //! run it.
 //!
+//! `export/notes.txt` holds the experiment's notes (docs/UI-BACKEND.md B7).
+//!
 //! Decisions: if two devices end up with the same file label (equal readable
 //! names), the later ones get `-<device id>` appended; a device without any
 //! data produces a header-only file; requesting a device that is not part of
@@ -24,6 +26,9 @@ use chibio_clock::EpochMs;
 use super::corrections::ClockCorrections;
 use super::db::DbReader;
 use super::{ExperimentStore, Result, StorageError};
+
+/// The experiment's notes, written next to the CSV files on every export.
+pub const NOTES_FILE: &str = "notes.txt";
 
 /// The fixed leading columns.
 pub const FIXED_COLUMNS: [&str; 11] = [
@@ -77,6 +82,8 @@ pub fn export_csv(store: &ExperimentStore, request: &ExportRequest) -> Result<Ex
         total_rows += rows;
         files.push(absolute(path).to_string_lossy().into_owned());
     }
+    // The notes travel with the data (empty file if there are none).
+    store.io().write_atomic(&export_dir.join(NOTES_FILE), exp.notes.as_bytes())?;
     Ok(ExportResult { files, rows: total_rows })
 }
 

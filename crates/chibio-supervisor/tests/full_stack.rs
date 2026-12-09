@@ -641,6 +641,20 @@ fn clock_trust_and_pointer_repair() {
         ControlError::ExperimentActive { .. }
     ));
 
+    // Notes of the current experiment (B7); they survive the restart below.
+    let n = sup.set_experiment_notes(None, "first notes".into()).unwrap();
+    assert!(n.current);
+    assert_eq!(n.file.notes, "first notes");
+    assert_eq!(sup.current_experiment().unwrap().unwrap().file.notes, "first notes");
+    assert!(matches!(
+        sup.set_experiment_notes(None, "x".repeat(64 * 1024 + 1)).unwrap_err(),
+        ControlError::InvalidArgument { .. }
+    ));
+    assert!(matches!(
+        sup.set_experiment_notes(Some("no-such-folder".into()), "x".into()).unwrap_err(),
+        ControlError::NotFound { .. }
+    ));
+
     // The confirmation survives a supervisor restart (same boot); a deleted
     // pointer is rebuilt before the reactors start.
     st.stop();
@@ -653,6 +667,7 @@ fn clock_trust_and_pointer_repair() {
         .unwrap()
         .expect("pointer rebuilt by the scan");
     assert_eq!(cur.file.folder, e.file.folder);
+    assert_eq!(cur.file.notes, "first notes");
     assert!(st.data.join("state/current_experiment.json").is_file());
     let l = st.reactors_up();
     for r in &l {
@@ -673,6 +688,15 @@ fn clock_trust_and_pointer_repair() {
     });
     let ended = sup.end_experiment().unwrap();
     assert!(ended.file.devices.is_empty(), "nobody started a run");
+    // Notes stay editable after the end.
+    let n = sup.set_experiment_notes(Some(ended.file.folder.clone()), "after the end".into()).unwrap();
+    assert!(!n.current);
+    assert_eq!(n.file.notes, "after the end");
+    assert_eq!(sup.list_experiments().unwrap()[0].file.notes, "after the end");
+    assert_eq!(
+        sup.set_experiment_notes(None, "x".into()).unwrap_err(),
+        ControlError::NoExperiment
+    );
     assert_eq!(
         sup.end_experiment().unwrap_err(),
         ControlError::NoExperiment

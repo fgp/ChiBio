@@ -573,6 +573,13 @@ pub trait ControlService: Send + Sync {
     /// `current_experiment.json`. Deadline 120 s.
     fn end_experiment(&self) -> ControlResult<ExperimentInfo>;
 
+    /// Replaces the free-text notes of an experiment (`None` = the current
+    /// one, `NoExperiment` if there is none; otherwise a folder name,
+    /// `NotFound` if unknown). At most 64 KiB of UTF-8 (`InvalidArgument`
+    /// beyond); an empty text clears them. Allowed while the experiment is
+    /// current and after it ended. Returns the updated experiment.
+    fn set_experiment_notes(&self, experiment: Option<String>, notes: String) -> ControlResult<ExperimentInfo>;
+
     /// Writes CSV exports into `<experiment>/export/` and returns the paths
     /// (the web service streams the file; nothing large crosses the RPC).
     fn export_csv(&self, request: ExportRequest) -> ControlResult<ExportResult>;

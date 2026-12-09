@@ -205,6 +205,16 @@ No server push. Clients poll (`status`, `info`, `health`, `records` with
 exception is the HAL's long poll `Reactor::wait_events` (§3a), which carries
 the completions of timed actions to the reactor process.
 
+### 8a. Additions for the new UI (docs/UI-BACKEND.md)
+
+* `ControlService::set_experiment_notes(experiment: Option<String>, notes:
+  String) -> ExperimentInfo` (deadline `DEFAULT`): replaces the free-text
+  notes of the current experiment (`None`; `NoExperiment` if there is none)
+  or of the experiment in the given folder (`NotFound` if unknown), also
+  after it ended. At most 64 KiB (`InvalidArgument` beyond); empty text
+  clears. The notes are `ExperimentFile.notes` (flattened into
+  `ExperimentInfo`, default `""`).
+
 ## 9. Fallback: hand-rolled JSON RPC
 
 Only if tarpc proves unworkable (it builds and runs on the device: WP 0.1

@@ -199,6 +199,11 @@ fn supervisor_every_method() {
     assert_eq!(client.current_experiment().unwrap(), Some(experiment_info(true)));
     assert_eq!(client.list_experiments().unwrap(), vec![experiment_info(true), experiment_info(false)]);
     assert_eq!(client.end_experiment().unwrap(), experiment_info(false));
+    let n = client.set_experiment_notes(None, "a note".into()).unwrap();
+    assert_eq!(n.file.notes, "a note");
+    assert!(n.current);
+    let n = client.set_experiment_notes(Some("old".into()), "b".into()).unwrap();
+    assert!(!n.current);
     let er = ExportRequest { experiment: Some("exp".into()), devices: Some(vec![m0(), m2()]), include_unresolved: true };
     let out = client.export_csv(er.clone()).unwrap();
     assert_eq!(out, ExportResult { files: vec!["a.csv".into(), "b.csv".into()], rows: 1_000_000_000_000 });
@@ -214,7 +219,8 @@ fn supervisor_every_method() {
     assert!(calls.contains(&format!("create_experiment {ce:?}")));
     assert!(calls.contains(&format!("export_csv {er:?}")));
     assert!(calls.contains(&format!("export_csv {er2:?}")));
-    assert_eq!(calls.len(), 16);
+    assert!(calls.contains(&"set_experiment_notes None \"a note\"".to_string()));
+    assert_eq!(calls.len(), 18);
 }
 
 #[test]

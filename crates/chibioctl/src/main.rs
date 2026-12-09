@@ -123,6 +123,21 @@ enum ExpCmd {
     List,
     /// End the current experiment (stops every run).
     End,
+    /// Show or set the notes of an experiment (default: the current one).
+    /// Give TEXT, or --file PATH (`-` = stdin), or --clear to set them.
+    Notes {
+        /// The new notes.
+        text: Option<String>,
+        /// Read the new notes from this file (`-` = stdin).
+        #[arg(long, conflicts_with_all = ["text", "clear"])]
+        file: Option<PathBuf>,
+        /// Remove the notes.
+        #[arg(long, conflicts_with = "text")]
+        clear: bool,
+        /// Experiment folder (default: the current one).
+        #[arg(long)]
+        experiment: Option<String>,
+    },
     /// Set (or with --clear remove) a reactor's readable name.
     Name {
         device: String,
@@ -613,6 +628,40 @@ fn experiment(ctx: &Ctx, cmd: ExpCmd) -> Result<()> {
         ExpCmd::End => {
             let e = sup.end_experiment()?;
             ctx.print(&e, || show(&e))?;
+        }
+        ExpCmd::Notes {
+            text,
+            file,
+            clear,
+            experiment,
+        } => {
+            let new = match (text, file, clear) {
+                (Some(t), _, _) => Some(t),
+                (None, Some(f), _) if f.as_os_str() == "-" => {
+                    let mut s = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)?;
+                    Some(s)
+                }
+                (None, Some(f), _) => Some(
+                    std::fs::read_to_string(&f).map_err(|e| anyhow!("{}: {e}", f.display()))?,
+                ),
+                (None, None, true) => Some(String::new()),
+                (None, None, false) => None,
+            };
+            let e = match new {
+                Some(n) => sup.set_experiment_notes(experiment, n)?,
+                None => match experiment {
+                    Some(f) => sup
+                        .list_experiments()?
+                        .into_iter()
+                        .find(|e| e.file.folder == f)
+                        .ok_or_else(|| anyhow!("no experiment {f:?}"))?,
+                    None => sup
+                        .current_experiment()?
+                        .ok_or_else(|| anyhow!("no current experiment (use --experiment FOLDER)"))?,
+                },
+            };
+            ctx.print(&e, || print!("{}", e.file.notes))?;
         }
         ExpCmd::Name {
             device,

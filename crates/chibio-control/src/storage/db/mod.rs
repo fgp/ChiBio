@@ -163,7 +163,7 @@ fn check_header(conn: &Connection, path: &Path) -> Result<i32> {
         return Err(DbError::NotExperimentDb { path: path.to_path_buf(), found: app });
     }
     let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version < 1 || version > schema::SCHEMA_VERSION {
+    if !(1..=schema::SCHEMA_VERSION).contains(&version) {
         return Err(DbError::UnsupportedVersion { path: path.to_path_buf(), found: version });
     }
     Ok(version)

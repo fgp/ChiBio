@@ -107,12 +107,13 @@ pub(crate) fn newest_commit_wall(conn: &Connection) -> Result<Option<EpochMs>> {
 pub struct DbReader {
     conn: Connection,
     path: PathBuf,
+    version: i32,
 }
 
 impl DbReader {
     pub fn open(path: &Path) -> Result<DbReader> {
-        let (conn, _) = open_ro(path)?;
-        Ok(DbReader { conn, path: path.to_path_buf() })
+        let (conn, version) = open_ro(path)?;
+        Ok(DbReader { conn, path: path.to_path_buf(), version })
     }
 
     pub fn path(&self) -> &Path {
@@ -120,7 +121,7 @@ impl DbReader {
     }
 
     pub fn experiment(&self) -> Result<ExperimentMeta> {
-        read_experiment(&self.conn)
+        read_experiment(&self.conn, self.version)
     }
 
     pub fn devices(&self) -> Result<Vec<DeviceInfo>> {

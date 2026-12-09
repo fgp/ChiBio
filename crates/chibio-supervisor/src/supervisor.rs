@@ -1352,6 +1352,24 @@ impl ControlService for Served {
         Ok(s.info(ended, false))
     }
 
+    fn set_experiment_notes(&self, experiment: Option<String>, notes: String) -> ControlResult<ExperimentInfo> {
+        let s = &self.0;
+        // `current` guards the metadata writes (as for the reactor names),
+        // including the end of the experiment.
+        let mut cur = lock(&s.current);
+        let current_folder = cur.as_ref().map(|c| c.folder.clone());
+        let folder = match experiment {
+            Some(f) => f,
+            None => current_folder.clone().ok_or(ControlError::NoExperiment)?,
+        };
+        let file = s.store.set_notes(&folder, &notes).map_err(io_err)?;
+        let is_current = current_folder.as_deref() == Some(folder.as_str());
+        if is_current {
+            *cur = Some(file.clone());
+        }
+        Ok(s.info(file, is_current))
+    }
+
     fn export_csv(&self, request: ExportRequest) -> ControlResult<ExportResult> {
         let s = &self.0;
         let current = lock(&s.current).as_ref().map(|c| c.folder.clone());
