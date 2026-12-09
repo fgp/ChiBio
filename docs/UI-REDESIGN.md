@@ -173,7 +173,7 @@ Per reactor:
       calibration result (UI-BACKEND.md B2), and **deactivates itself** (the stirrer is
       released).
    4. **No timeout** (decided, user 2026-12-09): it runs until it has
-      settled or the user cancels it. A result at the `od.zero` clamp is not
+      settled or the user cancels it. A zero outside the plausible range (legacy limits 0 … 100 000) is not
       accepted; the script keeps measuring and says so.
 
    Progress is live from exports: `od_calibration.status`
@@ -454,13 +454,15 @@ Decided (user, 2026-12-09):
 | Q11 | Experiment notes (X6) | first version (U4, B7) |
 | Q14 | Initial values | removed: settings are changed while a controller is off (UI-BACKEND.md B1.1) |
 | Q15 | Sensor recording while no controller is on | not needed |
+| Q16 | Events for an inactive controller | dropped |
+| Q17 | The old one-shot OD calibration (`od.zero`, `calibrate_od`) | removed with B2 |
+| Q18 | LEDF OD path | dropped for now |
+| Q19 | Long-range history | read outside the reactor process (proposal: `chibio-web`, read-only; UI-BACKEND.md B4) |
 | Q13 | Run start/stop | removed: reactors are added to the experiment once; controllers are switched individually (UI-BACKEND.md B1) |
 | Q7 | Bulk actions (O4) | not now; a small change later |
 | Q12 | Multi-point calibration (K7) | no: calibration is on empty medium, then inoculate |
 
 No UI questions are open.
 
-Backend questions (events
-for inactive scripts, emitted events in the record stream, removing the old
-`od.zero` calibration, the LEDF OD path, where long-range history is read,
+Backend questions still open (where exactly long-range history is read,
 contract sign-offs): see UI-BACKEND.md.
