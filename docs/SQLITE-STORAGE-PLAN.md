@@ -65,6 +65,10 @@ Ownership by rows, not files: a reactor writes only rows with its
 by the reactor pid lock (`chibio_rpc::reactor_lock`, b743b99).
 
 ## 3. Schema (version 1)
+Long format for sample values (user decision, 2026-12-09, after the size
+measurement below). Integer keys `dev` and `var` keep rows small; every
+readable name is stored once.
+
 ```sql
 PRAGMA application_id = 0x43484942;   -- 'CHIB'
 PRAGMA user_version = 1;
@@ -73,42 +77,84 @@ PRAGMA user_version = 1;
 CREATE TABLE experiment (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   folder TEXT NOT NULL, name TEXT NOT NULL,
-  created INTEGER NOT NULL, created_clock TEXT NOT NULL,
+  created INTEGER NOT NULL,           -- epoch ms
+  created_clock TEXT NOT NULL,        -- ClockTrust (serde name)
   ended INTEGER                       -- NULL while running
 ) STRICT;
-CREATE TABLE devices (                -- join list and readable names
-  device_id TEXT PRIMARY KEY,
-  name TEXT,                          -- supervisor-owned
-  joined_at INTEGER NOT NULL
+
+-- Devices of the experiment. The reactor inserts its own row at its first
+-- start (joined_at); the supervisor owns `name` and may insert a row to name
+-- a device that has not joined yet (joined_at NULL).
+CREATE TABLE devices (
+  dev INTEGER PRIMARY KEY,
+  device_id TEXT NOT NULL UNIQUE,
+  name TEXT,
+  joined_at INTEGER                   -- NULL = named, not (yet) started
 ) STRICT;
 
--- Run configuration per device, written once at its first start
--- (replaces reactor.json + scripts/); reactor-owned.
-CREATE TABLE run_config (device_id TEXT PRIMARY KEY REFERENCES devices,
-  first_start INTEGER NOT NULL, initial_values TEXT NOT NULL) STRICT;
-CREATE TABLE scripts (device_id TEXT NOT NULL REFERENCES devices,
-  name TEXT NOT NULL, origin TEXT NOT NULL, sha256 TEXT NOT NULL,
-  source TEXT NOT NULL, PRIMARY KEY (device_id, name)) STRICT;
+-- Run configuration per device, written once at its first start, in the
+-- same transaction as the first records (replaces reactor.json + scripts/).
+CREATE TABLE run_config (
+  dev INTEGER PRIMARY KEY REFERENCES devices,
+  first_start INTEGER NOT NULL,
+  initial_values TEXT NOT NULL        -- JSON {var: value}
+) STRICT;
+CREATE TABLE scripts (
+  dev INTEGER NOT NULL REFERENCES devices,
+  name TEXT NOT NULL, origin TEXT NOT NULL,
+  sha256 TEXT NOT NULL, source TEXT NOT NULL,
+  PRIMARY KEY (dev, name)
+) STRICT;
 
--- The data stream (STATE.md §6); `seq` stays per device.
+-- Segments (STATE.md §4, §6.3), derived by the writer from the records in
+-- the same transaction: a row per segment seen; clock_confirmed sets gap_s
+-- and true_resume_wall, clock_unresolved sets unresolved. Raw timestamps in
+-- `records` are never rewritten; readers apply gap_s.
+CREATE TABLE segments (
+  dev INTEGER NOT NULL REFERENCES devices,
+  segment INTEGER NOT NULL,
+  tentative INTEGER NOT NULL,         -- its records carry t_tentative
+  gap_s REAL,                         -- set by clock_confirmed
+  true_resume_wall INTEGER,
+  unresolved INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (dev, segment)
+) STRICT, WITHOUT ROWID;
+
+-- The data stream (STATE.md §6); `seq` per device, contiguous from 1.
 CREATE TABLE records (
-  device_id TEXT NOT NULL,
+  dev INTEGER NOT NULL REFERENCES devices,
   seq INTEGER NOT NULL,
-  kind TEXT NOT NULL,                 -- sample | event | clock_confirmed | clock_unresolved
-  t_wall INTEGER NOT NULL,            -- epoch ms
-  t_exp REAL NOT NULL,
+  kind INTEGER NOT NULL,              -- 0 sample, 1 event, 2 clock_confirmed, 3 clock_unresolved
+  t_wall INTEGER NOT NULL,            -- epoch ms, raw
+  t_exp REAL NOT NULL,                -- raw
   t_tentative INTEGER NOT NULL,
   segment INTEGER NOT NULL,
   slot TEXT, source TEXT NOT NULL,
-  event TEXT,                         -- event name for kind = event
-  body TEXT NOT NULL,                 -- JSON: values / data / gap_s … (the rest of Record)
-  PRIMARY KEY (device_id, seq)
+  event TEXT,                         -- event name (kind 1)
+  data TEXT,                          -- JSON: event data (kind 1), {gap_s, true_resume_wall} (kind 2)
+  PRIMARY KEY (dev, seq)
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX records_event ON records(device_id, event) WHERE event IS NOT NULL;
+CREATE INDEX records_event ON records(dev, event) WHERE event IS NOT NULL;
 
--- Controller checkpoints per device (replaces ckpt-*/); the last two kept.
+-- Sample values, one row per value (long format).
+CREATE TABLE variables (
+  var INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL CHECK (type IN ('bool','int','float','string')),
+  UNIQUE (name, type)                 -- a name recorded with two types = two vars
+) STRICT;
+CREATE TABLE sample_values (
+  dev INTEGER NOT NULL,
+  seq INTEGER NOT NULL,
+  var INTEGER NOT NULL REFERENCES variables,
+  value ANY NOT NULL,                 -- INTEGER (bool 0/1, int), REAL, TEXT
+  PRIMARY KEY (dev, seq, var),
+  FOREIGN KEY (dev, seq) REFERENCES records
+) STRICT, WITHOUT ROWID;
+
+-- Controller checkpoints per device (replaces ckpt-*/); newest two kept.
 CREATE TABLE checkpoints (
-  device_id TEXT NOT NULL,
+  dev INTEGER NOT NULL REFERENCES devices,
   seq INTEGER NOT NULL,
   written_at INTEGER NOT NULL,
   last_record_seq INTEGER NOT NULL,   -- records ≤ this were committed with it
@@ -116,28 +162,65 @@ CREATE TABLE checkpoints (
   vars TEXT NOT NULL,                 -- VarsFile JSON
   history TEXT NOT NULL,              -- HistoryFile JSON
   script_state TEXT NOT NULL,         -- {script: ScriptStateFile} JSON
-  PRIMARY KEY (device_id, seq)
+  PRIMARY KEY (dev, seq)
 ) STRICT;
+
+-- Sample values with the clock corrections applied; unresolved segments
+-- are left out (as the CSV export does by default).
+CREATE VIEW samples AS
+SELECT d.device_id, coalesce(d.name, d.device_id) AS reactor, r.seq,
+       r.t_wall + CASE WHEN r.t_tentative AND s.gap_s IS NOT NULL
+                       THEN CAST(round(s.gap_s * 1000) AS INTEGER) ELSE 0 END AS t_wall,
+       r.t_exp + CASE WHEN r.t_tentative AND s.gap_s IS NOT NULL
+                      THEN s.gap_s ELSE 0 END AS t_exp,
+       (r.t_tentative AND s.gap_s IS NULL) AS tentative,
+       r.segment, r.slot, r.source, v.name AS variable, sv.value
+FROM sample_values sv
+JOIN records r ON r.dev = sv.dev AND r.seq = sv.seq
+JOIN devices d ON d.dev = r.dev
+JOIN variables v ON v.var = sv.var
+LEFT JOIN segments s ON s.dev = r.dev AND s.segment = r.segment
+WHERE coalesce(s.unresolved, 0) = 0;
 ```
+Example: `SELECT t_exp/3600, value FROM samples WHERE reactor = 'R1' AND
+variable = 'cycle.od' ORDER BY seq;`
 
 Design choices:
-* **Sample values as JSON in `body`**, not one row per value: ≈ 20 values
-  per sample would multiply rows, index entries and flash writes. SQLite's
-  JSON functions make them queryable
-  (`SELECT t_exp, body->>'$.values."cycle.od"' FROM records WHERE kind='sample'`).
-  A view `samples` (joined with `devices` for the readable name) is part of
-  the schema. If a hot query needs it later, a generated column + index is a
-  schema migration.
-* **Checkpoint as JSON blobs** of the existing `chibio_api::data` types:
-  keeps the coordinator code and the serde types unchanged; SHA-256
-  manifests go away (SQLite page integrity + the transaction replace them).
-  Two checkpoints per device are kept so that a checkpoint that deserialises
-  badly (a bug, not corruption) still has a fallback (`checkpoint_fallback`
-  event stays).
-* `STRICT` tables catch type mistakes at insert time.
+* **Long format for sample values.** Measured on the host (2 devices × 1440
+  samples, random floats, page_size 4096, after VACUUM), bytes per sample:
+
+  | values/sample | JSON object per record | long format |
+  |---|---|---|
+  | 10 | 414 | 232 |
+  | 25 | 1030 | 525 |
+  | 50 | 4612 (overflow pages) | 1014 |
+  | 100 | 4612 | 1988 |
+
+  ≈ 20 B per value, half of JSON (names repeated, floats as ≈ 17 characters
+  of text; records above ≈ 1 KB spill into overflow pages). Integers and
+  bools are varints (0 and 1 take no bytes). ≈ 0.75 MB/day/reactor at 25
+  values per minute. Flash *writes* are page-granular (WAL frames), so the
+  row size matters much less for wear than page size and sync frequency
+  (S0). Not done, kept as later migrations if size becomes a problem:
+  storing only changed values (readers would have to carry values
+  forward), packed value blobs (not readable with plain SQL), page
+  compression (extra C dependency).
+* **Variables keyed by (name, type)** so values read back with their type
+  (`Value::Bool` vs `Value::Int`); `Record` round-trips exactly. Non-finite
+  floats are rejected before buffering (SQLite turns NaN into NULL).
+* **Segments as a derived table** so the `samples` view can apply the
+  corrections in SQL; the `clock_confirmed` / `clock_unresolved` records stay
+  in `records` (the `Record` API and the Rust `ClockCorrections` are
+  unchanged).
+* **Checkpoint as JSON** of the existing `chibio_api::data` types: keeps the
+  coordinator code and the serde types unchanged; SHA-256 manifests go away
+  (SQLite page checksums in the WAL + the transaction replace them). Two
+  checkpoints per device are kept so that one that deserialises badly (a
+  bug, not corruption) still has a fallback (`checkpoint_fallback` stays).
+* `STRICT` tables catch type mistakes at insert time; `foreign_keys = ON`.
 * Schema creation and migrations run in the supervisor at
-  `create_experiment` / start-up; a reactor refuses a `user_version` it does
-  not know.
+  `create_experiment` / start-up; a reactor refuses an `application_id` or
+  `user_version` it does not know.
 
 ## 4. Write path
 * **Reactor connections:** `journal_mode=WAL`, `synchronous=NORMAL`,
@@ -175,7 +258,7 @@ Design choices:
   mount options (needs the user's permission, outside `/root/chibio`) or the
   single-writer design (reactors send their batches over RPC to the
   supervisor, which commits once per minute).
-* `seq` after resume = `MAX(seq) WHERE device_id = ?` + 1 — no reconciliation
+* `seq` after resume = `MAX(seq) WHERE dev = ?` + 1 — no reconciliation
   between `last_flushed_seq` and packets, no `data_fallback`, no B9-style
   gaps.
 * A failed commit (busy timeout, disk full, I/O error) is rolled back by
