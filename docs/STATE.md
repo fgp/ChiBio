@@ -1,14 +1,18 @@
 # Chi.Bio OS — State and data specification (WP 1.2)
 
-On-disk layout, the checkpoint and packet protocols, the record schema,
-resume, clock corrections and the CSV export. The serde types are in
-`chibio_api::data` (file formats), `chibio_api::time` and
-`chibio_api::vars`. Plan: REFACTORING.md §5.4.5, §5.4.7, §5.4.8, §5.4.11, §5.5.
+On-disk layout, the experiment database (records, checkpoints, run
+configuration), the record schema, resume, clock corrections and the CSV
+export. The serde types are in `chibio_api::data`, `chibio_api::time` and
+`chibio_api::vars`; the database is implemented in
+`chibio_control::storage::db` (design and measurements:
+[SQLITE-STORAGE-PLAN.md](SQLITE-STORAGE-PLAN.md)). Plan: REFACTORING.md
+§5.4.5, §5.4.7, §5.4.8, §5.4.11, §5.5.
 
-All files are UTF-8 JSON, pretty-printing optional. Every top-level file has
-`"schema": 1` (`data::SCHEMA_VERSION`); readers reject unknown versions.
-Wall times are epoch milliseconds (`EpochMs`, JSON integer); experiment
-times are seconds (JSON float).
+Experiment data lives in one SQLite database per experiment. The two
+supervisor files in `state/` are UTF-8 JSON with `"schema": 1`
+(`data::SCHEMA_VERSION`); readers reject unknown versions. Wall times are
+epoch milliseconds (`EpochMs`, JSON integer / SQL INTEGER); experiment times
+are seconds (JSON float / SQL REAL).
 
 ---
 
@@ -22,55 +26,61 @@ takes `--data-dir` (env `CHIBIO_DATA_DIR`); tests and development runs use
 <root>/
   state/
     current_experiment.json             # pointer; absent = no current experiment
+    time_confirmation.json              # supervisor (§13)
   experiments/
     2026-12-08T15-30-00_glucose-pulse/  # <created UTC>_<sanitised name>[-n]
-      experiment.json
+      experiment.sqlite                 # the experiment database (§3)
+      experiment.sqlite-wal, -shm       # SQLite WAL and shared memory (while open)
       export/                           # CSV exports (written on request)
-      49163623021729157794/             # raw device ID (§3.8)
-        reactor.json
-        scripts/<name>.rhai             # snapshots, written once at the first start
-        state/
-          ckpt-000123/                  # previous valid checkpoint
-          ckpt-000124/                  # latest checkpoint
-            run.json
-            vars.json
-            history.json
-            script_state/<script>.json
-            MANIFEST.json               # written last
-          ckpt-000125.tmp/              # being written (deleted at start-up)
-          ckpt-000119.corrupt/          # failed validation (kept, max 5)
-        data/
-          packet-000041.json            # finalised
-          packet-000042.v000017.json    # newest packet, previous version
-          packet-000042.v000018.json    # newest packet, latest version
 ```
+
+A folder without `experiment.sqlite` (written by an earlier build) is not
+an experiment for this version: it is skipped when listing.
 
 * **Folder names** (`data::experiment_folder_name`): creation time as
   `YYYY-MM-DDTHH-MM-SS` in UTC, `_`, the name reduced by
   `data::sanitise_experiment_name` (runs of characters outside
   `[A-Za-z0-9._-]` → one `-`, trim `-`/`.`, ≤ 64 chars, empty →
   `experiment`). On collision append `-2`, `-3`, …
-* Device folders use the raw `DeviceId` only — never readable names. The slot
-  is never stored in a state file; only in records.
+* Devices are identified by the raw `DeviceId` only — never by readable
+  names. The slot is never stored as state; only in records.
 
-## 2. Atomic writes
+## 2. Writes and durability
 
-**Single file** (`current_experiment.json`, `experiment.json`,
-`reactor.json`, `scripts/*.rhai`, packet versions, CSV exports):
-1. write `<name>.tmp` in the same directory, `fsync` it;
-2. `rename` to `<name>`;
-3. `fsync` the directory.
+**JSON files** (`current_experiment.json`, `time_confirmation.json`, CSV
+exports): write `<name>.tmp` in the same directory, `fsync` it, `rename` to
+`<name>`, `fsync` the directory. The supervisor deletes leftover `*.tmp` in
+`state/` and in experiment folders at start-up.
 
-Leftover `*.tmp` files/directories are deleted by their owner at start-up
-(the supervisor for `state/` and `experiment.json`; the reactor process for
-its device folder).
+**The database** (WAL mode, `synchronous = NORMAL`, automatic WAL
+checkpoints off, `busy_timeout` 5 s, `foreign_keys` on):
+* Every write is one short transaction (`BEGIN IMMEDIATE`); everything is
+  prepared before `BEGIN`, so the write lock is held for milliseconds. A
+  process killed inside a transaction leaves nothing of it.
+* Commits are not fsynced. The **supervisor's durability tick**
+  (`wal_checkpoint(PASSIVE)`, once a minute) makes every process's commits
+  durable; a power cut loses at most the commits since the last tick. A
+  reactor checkpoints the WAL itself after its forced commits (start, stop,
+  leave, shutdown) and every 5 minutes, in case the supervisor's tick is
+  missing. At the end of an experiment and at the supervisor's shutdown, a
+  `wal_checkpoint(TRUNCATE)` empties the WAL.
+* `create_experiment` builds the database as `experiment.sqlite.tmp` (with a
+  rollback journal, fully synced), then renames it into place and syncs the
+  folder: a database either exists complete or not at all.
+* Opening: `application_id` must be `0x43484942` ('CHIB') and `user_version`
+  supported (migrations run in the supervisor, which opens first); the
+  supervisor runs `quick_check` when it opens the current experiment.
 
-Ownership: the **supervisor** writes `state/current_experiment.json`,
-`experiment.json` (create, join list, names, `ended`) and `export/`. The
-**reactor process** writes everything under its device folder. Nothing is
-written by two processes. Joining is reported to the supervisor through the
-reactor's status (`joined`), and the supervisor appends the device to
-`experiment.json → devices`.
+**Ownership by rows:** the **supervisor** writes the `experiment` row and
+`devices.name` (and the JSON files and `export/`). A **reactor process**
+writes only rows of its own device: its `devices` row (at its first start,
+which is the join), `run_config`, `scripts`, `records`, `sample_values`,
+`segments`, `checkpoints`; `variables` rows are shared and only inserted.
+One process per device (`chibio_rpc::reactor_lock`).
+
+Readers (CSV export, `records()`, `sqlite3`, Python) open the database
+read-only and keep their transactions short: a long-open read transaction
+keeps the WAL from being reset, so it grows (DEVELOPMENT.md).
 
 ## 3. Experiment files
 
@@ -80,27 +90,43 @@ reactor's status (`joined`), and the supervisor appends the device to
 ```
 Written by `create_experiment`, deleted (then directory `fsync`) by
 `end_experiment` step 4. If missing **or unreadable**, the supervisor scans
-`experiments/*/experiment.json` for the newest (by `created`) with
-`ended == null`, uses it, rewrites the pointer and logs the fallback. No
+`experiments/*/experiment.sqlite` for the newest (by `created`) with
+`ended IS NULL`, uses it, rewrites the pointer and logs the fallback. No
 candidate → no current experiment.
 
-### 3.2 `experiment.json` — `ExperimentFile`
-```json
-{ "schema": 1, "name": "glucose pulse", "folder": "2026-12-08T15-30-00_glucose-pulse",
-  "created": 1796743800000, "created_clock": "user_confirmed",
-  "devices": ["49163623021729157794"], "reactor_names": {"49163623021729157794": "R1"},
-  "ended": null }
-```
-`created` is trusted time: `create_experiment` requires `Synced`/
-`UserConfirmed`, or a `confirm_time` that it applies first.
+### 3.2 The experiment database (`experiment.sqlite`, schema version 1)
+The schema is `storage::db::schema::SCHEMA_V1` (commented SQL; tables
+`STRICT`). In short:
 
-### 3.3 `reactor.json` — `ReactorFile`
-Written once at the first start of the device in the experiment, together
-with `scripts/`: the attached scripts (`name`, `file` = `scripts/<name>.rhai`,
-`sha256` lowercase hex, `origin`), `first_start`, `initial_values`. Later
-starts in the same experiment reuse the snapshots; library edits are ignored
-(D18). If `reactor.json` exists but a snapshot is missing or its hash differs,
-the run refuses to start (`Idle {error}`).
+| Table | Content | Written by |
+|---|---|---|
+| `experiment` | one row: `folder`, `name`, `created`, `created_clock`, `ended` | supervisor |
+| `devices` | `dev` (integer key), `device_id`, `name`, `joined_at` (`NULL` = named but never started) | reactor (join), supervisor (`name`) |
+| `run_config` | per device: `first_start`, `initial_values` (JSON) | reactor, once |
+| `scripts` | per device and script: `name`, `origin`, `sha256`, `source` | reactor, once |
+| `records` | the record stream (§6): `seq`, `kind`, times, `segment`, `slot`, `source`, `event`, `data` (JSON) | reactor |
+| `variables` | `var` (integer key) per (`name`, `type`) | any, insert only |
+| `sample_values` | one row per value of a sample record (`dev`, `seq`, `var`, `value`) | reactor |
+| `segments` | per segment: `tentative`, `gap_s`, `true_resume_wall`, `unresolved` (§6.3) | reactor |
+| `checkpoints` | controller checkpoints (§5): `seq`, `written_at`, `last_record_seq`, `run`, `vars`, `script_state` (JSON) | reactor |
+
+View for analysis: `samples` (one row per sample value with readable names
+and the clock corrections applied; unresolved segments left out).
+
+The experiment metadata (`ExperimentFile` in the API) is read from
+`experiment` and `devices`: `devices` lists the joined devices (non-null
+`joined_at`) in join order, `reactor_names` every named device. `created`
+is trusted time: `create_experiment` requires `Synced`/`UserConfirmed`, or a
+`confirm_time` that it applies first.
+
+### 3.3 Run configuration
+Written once, at the first start of the device in the experiment, in the
+same transaction as the first records and the first checkpoint: the scripts
+(`name`, `origin` = `inline` or `library:<path>`, `sha256` lowercase hex,
+`source`), `first_start` and `initial_values`. Later starts in the same
+experiment reuse the snapshots; library edits are ignored (D18). The
+database refuses a second run configuration for a device, and a script row
+whose hash does not match its source.
 
 ## 4. Experiment time and segments
 
@@ -125,26 +151,26 @@ the run refuses to start (`Idle {error}`).
 
 ## 5. Checkpoints
 
-### 5.1 Contents of `ckpt-<seq>/`
+### 5.1 Contents (a `checkpoints` row)
 
-| File | Type | Content |
+| Column | Type | Content |
 |---|---|---|
-| `run.json` | `RunCheckpoint` | lifecycle (`running`/`idle`), `elapsed_s` and `last_commit_wall` (taken at the same instant), `last_commit_trusted`, `segment`, `segment_tentative`, `unresolved_segments`, `last_flushed_seq`, script timers, script health (`failed` persists), resources owned by `manual` |
-| `vars.json` | `VarsFile` | every `persist` variable: desired raw outputs, calibration (`od.*`), exported and option values |
-| `history.json` | `HistoryFile` | the UI history (§8) |
-| `script_state/<script>.json` | `ScriptStateFile` | the committed `state` map of each script (plain JSON data) |
-| `MANIFEST.json` | `CheckpointManifest` | `seq`, `device_id`, `experiment`, `written_at`, `script_hashes`, every other file with `size` and `sha256` |
+| `seq` | | per device, from 1, increasing by 1 |
+| `written_at` | epoch ms | wall time of the commit |
+| `last_record_seq` | | the last record committed with it: every record up to it is in the database |
+| `run` | `RunCheckpoint` (JSON) | lifecycle (`running`/`idle`), `elapsed_s` and `last_commit_wall` (taken at the same instant), `last_commit_trusted`, `segment`, `segment_tentative`, `unresolved_segments`, `last_flushed_seq` (= `last_record_seq`), script timers, script health (`failed` persists), resources owned by `manual` |
+| `vars` | `VarsFile` (JSON) | every `persist` variable: desired raw outputs, calibration (`od.*`), exported and option values |
+| `script_state` | `{script: ScriptStateFile}` (JSON) | the committed `state` map of each script |
 
-`seq` increases by 1 per checkpoint, starting at 1, per device folder.
+The UI history is not stored: it is rebuilt from the sample records (§8).
 
-### 5.2 Write protocol (one writer thread per reactor process)
-1. Create `ckpt-<seq+1>.tmp/` and `script_state/`; write every file, `fsync`
-   each.
-2. Write `MANIFEST.json` last; `fsync` it and the `.tmp` directory.
-3. `rename` `ckpt-<seq+1>.tmp` → `ckpt-<seq+1>`; `fsync` `state/`.
-4. Delete every `ckpt-*` directory older than the two newest **valid** ones
-   (valid = written by this process, or validated when loaded). `.corrupt`
-   directories never count; keep at most the 5 newest of them.
+### 5.2 Write
+A checkpoint is committed **together with the pending records**, in one
+transaction (records → `sample_values` → `segments` → checkpoint), then the
+older checkpoints of the device beyond the two newest are deleted in the same
+transaction. Records and controller state are therefore always consistent:
+there is no "records newer than the checkpoint" case after a crash beyond
+those committed later without a checkpoint (flushes between checkpoints).
 
 The snapshot is taken under the store lock and from the scripts' committed
 states (never from a handler's working copy), so it is consistent.
@@ -154,25 +180,22 @@ states (never from a handler's working copy), so it is consistent.
   the API, any lifecycle or ownership change, calibration.
 * **Rate limit:** at most one checkpoint per 60 s; a dirty state is written
   as soon as 60 s have passed since the last one.
-* **Immediately** (D20), regardless of the limit, with a data flush first:
-  run start, run stop, `leave_experiment`, clean shutdown (SIGTERM).
+* **Immediately** (D20), regardless of the limit: run start, run stop,
+  `leave_experiment`, clean shutdown (SIGTERM). These are made durable at
+  once (§2).
 * Not while `Idle` outside an experiment (manual-only reactors write no
   state).
 
 ### 5.4 Load (process start, or `join_experiment` of a known run)
-1. Delete `*.tmp` under `state/`.
-2. Try `ckpt-*` from the highest `seq` down. Valid iff:
-   `MANIFEST.json` parses, `schema` supported, `device_id`/`experiment`
-   match, every listed file exists with the listed size and SHA-256, every
-   JSON file parses into its type, and `script_hashes` match `reactor.json`
-   and the files in `scripts/`.
-3. Use the first valid one. If any newer one was invalid: rename it to
-   `ckpt-<seq>.corrupt` and write a `checkpoint_fallback` event
-   (`{bad_seq, used_seq, error}`).
-4. No valid checkpoint (but checkpoints exist): do not resume; `Idle
-   {error}`; leave the directories untouched.
-5. No checkpoint at all and no `reactor.json`: a fresh reactor in this
-   experiment.
+In one read transaction: the device's `devices` row, `run_config` and
+`scripts`, the checkpoints newest first, `max(seq)` of its records and its
+`segments`.
+1. Use the newest checkpoint whose JSON columns deserialise. If a newer one
+   did not, write a `checkpoint_fallback` event (`{bad_seq, used_seq,
+   error}`) at the resume; the bad row is left as it is.
+2. Checkpoints exist but none deserialises: do not resume; `Idle {error}`;
+   the database is left untouched.
+3. No `run_config`: a fresh reactor in this experiment.
 
 ## 6. Records
 
@@ -188,8 +211,12 @@ states (never from a handler's working copy), so it is consistent.
 { "seq": 18401, "kind": "clock_unresolved", "source": "runtime", "slot": "M0", …, "segment": 2 }
 ```
 * `seq`: per device and experiment, from 1, strictly increasing, no gaps in
-  what is written. The next `seq` after a resume is `max(last seq found in
-  packets, last_flushed_seq) + 1`.
+  what is written (the database refuses a non-contiguous commit). The next
+  `seq` after a resume is the device's `max(seq) + 1`.
+* Stored in `records` + `sample_values` (§3.2); the API type is the JSON
+  shown here. A record the database can never store (a non-finite `t_exp`,
+  `gap_s` or float value) is replaced by a `record_dropped` event
+  (`{error}`) with the same `seq`.
 * `slot`: the current slot when produced (`null` if absent).
 * `source`: script name, `runtime`, `manual`, `hal` (HAL-originated events),
   or for `clock_confirmed` the time source (`ntp`/`user`).
@@ -208,7 +235,7 @@ states (never from a handler's working copy), so it is consistent.
 | `stop` | runtime | `{reason: "user" \| "experiment_end" \| "shutdown"}` |
 | `resume` | runtime | `{checkpoint_seq, data_seq, gap_s \| null, fallback}` |
 | `checkpoint_fallback` | runtime | `{bad_seq, used_seq, error}` |
-| `data_fallback` | runtime | `{packet, bad_version, used_version, lost_after_seq}` |
+| `record_dropped` | runtime | `{error}` (replaces a record the database refuses) |
 | `script_error` | script | `{handler, error, consecutive}` |
 | `script_failed` | runtime | `{script, error}` |
 | `state_field_dropped` | runtime | `{script, field}` |
@@ -245,66 +272,35 @@ states (never from a handler's working copy), so it is consistent.
 * If NTP corrects the clock after a user confirmation, the supervisor logs
   a `clock_discrepancy` event via the reactors; no data is rewritten.
 
-## 7. Packets
+## 7. Records on disk
 
-### 7.1 Format — `Packet`
-```json
-{ "schema": 1, "experiment": "2026-12-08T15-30-00_glucose-pulse", "device_id": "49163623021729157794",
-  "packet": 42, "version": 18, "first_seq": 18001, "last_seq": 18342, "records": [ … ] }
-```
-Names: `data::packet_file_name` (`packet-%06d.json` final,
-`packet-%06d.v%06d.json` versioned). Packets and versions start at 1. A
-packet is never written empty. Records in a packet are in `seq` order,
-contiguous, and continue the previous packet.
+Records are buffered in memory and committed every `flush_interval` (60 s,
+D21), with every checkpoint, at every lifecycle change (start, stop,
+resume) and on clean shutdown. A commit that fails (e.g. busy timeout) is
+rolled back, the batch stays in the buffer and is retried at the next
+commit: nothing is lost unless the process dies meanwhile. Records buffered
+but not committed at a crash are lost (≤ one flush interval); commits since
+the last durability tick are lost on a power cut (≤ 1 min, §2).
 
-### 7.2 Flush protocol (one writer thread per reactor)
-Records are buffered in memory and flushed every `flush_interval` (60 s,
-D21), at every lifecycle change (start, stop, resume), before every
-checkpoint, and on clean shutdown. With newest packet `n` at version `k`:
-1. `size = serialized size of v<k> + serialized size of the new records`.
-2. **`size ≤ packet_limit`** (64 KiB = 65 536 bytes, D21): write
-   `packet-n.v<k+1>.json` (all old records + new ones) via `.tmp`, `fsync`,
-   `rename`, `fsync` dir; then delete `v<k-1>` (so `v<k>` and `v<k+1>`
-   remain).
-3. **Otherwise:** write `packet-<n+1>.v000001.json` with the new records
-   (`.tmp`, `fsync`, `rename`, `fsync` dir); then `rename` `packet-n.v<k>.json`
-   → `packet-n.json`, delete `packet-n.v<k-1>.json`, `fsync` dir. A single
-   flush larger than the limit still goes into one packet.
-4. Update `last_flushed_seq`.
+`records()` (the RPC) serves the newest records from memory and older ones
+from the database.
 
-At every instant a complete, synced copy of every flushed record exists.
-
-### 7.3 Recovery / reading
-* Delete leftover `*.tmp`.
-* Finalised packets (`packet-n.json`): parse; a failure is reported and the
-  file skipped — never deleted.
-* Newest packet: take the highest version that parses, has `schema` 1, the
-  right `device_id`/`experiment`, contiguous `seq` and `first_seq` = previous
-  packet's `last_seq + 1`. If it had to fall back from `v<k+1>` to `v<k>`,
-  the records only in `v<k+1>` are lost (≤ one flush interval) and a
-  `data_fallback` event is written. Delete versions above the one used.
-* If both a final `packet-n.json` and `packet-n.v*.json` exist (crash in step
-  3), the final one wins; delete the versions.
-* Records buffered but not flushed at a crash are lost (≤ one flush
-  interval).
-
-### 7.4 Consistency with checkpoints
-A checkpoint records `last_flushed_seq`. Records with a higher `seq` found in
-packets at resume are kept (they are newer than the controller state); the
-`resume` event notes both `checkpoint_seq` and `data_seq`, and the UI history
-is replayed from those records.
-
-## 8. UI history (`history.json`, `ReactorControl::history`)
+## 8. UI history (`ReactorControl::history`, in memory)
 * One `HistoryPoint` per sample record (numeric values only), including
   `t_exp`, `t_wall`, `t_tentative`, `segment`.
 * When the history reaches 200 points it is downsampled as in the legacy
   `downsample`: keep the last 10 points as they are and resample the rest
   to `round(len / 2) − 1` points at evenly spaced `t_exp` (nearest point).
 * Known clock corrections are applied in place.
+* Not persisted: when a run is reopened, it is rebuilt from the device's
+  sample records (read in pages), with the corrections of the `segments`
+  table.
 
 ## 9. Resume (reactor process start-up)
 1. The supervisor passes the current experiment (`join_experiment`), or none.
-2. Load the checkpoint (§5.4) and the packet state (§7.3).
+2. Load the run configuration and the checkpoint (§5.4); load the
+   snapshotted scripts; restore calibration and raw configuration values;
+   rebuild the history and the recent-record tail from the records.
 3. Wait in `WaitingForReactor` until the HAL reports the device Ready (any
    slot). Never wait for the clock.
 4. If the persisted lifecycle is `running`: open a new segment (§4), write a
@@ -313,7 +309,8 @@ is replayed from those records.
    Otherwise go `Idle`.
 
 ## 10. CSV export (`ControlService::export_csv`, `chibioctl export`)
-* One file per device: `<experiment>/export/<label>.csv`, where `<label>` is
+* Read from the database in one read transaction per export.
+* One file per joined device: `<experiment>/export/<label>.csv`, where `<label>` is
   the readable name sanitised like folder names, or the device ID; written
   atomically. A second run overwrites it.
 * Rows: one per `sample` record, in `seq` order, with corrections applied.
@@ -329,20 +326,16 @@ is replayed from those records.
 
 ---
 
-## 11. Notes from the storage implementation (WP 3.2a, `chibio-control::storage`)
+## 11. Notes from the storage implementation (WP 3.2a, `chibio-control::storage`; updated for the database)
 
 Decisions where the text above left room:
 
 * A `current_experiment.json` that names an experiment that is already
   `ended` is the trace of an interrupted `end_experiment` (§3.1): the pointer
   is deleted and there is **no** current experiment (no fallback scan).
-* Packet files are compact JSON. A "fits" rewrite keeps a 16-byte slack for
-  the header, so only a single oversized flush can exceed `packet_limit`.
-* Recovery of packets: an interrupted finalisation (newest packet followed by
-  a higher one, no final file) is completed by promoting the newest readable
-  version. Readers never modify the directory; only the writer's `open` does.
-* Records are rejected before buffering if `t_exp`/`gap_s`/a float value is
-  not finite (JSON `null` would make the whole packet unreadable).
+* Values in `sample_values` keep their type: variables are keyed by
+  (`name`, `type`), so a bool stays a bool (stored as 0/1) and an int an
+  int.
 * CSV: if two devices of an experiment sanitise to the same file label, the
   later ones get `-<device id>` appended; a device without data gets a
   header-only file; requesting a device outside the experiment is an error.
@@ -358,9 +351,10 @@ the details):
   Later starts and resumes never wait for the clock.
 * **Order of the first start:** load and validate the scripts, open the
   stream, write the `start` record, start the scripts (initial values are
-  validated here), *then* write `reactor.json` + `scripts/`, then flush and
-  checkpoint. A start that fails leaves nothing behind (no snapshot, the
-  buffered records are discarded), so the configuration can still be fixed.
+  validated here), *then* commit the run configuration, the records and the
+  first checkpoint in one transaction. A start that fails leaves nothing
+  behind (the buffered records are discarded), so the configuration can
+  still be fixed.
 * **Real gap only if** the clock is trusted, the checkpoint's segment was not
   tentative and `wall ≥ last_commit_wall`. Otherwise zero gap, tentative
   segment anchored at the checkpoint's `last_commit_wall`; while tentative,
@@ -373,9 +367,10 @@ the details):
   (same `gap_s`).
 * **Pause (device Faulted/Absent, HAL down) does not open a segment**; time is
   continuous in the process. `device_unavailable` / `device_ready` mark it.
-* **No checkpoint, but `reactor.json` and records** (crash before the first
-  checkpoint): the last record is the time base; the run does not resume
-  (the lifecycle is unknown) but can be started.
+* **No checkpoint, but a run configuration and records** (cannot be written
+  by this version, since the first start commits all three together): the
+  last record is the time base; the run does not resume (the lifecycle is
+  unknown) but can be started.
 * **Samples** are written after every *successful* handler run (a failed run
   has rolled back its `state`); manual measurements during an active run add
   a `manual` sample (`manual.od`, `manual.od_raw`, `manual.fp_*`,
@@ -387,7 +382,7 @@ the details):
   configuration values (`od.*`, `pump*.period`, …) are restored at join and
   written into the next checkpoint; everything else is carried over from the
   loaded checkpoint.
-* The readable name is re-read from `experiment.json` every 30 s.
+* The readable name is re-read from the database every 30 s.
 
 ## 13. Notes from the supervisor (WP 4.2, `chibio-supervisor`)
 
@@ -400,17 +395,20 @@ the details):
   deleted, the current experiment is resolved (a missing or corrupt pointer
   is rebuilt by the scan of §3.1) **before** any reactor process starts, so
   the reactors' own `join_current` reads a valid pointer.
-* **`devices` in `experiment.json`** is completed from two sources: a
-  reactor's `status().joined` (polled every `ping_interval`) and, at start-up,
-  `end_experiment` and `export_csv`, every device folder of the current
-  experiment that contains a `reactor.json`.
+* **Joined devices** are the database's `devices` rows with `joined_at`
+  (written by the reactor's first commit). The supervisor's cached copy is
+  re-read when a reactor reports `joined`, at start-up, at `end_experiment`
+  and at `export_csv`.
+* **Durability tick:** the supervisor runs `wal_checkpoint(PASSIVE)` on the
+  current experiment every 60 s, opens (and `quick_check`s) it at start-up,
+  and truncates the WAL at `end_experiment` and at its shutdown (after the
+  reactors stopped).
 * **`end_experiment`** fails (the experiment stays current) if a reachable
   reactor's `leave_experiment` fails; an unreachable one (process down) is
   skipped. Then: complete `devices`, mark `ended`, delete the pointer.
 * **Clock trust** (§5.5 of REFACTORING.md): the "wall clock earlier than the
-  newest `last_commit_wall`" check reads the newest checkpoint's `run.json`
-  of every device folder (all experiments at start-up, the current one every
-  60 s) and only blocks the transition *to* `Synced`; once trusted, the state
+  newest `last_commit_wall`" check reads the newest checkpoint of every
+  device (all experiments at start-up, the current one every 60 s) and only blocks the transition *to* `Synced`; once trusted, the state
   stays trusted for the life of the process. `confirm_time` while trusted
   changes nothing (it returns the status). The `clock_discrepancy` after a
   user confirmation is logged by the supervisor; no `clock_discrepancy`

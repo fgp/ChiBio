@@ -22,7 +22,7 @@
 //!   synchronised is the `clock_discrepancy` of §5.5 (logged as such; no data
 //!   is rewritten).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -229,44 +229,6 @@ impl TrustTracker {
     }
 }
 
-/// The newest `last_commit_wall` in the newest checkpoint of every device
-/// folder of the given experiment folders (unvalidated: `run.json` only).
-pub fn newest_commit_wall<'a>(
-    experiment_dirs: impl IntoIterator<Item = &'a Path>,
-) -> Option<EpochMs> {
-    let mut best: Option<EpochMs> = None;
-    for exp in experiment_dirs {
-        let Ok(devs) = std::fs::read_dir(exp) else {
-            continue;
-        };
-        for d in devs.flatten() {
-            let state = d.path().join("state");
-            let Ok(ckpts) = std::fs::read_dir(&state) else {
-                continue;
-            };
-            let newest = ckpts
-                .flatten()
-                .filter_map(|c| {
-                    let n = c.file_name().to_string_lossy().into_owned();
-                    n.strip_prefix("ckpt-")
-                        .and_then(|s| s.parse::<u64>().ok())
-                        .map(|seq| (seq, c.path()))
-                })
-                .max_by_key(|(seq, _)| *seq);
-            let Some((_, path)) = newest else { continue };
-            let Ok(bytes) = std::fs::read(path.join("run.json")) else {
-                continue;
-            };
-            let Ok(run) = serde_json::from_slice::<chibio_api::data::RunCheckpoint>(&bytes) else {
-                continue;
-            };
-            if best.is_none_or(|b| run.last_commit_wall > b) {
-                best = Some(run.last_commit_wall);
-            }
-        }
-    }
-    best
-}
 
 #[cfg(test)]
 mod tests {
@@ -345,28 +307,5 @@ mod tests {
         let mut t = TrustTracker::new(None, Some(T));
         t.update(false, T, 0);
         assert_eq!(t.trust(), ClockTrust::UserConfirmed);
-    }
-
-    #[test]
-    fn newest_commit_wall_scans_latest_checkpoints() {
-        let d = tempfile::tempdir().unwrap();
-        let exp = d.path().join("exp");
-        let mk = |dev: &str, seq: u64, wall: i64| {
-            let p = exp.join(dev).join("state").join(format!("ckpt-{seq:06}"));
-            std::fs::create_dir_all(&p).unwrap();
-            let run = serde_json::json!({
-                "schema": 1, "lifecycle": "running", "elapsed_s": 1.0, "last_commit_wall": wall,
-                "last_commit_trusted": true, "segment": 0, "segment_tentative": false,
-                "unresolved_segments": [], "last_flushed_seq": 0, "timers": {}, "scripts": {},
-                "manual_owned": []
-            });
-            std::fs::write(p.join("run.json"), run.to_string()).unwrap();
-        };
-        mk("a", 1, 100);
-        mk("a", 2, 300);
-        mk("b", 7, 200);
-        std::fs::create_dir_all(exp.join("b/state/ckpt-000009.tmp")).unwrap();
-        assert_eq!(newest_commit_wall([exp.as_path()]), Some(EpochMs(300)));
-        assert_eq!(newest_commit_wall([d.path().join("none").as_path()]), None);
     }
 }

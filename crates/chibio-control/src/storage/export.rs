@@ -2,8 +2,9 @@
 //!
 //! One file per device, `<experiment>/export/<label>.csv`, written atomically;
 //! rows are the `sample` records with clock corrections applied. The exporter
-//! only reads (the packets are read through [`RecordReader`], which is safe
-//! while the reactor writes), so the supervisor can run it.
+//! only reads (a read-only connection to the experiment database, one short
+//! read per device, safe while the reactors write), so the supervisor can
+//! run it.
 //!
 //! Decisions: if two devices end up with the same file label (equal readable
 //! names), the later ones get `-<device id>` appended; a device without any
@@ -21,7 +22,7 @@ use chibio_api::vars::Value;
 use chibio_clock::EpochMs;
 
 use super::corrections::ClockCorrections;
-use super::packets::RecordReader;
+use super::db::DbReader;
 use super::{ExperimentStore, Result, StorageError};
 
 /// The fixed leading columns.
@@ -58,6 +59,7 @@ pub fn export_csv(store: &ExperimentStore, request: &ExportRequest) -> Result<Ex
     let mut files = Vec::new();
     let mut total_rows = 0u64;
     let mut used_labels = BTreeSet::new();
+    let reader = DbReader::open(&store.db_path(&folder))?;
     for device in devices {
         let reactor_label = exp.reactor_names.get(&device).map(String::as_str).unwrap_or(device.as_str());
         let mut label = match exp.reactor_names.get(&device) {
@@ -68,9 +70,8 @@ pub fn export_csv(store: &ExperimentStore, request: &ExportRequest) -> Result<Ex
             label = format!("{label}-{}", device.as_str());
             used_labels.insert(label.clone());
         }
-        let reader = RecordReader::new(layout.data_dir(&folder, &device), folder.clone(), device.clone());
-        let read = reader.read_all();
-        let (csv, rows) = render(reactor_label, &device, &read.records, request.include_unresolved);
+        let records = reader.records(&device, 0, None)?;
+        let (csv, rows) = render(reactor_label, &device, &records, request.include_unresolved);
         let path = export_dir.join(format!("{label}.csv"));
         store.io().write_atomic(&path, csv.as_bytes())?;
         total_rows += rows;

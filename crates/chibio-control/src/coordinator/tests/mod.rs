@@ -179,7 +179,7 @@ impl Rig {
         let dir = test_dir();
         let exps = ExperimentStore::new(Layout::new(dir.path()), Io::new(), c);
         let e = exps
-            .create_experiment("test run", T0, ClockTrust::Synced, vec![], BTreeMap::new())
+            .create_experiment("test run", T0, ClockTrust::Synced, BTreeMap::new())
             .unwrap();
         exps.set_current(&e.folder, T0).unwrap();
         let exp = ExperimentRef {
@@ -285,6 +285,41 @@ impl Drop for Rig {
     fn drop(&mut self) {
         self.clock.set_auto_advance(true);
     }
+}
+
+/// Every committed record of the rig's device, read from the database.
+pub(super) fn db_records(rig: &Rig) -> Vec<Record> {
+    crate::storage::db::DbReader::open(&rig.exps.db_path(&rig.exp.folder))
+        .unwrap()
+        .records(&rig.id, 0, None)
+        .unwrap()
+}
+
+/// The stored checkpoints of the rig's device, oldest first:
+/// `(seq, last_record_seq, run)`.
+pub(super) fn db_checkpoints(rig: &Rig) -> Vec<(u64, u64, chibio_api::data::RunCheckpoint)> {
+    let r = crate::storage::db::DbReader::open(&rig.exps.db_path(&rig.exp.folder)).unwrap();
+    let mut st = r
+        .connection()
+        .prepare(
+            "SELECT c.seq, c.last_record_seq, c.run FROM checkpoints c JOIN devices d USING (dev)
+             WHERE d.device_id = ?1 ORDER BY c.seq",
+        )
+        .unwrap();
+    st.query_map([rig.id.as_str()], |row| {
+        Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64, row.get::<_, String>(2)?))
+    })
+    .unwrap()
+    .map(|x| {
+        let (s, l, run) = x.unwrap();
+        (s, l, serde_json::from_str(&run).unwrap())
+    })
+    .collect()
+}
+
+/// A read-write connection to the experiment database (tests that damage it).
+pub(super) fn db_rw(rig: &Rig) -> rusqlite::Connection {
+    rusqlite::Connection::open(rig.exps.db_path(&rig.exp.folder)).unwrap()
 }
 
 /// Every record of the run (flushed and buffered).

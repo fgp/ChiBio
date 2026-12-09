@@ -362,9 +362,9 @@ can run in parallel once the `storage::db` API is fixed; S2 depends on S1.
 * Retention of the WAL after a clean shutdown (`PRAGMA wal_checkpoint(TRUNCATE)`
   at shutdown keeps the folder tidy; costs one extra write).
 
-## 12. S1: `storage::db` (implemented, not yet wired)
-Module `crates/chibio-control/src/storage/db/` (self-contained; the old
-storage modules are untouched until S2):
+## 12. S1: `storage::db` (implemented)
+Module `crates/chibio-control/src/storage/db/` (the old
+storage modules were removed in S2, §13):
 
 | Item | Content |
 |---|---|
@@ -408,3 +408,49 @@ storage modules are untouched until S2):
   S3's export reads per device in short transactions, and DEVELOPMENT.md
   (S4) should tell users to open the file read-only and not leave a
   transaction open.
+
+## 13. S2–S4: the switch (implemented)
+* **Removed:** `storage/checkpoint.rs`, `storage/packets.rs`, the reactor
+  snapshot functions of `ExperimentStore` (`reactor.json`, `scripts/`), the
+  device-folder layout; `experiment.json` is gone (metadata in the
+  database). `storage/io.rs` stays for the pointer and the CSV files.
+  `ExperimentStore::create_experiment` lost its `devices` argument (a device
+  joins by its own first commit).
+* **Coordinator:** a run holds the `ReactorDb` in the sink's writer slot.
+  `persist` builds the checkpoint and commits it with the pending records
+  (and, at the first start, the run configuration) through
+  `DataSink::commit`; the first start is rolled back (scripts stopped,
+  buffered records discarded) if that commit fails. Joining an existing run
+  loads the scripts from `scripts`, restores calibration from the
+  checkpoint, and rebuilds history and tail from the records in pages of
+  5000. A record the database refuses becomes `record_dropped`.
+* **Durability (deviation from §4):** no RPC to the supervisor for forced
+  commits. After a forced commit (start, stop, leave, shutdown, resume) the
+  reactor runs `wal_checkpoint(PASSIVE)` itself; it also does so every
+  5 min (`SELF_TICK`) as the fallback for a missing supervisor tick. A WAL
+  size threshold does not work as the signal: the WAL file never shrinks
+  after a reset (only TRUNCATE shrinks it), so its size says nothing about
+  unsynced frames. Cost: one fsync per reactor every 5 min plus one per
+  lifecycle change.
+* **Supervisor:** at start-up the current experiment's database is opened
+  (migrations, `quick_check`) and ticked; the durability tick runs in the
+  clock-trust loop every 60 s; the clock-trust check uses
+  `newest_commit_wall` from the databases; `ExperimentStore::close`
+  (TRUNCATE) at shutdown after the reactors stopped; the cached device list
+  is re-read from the database when a reactor reports `joined`.
+* **Tests:** the storage tests now cover experiments, the pointer (crash
+  injection), corrections (records and the `segments` table agree) and the
+  CSV export on the database; the coordinator tests read records and
+  checkpoints with SQL (`checkpoint_fallback_is_recorded` damages a
+  checkpoint row; the device-ID-mismatch test was dropped: rows are keyed
+  by device).
+* **Open:**
+  * A failed commit alerts and is retried at the next flush; the run is
+    not paused after repeated failures (§4 suggested it).
+  * A `quick_check` failure at supervisor start-up is logged; reactors still
+    try to open the database (and fail on real corruption).
+  * `chibio-api` still has the file-format types of the old layout
+    (`Packet`, `CheckpointManifest`, `HistoryFile`, `ReactorFile`,
+    `events::DATA_FALLBACK`, packet/checkpoint name helpers), unused now;
+    `record_dropped` has no constant there. Removing/adding them changes a
+    Phase 1 contract and needs sign-off.

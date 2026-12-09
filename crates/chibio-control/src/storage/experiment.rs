@@ -1,9 +1,16 @@
-//! Experiment folders and metadata (docs/STATE.md §1, §2, §3).
+//! Experiment folders, metadata and the current-experiment pointer
+//! (docs/STATE.md §1–§3; docs/SQLITE-STORAGE-PLAN.md).
 //!
-//! Ownership (STATE.md §2): the supervisor calls everything about
-//! `state/current_experiment.json`, `experiment.json` and `export/`; the
-//! reactor process calls the `reactor.json` / `scripts/` functions for its own
-//! device folder. Nothing here is written by two processes.
+//! The metadata (name, creation, join list, readable names, `ended`) lives in
+//! the experiment database `experiments/<folder>/experiment.sqlite`; the
+//! pointer `state/current_experiment.json` stays a JSON file.
+//!
+//! Ownership: the supervisor calls everything that writes (create, names,
+//! end, the pointer, the durability [`tick`](ExperimentStore::tick)); it keeps
+//! one cached [`SupervisorDb`] connection for the experiment it writes to.
+//! Reactor processes only read here (their own rows are written through
+//! [`ReactorDb`](super::db::ReactorDb)); a device joins the list by its first
+//! commit.
 //!
 //! # Decisions
 //! * `create_experiment` does not set the current pointer; the supervisor
@@ -13,33 +20,21 @@
 //!   interrupted between marking and deleting the pointer: the pointer is
 //!   deleted and there is no current experiment (no fallback scan, which would
 //!   revive an older run).
-//! * Reactor snapshots are immutable: `reactor.json` is written last (it
-//!   commits the snapshot) and an existing one is never overwritten.
+//! * Folders without `experiment.sqlite` (written by earlier builds) are
+//!   "old format": skipped (logged at debug level), never deleted.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
-use chibio_api::data::{
-    CurrentExperimentFile, ExperimentFile, ReactorFile, SCHEMA_VERSION, ScriptSnapshot, experiment_folder_name,
-    is_valid_script_name,
-};
+use chibio_api::data::{CurrentExperimentFile, ExperimentFile, SCHEMA_VERSION, experiment_folder_name};
 use chibio_api::ids::DeviceId;
 use chibio_api::time::ClockTrust;
-use chibio_api::vars::{VarName, Value};
 use chibio_clock::{Clock, EpochMs};
 
+use super::db::{DbError, DbReader, ExperimentMeta, SupervisorDb, TickReport, db_path};
 use super::io::{list_names, read_json, to_json_pretty};
-use super::{Io, Layout, Result, StorageError, sha256_hex};
-
-/// A script to snapshot at the first start.
-#[derive(Clone, Debug)]
-pub struct ScriptSource {
-    /// Script name (`[a-z][a-z0-9_]*`, not reserved).
-    pub name: String,
-    /// Where it came from (information only, e.g. `scripts/std/thermostat.rhai`).
-    pub origin: String,
-    pub source: String,
-}
+use super::{Io, Layout, Result, StorageError};
 
 /// The current experiment as found by [`ExperimentStore::current_experiment`].
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +50,8 @@ pub struct ExperimentStore {
     layout: Layout,
     io: Io,
     clock: Arc<dyn Clock>,
+    /// The supervisor's connection to the experiment it last wrote to.
+    sup: Arc<Mutex<Option<(String, SupervisorDb)>>>,
 }
 
 fn check_folder(folder: &str) -> Result<()> {
@@ -72,9 +69,26 @@ fn check_schema(schema: u32, what: &str) -> Result<()> {
     }
 }
 
+/// The metadata of an experiment database as the `ExperimentFile` contract
+/// type: `devices` are the joined ones in join order.
+fn experiment_file(r: &DbReader) -> Result<ExperimentFile> {
+    let m = r.experiment()?;
+    let devs = r.devices()?;
+    Ok(ExperimentFile {
+        schema: SCHEMA_VERSION,
+        name: m.name,
+        folder: m.folder,
+        created: m.created,
+        created_clock: m.created_clock,
+        devices: devs.iter().filter(|d| d.joined_at.is_some()).map(|d| d.device_id.clone()).collect(),
+        reactor_names: devs.into_iter().filter_map(|d| d.name.map(|n| (d.device_id, n))).collect(),
+        ended: m.ended,
+    })
+}
+
 impl ExperimentStore {
     pub fn new(layout: Layout, io: Io, clock: Arc<dyn Clock>) -> Self {
-        ExperimentStore { layout, io, clock }
+        ExperimentStore { layout, io, clock, sup: Arc::new(Mutex::new(None)) }
     }
 
     pub fn layout(&self) -> &Layout {
@@ -85,14 +99,19 @@ impl ExperimentStore {
         &self.io
     }
 
+    /// `experiments/<folder>/experiment.sqlite`.
+    pub fn db_path(&self, folder: &str) -> PathBuf {
+        db_path(&self.layout.experiment_dir(folder))
+    }
+
     /// Supervisor start-up: deletes leftover `*.tmp` in `state/` and in every
-    /// experiment folder (`experiment.json.tmp`).
+    /// experiment folder (an interrupted `create_experiment`).
     pub fn cleanup_stale_tmp(&self) -> Result<()> {
         let mut dirs = vec![self.layout.root_state_dir()];
         dirs.extend(list_names(&self.layout.experiments_dir()).into_iter().map(|f| self.layout.experiment_dir(&f)));
         for d in dirs {
             for n in list_names(&d) {
-                if n.ends_with(".tmp") {
+                if n.ends_with(".tmp") || n.ends_with(".tmp-journal") {
                     self.io.remove_tree(&d.join(n))?;
                 }
             }
@@ -100,31 +119,30 @@ impl ExperimentStore {
         Ok(())
     }
 
-    /// Reactor start-up: deletes leftover `*.tmp` in the device folder and its
-    /// `scripts/` (checkpoints and packets are cleaned by their own owners).
-    pub fn cleanup_device_tmp(&self, folder: &str, device: &DeviceId) -> Result<()> {
+    /// Runs `f` on the supervisor's connection to `folder` (opened, migrated
+    /// and checked on first use).
+    fn with_sup<T>(&self, folder: &str, f: impl FnOnce(&SupervisorDb) -> std::result::Result<T, DbError>) -> Result<T> {
         check_folder(folder)?;
-        for d in [self.layout.device_dir(folder, device), self.layout.scripts_dir(folder, device)] {
-            for n in list_names(&d) {
-                if n.ends_with(".tmp") {
-                    self.io.remove_tree(&d.join(n))?;
-                }
-            }
+        let mut g = self.sup.lock().unwrap_or_else(|e| e.into_inner());
+        if g.as_ref().is_none_or(|(f, _)| f != folder) {
+            *g = None;
+            let db = SupervisorDb::open(&self.db_path(folder))?;
+            *g = Some((folder.to_string(), db));
         }
-        Ok(())
+        let (_, db) = g.as_ref().expect("opened above");
+        Ok(f(db)?)
     }
 
     // ----- experiments -----
 
-    /// Creates `experiments/<created>_<name>[-n]/` and its `experiment.json`.
-    /// `created` must be a trusted time (the caller applies `confirm_time`
-    /// first if needed).
+    /// Creates `experiments/<created>_<name>[-n]/` and its database with the
+    /// experiment row (and the given readable names). `created` must be a
+    /// trusted time (the caller applies `confirm_time` first if needed).
     pub fn create_experiment(
         &self,
         name: &str,
         created: EpochMs,
         created_clock: ClockTrust,
-        devices: Vec<DeviceId>,
         reactor_names: BTreeMap<DeviceId, String>,
     ) -> Result<ExperimentFile> {
         let base = experiment_folder_name(created, name);
@@ -138,40 +156,36 @@ impl ExperimentStore {
                 Err(e) => return Err(e),
             }
         };
-        let exp = ExperimentFile {
-            schema: SCHEMA_VERSION,
-            name: name.to_string(),
-            folder: folder.clone(),
-            created,
-            created_clock,
-            devices,
-            reactor_names,
-            ended: None,
-        };
-        self.write_experiment(&exp)?;
         self.io.sync(&self.layout.experiments_dir())?;
-        Ok(exp)
+        let meta = ExperimentMeta { folder: folder.clone(), name: name.to_string(), created, created_clock, ended: None };
+        let db = SupervisorDb::create(&self.db_path(&folder), &meta)?;
+        for (d, n) in &reactor_names {
+            db.set_name(d, Some(n))?;
+        }
+        db.tick()?;
+        *self.sup.lock().unwrap_or_else(|e| e.into_inner()) = Some((folder.clone(), db));
+        self.read_experiment(&folder)
     }
 
-    fn write_experiment(&self, exp: &ExperimentFile) -> Result<()> {
-        let path = self.layout.experiment_file(&exp.folder);
-        self.io.write_atomic(&path, &to_json_pretty(&path, exp)?)
-    }
-
+    /// The experiment's metadata (read-only; any process).
     pub fn read_experiment(&self, folder: &str) -> Result<ExperimentFile> {
         check_folder(folder)?;
-        let e: ExperimentFile = read_json(&self.layout.experiment_file(folder))?;
-        check_schema(e.schema, "experiment.json")?;
-        Ok(e)
+        let r = DbReader::open(&self.db_path(folder))?;
+        experiment_file(&r)
     }
 
     /// All readable experiments, oldest first (by `created`, then folder).
-    /// Folders without a readable `experiment.json` are skipped.
+    /// Folders without a readable database are skipped (logged).
     pub fn list_experiments(&self) -> Vec<ExperimentFile> {
         let mut v: Vec<ExperimentFile> = list_names(&self.layout.experiments_dir())
             .iter()
+            .filter(|f| self.layout.experiment_dir(f).is_dir())
             .filter_map(|f| match self.read_experiment(f) {
                 Ok(e) => Some(e),
+                Err(StorageError::NotFound(_)) => {
+                    tracing::debug!("experiment folder {f}: old format (no experiment.sqlite), skipped");
+                    None
+                }
                 Err(e) => {
                     tracing::warn!("skipping experiment folder {f}: {e}");
                     None
@@ -182,44 +196,49 @@ impl ExperimentStore {
         v
     }
 
-    /// Atomic read-modify-write of `experiment.json`.
-    pub fn update_experiment(&self, folder: &str, f: impl FnOnce(&mut ExperimentFile)) -> Result<ExperimentFile> {
-        let mut e = self.read_experiment(folder)?;
-        f(&mut e);
-        e.folder = folder.to_string();
-        self.write_experiment(&e)?;
-        Ok(e)
-    }
-
-    /// Appends `device` to `devices` (idempotent; join order is kept).
-    pub fn add_device(&self, folder: &str, device: &DeviceId) -> Result<ExperimentFile> {
-        let e = self.read_experiment(folder)?;
-        if e.devices.contains(device) {
-            return Ok(e);
-        }
-        self.update_experiment(folder, |e| e.devices.push(device.clone()))
+    /// The experiment, with `device` in its join list if it has joined. A
+    /// device joins by its reactor process's first commit; this only re-reads.
+    pub fn add_device(&self, folder: &str, _device: &DeviceId) -> Result<ExperimentFile> {
+        self.read_experiment(folder)
     }
 
     /// Sets (or with `None` removes) the readable name of a reactor.
     pub fn set_reactor_name(&self, folder: &str, device: &DeviceId, name: Option<&str>) -> Result<ExperimentFile> {
-        self.update_experiment(folder, |e| match name {
-            Some(n) => {
-                e.reactor_names.insert(device.clone(), n.to_string());
-            }
-            None => {
-                e.reactor_names.remove(device);
-            }
-        })
+        self.with_sup(folder, |db| db.set_name(device, name))?;
+        self.read_experiment(folder)
     }
 
     /// Marks the experiment ended at `ended` (idempotent: an earlier `ended`
-    /// is kept). The caller then calls [`clear_current`](Self::clear_current).
+    /// is kept), makes the database durable and closes the supervisor's
+    /// connection (truncating the WAL). The caller then calls
+    /// [`clear_current`](Self::clear_current).
     pub fn end_experiment(&self, folder: &str, ended: EpochMs) -> Result<ExperimentFile> {
+        self.with_sup(folder, |db| db.end(ended).map(|_| ()))?;
         let e = self.read_experiment(folder)?;
-        if e.ended.is_some() {
-            return Ok(e);
+        self.close();
+        Ok(e)
+    }
+
+    /// The durability tick (once a minute, by the supervisor): commits of
+    /// every process become durable (`wal_checkpoint(PASSIVE)`).
+    pub fn tick(&self, folder: &str) -> Result<TickReport> {
+        self.with_sup(folder, |db| db.tick())
+    }
+
+    /// Clean shutdown of the supervisor: a final truncating checkpoint, then
+    /// the connection is closed.
+    pub fn close(&self) {
+        let taken = self.sup.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some((folder, db)) = taken {
+            if let Err(e) = db.shutdown_tick() {
+                tracing::warn!("final checkpoint of {folder}: {e}");
+            }
         }
-        self.update_experiment(folder, |e| e.ended = Some(ended))
+    }
+
+    /// Newest `last_commit_wall` of any checkpoint in `folder`.
+    pub fn newest_commit_wall(&self, folder: &str) -> Option<EpochMs> {
+        DbReader::open(&self.db_path(folder)).ok()?.newest_commit_wall().ok()?
     }
 
     // ----- current pointer -----
@@ -293,99 +312,5 @@ impl ExperimentStore {
             }
             None => Ok(None),
         }
-    }
-
-    // ----- reactor snapshot -----
-
-    /// Writes `<device>/scripts/<name>.rhai` for every script and then
-    /// `<device>/reactor.json` (written last: it commits the snapshot). Fails
-    /// with `AlreadyExists` if `reactor.json` exists; snapshots are immutable.
-    pub fn write_reactor_snapshot(
-        &self,
-        folder: &str,
-        device: &DeviceId,
-        first_start: EpochMs,
-        scripts: &[ScriptSource],
-        initial_values: BTreeMap<VarName, Value>,
-    ) -> Result<ReactorFile> {
-        check_folder(folder)?;
-        let rf = self.layout.reactor_file(folder, device);
-        if rf.exists() {
-            return Err(StorageError::AlreadyExists(rf));
-        }
-        let mut seen = std::collections::BTreeSet::new();
-        for s in scripts {
-            if !is_valid_script_name(&s.name) || !seen.insert(s.name.as_str()) {
-                return Err(StorageError::Invalid(format!("invalid or duplicate script name {:?}", s.name)));
-            }
-        }
-        let sdir = self.layout.scripts_dir(folder, device);
-        self.io.create_dir_all(&sdir)?;
-        let mut snaps = Vec::new();
-        for s in scripts {
-            let file = format!("scripts/{}.rhai", s.name);
-            let path = self.layout.device_dir(folder, device).join(&file);
-            self.io.write_atomic(&path, s.source.as_bytes())?;
-            snaps.push(ScriptSnapshot {
-                name: s.name.clone(),
-                file,
-                sha256: sha256_hex(s.source.as_bytes()),
-                origin: s.origin.clone(),
-            });
-        }
-        self.io.sync(&self.layout.device_dir(folder, device))?;
-        let file = ReactorFile { schema: SCHEMA_VERSION, device_id: device.clone(), first_start, scripts: snaps, initial_values };
-        self.io.write_atomic(&rf, &to_json_pretty(&rf, &file)?)?;
-        self.io.sync(&self.layout.experiment_dir(folder))?;
-        Ok(file)
-    }
-
-    /// `reactor.json` of the device, if it exists.
-    pub fn read_reactor(&self, folder: &str, device: &DeviceId) -> Result<Option<ReactorFile>> {
-        check_folder(folder)?;
-        match read_json::<ReactorFile>(&self.layout.reactor_file(folder, device)) {
-            Ok(r) => {
-                check_schema(r.schema, "reactor.json")?;
-                if &r.device_id != device {
-                    return Err(StorageError::Invalid("reactor.json: device id mismatch".into()));
-                }
-                Ok(Some(r))
-            }
-            Err(StorageError::NotFound(_)) => Ok(None),
-            Err(e) => Err(e),
-        }
-    }
-
-    /// Checks that every snapshot listed in `reactor.json` exists with the
-    /// recorded hash (STATE.md 3.3: otherwise the run refuses to start).
-    pub fn verify_snapshot(&self, folder: &str, device: &DeviceId, reactor: &ReactorFile) -> Result<()> {
-        for s in &reactor.scripts {
-            let src = self.read_script(folder, device, s)?;
-            if sha256_hex(src.as_bytes()) != s.sha256 {
-                return Err(StorageError::Invalid(format!("script {}: snapshot hash differs from reactor.json", s.name)));
-            }
-        }
-        Ok(())
-    }
-
-    /// Source of a snapshotted script (not verified; see `verify_snapshot`).
-    pub fn read_script(&self, folder: &str, device: &DeviceId, s: &ScriptSnapshot) -> Result<String> {
-        let expected = format!("scripts/{}.rhai", s.name);
-        if s.file != expected {
-            return Err(StorageError::Invalid(format!("script {}: unexpected path {}", s.name, s.file)));
-        }
-        let path = self.layout.device_dir(folder, device).join(&s.file);
-        std::fs::read_to_string(&path).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                StorageError::NotFound(path)
-            } else {
-                StorageError::Io { path, source: e }
-            }
-        })
-    }
-
-    /// Script name to hash, as expected by `CheckpointLoader::load`.
-    pub fn script_hashes(reactor: &ReactorFile) -> BTreeMap<String, String> {
-        reactor.scripts.iter().map(|s| (s.name.clone(), s.sha256.clone())).collect()
     }
 }

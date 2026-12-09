@@ -1,9 +1,8 @@
 //! A standard-like experiment (thermostat + OD cycle) over 48 h of simulated
-//! time: data packets, checkpoint rate, CSV export.
+//! time: records, checkpoint rate, CSV export.
 
 use super::*;
 use chibio_api::control::ExportRequest;
-use chibio_api::data::{CheckpointManifest, Packet};
 use chibio_api::ids::Output;
 
 use crate::storage::export_csv;
@@ -45,15 +44,15 @@ fn standard_experiment_48h() {
         "only {ckpts} checkpoints in {minutes} min (dirty every minute)"
     );
     // Only the two newest are kept.
-    let state_dir = rig.exps.layout().checkpoint_dir(&rig.exp.folder, &rig.id);
-    let kept: Vec<_> = std::fs::read_dir(&state_dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
+    let kept = db_checkpoints(&rig);
     assert_eq!(kept.len(), 2, "{kept:?}");
-    let newest = state_dir.join(format!("ckpt-{ckpts:06}/MANIFEST.json"));
-    let m: CheckpointManifest = serde_json::from_slice(&std::fs::read(newest).unwrap()).unwrap();
-    assert_eq!(m.script_hashes.len(), 2);
+    assert_eq!(kept[1].0, ckpts);
+    let rc = crate::storage::db::DbReader::open(&rig.exps.db_path(&rig.exp.folder))
+        .unwrap()
+        .run_config(&rig.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(rc.scripts.len(), 2);
 
     rig.stop(&c);
     assert!(matches!(
@@ -93,20 +92,8 @@ fn standard_experiment_48h() {
     let st = c.status().unwrap();
     assert_eq!(st.last_flushed_seq, recs.last().unwrap().seq);
 
-    // Packets: ≤ 64 KiB each (one flush is far smaller), contiguous.
-    let data_dir = rig.exps.layout().data_dir(&rig.exp.folder, &rig.id);
-    let mut names: Vec<String> = std::fs::read_dir(&data_dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    assert!(names.len() > 20, "{} packet files", names.len());
-    for n in &names {
-        let bytes = std::fs::read(data_dir.join(n)).unwrap();
-        assert!(bytes.len() <= 64 * 1024, "{n}: {} bytes", bytes.len());
-        let p: Packet = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(p.device_id, rig.id);
-    }
+    // The database has every record.
+    assert_eq!(db_records(&rig), recs);
 
     // History stays bounded.
     let h = c.history(Default::default()).unwrap();

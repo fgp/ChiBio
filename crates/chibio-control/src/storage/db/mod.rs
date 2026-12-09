@@ -44,6 +44,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags};
 
 pub use convert::VType;
+pub(crate) use convert::validate_record;
 pub use reactor::{
     CheckpointData, CheckpointFallback, Commit, CommitReport, Loaded, LoadedCheckpoint, ReactorDb, RunConfig,
     ScriptRow,

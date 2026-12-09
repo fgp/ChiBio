@@ -1,47 +1,28 @@
-//! Persistent storage layer (WP 3.2a; docs/STATE.md, REFACTORING.md §5.4.7,
-//! §5.4.8, §5.4.11, §5.5).
+//! Persistent storage layer (docs/STATE.md, docs/SQLITE-STORAGE-PLAN.md;
+//! REFACTORING.md §5.4.7, §5.4.8, §5.4.11, §5.5).
 //!
 //! A pure library: no scripts, no runtime, no threads. The coordinator
-//! (WP 3.2b) decides *what* is stored and *when*; this module knows *how* to
-//! put it on disk so that a crash at any instant leaves a usable state.
+//! decides *what* is stored and *when*; this module knows *how*.
 //!
 //! | Module | Content |
 //! |---|---|
-//! | [`io`] | `Io`: every filesystem step goes through it (fsync/rename/delete), with crash injection for tests |
+//! | [`db`] | the experiment database `experiment.sqlite`: `SupervisorDb`, `ReactorDb` (records + checkpoint in one transaction), `DbReader` |
+//! | [`experiment`] | `ExperimentStore`: experiment folders and metadata (in the database), the current-experiment pointer (JSON), the durability tick |
+//! | [`io`] | `Io`: atomic file writes (the pointer, CSV exports), with crash injection for tests |
 //! | [`layout`] | `Layout`: paths under the data root |
-//! | [`experiment`] | `ExperimentStore`: experiment folders, `experiment.json`, the current-experiment pointer, reactor snapshots |
-//! | [`checkpoint`] | `CheckpointWriter`, `CheckpointLoader` |
-//! | [`packets`] | `RecordWriter`, `RecordReader`, recovery |
 //! | [`corrections`] | `ClockCorrections`: applying `clock_confirmed` / `clock_unresolved` |
 //! | [`export`] | CSV export |
 //!
-//! # Threading and ownership
-//! Writers (`CheckpointWriter`, `RecordWriter`) are plain `&mut self` structs;
-//! the owner (one writer thread per reactor process) serialises access. Readers
-//! (`RecordReader`, `export`) are read-only and safe to run concurrently with
-//! the writer, also from another process: they never delete or rename
-//! anything. Cleanup of leftovers (`*.tmp`, stale versions) happens in
-//! `RecordWriter::open` / `CheckpointLoader::load` / `ExperimentStore::cleanup_*`,
-//! which run at process start-up while nobody else writes.
-//!
-//! # Decisions (the spec left them open)
-//! * Files are compact JSON, except the small metadata files, which are
-//!   pretty-printed.
-//! * Packet files exceed the limit only by a single oversized flush
-//!   (STATE.md 7.2 step 3); the size estimate of the "fits" branch includes a
-//!   small slack for the header, so such a version never exceeds it.
-//! * Events produced by recovery (`checkpoint_fallback`, `data_fallback`) are
-//!   *returned* as structs; the coordinator turns them into records, since it
-//!   owns `seq`, time and segment.
+//! Events produced by recovery (`checkpoint_fallback`) are *returned* as
+//! structs; the coordinator turns them into records, since it owns `seq`,
+//! time and segment.
 
-pub mod checkpoint;
 pub mod corrections;
 pub mod db;
 pub mod experiment;
 pub mod export;
 pub mod io;
 pub mod layout;
-pub mod packets;
 #[cfg(test)]
 mod tests;
 
@@ -50,45 +31,29 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-pub use checkpoint::{
-    CheckpointFallback, CheckpointLoader, CheckpointPayload, CheckpointWriter, LoadOutcome, LoadedCheckpoint,
-    WriteOutcome,
-};
-pub use corrections::{ClockCorrections, CorrectedTime, TimeState, clock_confirmed_draft, clock_unresolved_draft};
-pub use experiment::{CurrentExperiment, ExperimentStore, ScriptSource};
+pub use corrections::{ClockCorrections, CorrectedTime, TimeState};
+pub use db::DbError;
+pub use experiment::{CurrentExperiment, ExperimentStore};
 pub use export::export_csv;
 pub use io::Io;
 pub use layout::Layout;
-pub use packets::{DataFallback, OpenReport, PacketProblem, ReadResult, RecordDraft, RecordReader, RecordWriter};
 
 /// Default data root in production (D7).
 pub const DEFAULT_DATA_DIR: &str = "/root/chibio";
 
-/// Limits and intervals (D20, D21). The defaults are the decided values.
+/// Intervals (D20, D21). The defaults are the decided values.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StorageConfig {
-    /// Packet size limit in bytes (default 64 KiB = 65 536).
-    pub packet_limit_bytes: usize,
     /// Data flush interval in seconds (default 60).
     pub flush_interval_s: u64,
     /// Minimum time between (non-forced) checkpoints in seconds (default 60).
     pub checkpoint_interval_s: u64,
-    /// Valid checkpoints kept (default 2).
-    pub checkpoints_kept: usize,
-    /// `.corrupt` checkpoint directories kept (default 5).
-    pub corrupt_kept: usize,
 }
 
 impl Default for StorageConfig {
     fn default() -> Self {
-        StorageConfig {
-            packet_limit_bytes: 64 * 1024,
-            flush_interval_s: 60,
-            checkpoint_interval_s: 60,
-            checkpoints_kept: 2,
-            corrupt_kept: 5,
-        }
+        StorageConfig { flush_interval_s: 60, checkpoint_interval_s: 60 }
     }
 }
 
@@ -118,10 +83,20 @@ pub enum StorageError {
     AlreadyExists(PathBuf),
     #[error("not found: {}", .0.display())]
     NotFound(PathBuf),
-    /// Checkpoints exist but none is valid (STATE.md 5.4 step 4); the run must
-    /// not resume. `errors` lists `(seq, reason)`, newest first.
-    #[error("no valid checkpoint ({} tried)", errors.len())]
-    NoValidCheckpoint { errors: Vec<(u64, String)> },
+    /// The experiment database.
+    #[error("{0}")]
+    Db(DbError),
+}
+
+impl From<DbError> for StorageError {
+    fn from(e: DbError) -> Self {
+        match e {
+            DbError::NotFound(p) => StorageError::NotFound(p),
+            DbError::AlreadyExists(p) => StorageError::AlreadyExists(p),
+            DbError::Invalid(m) => StorageError::Invalid(m),
+            e => StorageError::Db(e),
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, StorageError>;
