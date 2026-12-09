@@ -117,11 +117,10 @@ Side effects: the light script and the custom programs are attached at the
 join and switched on during the experiment as needed (as the legacy UI
 could).
 
-⚠ **Recording without controllers.** Samples are written after handler
-runs, so a joined reactor with no active controller records nothing but
-manual measurements (temperatures too: they are recorded by the scripts).
-Acceptable, or should the runtime record the sensors of a joined reactor
-on its own (e.g. `temp.*` every minute)?
+**Recording without controllers** (decided, user 2026-12-09): nothing
+extra. Samples are written after handler runs of active scripts (and for
+manual measurements), so a joined reactor with no controller on records
+only manual measurements; the runtime does not log the sensors on its own.
 
 Touches: `chibio-api` (`ReactorControl`, `RunState`, `RunConfig`,
 `ScriptState`, events), the runtime (engine, timers, ownership),
