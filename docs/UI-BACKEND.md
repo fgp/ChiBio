@@ -149,13 +149,11 @@ Workflow: UI-REDESIGN.md §3.7a. Backend parts:
 * **`scripts/std/od_calibration.rhai`** (new). Owns `stir`. Options:
   `true_od` (default 0), the settling parameters (EW factor, relative
   tolerance, `n_min`, interval, temperature tolerance and hold time),
-  `stir_level`, `wait_temperature` (bool, default true: wait until the
-  temperature is within tolerance of `thermostat.target` before measuring;
-  the UI clears it when the thermostat is not active, since a script cannot
-  see whether another script is active; review B-S3). `od_calibration`
-  requires `thermostat` in the same run configuration (checked at the
-  join). The temperature is taken with `read_temperatures()`, not from the
-  sampled `temp.ir`. Exports: `zero` (persisted), `calibrated` (bool,
+  `stir_level`. The temperature is taken with `read_temperatures()`, not
+  from the sampled `temp.ir`. If the thermostat is not active, the
+  temperature wait may not finish; the user cancels the calibration
+  (decided, user 2026-12-09, rejecting review B-S3: no UI logic for this;
+  a fix, if ever, belongs in the backend). Exports: `zero` (persisted), `calibrated` (bool,
   persisted), `status` (`waiting_temperature` / `measuring` / `settled`),
   progress values (readings, mean, standard error,
   slope, temperature deviation), `message`. The script alone decides when
