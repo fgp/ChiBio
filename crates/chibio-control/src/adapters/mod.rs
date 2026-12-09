@@ -11,6 +11,13 @@
 //! Tests (and the script runtime's tests) can call [`RawAdapters::step`]
 //! directly, on any clock. All waits are `Clock` waits.
 //!
+//! # Locks
+//! `st` (the believed state) is the *step lock*: only `step` and `shutdown`
+//! take it, and they hold it across their HAL calls. Everything that serves an
+//! API call or a script (`status`, `read_temperatures`, `observe_boot_epoch`)
+//! uses the leaf locks `view`, `sampler` and `known_epoch` instead, so none of
+//! them waits for a HAL call of the adapter thread.
+//!
 //! # Leases
 //! Resources owned by a script or by `manual` are leased from the HAL: one
 //! lease per owner and *batch* of resources (holder `"<device-id>/<owner>"`,
@@ -227,8 +234,24 @@ struct State {
     /// What the HAL is believed to have per output (absent = 0; NaN = unknown).
     applied: HashMap<Output, f64>,
     pumps: HashMap<PumpId, PumpState>,
-    errors: BTreeMap<String, String>,
+    /// Leases whose `release` failed with an unknown outcome: retried on the
+    /// next passes (bounded), so a stopped script's outputs are not left on
+    /// until the lease expires (CONCURRENCY-REVIEW.md C9).
+    pending_release: Vec<(LeaseId, u32)>,
     dropped: bool,
+}
+
+/// How often a failed `release` is retried before it is left to the lease
+/// expiry (≤ 30 s) and the output TTLs.
+const MAX_RELEASE_ATTEMPTS: u32 = 5;
+
+/// What [`RawAdapters::status`] reports. A leaf lock, never held across a HAL
+/// call: `status()` must not wait for the adapter thread
+/// (CONCURRENCY-REVIEW.md C1).
+#[derive(Default)]
+struct View {
+    leases: usize,
+    errors: BTreeMap<String, String>,
 }
 
 struct Sampler {
@@ -306,7 +329,11 @@ pub struct RawAdapters {
     stopped: AtomicBool,
     reapply: AtomicBool,
     known_epoch: Mutex<Option<u64>>,
+    /// The step lock: only `step` and `shutdown` take it (and hold it across
+    /// their HAL calls, which also serialises concurrent steps). Nothing that
+    /// serves an API call or a script takes it; those use `view`.
     st: Mutex<State>,
+    view: Mutex<View>,
     sampler: Mutex<Sampler>,
 }
 
@@ -347,6 +374,7 @@ impl RawAdapters {
             reapply: AtomicBool::new(false),
             known_epoch: Mutex::new(None),
             st: Mutex::new(State::default()),
+            view: Mutex::new(View::default()),
             sampler: Mutex::new(Sampler {
                 next_sample: now,
                 last_ir: now,
@@ -362,12 +390,31 @@ impl RawAdapters {
 
     /// Current status.
     pub fn status(&self) -> AdapterStatus {
-        let st = self.lock_st();
+        let (leases, errors) = {
+            let v = self.lock_view();
+            (v.leases, v.errors.clone())
+        };
         AdapterStatus {
-            leases: st.leases.len(),
-            errors: st.errors.clone(),
+            leases,
+            errors,
             boot_epoch: *self.known_epoch.lock().unwrap_or_else(|e| e.into_inner()),
         }
+    }
+
+    fn lock_view(&self) -> MutexGuard<'_, View> {
+        self.view.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set_err(&self, key: &str, msg: String) {
+        self.lock_view().errors.insert(key.to_string(), msg);
+    }
+
+    fn clear_err(&self, key: &str) {
+        self.lock_view().errors.remove(key);
+    }
+
+    fn publish(&self, st: &State) {
+        self.lock_view().leases = st.leases.len();
     }
 
     fn lock_st(&self) -> MutexGuard<'_, State> {
@@ -381,21 +428,45 @@ impl RawAdapters {
     // ---- boot_epoch --------------------------------------------------------
 
     /// Makes the next `step` re-apply every desired output, e.g. after the
-    /// HAL process restarted (its `boot_epoch` starts at 1 again).
+    /// HAL process restarted. Also forgets the last seen `boot_epoch`: it
+    /// starts at 1 again in a new HAL process.
     pub fn force_reapply(&self) {
+        *self.known_epoch.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.reapply.store(true, Ordering::SeqCst);
         self.wake.raise();
     }
 
-    /// Reports a `boot_epoch` seen anywhere (lease grant, `info`, spectrum). A
-    /// change from the last seen value makes the next `step` re-apply every
-    /// desired output.
+    /// Reports a `boot_epoch` seen anywhere (`info`, spectrum). Only an
+    /// *increase* makes the next `step` re-apply every desired output; a
+    /// stale (lower) report that overtook a newer one on another thread is
+    /// ignored, so one re-initialisation causes one re-apply and one pump
+    /// dose (CONCURRENCY-REVIEW.md C8).
     pub fn observe_boot_epoch(&self, epoch: u64) {
+        self.note_epoch(epoch, false);
+    }
+
+    /// Like [`observe_boot_epoch`](Self::observe_boot_epoch) for a lease
+    /// grant on the adapter thread, which is ordered against the HAL: any
+    /// difference counts (a lower epoch means the HAL restarted).
+    fn observe_grant_epoch(&self, epoch: u64) {
+        self.note_epoch(epoch, true);
+    }
+
+    fn note_epoch(&self, epoch: u64, authoritative: bool) {
         let changed = {
             let mut k = self.known_epoch.lock().unwrap_or_else(|e| e.into_inner());
-            let changed = k.is_some_and(|old| old != epoch);
-            *k = Some(epoch);
-            changed
+            match *k {
+                Some(old) if epoch < old && !authoritative => return,
+                Some(old) if epoch == old => false,
+                Some(_) => {
+                    *k = Some(epoch);
+                    true
+                }
+                None => {
+                    *k = Some(epoch);
+                    false
+                }
+            }
         };
         let _ = self.store.write(
             "device.boot_epoch",
@@ -432,24 +503,19 @@ impl RawAdapters {
                     }
                 }
                 if t.ir.is_some() && !t.ir_glitch {
-                    self.sampler
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .last_ir = now;
+                    // Under the sampler lock, so a concurrent `update_age`
+                    // cannot write an older age after this one.
+                    let mut s = self.sampler.lock().unwrap_or_else(|e| e.into_inner());
+                    s.last_ir = now;
+                    s.last_age = 0.0;
                     let _ = self
                         .store
                         .write("temp.age", Value::Float(0.0), Writer::Runtime);
-                    self.sampler
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .last_age = 0.0;
                 }
-                self.lock_st().errors.remove("sampler");
+                self.clear_err("sampler");
             }
             Err(e) => {
-                self.lock_st()
-                    .errors
-                    .insert("sampler".into(), e.to_string());
+                self.set_err("sampler", e.to_string());
             }
         }
         res
@@ -471,20 +537,22 @@ impl RawAdapters {
                     .store
                     .write("device.led_version", Value::Int(ver), Writer::Runtime);
                 self.observe_boot_epoch(info.boot_epoch);
-                self.lock_st().errors.remove("info");
+                self.clear_err("info");
             }
             Err(e) => {
-                self.lock_st().errors.insert("info".into(), e.to_string());
+                self.set_err("info", e.to_string());
             }
         }
     }
 
     fn update_age(&self, now: MonoTime) {
+        // The write is under the sampler lock (order: sampler → store, never
+        // the reverse), so it cannot overtake a fresher `temp.age = 0` from
+        // `read_temperatures`.
         let mut s = self.sampler.lock().unwrap_or_else(|e| e.into_inner());
         let age = now.saturating_duration_since(s.last_ir).as_secs_f64();
         if (age - s.last_age).abs() >= 1.0 {
             s.last_age = age;
-            drop(s);
             let _ = self
                 .store
                 .write("temp.age", Value::Float(age), Writer::Runtime);
@@ -548,12 +616,13 @@ impl RawAdapters {
 
     // ---- error bookkeeping -------------------------------------------------------
 
-    fn note(&self, st: &mut State, key: &str, e: &HalError) {
+    fn note(&self, key: &str, e: &HalError) {
         let msg = e.to_string();
-        if st.errors.get(key) != Some(&msg) {
+        let mut v = self.lock_view();
+        if v.errors.get(key) != Some(&msg) {
             tracing::warn!(key, error = %msg, "adapter HAL operation failed");
         }
-        st.errors.insert(key.to_string(), msg);
+        v.errors.insert(key.to_string(), msg);
     }
 
     fn drop_lease(&self, st: &mut State, id: LeaseId) {
@@ -580,6 +649,7 @@ impl RawAdapters {
 
     fn device_gone(&self, st: &mut State) {
         st.leases.clear();
+        st.pending_release.clear();
         st.applied.clear();
         st.pumps.clear();
     }
@@ -616,7 +686,9 @@ impl RawAdapters {
             }
             st.dropped = false;
             self.reconcile(&mut st, now, &mut failed);
+            self.publish(&st);
             self.renew(&mut st, now, &mut failed);
+            self.publish(&st);
             if st.dropped || self.reapply.load(Ordering::SeqCst) {
                 continue;
             }
@@ -624,6 +696,7 @@ impl RawAdapters {
                 self.apply_outputs(&mut st, &desired, &mut failed);
                 self.apply_pumps(&mut st, &desired, now, &mut failed);
             }
+            self.publish(&st);
             if !st.dropped && !self.reapply.load(Ordering::SeqCst) {
                 break;
             }
@@ -657,9 +730,49 @@ impl RawAdapters {
         next.max(now)
     }
 
+    /// Releases a lease the adapters no longer want. If the outcome is
+    /// unknown (transport / bus error, timeout) the release is retried on the
+    /// next passes, a few times (C9): the HAL may never have seen it.
+    fn release_lease(&self, st: &mut State, id: LeaseId, failed: &mut bool) {
+        match self.reactor.release(id) {
+            Ok(()) => {
+                self.clear_err("release");
+            }
+            // Gone (expired or released before), device gone (the HAL safed
+            // it) or rejected: nothing more to do. Unknown outcome: retry.
+            Err(e) if classify(&e) == ErrClass::Ambiguous => {
+                self.note("release", &e);
+                *failed = true;
+                st.pending_release.push((id, 1));
+            }
+            Err(_) => {}
+        }
+    }
+
+    fn retry_releases(&self, st: &mut State, failed: &mut bool) {
+        for (id, attempts) in std::mem::take(&mut st.pending_release) {
+            match self.reactor.release(id) {
+                Ok(()) => {
+                    self.clear_err("release");
+                }
+                Err(e) if classify(&e) == ErrClass::Ambiguous => {
+                    self.note("release", &e);
+                    *failed = true;
+                    if attempts + 1 < MAX_RELEASE_ATTEMPTS {
+                        st.pending_release.push((id, attempts + 1));
+                    } else {
+                        tracing::error!(lease = ?id, "giving up releasing a lease; it expires by itself");
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
     /// Takes leases for newly owned resources and releases leases whose
     /// resources changed owner.
     fn reconcile(&self, st: &mut State, now: MonoTime, failed: &mut bool) {
+        self.retry_releases(st, failed);
         let owned = self.owned_resources();
         // Release leases that no longer match ownership.
         let mut i = 0;
@@ -671,13 +784,7 @@ impl RawAdapters {
                 .any(|r| owned.get(r) != Some(&rec.owner))
             {
                 let rec = st.leases.remove(i);
-                match self.reactor.release(rec.id) {
-                    Ok(()) | Err(HalError::LeaseExpired { .. }) => {}
-                    Err(e) => {
-                        self.note(st, "release", &e);
-                        *failed = true;
-                    }
-                }
+                self.release_lease(st, rec.id, failed);
                 self.forget_resources(st, &rec.resources);
                 continue;
             }
@@ -706,7 +813,7 @@ impl RawAdapters {
                 self.cfg.lease_duration,
             ) {
                 Ok(g) => {
-                    st.errors.remove("acquire");
+                    self.clear_err("acquire");
                     self.forget_resources(st, &resources);
                     st.leases.push(LeaseRec {
                         id: g.lease,
@@ -714,10 +821,10 @@ impl RawAdapters {
                         resources,
                         renew_at: now + self.cfg.renew_every(),
                     });
-                    self.observe_boot_epoch(g.boot_epoch);
+                    self.observe_grant_epoch(g.boot_epoch);
                 }
                 Err(e) => {
-                    self.note(st, "acquire", &e);
+                    self.note("acquire", &e);
                     *failed = true;
                     if classify(&e) == ErrClass::DeviceGone {
                         self.device_gone(st);
@@ -739,7 +846,7 @@ impl RawAdapters {
         for rec in due {
             match self.reactor.renew(rec.id, self.cfg.lease_duration) {
                 Ok(g) => {
-                    st.errors.remove("renew");
+                    self.clear_err("renew");
                     if let Some(l) = st.leases.iter_mut().find(|l| l.id == rec.id) {
                         l.renew_at = now + self.cfg.renew_every();
                     }
@@ -752,10 +859,10 @@ impl RawAdapters {
                             }
                         }
                     }
-                    self.observe_boot_epoch(g.boot_epoch);
+                    self.observe_grant_epoch(g.boot_epoch);
                 }
                 Err(e) => {
-                    self.note(st, "renew", &e);
+                    self.note("renew", &e);
                     *failed = true;
                     match classify(&e) {
                         ErrClass::LeaseGone => self.drop_lease(st, rec.id),
@@ -820,13 +927,13 @@ impl RawAdapters {
                     Ok(()) => {
                         for l in &levels {
                             st.applied.insert(l.output, l.level);
-                            st.errors.remove(&l.output.to_string());
+                            self.clear_err(&l.output.to_string());
                         }
                     }
                     Err(e) => {
                         *failed = true;
                         for l in &levels {
-                            self.note(st, &l.output.to_string(), &e);
+                            self.note(&l.output.to_string(), &e);
                         }
                         match classify(&e) {
                             ErrClass::LeaseGone => {
@@ -911,11 +1018,11 @@ impl RawAdapters {
                 };
                 match result {
                     Ok(()) => {
-                        st.errors.remove(&key);
+                        self.clear_err(&key);
                     }
                     Err(e) => {
                         *failed = true;
-                        self.note(st, &key, &e);
+                        self.note(&key, &e);
                         match classify(&e) {
                             ErrClass::LeaseGone => {
                                 self.drop_lease(st, rec.id);
@@ -943,11 +1050,17 @@ impl RawAdapters {
     pub fn shutdown(&self) {
         let mut st = self.lock_st();
         let recs = std::mem::take(&mut st.leases);
-        for rec in recs {
-            let _ = self.reactor.release(rec.id);
+        let mut ids: Vec<LeaseId> = std::mem::take(&mut st.pending_release)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        ids.extend(recs.iter().map(|r| r.id));
+        for id in ids {
+            let _ = self.reactor.release(id);
         }
         st.applied.clear();
         st.pumps.clear();
+        self.publish(&st);
     }
 
     // ---- thread ------------------------------------------------------------------

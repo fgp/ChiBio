@@ -28,7 +28,7 @@ use chibio_clock::{Clock, EpochMs, MonoTime};
 
 use super::history;
 use crate::runtime::Recorder;
-use crate::storage::{ClockCorrections, RecordDraft, RecordWriter};
+use crate::storage::{ClockCorrections, RecordDraft, RecordWriter, StorageError};
 use crate::store::Store;
 
 /// Records kept in memory for `records()` (beyond those, the packets are
@@ -366,23 +366,59 @@ impl DataSink {
     /// Moves the pending records into the writer and flushes it; returns
     /// `last_flushed_seq` (0 without a writer). On error the records stay in
     /// the writer's buffer and the next flush retries.
+    ///
+    /// A record the writer refuses (`Invalid`: it can never be written) is
+    /// replaced by a `record_dropped` event with the same `seq`, so the stream
+    /// stays in step with the writer; any other error puts the record and
+    /// those after it back in front of `pending` for the next flush. Nothing
+    /// of the taken batch is lost either way.
     pub fn flush(&self) -> crate::storage::Result<u64> {
         let mut w = lock(&self.writer);
         let Some(writer) = w.as_mut() else {
             return Ok(0);
         };
         let pending = std::mem::take(&mut lock(&self.fast).pending);
-        for r in pending {
+        let mut it = pending.into_iter();
+        while let Some(r) = it.next() {
             let seq = r.seq;
-            let got = writer.push(RecordDraft {
-                body: r.body,
-                source: r.source,
+            let draft = RecordDraft {
+                body: r.body.clone(),
+                source: r.source.clone(),
                 slot: r.slot,
                 t_wall: r.t_wall,
                 t_exp: r.t_exp,
                 t_tentative: r.t_tentative,
                 segment: r.segment,
-            })?;
+            };
+            let got = match writer.push(draft) {
+                Ok(got) => got,
+                Err(StorageError::Invalid(why)) => {
+                    tracing::error!(seq, "dropping a record the writer refuses: {why}");
+                    let placeholder = RecordDraft {
+                        body: RecordBody::Event {
+                            event: "record_dropped".into(),
+                            data: serde_json::json!({"error": why}),
+                        },
+                        source: "runtime".into(),
+                        slot: r.slot,
+                        t_wall: r.t_wall,
+                        t_exp: if r.t_exp.is_finite() { r.t_exp } else { 0.0 },
+                        t_tentative: r.t_tentative,
+                        segment: r.segment,
+                    };
+                    match writer.push(placeholder) {
+                        Ok(got) => got,
+                        Err(e) => {
+                            self.requeue(std::iter::once(r).chain(it));
+                            return Err(e);
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.requeue(std::iter::once(r).chain(it));
+                    return Err(e);
+                }
+            };
             debug_assert_eq!(got, seq, "record seq out of step with the writer");
         }
         let r = writer.flush();
@@ -391,6 +427,36 @@ impl DataSink {
             self.flushed.store(seq, Ordering::SeqCst);
         }
         r
+    }
+
+    /// Test hook: appends a hand-made record (not in history or tail) that
+    /// the writer will refuse, with the next `seq`.
+    #[cfg(test)]
+    pub(crate) fn push_unwritable(&self) {
+        let mut f = lock(&self.fast);
+        let rec = Record {
+            seq: f.next_seq,
+            body: RecordBody::Event {
+                event: "unwritable".into(),
+                data: serde_json::json!({}),
+            },
+            source: "test".into(),
+            slot: f.slot,
+            t_wall: self.clock.wall(),
+            t_exp: f64::NAN,
+            t_tentative: false,
+            segment: 0,
+        };
+        f.next_seq += 1;
+        f.pending.push(rec);
+    }
+
+    /// Puts records back at the front of `pending` (they are older than
+    /// anything produced meanwhile).
+    fn requeue(&self, records: impl Iterator<Item = Record>) {
+        let mut f = lock(&self.fast);
+        let newer = std::mem::take(&mut f.pending);
+        f.pending = records.chain(newer).collect();
     }
 
     /// Flushes if records have waited for the flush interval since the last

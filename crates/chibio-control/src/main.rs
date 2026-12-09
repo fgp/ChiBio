@@ -11,7 +11,8 @@
 //!   file when the supervisor is unreachable.
 //! * SIGTERM / SIGINT: stop serving, stop the scripts, flush the records,
 //!   write a forced checkpoint (the run resumes after a restart), release the
-//!   leases, exit 0.
+//!   leases, exit 0. Bounded: a second signal, or 25 s, releases the leases
+//!   and exits 1 without the final checkpoint.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,6 +27,11 @@ use chibio_control::storage::DEFAULT_DATA_DIR;
 use chibio_rpc::client::{HalClient, SupervisorClient};
 use chibio_rpc::runtime::RpcRuntime;
 use clap::Parser;
+
+/// How long a clean shutdown may take before the process leaves anyway.
+const SHUTDOWN_BOUND: std::time::Duration = std::time::Duration::from_secs(25);
+/// How long the hurried exit waits for the leases to be released.
+const RELEASE_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Parser, Debug)]
 #[command(
@@ -127,7 +133,11 @@ fn main() -> anyhow::Result<()> {
     .context("serving ReactorControl")?;
     tracing::info!(socket = %socket.display(), "serving");
 
-    rt.handle().block_on(async {
+    // Wait for a signal; then shut down on a helper thread, bounded: a second
+    // signal or `SHUTDOWN_BOUND` ends the wait. Either way the leases are
+    // released (outputs go safe) before the process exits (CONCURRENCY-REVIEW.md
+    // C13).
+    let (mut term, mut int) = rt.handle().block_on(async {
         use tokio::signal::unix::{SignalKind, signal};
         let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
         let mut int = signal(SignalKind::interrupt()).expect("SIGINT handler");
@@ -135,10 +145,44 @@ fn main() -> anyhow::Result<()> {
             _ = term.recv() => tracing::info!("SIGTERM"),
             _ = int.recv() => tracing::info!("SIGINT"),
         }
+        (term, int)
     });
 
     server.shutdown();
-    coordinator.shutdown();
-    tracing::info!("checkpoint written; exiting");
-    Ok(())
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+    let c = coordinator.clone();
+    std::thread::Builder::new()
+        .name("shutdown".into())
+        .spawn(move || {
+            c.shutdown();
+            let _ = done_tx.send(());
+        })
+        .context("spawning the shutdown thread")?;
+    let clean = rt.handle().block_on(async {
+        tokio::select! {
+            _ = done_rx => true,
+            _ = term.recv() => { tracing::warn!("second SIGTERM: leaving at once"); false }
+            _ = int.recv() => { tracing::warn!("second SIGINT: leaving at once"); false }
+            _ = tokio::time::sleep(SHUTDOWN_BOUND) => {
+                tracing::error!("shutdown took longer than {SHUTDOWN_BOUND:?}: leaving");
+                false
+            }
+        }
+    });
+    if clean {
+        tracing::info!("checkpoint written; exiting");
+        return Ok(());
+    }
+    // Hurried exit: all-off through the lease release (bounded: it waits for
+    // the adapter's current HAL call), then out. The run resumes from the
+    // last checkpoint.
+    let c = coordinator.clone();
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let _ = std::thread::Builder::new().name("release".into()).spawn(move || {
+        c.release_all();
+        let _ = tx.send(());
+    });
+    let _ = rx.recv_timeout(RELEASE_BOUND);
+    tracing::error!("exiting without a final checkpoint");
+    std::process::exit(1);
 }

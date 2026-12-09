@@ -4,6 +4,7 @@
 //! clock participant; the test thread drives time with `run_until`.
 
 mod api;
+mod concurrency;
 mod lifecycle;
 mod resume;
 mod standard;

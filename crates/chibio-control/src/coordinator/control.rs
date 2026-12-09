@@ -43,19 +43,23 @@ impl ReactorControl for Coordinator {
 
     fn status(&self) -> ControlResult<ReactorStatus> {
         let i = &self.inner;
+        // `Inner.status` is a leaf lock: everything that needs another lock
+        // is collected first, and the cell is only cloned from
+        // (CONCURRENCY-REVIEW.md C1).
+        let adapter_epoch = i.adapters.status().boot_epoch;
+        let scripts = i.host.status();
+        let now = i.sink.now();
+        let last_flushed_seq = i.sink.last_flushed_seq();
+        let alerts = i.sink.alerts();
         let st = i.status.read().unwrap_or_else(|e| e.into_inner());
         let info = st.info.as_ref();
-        let now = i.sink.now();
         Ok(ReactorStatus {
             device_id: i.device.clone(),
             name: st.name.clone(),
             slot: info.and_then(|x| x.slot),
             hal_state: info.map(|x| x.state.clone()),
             led_version: info.and_then(|x| x.led_version),
-            boot_epoch: i
-                .adapters
-                .status()
-                .boot_epoch
+            boot_epoch: adapter_epoch
                 .or(info.map(|x| x.boot_epoch))
                 .unwrap_or(0),
             heater_lock: info.and_then(|x| x.heater_lock.clone()),
@@ -63,13 +67,13 @@ impl ReactorControl for Coordinator {
             experiment: st.experiment.clone(),
             joined: st.joined,
             run_config: st.run_config.clone(),
-            scripts: i.host.status(),
+            scripts,
             t_exp: now.map(|n| n.1),
             segment: now.map(|n| n.3),
             t_tentative: now.is_some_and(|n| n.2),
             last_checkpoint: st.last_checkpoint.clone(),
-            last_flushed_seq: i.sink.last_flushed_seq(),
-            alerts: i.sink.alerts(),
+            last_flushed_seq,
+            alerts,
         })
     }
 
