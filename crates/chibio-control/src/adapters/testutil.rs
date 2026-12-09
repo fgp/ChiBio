@@ -167,7 +167,6 @@ impl MockReactor {
         self.st.lock().unwrap().temps = t;
     }
     /// Queues a completion for `wait_events` (its `seq` is assigned here).
-    #[allow(dead_code)]
     pub fn push_completion(&self, mut c: ActionCompletion) {
         let mut g = self.st.lock().unwrap();
         c.seq = g.events.len() as u64 + 1;

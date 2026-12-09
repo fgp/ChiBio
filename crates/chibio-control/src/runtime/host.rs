@@ -788,7 +788,7 @@ impl ScriptHost {
     /// Waits until the threads of the inactive scripts have ended (a handler
     /// inside a HAL call has to return first). For tests and clean shutdowns;
     /// `deactivate` itself never waits.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn join_inactive(&self) {
         let slots = lock(&self.inner).slots.clone();
         for s in slots.iter().filter(|s| !s.is_active()) {
