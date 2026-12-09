@@ -474,8 +474,8 @@ time):
   segments and checkpoints B-trees, freed checkpoint pages), each written
   to the WAL and again to the database by the tick, 4 KiB each.
 * Not measured: `synchronous=FULL` per commit, page size 1024, 2 writers.
-  Page size is the most promising lever (≈ 4× fewer bytes per touched
-  page; it is a schema-creation setting, `PAGE_SIZE` in `schema.rs`). Other
-  levers: a checkpoint every 5 min instead of every commit, smaller
-  checkpoint JSON. To be decided with the real stack in S5, whose soak
-  measures the actual rate.
+* **Page size stays 4096** (user, 2026-12-09): the page cache, ext4 and
+  the block layer write in 4 KiB units, and the eMMC programs flash pages
+  of 4 KiB or more, so smaller SQLite pages would mostly still cost whole
+  4 KiB writes. Remaining levers: a checkpoint every 5 min instead of every
+  commit, smaller checkpoint JSON. The S5 soak measures the real stack.
