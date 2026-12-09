@@ -1,71 +1,17 @@
 // Manual tab: outputs (stirring, pumps, LEDs) and measurements
 // (H1, H1a, H2, H3, G1-G3, G5). No heater, UV or laser controls (decided).
 
-import { html, useState, useEffect } from '../lib.js';
-import { api, put, post, describe, BASE } from '../api.js';
+import { html, useState } from '../lib.js';
+import { api, put, post, describe } from '../api.js';
 import { Action, Badge, Card, KV, toast } from '../ui.js';
 import { val } from '../store.js';
 import { num } from '../format.js';
 
-const MAX_RUN_S = 30;
 const LEDS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'];
 
 const vpath = (id, name) => `/reactors/${encodeURIComponent(id)}/variables/${name}`;
 export const setVar = (id, name, value) => put(vpath(id, name), { value });
 const release = (id, ns) => post(`/reactors/${encodeURIComponent(id)}/release/${ns}`);
-
-// --- timed pump runs (client-side timers) -------------------------------------
-// The API only has `pumpN.rate`; a timed run sets the rate and sets it back
-// to 0 after N seconds. Runs are stopped when the tab is left, and a pending
-// stop is sent when the page is closed.
-
-const runs = new Map(); // `${id}/${ns}` → {timer, until}
-const listeners = new Set();
-const notify = () => listeners.forEach((f) => f());
-
-async function stopRun(id, ns) {
-  const k = `${id}/${ns}`;
-  const run = runs.get(k);
-  if (run) { clearTimeout(run.timer); runs.delete(k); notify(); }
-  await setVar(id, `${ns}.rate`, 0);
-}
-
-async function startRun(id, ns, rate, seconds) {
-  seconds = Math.min(MAX_RUN_S, Math.max(1, Number(seconds) || 0));
-  const k = `${id}/${ns}`;
-  if (runs.has(k)) clearTimeout(runs.get(k).timer);
-  await setVar(id, `${ns}.rate`, rate);
-  const timer = setTimeout(() => stopRun(id, ns).catch((e) => toast(`Stopping ${ns} failed: ${describe(e)}`, 'error')), seconds * 1000);
-  runs.set(k, { timer, until: performance.now() + seconds * 1000 });
-  notify();
-}
-
-function stopRunsOf(id) {
-  for (const k of [...runs.keys()]) {
-    if (k.startsWith(id + '/')) stopRun(id, k.slice(id.length + 1)).catch(() => {});
-  }
-}
-
-window.addEventListener('pagehide', () => {
-  for (const k of runs.keys()) {
-    const [id, ns] = k.split('/');
-    try {
-      fetch(BASE + vpath(id, `${ns}.rate`), {
-        method: 'PUT', keepalive: true,
-        headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: 0 }),
-      });
-    } catch { /* best effort */ }
-  }
-});
-
-function useRuns() {
-  const [, set] = useState(0);
-  useEffect(() => {
-    const f = () => set((x) => x + 1);
-    listeners.add(f);
-    return () => listeners.delete(f);
-  }, []);
-}
 
 // --- helpers ------------------------------------------------------------------
 
@@ -120,32 +66,29 @@ function Stirring({ r }) {
 
 // --- pumps ---------------------------------------------------------------------
 
+/** Plain on/off (decided: no timed runs). If this browser goes away, the
+ *  backend's manual-session expiry (B8) switches the pump off. */
 function Pump({ r, n, label }) {
-  useRuns();
   const ns = `pump${n}`;
   const name = `${ns}.rate`;
   const o = owner(r, name);
   const locked = scriptOf(o) !== null;
   const v = val(r, name);
-  const [secs, setSecs] = useState(5);
-  const run = runs.get(`${r.id}/${ns}`);
-  const left = run ? Math.max(0, Math.ceil((run.until - performance.now()) / 1000)) : 0;
   const dir = v > 0 ? 'forward' : v < 0 ? 'reverse' : 'stopped';
   const period = val(r, `${ns}.period`);
+  const set = (x) => () => setVar(r.id, name, x);
   return html`<div class="rp-out">
     <div class="rp-out-head"><strong>${label || `Pump ${n}`}</strong> <${Owner} o=${o} />
-      <span class="rp-val">${num(v, 2)} (${dir})</span>${run && html` <${Badge} tone="warn">running, ${left} s left<//>`}
+      <span class="rp-val">${num(v, 2)} (${dir})</span>${v !== 0 && v != null && html` <${Badge} tone="warn">running<//>`}
       <${ReleaseButton} r=${r} ns=${ns} o=${o} /></div>
     <div class="row">
-      <label class="rp-secs">Run for <input type="number" min="1" max=${MAX_RUN_S} step="1" value=${secs}
-        onInput=${(e) => setSecs(Math.min(MAX_RUN_S, +e.target.value))} /> s</label>
-      <${Action} disabled=${locked} run=${() => startRun(r.id, ns, 1, secs)}>Forward<//>
-      <${Action} disabled=${locked} run=${() => startRun(r.id, ns, -1, secs)}>Reverse<//>
-      <${Action} kind="danger" run=${() => stopRun(r.id, ns)}>Stop<//>
+      <${Action} kind=${v === 1 ? 'primary' : ''} disabled=${locked} run=${set(1)}>Forward<//>
+      <${Action} kind=${v === -1 ? 'primary' : ''} disabled=${locked} run=${set(-1)}>Reverse<//>
+      <${Action} kind="danger" disabled=${locked} run=${set(0)}>Stop<//>
     </div>
     <details class="rp-adv"><summary>Continuous rate</summary>
       <${Slider} r=${r} name=${name} min=${-1} max=${1} step=${0.05} disabled=${locked} />
-      <div class="muted">Below ±1 the pump is pulsed: it runs |rate| × period${period ? ` (${num(period, 0)} s)` : ''} of each period. Use Stop to end it.</div>
+      <div class="muted">Below ±1 the pump is pulsed: it runs |rate| × period${period ? ` (${num(period, 0)} s)` : ''} of each period.</div>
     </details>
   </div>`;
 }
@@ -179,8 +122,6 @@ function AllOff({ r }) {
   const ns = manualNamespaces(r);
   return html`<${Action} kind="danger" disabled=${!ns.length} title="Release everything controlled manually"
     run=${async () => {
-      for (const k of [...runs.keys()]) if (k.startsWith(r.id + '/')) { clearTimeout(runs.get(k).timer); runs.delete(k); }
-      notify();
       const failed = [];
       for (const n of ns) { try { await release(r.id, n); } catch (e) { failed.push(`${n}: ${describe(e)}`); } }
       if (failed.length) throw new Error(failed.join('; '));
@@ -261,7 +202,6 @@ function Fp({ r }) {
 // --- tab ---------------------------------------------------------------------------
 
 export function Manual({ r }) {
-  useEffect(() => () => stopRunsOf(r.id), [r.id]);
   if (!r.status) return html`<p class="muted">The reactor does not respond: controls are unavailable.</p>`;
   const ledV = r.vars['led_v.level'];
   return html`
