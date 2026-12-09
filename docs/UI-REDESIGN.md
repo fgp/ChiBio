@@ -412,9 +412,9 @@ the device test is the last package.
 |---|---|---|
 | U0 | **Remove the legacy UI and `/api/v1`** (done, `ec818a6`): the adapter (`legacy.rs`, `legacy_map.rs`, its tests), `templates/`, `static/`, docs/UI-ADAPTER.md; the v1 endpoints move to `/api/v2` unchanged as its starting point (nothing outside `chibio-web` uses them: `chibioctl` talks RPC); `webload.py` and the service file follow | the crate builds and its tests pass with `/api/v2` only |
 | U1 | **API v2 core** (done) in `chibio-web`: `/api/v2/stream` (SSE; one shared poller for all browsers: health, per reactor status + variables + new records; full state on connect, deltas after; resync after lag), `GET /api/v2/state` (the same snapshot without streaming), `GET /api/v2/reactors/{id}` (aggregate) | tests: snapshot then deltas; one poll per tick however many subscribers; poller stops without subscribers; a reactor process down is reported, not fatal; new records arrive once, in order; reset of `seq` at a new experiment |
-| U2 | **Frontend skeleton**: vendored libraries, embedding + `--web-root`, router, store fed by the stream, top bar, **System** page (S1–S6), **Overview** cards (O1–O3) | the page loads with no internet; two browsers see the same live state; System actions work on the simulator |
-| U3 | **Reactor page, part 1**: Dashboard charts from the in-memory history + live samples (D1, D5), **Manual** (H1–H3, with filling / cleaning by pump and stirrer, H1a) and measurements (G1–G3, G5), Events from the stream (E1, E2 basic) | on the simulator: pumps and stirrer run by hand; outputs show their owner and are disabled while a script owns them; charts update live; measurements show results |
-| U4 | **Experiments**: New / End experiment (X1, X2), Experiments page with CSV export, reactor names and notes (X3, X4, X6; needs B7) | create, rename reactors, write notes, end, export on the simulator |
+| U2 | **Frontend skeleton** (done): vendored libraries, embedding + `--web-root`, router, store fed by the stream, top bar, **System** page (S1–S6), **Overview** cards (O1–O3) | the page loads with no internet; two browsers see the same live state; System actions work on the simulator |
+| U3 | **Reactor page, part 1** (done): Dashboard charts from the in-memory history + live samples (D1, D5), **Manual** (H1–H3, with filling / cleaning by pump and stirrer, H1a) and measurements (G1–G3, G5), Events from the stream (E1, E2 basic) | on the simulator: pumps and stirrer run by hand; outputs show their owner and are disabled while a script owns them; charts update live; measurements show results |
+| U4 | **Experiments** (done): New / End experiment (X1, X2), Experiments page with CSV export, reactor names and notes (X3, X4, X6; needs B7) | create, rename reactors, write notes, end, export on the simulator |
 
 Phase 1 does not touch starting or stopping reactors: that part of the UI
 is built once, on the new model (phase 2).
@@ -423,8 +423,8 @@ is built once, on the new model (phase 2).
 
 | WP | Content | Done when |
 |---|---|---|
-| U5 | **Setup and controllers**: reactor phases (§4.1), **Setup** and Add to experiment (R1, R2, R5), controller switches and All off (C0, C1), curated panels for cycle, thermostat, light, FP and custom programs (C2–C7), refusal messages shown as is | on the simulator: add a reactor → nothing on → thermostat on → light and a custom program on and off → All off; settings changed while a controller is off take effect when it is switched on |
-| U5b | **Calibration** tab and Start cycle (K1–K3, K4a, K4b) | on the simulator: calibrate (waits for temperature, settles, switches itself off) → Start cycle; cycle refused before calibration; cancel keeps the previous zero; the full workflow (§4.3) end to end |
+| U5 | **Setup and controllers** (done): reactor phases (§4.1), **Setup** and Add to experiment (R1, R2, R5), controller switches and All off (C0, C1), curated panels for cycle, thermostat, light, FP and custom programs (C2–C7), refusal messages shown as is | on the simulator: add a reactor → nothing on → thermostat on → light and a custom program on and off → All off; settings changed while a controller is off take effect when it is switched on |
+| U5b | **Calibration** (done) tab and Start cycle (K1–K3, K4a, K4b) | on the simulator: calibrate (waits for temperature, settles, switches itself off) → Start cycle; cycle refused before calibration; cancel keeps the previous zero; the full workflow (§4.3) end to end |
 
 ### Phase 3 — generated controls, setup tools, history (needs B3–B6)
 
@@ -432,7 +432,7 @@ is built once, on the new model (phase 2).
 |---|---|---|
 | U6 | **Generated controls** from metadata (C8) with labels, choices, groups, steps; curated layouts refined (needs B3) | a custom script's options appear with proper controls without UI code |
 | U7 | **Setup tools**: library browser with declarations, validation before adding (R3) (needs B5) | errors with script line before adding |
-| U8 | **History and events**: chart time ranges and zoom (D2) (needs B4); Events page with filters and paging (E2 full) (needs B6); script status details (E3) | 24 h and whole-run charts without loading all records; events paged backwards |
+| U8 | **History and events** (D2 and E2 done; E3 open): chart time ranges and zoom (D2) (needs B4); Events page with filters and paging (E2 full) (needs B6); script status details (E3) | 24 h and whole-run charts without loading all records; events paged backwards |
 
 ### Phase 4 — device and retirement
 
