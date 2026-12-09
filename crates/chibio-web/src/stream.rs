@@ -416,6 +416,11 @@ pub async fn get_stream(State(s): State<Arc<AppState>>) -> Sse<impl Stream<Item 
         }
         (sub, st.snapshot.clone())
     };
+    // This connection's manual-control session (B8): told to the page first,
+    // renewed while the connection is open.
+    let session = s.sessions.open();
+    let _ = tx.try_send(Event::default().event("session").data(json!({"session": session}).to_string()));
+    tokio::spawn(keep_session_alive(s.clone(), session, tx.clone()));
     let state = s.clone();
     tokio::spawn(async move {
         let mut seen = 0u64;
@@ -457,4 +462,35 @@ pub async fn get_stream(State(s): State<Arc<AppState>>) -> Sse<impl Stream<Item 
     });
     let stream = futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|e| (Ok(e), rx)) });
     Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+/// Renews `session` on every reactor it was used on, every
+/// [`crate::manual::KEEPALIVE_INTERVAL`], and tells the page what it holds
+/// (`manual` events: `{"device", "held": [namespace]}` or `{"device", "error"}`).
+/// Stops when the connection is gone; the reactors then release the
+/// session's outputs after their TTL.
+async fn keep_session_alive(s: Arc<AppState>, session: chibio_api::ids::ManualSession, tx: mpsc::Sender<Event>) {
+    let mut tick = tokio::time::interval(crate::manual::KEEPALIVE_INTERVAL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        if tx.is_closed() {
+            break;
+        }
+        let Some(devices) = s.sessions.devices(&session) else { break };
+        for d in devices {
+            let held = match s.backend.reactor_urgent(&d).await {
+                Ok(r) => r.manual_keepalive(session.clone()).await,
+                Err(e) => Err(e),
+            };
+            let data = match held {
+                Ok(held) => json!({"device": d, "held": held}),
+                Err(e) => json!({"device": d, "error": e.to_string()}),
+            };
+            if tx.send(Event::default().event("manual").data(data.to_string())).await.is_err() {
+                break;
+            }
+        }
+    }
+    s.sessions.close(&session);
 }

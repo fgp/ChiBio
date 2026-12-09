@@ -179,3 +179,56 @@ async fn reactor_aggregate() {
     assert_eq!(r["status_error"]["kind"], "unavailable");
     assert!(r["variables"].is_null());
 }
+
+/// Manual control (B8): the stream's session writes raw variables, is renewed
+/// while the connection is open (with `manual` events telling what it holds)
+/// and no longer once it is closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn manual_session_per_connection() {
+    let s = Stack::new();
+    let mut c = Sse::open(&s, "/api/v2/stream").await;
+    assert!(c.session.starts_with("web-"), "{}", c.session);
+    let url = |n: &str| format!("/api/v2/reactors/{A}/manual/{n}");
+
+    // A free raw resource; Int coerces to Float; the session owns it.
+    let (st, r) = s.put(&url("led_a.level"), serde_json::json!({"session": c.session, "value": 1})).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    assert_eq!(r, serde_json::json!({"name": "led_a.level", "value": 1.0}));
+    assert_eq!(s.a.owner("led_a.level").to_string(), format!("manual:{}", c.session));
+
+    // A script's resource: "controlled by script:cycle"; a non-raw variable: invalid.
+    let (st, e) = s.put(&url("stir.level"), serde_json::json!({"session": c.session, "value": 0.5})).await;
+    assert_eq!((st, e["error"]["owner"].as_str().unwrap()), (StatusCode::CONFLICT, "script:cycle"));
+    let (st, _) = s.put(&url("thermostat.target"), serde_json::json!({"session": c.session, "value": 30})).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Another connection's session cannot take it.
+    let other = Sse::open(&s, "/api/v2/stream").await;
+    assert_ne!(other.session, c.session);
+    let (st, e) = s.put(&url("led_a.level"), serde_json::json!({"session": other.session, "value": 0.5})).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
+    drop(other);
+
+    // Renewed while open; the page is told what the session holds.
+    let m = c.next_named("manual", Duration::from_secs(5)).await;
+    assert_eq!(m["device"], A);
+    assert_eq!(m["held"], serde_json::json!(["led_a"]));
+    let ka = format!("keepalive {}", c.session);
+    assert!(s.a.log().contains(&ka));
+
+    // Release (with the session).
+    let (st, _) = s.post(&format!("/api/v2/reactors/{A}/release/led_a"), Some(serde_json::json!({"session": c.session}))).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(s.a.owner("led_a.level").to_string(), "none");
+
+    // Closed: no more renewals, and the session can no longer write.
+    let session = c.session.clone();
+    drop(c);
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    let n = s.a.log().iter().filter(|l| **l == ka).count();
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    assert_eq!(s.a.log().iter().filter(|l| **l == ka).count(), n, "renewed after the connection closed");
+    let (st, _) = s.put(&url("led_a.level"), serde_json::json!({"session": session, "value": 1})).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(s.state.sessions.len(), 0);
+}

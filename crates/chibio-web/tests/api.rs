@@ -79,18 +79,9 @@ async fn set_variable_and_error_mapping() {
     let s = Stack::new();
     let url = |n: &str| format!("/api/v2/reactors/{A}/variables/{n}");
 
-    // Manual write to a free raw resource; Int coerces to Float; the manual owner takes it.
-    let (st, r) = s.put(&url("led_a.level"), json!({"value": 1})).await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(r, json!({"name": "led_a.level", "value": 1.0}));
-    assert_eq!(s.a.owner("led_a.level").to_string(), "manual");
-
-    // Script-owned resource: "controlled by cycle".
-    let (st, e) = s.put(&url("stir.level"), json!({"value": 0.5})).await;
-    assert_eq!(st, StatusCode::CONFLICT);
-    assert_eq!(e["error"]["kind"], "resource_busy");
-    assert_eq!(e["error"]["owner"], "script:cycle");
-    assert!(e["error"]["message"].as_str().unwrap().contains("controlled by script:cycle"));
+    // Raw variables are written with manual_set only (B8; tests/stream.rs).
+    let (st, e) = s.put(&url("led_a.level"), json!({"value": 1})).await;
+    assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::FORBIDDEN, "read_only"));
 
     let (st, e) = s.put(&url("temp.ir"), json!({"value": 20.0})).await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::FORBIDDEN, "read_only"));
@@ -115,9 +106,13 @@ async fn release_scripts_join_and_controllers() {
     let s = Stack::new();
     let r = |p: &str| format!("/api/v2/reactors/{A}/{p}");
 
-    let (st, _) = s.post(&r("release/led_a"), None).await;
+    // Releasing is a safety action: any session may ask (it is a no-op for
+    // what the session does not hold); a body without a session is refused.
+    let (st, _) = s.post(&r("release/led_a"), Some(json!({"session": "s1"}))).await;
     assert_eq!(st, StatusCode::OK);
-    assert!(s.a.log().contains(&"release led_a".to_string()));
+    assert!(s.a.log().contains(&"release s1 led_a".to_string()));
+    let (st, _) = s.post(&r("release/led_a"), Some(json!({}))).await;
+    assert!(st.is_client_error());
 
     let (st, sc) = s.get(&r("scripts")).await;
     assert_eq!((st, sc.as_array().unwrap().len()), (StatusCode::OK, 3));
@@ -451,4 +446,37 @@ async fn history_range_arguments_and_missing_database() {
     let (st, e) = s.get(&format!("/api/v2/experiments/current/history?device={A}&names=cycle.od&from=0&to=10")).await;
     assert!(st.is_client_error() || st.is_server_error(), "{st}");
     assert!(e["error"]["kind"].is_string(), "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn manual_control_needs_a_live_connection() {
+    let s = Stack::new();
+    let (st, e) = s.put(&format!("/api/v2/reactors/{A}/manual/led_a.level"), json!({"session": "nobody", "value": 1})).await;
+    assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::CONFLICT, "no_session"));
+    let (st, _) = s.put(&format!("/api/v2/reactors/{A}/manual/led_a.level"), json!({"session": "bad id!", "value": 1})).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(!s.a.log().iter().any(|l| l.starts_with("manual_set")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn library_and_validation() {
+    let s = Stack::new();
+    let (st, lib) = s.get(&format!("/api/v2/reactors/{A}/library")).await;
+    assert_eq!(st, StatusCode::OK);
+    let cycle = lib.as_array().unwrap().iter().find(|l| l["name"] == "cycle").unwrap();
+    assert_eq!(cycle["path"], "std/cycle.rhai");
+    assert_eq!(cycle["needs"], json!(["od_calibration"]));
+    let declared = |k: &str| cycle[k].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert!(declared("options").contains(&"cycle.mode".to_string()), "{:?}", declared("options"));
+    assert!(declared("exports").contains(&"cycle.od".to_string()), "{:?}", declared("exports"));
+
+    let v = format!("/api/v2/reactors/{A}/validate");
+    let (st, c) = s.post(&v, None).await;
+    assert_eq!((st, c["errors"].as_array().unwrap().len()), (StatusCode::OK, 0), "{c}");
+    let cfg = json!({"scripts": [{"name": "cycle", "source": {"kind": "library", "path": "std/cycle.rhai"}}]});
+    let (st, c) = s.call("POST", &v, Some(cfg)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(c["errors"][0]["script"], "cycle");
+    let (st, _) = s.call("POST", &v, Some(json!({"scripts": 1}))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 }

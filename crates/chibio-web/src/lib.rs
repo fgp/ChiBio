@@ -14,6 +14,7 @@ pub mod api;
 pub mod assets;
 pub mod backend;
 pub mod error;
+pub mod manual;
 pub mod stream;
 
 use std::path::PathBuf;
@@ -26,6 +27,8 @@ use axum::Router;
 pub struct AppState {
     pub backend: backend::Backend,
     pub hub: stream::Hub,
+    /// Manual-control sessions of the open stream connections (B8).
+    pub sessions: manual::Sessions,
     /// Serve the frontend from this directory instead of the embedded copy.
     pub web_root: Option<PathBuf>,
 }
@@ -47,6 +50,7 @@ impl AppState {
         Arc::new(AppState {
             backend: backend::Backend::new(supervisor_socket),
             hub: stream::Hub::new(interval),
+            sessions: manual::Sessions::default(),
             web_root,
         })
     }

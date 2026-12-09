@@ -94,8 +94,9 @@ fn busy(name: &str, owner: &Owner) -> ControlError {
 }
 
 /// `set_variable` on a list of entries, with the real store's rules (read-only
-/// kinds, ownership, type, range); `manual` takes free raw resources.
-fn set_in(vars: &mut [VarEntry], name: &VarName, value: Value) -> ControlResult<Value> {
+/// kinds, ownership, type, range). `manual`: a `manual_set` of that session,
+/// which takes free raw resources; without it raw variables are read-only.
+fn set_in(vars: &mut [VarEntry], name: &VarName, value: Value, manual: Option<&ManualSession>) -> ControlResult<Value> {
     let e = vars
         .iter_mut()
         .find(|e| &e.meta.name == name)
@@ -104,9 +105,17 @@ fn set_in(vars: &mut [VarEntry], name: &VarName, value: Value) -> ControlResult<
     match e.meta.kind {
         Sensor | Info => return Err(ControlError::ReadOnly { name: name.to_string(), reason: "sensor".into() }),
         Raw | RawConfig => {
-            if let Owner::Script(_) = &e.meta.owner {
-                return Err(busy(name.as_str(), &e.meta.owner));
+            let Some(m) = manual else {
+                return Err(ControlError::ReadOnly { name: name.to_string(), reason: "raw: use manual_set".into() });
+            };
+            match &e.meta.owner {
+                Owner::Script(_) => return Err(busy(name.as_str(), &e.meta.owner)),
+                Owner::Manual(o) if o != m => return Err(busy(name.as_str(), &e.meta.owner)),
+                _ => {}
             }
+        }
+        _ if manual.is_some() => {
+            return Err(ControlError::InvalidArgument { message: format!("{name} is not raw: use set_variable") });
         }
         Exported if !e.meta.writable => {
             return Err(ControlError::ReadOnly { name: name.to_string(), reason: "export".into() });
@@ -123,11 +132,11 @@ fn set_in(vars: &mut [VarEntry], name: &VarName, value: Value) -> ControlResult<
     if let Some(x) = stored.as_f64() {
         let (min, max) = (e.meta.min, e.meta.max);
         if min.is_some_and(|m| x < m) || max.is_some_and(|m| x > m) {
-            return Err(ControlError::OutOfRange { name: name.to_string(), value: x, min, max });
+            return Err(ControlError::OutOfRange { name: name.to_string(), value: x, min, max, unit: e.meta.unit.clone() });
         }
     }
-    if matches!(e.meta.kind, Raw | RawConfig) {
-        e.meta.owner = Owner::Manual;
+    if let Some(m) = manual {
+        e.meta.owner = Owner::Manual(m.clone());
     }
     e.value = stored.clone();
     e.updated = Some(EpochMs(1_796_743_900_000));
@@ -329,11 +338,67 @@ impl ReactorControl for FakeReactor {
         let mut st = self.st.lock().unwrap();
         st.log.push(format!("set {name} {value:?}"));
         st.var_version += 1;
-        set_in(&mut st.vars, name, value)
+        set_in(&mut st.vars, name, value, None)
     }
-    fn release_manual(&self, resource: &str) -> ControlResult<()> {
-        self.st.lock().unwrap().log.push(format!("release {resource}"));
+    fn manual_set(&self, session: &ManualSession, name: &VarName, value: Value) -> ControlResult<Value> {
+        let mut st = self.st.lock().unwrap();
+        st.log.push(format!("manual_set {session} {name} {value:?}"));
+        st.var_version += 1;
+        set_in(&mut st.vars, name, value, Some(session))
+    }
+    fn release_manual(&self, session: &ManualSession, resource: &str) -> ControlResult<()> {
+        let mut st = self.st.lock().unwrap();
+        st.log.push(format!("release {session} {resource}"));
+        let me = Owner::Manual(session.clone());
+        for e in &mut st.vars {
+            if e.meta.owner == me && e.meta.name.as_str().split('.').next() == Some(resource) {
+                e.meta.owner = Owner::None;
+            }
+        }
+        st.var_version += 1;
         Ok(())
+    }
+    fn manual_keepalive(&self, session: &ManualSession) -> ControlResult<Vec<String>> {
+        let mut st = self.st.lock().unwrap();
+        st.log.push(format!("keepalive {session}"));
+        let me = Owner::Manual(session.clone());
+        let mut held: Vec<String> =
+            st.vars.iter().filter(|e| e.meta.owner == me).map(|e| e.meta.name.as_str().split('.').next().unwrap().to_string()).collect();
+        held.dedup();
+        Ok(held)
+    }
+    fn library(&self) -> ControlResult<Vec<LibraryScript>> {
+        Ok(stdvars::STD_SCRIPTS
+            .iter()
+            .map(|(name, path)| {
+                let d = &stdvars::all_decls()[*name];
+                let part = |opt: bool| d.vars.iter().filter(|m| (m.kind == VarKind::Option) == opt).cloned().collect::<Vec<_>>();
+                LibraryScript {
+                    name: name.to_string(),
+                    path: path.to_string(),
+                    title: name.to_string(),
+                    description: String::new(),
+                    standard: ["thermostat", "od_calibration", "cycle"].contains(name),
+                    needs: if *name == "cycle" { vec!["od_calibration".into()] } else { vec![] },
+                    owns: d.owns.clone(),
+                    options: part(true),
+                    exports: part(false),
+                    error: None,
+                }
+            })
+            .collect())
+    }
+    fn validate_config(&self, config: RunConfig) -> ControlResult<ConfigCheck> {
+        self.st.lock().unwrap().log.push(format!("validate {}", config.scripts.len()));
+        let mut check = ConfigCheck::default();
+        let names: Vec<&str> = config.scripts.iter().map(|s| s.name.as_str()).collect();
+        if names.contains(&"cycle") && !names.contains(&"od_calibration") {
+            check.errors.push(ConfigIssue { script: Some("cycle".into()), message: "cycle needs od_calibration".into() });
+        }
+        if let Err(e) = stdvars::validate(&config) {
+            check.errors.push(ConfigIssue { script: None, message: e.to_string() });
+        }
+        Ok(check)
     }
     fn script_state(&self, script: &str) -> ControlResult<serde_json::Map<String, Json>> {
         if script == "cycle" {
@@ -862,16 +927,22 @@ impl Stack {
 pub struct Sse {
     body: std::pin::Pin<Box<dyn futures::Stream<Item = Result<axum::body::Bytes, axum::Error>> + Send>>,
     buf: String,
+    /// This connection's manual-control session (its first event).
+    pub session: String,
 }
 
 impl Sse {
-    /// Opens `uri` as an event stream.
+    /// Opens `uri` as an event stream and reads its `session` event.
     pub async fn open(s: &Stack, uri: &str) -> Sse {
         let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
         let resp = s.app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(resp.headers()["content-type"], "text/event-stream");
-        Sse { body: Box::pin(resp.into_body().into_data_stream()), buf: String::new() }
+        let mut c = Sse { body: Box::pin(resp.into_body().into_data_stream()), buf: String::new(), session: String::new() };
+        let (ev, d) = c.next(Duration::from_secs(3)).await;
+        assert_eq!(ev, "session", "{d}");
+        c.session = d["session"].as_str().unwrap().to_string();
+        c
     }
 
     /// The next event (`event`, parsed `data`), skipping keep-alive comments;

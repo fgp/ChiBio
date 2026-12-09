@@ -13,7 +13,10 @@
 //! | `GET  /reactors/{id}` | aggregate: entry, `status`, `variables`, the latest records, `history` (one request for a reactor page) |
 //! | `GET  /reactors/{id}/variables` | `variables` (metadata, owners, values) |
 //! | `PUT  /reactors/{id}/variables/{name}` `{"value": v}` | `set_variable` |
-//! | `POST /reactors/{id}/release/{resource}` | `release_manual` |
+//! | `PUT  /reactors/{id}/manual/{name}` `{"session", "value"}` | `manual_set` (raw variables; the session of an open stream connection) |
+//! | `POST /reactors/{id}/release/{resource}` `{"session"}` | `release_manual` |
+//! | `GET  /reactors/{id}/library` | `library` (the reactor's script library with declarations) |
+//! | `POST /reactors/{id}/validate` (`RunConfig`; empty body: the standard set) | `validate_config` |
 //! | `GET  /reactors/{id}/scripts` | `status().scripts` |
 //! | `GET  /reactors/{id}/scripts/{name}/state` | `script_state` |
 //! | `POST /reactors/{id}/join` (`RunConfig`; empty body: the standard set) | `join`: add the reactor to the current experiment, all scripts inactive |
@@ -47,7 +50,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use chibio_api::EpochMs;
 use chibio_api::control::*;
-use chibio_api::ids::DeviceId;
+use chibio_api::ids::{DeviceId, ManualSession};
 use chibio_api::time::TimeStatus;
 use chibio_api::vars::{VarName, VarSnapshot, Value};
 use futures::future::join_all;
@@ -70,7 +73,10 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/reactors/{id}", get(get_reactor))
         .route("/reactors/{id}/variables", get(variables))
         .route("/reactors/{id}/variables/{name}", put(set_variable))
+        .route("/reactors/{id}/manual/{name}", put(manual_set))
         .route("/reactors/{id}/release/{resource}", post(release_manual))
+        .route("/reactors/{id}/library", get(library))
+        .route("/reactors/{id}/validate", post(validate))
         .route("/reactors/{id}/scripts", get(scripts))
         .route("/reactors/{id}/scripts/{name}/state", get(script_state))
         .route("/reactors/{id}/join", post(join))
@@ -385,10 +391,63 @@ async fn set_variable(
     Ok(Json(json!({"name": name, "value": stored})))
 }
 
-async fn release_manual(State(s): S, Path((id, resource)): Path<(String, String)>) -> ApiResult<Json<Json_>> {
+#[derive(Deserialize)]
+struct ManualSet {
+    session: String,
+    value: Value,
+}
+
+#[derive(Deserialize)]
+struct SessionBody {
+    session: String,
+}
+
+fn session(s: &str) -> ApiResult<ManualSession> {
+    ManualSession::new(s).map_err(|e| ApiError::bad_request(format!("session: {e}")))
+}
+
+/// Manual control needs the session of an open stream connection: it is what
+/// keeps the session alive, and what releases it when the page goes away.
+async fn manual_set(
+    State(s): S,
+    Path((id, name)): Path<(String, String)>,
+    Json(b): Json<ManualSet>,
+) -> ApiResult<Json<Json_>> {
+    let name = VarName::new(name).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let device = device_id(&id)?;
+    let session = session(&b.session)?;
+    if !s.sessions.use_on(&session, &device) {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "no_session",
+            "manual control needs an open live connection: reload the page",
+        ));
+    }
+    let r = s.backend.reactor(&device).await?;
+    let stored = r.manual_set(session, name.clone(), b.value).await?;
+    Ok(Json(json!({"name": name, "value": stored})))
+}
+
+async fn release_manual(
+    State(s): S,
+    Path((id, resource)): Path<(String, String)>,
+    Json(b): Json<SessionBody>,
+) -> ApiResult<Json<Json_>> {
+    let session = session(&b.session)?;
     let r = s.backend.reactor_urgent(&device_id(&id)?).await?;
-    r.release_manual(resource).await?;
+    r.release_manual(session, resource).await?;
     Ok(ok())
+}
+
+async fn library(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Vec<LibraryScript>>> {
+    let r = s.backend.reactor(&device_id(&id)?).await?;
+    Ok(Json(r.library().await?))
+}
+
+async fn validate(State(s): S, Path(id): Path<String>, body: axum::body::Bytes) -> ApiResult<Json<ConfigCheck>> {
+    let config = run_config(&body)?;
+    let r = s.backend.reactor(&device_id(&id)?).await?;
+    Ok(Json(r.validate_config(config).await?))
 }
 
 async fn scripts(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Vec<ScriptStatus>>> {
@@ -404,12 +463,17 @@ async fn script_state(
     Ok(Json(r.script_state(name).await?))
 }
 
-async fn join(State(s): S, Path(id): Path<String>, body: axum::body::Bytes) -> ApiResult<Json<Json_>> {
-    let config = if body.iter().all(u8::is_ascii_whitespace) {
-        RunConfig::standard()
+/// A run configuration from a request body; empty: the standard set.
+fn run_config(body: &[u8]) -> ApiResult<RunConfig> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        Ok(RunConfig::standard())
     } else {
-        serde_json::from_slice::<RunConfig>(&body).map_err(|e| ApiError::bad_request(format!("run configuration: {e}")))?
-    };
+        serde_json::from_slice::<RunConfig>(body).map_err(|e| ApiError::bad_request(format!("run configuration: {e}")))
+    }
+}
+
+async fn join(State(s): S, Path(id): Path<String>, body: axum::body::Bytes) -> ApiResult<Json<Json_>> {
+    let config = run_config(&body)?;
     let r = s.backend.reactor(&device_id(&id)?).await?;
     r.join(config).await?;
     Ok(ok())
