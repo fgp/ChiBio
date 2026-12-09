@@ -4,29 +4,39 @@
 import { html, useState } from '../lib.js';
 import { api, put, post, describe } from '../api.js';
 import { Action, Badge, Card, KV, toast } from '../ui.js';
-import { val } from '../store.js';
+import { val, manualSession, manualHeld } from '../store.js';
 import { num } from '../format.js';
 
 const LEDS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'];
 
-const vpath = (id, name) => `/reactors/${encodeURIComponent(id)}/variables/${name}`;
-export const setVar = (id, name, value) => put(vpath(id, name), { value });
-const release = (id, ns) => post(`/reactors/${encodeURIComponent(id)}/release/${ns}`);
+// Raw variables are written through this page's manual session (B8).
+const sess = () => {
+  const s = manualSession.value;
+  if (!s) throw new Error('No manual session: the live connection is not up');
+  return s;
+};
+export const setVar = (id, name, value) =>
+  put(`/reactors/${encodeURIComponent(id)}/manual/${name}`, { session: sess(), value });
+const release = (id, ns) =>
+  post(`/reactors/${encodeURIComponent(id)}/release/${ns}`, { session: sess() });
 
 // --- helpers ------------------------------------------------------------------
 
 const owner = (r, name) => r.vars?.[name]?.meta?.owner ?? 'none';
 const scriptOf = (o) => (o.startsWith('script:') ? o.slice(7) : null);
+const isMine = (o) => o.startsWith('manual:') && o === `manual:${manualSession.value}`;
+const isOther = (o) => o.startsWith('manual:') && !isMine(o);
 
 function Owner({ o }) {
   const s = scriptOf(o);
   if (s) return html`<${Badge} tone="info">controlled by ${s}<//>`;
-  if (o === 'manual') return html`<${Badge} tone="warn">manual<//>`;
+  if (isMine(o)) return html`<${Badge} tone="warn">manual (this page)<//>`;
+  if (isOther(o)) return html`<${Badge} tone="info">manual (another page)<//>`;
   return html`<${Badge} tone="off">free<//>`;
 }
 
 function ReleaseButton({ r, ns, o }) {
-  if (o !== 'manual') return null;
+  if (!isMine(o)) return null;
   return html`<${Action} small run=${() => release(r.id, ns)} title="Give it back (safe state)">Release<//>`;
 }
 
@@ -47,7 +57,7 @@ function Slider({ r, name, min = 0, max = 1, step = 0.01, disabled }) {
 function Stirring({ r }) {
   const name = 'stir.level';
   const o = owner(r, name);
-  const locked = scriptOf(o) !== null;
+  const locked = scriptOf(o) !== null || !manualSession.value;
   const v = val(r, name);
   const set = (x) => () => setVar(r.id, name, x);
   return html`<div class="rp-out">
@@ -60,7 +70,7 @@ function Stirring({ r }) {
     ${html`<details class="rp-adv"><summary>Other level</summary>
       <${Slider} r=${r} name=${name} disabled=${locked} step=${0.05} />
       <div class="muted">Normal use is 0.5; the stirrer spins up first.</div></details>`}
-    ${locked && html`<div class="muted">Controlled by ${scriptOf(o)}: release it there first.</div>`}
+    ${scriptOf(o) && html`<div class="muted">Controlled by ${scriptOf(o)}: release it there first.</div>`}
   </div>`;
 }
 
@@ -72,7 +82,7 @@ function Pump({ r, n, label }) {
   const ns = `pump${n}`;
   const name = `${ns}.rate`;
   const o = owner(r, name);
-  const locked = scriptOf(o) !== null;
+  const locked = scriptOf(o) !== null || !manualSession.value;
   const v = val(r, name);
   const dir = v > 0 ? 'forward' : v < 0 ? 'reverse' : 'stopped';
   const period = val(r, `${ns}.period`);
@@ -99,7 +109,7 @@ function Led({ r, id, label }) {
   const name = `${id}.level`;
   if (!r.vars[name]) return null;
   const o = owner(r, name);
-  const locked = scriptOf(o) !== null;
+  const locked = scriptOf(o) !== null || !manualSession.value;
   const v = val(r, name);
   return html`<div class="rp-led">
     <div class="rp-out-head"><strong>${label}</strong> <span class="rp-val">${num(v, 2)}</span><${Owner} o=${o} />
@@ -113,8 +123,9 @@ function Led({ r, id, label }) {
 function manualNamespaces(r) {
   const set = new Set();
   for (const [name, v] of Object.entries(r.vars || {})) {
-    if (v.meta.kind === 'raw' && v.meta.owner === 'manual') set.add(name.split('.')[0]);
+    if (v.meta.kind === 'raw' && isMine(v.meta.owner)) set.add(name.split('.')[0]);
   }
+  for (const n of manualHeld.value[r.id]?.held || []) set.add(n);
   return [...set];
 }
 
@@ -149,7 +160,7 @@ function Temperatures({ r }) {
 function Od({ r }) {
   const [res, setRes] = useState(null);
   return html`<div class="rp-meas">
-    <${Action} run=${async () => setRes(await measure(r.id, { kind: 'od', n: 4 }))}>Measure OD (4 readings)<//>
+    <${Action} run=${async () => setRes(await measure(r.id, { kind: 'od' }))}>Measure OD<//>
     ${res && html`<${Result}><${KV} rows=${[['OD', num(res.od, 4)], ['Raw', num(res.raw, 1)]]} /><//>`}
   </div>`;
 }
@@ -204,11 +215,15 @@ function Fp({ r }) {
 export function Manual({ r }) {
   if (!r.status) return html`<p class="muted">The reactor does not respond: controls are unavailable.</p>`;
   const ledV = r.vars['led_v.level'];
+  const err = manualHeld.value[r.id]?.error;
   return html`
     <div class="rp-manual-top row">
-      <p class="muted rp-note">Outputs written here are owned by "manual" until released. Outputs controlled by a controller are locked.</p>
+      <p class="muted rp-note">Outputs written here belong to this page until released. Outputs controlled by a controller or by another page are locked.
+        The reactor switches them off about 10 s after this page is closed or loses its connection.</p>
       <${AllOff} r=${r} />
     </div>
+    ${!manualSession.value && html`<p class="muted">No live connection yet: manual controls are disabled.</p>`}
+    ${err && html`<p class="muted">Manual session: ${typeof err === 'string' ? err : describe(err)}</p>`}
     <${Card} title="Filling and cleaning" class="rp-prominent">
       <div class="rp-fill">
         <${Stirring} r=${r} />

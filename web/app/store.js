@@ -19,6 +19,12 @@ export const clock = signal({ now: null, at: 0 });
 /** Seconds since the last stream message. */
 export const lastMessageAt = signal(0);
 
+/** This stream connection's manual-control session id (null until the
+ *  `session` event; a reconnect gets a new one). */
+export const manualSession = signal(null);
+/** Device ID → { held: [namespace], error } from the `manual` events. */
+export const manualHeld = signal({});
+
 /** Records kept per reactor in the browser. */
 const KEEP_RECORDS = 1000;
 
@@ -58,6 +64,15 @@ function update(id, f) {
 }
 
 const handlers = {
+  session(d) {
+    batch(() => {
+      manualSession.value = d.session;
+      manualHeld.value = {};
+    });
+  },
+  manual(d) {
+    manualHeld.value = { ...manualHeld.value, [d.device]: { held: d.held || [], error: d.error || null } };
+  },
   snapshot(d) {
     const rs = {};
     for (const [id, r] of Object.entries(d.reactors || {})) rs[id] = fromSnap(id, r);
@@ -142,6 +157,7 @@ export function connect() {
   }
   source.onerror = () => {
     conn.value = 'lost';
+    manualSession.value = null;
   };
 }
 
