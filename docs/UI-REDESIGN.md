@@ -131,12 +131,12 @@ whether the old page had it. ⚠ marks a point that needs a decision.
 
 #### 3.7a OD calibration
 
-How it works today (unchanged from legacy): the laser reading `raw` becomes
-`od = b·r + a·r²` with `r = log10(od.zero / raw)`. Calibration
-(`calibrate_od {actual_od, raw?}`) solves for the `od.zero` that makes the
-current (or a given) raw reading read as `actual_od`; `a`, `b` are
-`od.cal_a` / `od.cal_b` (legacy 0.226 / 1.833) and stay fixed. Each
-calibration writes an `od_calibrated` event `{raw, actual_od, od_zero}`.
+The conversion is unchanged from legacy: the laser reading `raw` becomes
+`od = b·r + a·r²` with `r = log10(zero / raw)`; `a`, `b` stay fixed (legacy
+0.226 / 1.833). Since B2 the `zero` comes from the calibration script
+(`od_calibration.zero`, kept for the experiment); there is no one-shot
+`calibrate_od` any more, and OD reads as missing until the experiment has
+a calibration.
 
 **Intended workflow (user, 2026-12-09).** Calibration is a procedure of
 its own script, `std/od_calibration.rhai`, which runs before the cycle
@@ -328,8 +328,10 @@ Each browser keeps its own selection (URL routes such as
 ## 5. API (`/api/v2`)
 
 `/api/v1` is gone (U0); v2 starts from its endpoints and is shaped by the
-UI's needs. With B1, `configure` / `start` / `stop` give way to `join`,
-`activate`, `deactivate` and `deactivate_all`.
+UI's needs. With B1, `configure` / `start` / `stop` gave way to
+`POST /reactors/{id}/join` (empty body: the standard set),
+`/scripts/{name}/activate`, `/scripts/{name}/deactivate` and `/all_off`
+(the last two on the urgent lane).
 
 ### 5.1 Live stream
 `GET /api/v2/stream` — Server-Sent Events. `chibio-web` polls the supervisor
