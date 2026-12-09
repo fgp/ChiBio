@@ -21,8 +21,10 @@ couples them to the cycle's internals.
 
 Principles:
 1. **Start, then react.** A script starts a timed physical process and
-   handles its completion as an event. It sleeps only to separate physical
-   actions inside one short handler (settling before a measurement).
+   handles its completion as an event. Waits between physical actions
+   (settling before a measurement) are delayed events (`emit_after`), so no
+   standard handler sleeps. `sleep` stays in the API for short waits inside
+   one sequence of calls.
 2. **The HAL reports what happened.** A completion carries the actual start
    and stop times and why it ended. The records then hold the real dose.
 3. **Scripts talk through events.** A script broadcasts what happened
@@ -74,12 +76,35 @@ on(event("runtime.resumed"), "on_resume");
 
 // in a handler
 emit("measured", #{ n: n, od: od });           // → event "cycle.measured" if this script is `cycle`
+let id = emit_after(5.0, "settled", #{ n: n }); // → "cycle.settled", 5 s from now
+cancel_event(id);                              // withdraw it again (rarely needed)
 ```
 
 - `emit(name, data)` / `emit(name)`: `name` matches `[a-z][a-z0-9_]{0,31}`
   and is prefixed with the script's name. Handlers only. The event is
   **published when the run completes successfully**, like `state` and
   one-shots. A failed run publishes nothing.
+- `emit_after(d, name, data)` / `emit_after(d, name)`: the same event,
+  occurring `d` seconds after the call (`0 ≤ d ≤ 86 400`). Its `time` is
+  `now()` at the call + `d`, so the delay counts from the moment the
+  script acted (e.g. switched the stirrer off), not from the end of the
+  run. Like `emit`, it is **scheduled only if the run succeeds**; a failed
+  run's delayed events are discarded. Until it occurs, the event is
+  pending: it is persisted like a one-shot timer and is delivered after a
+  restart, at once if its time has passed (then `ev.now − ev.time` shows
+  the lateness).
+  - It returns an id (int). `cancel_event(id)` withdraws a pending delayed
+    event of the same script and returns whether it was still pending. A
+    cancel in a failed run has no effect.
+  - It is broadcast like any event: every subscriber of `<script>.<name>`
+    gets it at its time, in order with the other events and timers.
+  - Difference from `on(after(d), "h")`: `after` calls one handler of the
+    same script, carries no data and is invisible to other scripts.
+    `emit_after` is the general form. `after` stays for compatibility and
+    simple self-timers.
+  - Timing precision is the runtime's timer (ms). For a physical
+    on/off whose length matters (a dose, a light pulse), use the HAL-timed
+    actuations of §3.2 instead.
 - `on(event(full_name), "handler")`: top level only, checked at load. A
   script also receives its own events if it subscribes to them, which is
   useful for state machines.
@@ -137,7 +162,9 @@ stir.level = 0.5;                                      // as now; optional: stir
 
 - **One queue per script** for timers and events. Items run in order of
   occurrence (`time`, then `seq`; timers by due time, as now). A handler is
-  never interrupted, and an event arriving during a run waits.
+  never interrupted, and an event arriving during a run waits. A delayed
+  event gets its `seq` when it occurs, not when it is scheduled, so `seq`
+  order and `time` order agree.
 - **Exactly once within a process.** Each queued event triggers exactly one
   run of each subscribed handler. A failed run consumes its event, as with a
   timer tick (no retry). The periodic timers are the backstop for anything
@@ -153,8 +180,9 @@ stir.level = 0.5;                                      // as now; optional: stir
   Completions arrive with reason `fault`.
 - **Stop:** queues are dropped. A new start begins empty, and
   `runtime.started` is the first event.
-- **Persistence:** pending queues and the last HAL event `seq` acknowledged
-  are part of the checkpoint (STATE.md §5), together with `state` and timers.
+- **Persistence:** pending queues, pending delayed events (`emit_after`,
+  with their ids) and the last HAL event `seq` acknowledged are part of the
+  checkpoint (STATE.md §5), together with `state` and timers.
   After a crash the reactor restores a consistent cut: events emitted by
   runs after the checkpoint are lost together with those runs' `state`
   changes. HAL completions after the checkpoint are fetched again from the
@@ -232,8 +260,9 @@ The cycle is the measurement and control interval `T` (option, default
 60 s), in phases:
 
 ```
-| settle 5 s | measure m | dose: pumps, stirrer off | mix: stirrer on (≥ M) |
-^ tick                     ^ cycle.measured           ^ cycle.dosed  (0.5 s after pump 2's completion)
+| settle 5 s     | measure m | dose: pumps, stirrer off | mix: stirrer on (≥ M) |
+^ tick           ^ cycle.settled (emit_after 5 s)
+  cycle.started              ^ cycle.measured           ^ cycle.dosed  (0.5 s after pump 2's completion)
 ```
 
 Doses are validated so that `5 + m + t2 + 0.5 + M ≤ T` for every accepted
@@ -245,8 +274,9 @@ ends (P4). That is the only case in which a cycle stretches. It is logged.
 
 ```rhai
 on(every(PERIOD), "tick");
+on(event("cycle.settled"), "settled");
 on(event("cycle.pumpout_done"), "pumpout_done");
-state.phase = "idle";                       // idle | measuring | dosing
+state.phase = "idle";                       // idle | settling | measuring | dosing
 state.tick_pending = false;
 state.n = 0;
 
@@ -255,13 +285,20 @@ fn tick(ev) {
     start_cycle();
 }
 
+// Part 1: stop stirring and schedule the end of the settle. Takes milliseconds.
 fn start_cycle() {
     state.tick_pending = false;
     state.n += 1;
-    state.phase = "measuring";
-    emit("started", #{ n: state.n });
+    state.phase = "settling";
     stir.level = 0.0;
-    sleep(SETTLE_S);                        // physical: let the liquid settle (one short handler)
+    emit("started", #{ n: state.n });
+    emit_after(SETTLE_S, "settled", #{ n: state.n });   // physical: let the liquid settle
+}
+
+// Part 2: the liquid has settled; measure, regulate, start the doses.
+fn settled(ev) {
+    if state.phase != "settling" || ev.data.n != state.n { return; }   // stale (e.g. after a stop/start)
+    state.phase = "measuring";
     let od = measure_od(4);
     // temperatures, FP, regulation (regulate_od unchanged; dt from now() - state.last_t) ...
     emit("measured", #{ n: state.n, od: od /* , fp…, growth_rate */ });
@@ -292,15 +329,24 @@ fn end_dosing() {
 ```
 
 Notes:
-- The longest handler is settle + measurement (≤ ≈ 17 s) for every
-  setting. The `every` deadline is then a "wedged" detector, as intended.
+- No standard handler sleeps. The longest handler is the measurement
+  (`settled`: OD, temperatures, up to three FPs ≈ 4.4–7.2 s nominal, §3 of
+  SCRIPT-SLEEPS.md) for every setting. Everything else takes milliseconds.
+  The `every` deadline is then a "wedged" detector, as intended.
+- The settle is measured from the stirrer-off write. The HAL applies that
+  write within milliseconds (the adapter applies desired values at once), so
+  `emit_after(5)` gives the same 5 s as legacy's `sleep(5.0)`
+  (`app.py:2172`).
+- While the cycle settles, other scripts can run: the thermostat, the
+  light, the custom programs. In today's design the cycle's thread is
+  blocked for those 5 s; that was harmless, since scripts have their own
+  threads, but it is no longer needed.
+- `ev.data.n` guards against a stale `settled` from an earlier cycle. With
+  one cycle at a time it cannot normally happen, but it is cheap.
 - Completions of `pump1` are recorded but need no handler (the subscription
   is optional). If pump 2's completion is lost (it should not be, §4), the
   next tick finds `phase == "dosing"`. A backstop
   `on(after(t2 + 10), "dosing_timeout")` handles that.
-- The settle could itself be an event step (`after(5) → measure`), so even
-  the 5 s are not held. That is not needed under the rule, and it splits the
-  measurement over two handlers; keep the `sleep(5)`.
 
 ### 8.3 The other standard scripts
 
@@ -329,7 +375,7 @@ Notes:
 
 | Document / crate | Change |
 |---|---|
-| SCRIPTING.md §3, §5, §7, §11 | `event(..)`, `emit`, `pump_run`, `pulse`, `ev` for events, limits, std-library table |
+| SCRIPTING.md §3, §5, §7, §11 | `event(..)`, `emit`, `emit_after`, `cancel_event`, `pump_run`, `pulse`, `ev` for events, limits, std-library table |
 | `chibio-api` `hal::Reactor` | `run_pump(.., tag: Option<u64>)`, `pulse(..)`, `wait_events(..)`, `HalEvent` |
 | RPC.md §8 | events via long poll `wait_events` |
 | SAFETY.md §2 | pulses (HAL-timed outputs) and completion semantics; timing (precise-timing branch) |
@@ -346,7 +392,7 @@ Notes:
 | E-3 | Variable-change events | later (§7), not needed for the loop |
 | E-4 | Completion records always written | yes |
 | E-5 | `pulse` for LEDs/UV in the HAL | yes (precise and safe on script failure) |
-| E-6 | Settle as `sleep(5)` in the handler | keep |
+| E-6 | Settle | `emit_after(5, "settled")`; the cycle is split at the settle (§8.2) |
 | + | D1–D7 of SCRIPT-SLEEPS.md §8 (cycle stretch policy, chemostat option, outflow rule, minimum mixing time M) | as proposed there |
 
 ## 12. Implementation order
@@ -354,7 +400,7 @@ Notes:
 1. HAL precise timing (in progress).
 2. HAL: tags, completion ring buffer, `wait_events`, `pulse`; reactor-side
    event thread and conversion to `t_exp`.
-3. Runtime: per-script event queues, `emit`, `on(event(..))`, runtime
+3. Runtime: per-script event queues, `emit`, `emit_after` / `cancel_event`, `on(event(..))`, runtime
    events, persistence in checkpoints, limits.
 4. Natives `pump_run` and `pulse` with `done`; completion records.
 5. Standard scripts per §8 (with the SCRIPT-SLEEPS decisions). Tests: 48 h
