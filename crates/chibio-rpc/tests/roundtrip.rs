@@ -174,8 +174,6 @@ fn reactor_control_every_method() {
     for req in measure_requests() {
         assert_eq!(client.measure(req.clone()).unwrap(), measure_result_for(&req));
     }
-    let cal = CalibrateOd { actual_od: 0.5, raw: Some(1000.5) };
-    assert_eq!(client.calibrate_od(cal.clone()).unwrap(), OdCalibration { raw: 1234.5, od_zero: 0.1 + 0.2 });
     client.join_experiment(experiment_ref()).unwrap();
     client.leave_experiment().unwrap();
 
@@ -189,7 +187,6 @@ fn reactor_control_every_method() {
     assert!(calls.contains(&format!("history {q:?}")));
     assert!(calls.contains(&format!("records {rq:?}")));
     assert!(calls.contains(&format!("records {rq2:?}")));
-    assert!(calls.contains(&format!("calibrate_od {cal:?}")));
     assert!(calls.contains(&format!("join_experiment {:?}", experiment_ref())));
     assert_eq!(calls.last().unwrap(), "leave_experiment");
 }

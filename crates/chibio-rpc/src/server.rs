@@ -327,9 +327,6 @@ impl ReactorService for ReactorServer {
     async fn measure(self, ctx: Context, request: MeasureRequest) -> ControlResult<MeasureResult> {
         blocking(&ctx, Run::Always, move || self.inner.measure(request)).await
     }
-    async fn calibrate_od(self, ctx: Context, request: CalibrateOd) -> ControlResult<OdCalibration> {
-        blocking(&ctx, Run::Always, move || self.inner.calibrate_od(request)).await
-    }
     async fn join_experiment(self, ctx: Context, experiment: ExperimentRef) -> ControlResult<()> {
         blocking(&ctx, Run::Always, move || self.inner.join_experiment(experiment)).await
     }

@@ -370,7 +370,7 @@ pub fn measure_result_for(req: &MeasureRequest) -> MeasureResult {
     match req {
         MeasureRequest::Temperatures => MeasureResult::Temperatures { temperatures: temperatures() },
         MeasureRequest::Spectrum { .. } => MeasureResult::Spectrum { spectrum: spectrum() },
-        MeasureRequest::Od { .. } => MeasureResult::Od { od: 0.1 + 0.2, raw: 1234.5 },
+        MeasureRequest::Od { .. } => MeasureResult::Od { od: Some(0.1 + 0.2), raw: 1234.5 },
         MeasureRequest::Fp { .. } => MeasureResult::Fp { base: 10.0, emit: vec![1.0, 2.5, 3.25] },
     }
 }
@@ -695,10 +695,6 @@ impl ReactorControl for FakeReactorControl {
     fn measure(&self, request: MeasureRequest) -> ControlResult<MeasureResult> {
         self.beh.enter(format!("measure {request:?}"))?;
         Ok(measure_result_for(&request))
-    }
-    fn calibrate_od(&self, request: CalibrateOd) -> ControlResult<OdCalibration> {
-        self.beh.enter(format!("calibrate_od {request:?}"))?;
-        Ok(OdCalibration { raw: 1234.5, od_zero: 0.1 + 0.2 })
     }
     fn join_experiment(&self, experiment: ExperimentRef) -> ControlResult<()> {
         self.beh.enter(format!("join_experiment {experiment:?}"))

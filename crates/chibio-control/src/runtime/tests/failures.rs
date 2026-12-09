@@ -148,7 +148,7 @@ fn failing_script_fails_after_three_and_stays_failed() {
 fn panics_in_native_functions_are_contained() {
     let h = harness();
     h.reactor.set_spectrum_fn(|_| panic!("driver bug"));
-    h.run(&[("p", r#"on(every(10.0), "run"); state.n = 0; fn run(ev) { state.n += 1; measure_od(1); }"#)]);
+    h.run(&[("p", r#"on(every(10.0), "run"); state.n = 0; fn run(ev) { state.n += 1; measure_od_raw(1); }"#)]);
     let e = h.errors("p");
     assert!(e[0].contains("(panic in a native function): driver bug"), "{e:?}");
     assert_eq!(h.state("p")["n"], 0);
@@ -236,7 +236,7 @@ fn wedged_native_call_fails_through_the_monitor() {
     let host = ScriptHost::new(RuntimeEnv::new(store.clone(), clock, health.clone()).with_hardware(hw));
     host.load(&[(
         "w".into(),
-        r#"own(["heater"]); on(every(1.0), "run"); fn run(ev) { heater.duty = 0.1; measure_od(1); }"#.into(),
+        r#"own(["heater"]); on(every(1.0), "run"); fn run(ev) { heater.duty = 0.1; measure_od_raw(1); }"#.into(),
     )])
     .unwrap();
     host.start(StartOptions::default()).unwrap();

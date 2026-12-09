@@ -1,14 +1,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chibio_api::control::CalibrateOd;
 use chibio_api::hal::{HalError, OutputLevel, Temperatures};
 use chibio_api::ids::{Band, Direction, Led, Output, PumpId, Resource};
 use chibio_api::safety::SafetyConfig;
 use chibio_api::vars::{Owner, Value};
 use chibio_clock::SystemClock;
 
-use super::measure::{Measure, od_from_raw, od_zero_from_calibration};
+use super::measure::{Measure, od_from_raw};
 use super::testutil::{Call, MockReactor, TestClock};
 use super::vars::{DeviceFacts, declare_standard};
 use super::*;
@@ -717,16 +716,12 @@ fn measure_spectrum_requests() {
 }
 
 #[test]
-fn measure_od_uses_legacy_math() {
+fn measure_od_raw_returns_the_mean_raw_reading() {
     let h = harness();
     let m = measure(&h);
     h.reactor.set_spectrum_fn(|_| vec![32500]);
-    let r = m.measure_od(4).unwrap();
-    // r = log10(65000/32500); od = b r + a r²  (legacy, a = 0.226, b = 1.833)
-    let rr = 2.0_f64.log10();
-    let expect = 1.833 * rr + 0.226 * rr * rr;
-    assert!((r.od - expect).abs() < 1e-9, "{} vs {expect}", r.od);
-    assert_eq!(r.raw, 32500.0);
+    let raw = m.measure_od_raw(4).unwrap();
+    assert_eq!(raw, 32500.0);
     assert_eq!(h.store.get("od.raw").unwrap(), Value::Float(32500.0));
     let calls = h.reactor.take_calls();
     assert_eq!(calls.len(), 4);
@@ -744,16 +739,14 @@ fn measure_od_uses_legacy_math() {
     }
     // 0.25 s between readings, measured on the clock: 3 pauses.
     assert!((h.clock.secs() - 0.75).abs() < 1e-9);
-    // Calibration variables are honoured.
-    h.store
-        .write("od.zero", Value::Float(32500.0), Writer::Api)
-        .unwrap();
-    assert!(m.measure_od(1).unwrap().od.abs() < 1e-12);
-    // raw ~ 0 gives 0 (no division by zero).
-    h.reactor.set_spectrum_fn(|_| vec![0]);
-    assert_eq!(m.measure_od(1).unwrap().od, 0.0);
+    // The mean of varying readings (no zero applied).
+    let n = std::sync::atomic::AtomicU16::new(0);
+    h.reactor.set_spectrum_fn(move |_| {
+        vec![1000 + 100 * n.fetch_add(1, std::sync::atomic::Ordering::SeqCst)]
+    });
+    assert_eq!(m.measure_od_raw(3).unwrap(), 1100.0);
     // n is validated.
-    assert!(m.measure_od(0).is_err() && m.measure_od(17).is_err());
+    assert!(m.measure_od_raw(0).is_err() && m.measure_od_raw(17).is_err());
     // HAL errors propagate.
     h.reactor.fail_next(
         "measure_spectrum",
@@ -761,55 +754,19 @@ fn measure_od_uses_legacy_math() {
             message: "x".into(),
         },
     );
-    assert!(matches!(m.measure_od(1), Err(HalError::Bus { .. })));
+    assert!(matches!(m.measure_od_raw(1), Err(HalError::Bus { .. })));
 }
 
 #[test]
-fn od_math_roundtrip_and_calibration_action() {
+fn od_from_raw_is_the_legacy_formula() {
+    // r = log10(65000/32500); od = b r + a r²  (legacy, a = 0.226, b = 1.833)
     let (a, b) = (0.226, 1.833);
-    for actual in [0.0, 0.1, 0.5, 1.2] {
-        let zero = od_zero_from_calibration(30000.0, actual, a, b);
-        let od = od_from_raw(30000.0, zero, a, b);
-        assert!(
-            (od - actual).abs() < 1e-9 || zero == 100_000.0,
-            "{actual}: {od}"
-        );
-    }
-    // Negative actual OD is treated as 0.
-    assert_eq!(od_zero_from_calibration(30000.0, -1.0, a, b), 30000.0);
-    // Clamped to the legacy limits.
-    assert_eq!(od_zero_from_calibration(1e9, 1.0, a, b), 100_000.0);
-
-    let h = harness();
-    let m = measure(&h);
-    let r = m
-        .calibrate_od(&CalibrateOd {
-            actual_od: 0.5,
-            raw: Some(30000.0),
-        })
-        .unwrap();
-    assert_eq!(r.raw, 30000.0);
-    assert_eq!(h.store.get("od.zero").unwrap(), Value::Float(r.od_zero));
-    assert!((od_from_raw(30000.0, r.od_zero, a, b) - 0.5).abs() < 1e-9);
-    // Without a raw value it measures now (4 readings).
-    h.reactor.set_spectrum_fn(|_| vec![40000]);
-    h.reactor.take_calls();
-    let r = m
-        .calibrate_od(&CalibrateOd {
-            actual_od: 0.0,
-            raw: None,
-        })
-        .unwrap();
-    assert_eq!(r.raw, 40000.0);
-    assert_eq!(r.od_zero, 40000.0);
-    assert_eq!(h.reactor.take_calls().len(), 4);
-    assert!(
-        m.calibrate_od(&CalibrateOd {
-            actual_od: -0.1,
-            raw: Some(1.0)
-        })
-        .is_err()
-    );
+    let rr = 2.0_f64.log10();
+    let expect = b * rr + a * rr * rr;
+    assert!((od_from_raw(32500.0, 65000.0, a, b) - expect).abs() < 1e-12);
+    assert_eq!(od_from_raw(32500.0, 32500.0, a, b), 0.0);
+    // raw ~ 0 gives 0 (no division by zero).
+    assert_eq!(od_from_raw(0.0, 65000.0, a, b), 0.0);
 }
 
 #[test]

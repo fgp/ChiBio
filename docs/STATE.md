@@ -272,7 +272,6 @@ In one read transaction: the device's `devices` row, `run_config` and
 | `outputs_reapplied` | runtime | `{boot_epoch}` |
 | `heater_locked` / `heater_unlocked` | hal | the `HeaterLock` / `{}` |
 | `variable_set` | manual | `{name, value, old}` (API writes) |
-| `od_calibrated` | manual | `{raw, actual_od, od_zero}` (removed in B2) |
 | `clock_discrepancy` | runtime | `{delta_s}` |
 | `script_log` | script | `{level, message}` (warn/error only) |
 

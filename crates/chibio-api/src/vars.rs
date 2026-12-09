@@ -204,7 +204,7 @@ pub enum VarKind {
     RawConfig,
     /// A measured value maintained by the runtime (e.g. `temp.ir`). Read-only.
     Sensor,
-    /// Per-device calibration (`od.zero`, …). Written through the API and the
+    /// Per-device calibration (`od.cal_a`, …). Written through the API and the
     /// calibration action; persisted.
     Calibration,
     /// Device information (`device.id`, `device.slot`, …). Read-only.

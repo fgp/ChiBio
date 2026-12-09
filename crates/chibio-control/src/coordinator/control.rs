@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 
 use chibio_api::control::{
-    CalibrateOd, ControlError, ControlResult, ExperimentRef, History, HistoryQuery, MeasureRequest,
-    MeasureResult, OdCalibration, PingInfo, ReactorControl, ReactorStatus, RecordPage, RecordQuery,
+    ControlError, ControlResult, ExperimentRef, History, HistoryQuery, MeasureRequest,
+    MeasureResult, PingInfo, ReactorControl, ReactorStatus, RecordPage, RecordQuery,
     RunConfig,
 };
 use chibio_api::data::events;
@@ -250,13 +250,13 @@ impl ReactorControl for Coordinator {
                 MeasureResult::Spectrum { spectrum: s }
             }
             MeasureRequest::Od { n } => {
-                let o = m.measure_od(n)?;
-                rec.insert("manual.od".into(), Value::Float(o.od));
-                rec.insert("manual.od_raw".into(), Value::Float(o.raw));
-                MeasureResult::Od {
-                    od: o.od,
-                    raw: o.raw,
+                let raw = m.measure_od_raw(n)?;
+                let od = self.inner.od_of(raw);
+                if let Some(od) = od {
+                    rec.insert("manual.od".into(), Value::Float(od));
                 }
+                rec.insert("manual.od_raw".into(), Value::Float(raw));
+                MeasureResult::Od { raw, od }
             }
             MeasureRequest::Fp { led, bands, gain } => {
                 let f = m.measure_fp(led, &bands, gain, None)?;
@@ -272,18 +272,6 @@ impl ReactorControl for Coordinator {
         };
         self.record_manual(rec);
         Ok(res)
-    }
-
-    fn calibrate_od(&self, request: CalibrateOd) -> ControlResult<OdCalibration> {
-        let i = &self.inner;
-        let c = i.hw.measure.calibrate_od(&request)?;
-        i.sink.event(
-            "manual",
-            events::OD_CALIBRATED,
-            json!({"raw": c.raw, "actual_od": request.actual_od, "od_zero": c.od_zero}),
-        );
-        i.sink.mark_dirty();
-        Ok(c)
     }
 
     fn join_experiment(&self, experiment: ExperimentRef) -> ControlResult<()> {

@@ -11,7 +11,9 @@
 //                previous pump-out (if stirring is on).
 //              Start: stir off; emit `started`; `handle_settled` after 5 s
 //              (the liquid settles).
-//   `handle_settled`: 1. OD = mean of 4 laser readings (`measure_od(4)`),
+//   `handle_settled`: 1. OD = from the mean of 4 laser readings
+//                 (`measure_od_raw(4)`; `od_from_raw`: the experiment's
+//                 `od_calibration.zero` and `od.cal_a` / `od.cal_b`),
 //                 temperatures, FP1..FP3 for the enabled ones
 //              2. regulation (mode turbidostat / chemostat): pump1 / pump2
 //                 rates
@@ -42,6 +44,11 @@
 // (not emitted for a cycle whose measurement failed).
 //
 // Owns: stir, pump1, pump2.
+//
+// Activation: refused ("OD not calibrated in this experiment: run the
+// calibration first") unless `od_calibration.calibrated` (the `std/od_calibration`
+// script must be loaded; docs/UI-BACKEND.md B2). There is no `enabled`
+// option: switching the script on and off is the activation.
 //
 // Options (user parameters; the legacy UI controls):
 //   mode             "turbidostat" | "chemostat" | "off"  (legacy OD.ON /
@@ -108,6 +115,7 @@
 // characterisation tests replay tests/fixtures/vectors against them.
 
 own(["stir", "pump1", "pump2"]);
+on(activate, "check_calibrated");
 on(event("cycle.pumpout_done"), "handle_pumpout_done");
 
 const PERIOD = 60.0;
@@ -410,6 +418,26 @@ fn handle_tick(ev) {
     start_cycle(t);
 }
 
+fn check_calibrated(ev) {
+    if !od_calibration.calibrated {
+        throw "OD not calibrated in this experiment: run the calibration first";
+    }
+}
+
+// The legacy OD formula: r = log10(zero / raw), od = b r + a r^2 (raw <= 0.001
+// -> 0). Pure.
+// i: #{ raw, zero, a, b } -> od
+fn od_from_raw(i) {
+    if i.raw.abs() <= 0.001 || i.zero <= 0.0 { return 0.0; }
+    let r = (i.zero / i.raw).ln() / 2.302585092994046;
+    i.b * r + i.a * r * r
+}
+
+// `od` is the device namespace here (no local of that name in this function).
+fn od_of_raw(raw) {
+    od_from_raw(#{ raw: raw, zero: od_calibration.zero, a: od.cal_a, b: od.cal_b })
+}
+
 fn start_cycle(t) {
     stir.level = 0.0;
     state.started = persist.cycles + 1;        // this cycle's number (legacy: incremented first)
@@ -429,7 +457,7 @@ fn handle_settled(ev) {
     let t = #{};
     let od = 0.0;
     try {
-        od = measure_od(4);
+        od = od_of_raw(measure_od_raw(4));
         t = read_temperatures();
         measure_fps();
     } catch (e) {

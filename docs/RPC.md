@@ -68,7 +68,7 @@ operation has started it completes, and the client just gets `Timeout`.
 | Group | Default | Methods |
 |---|---|---|
 | `DEFAULT` | 30 s | every method not listed below |
-| `MEASURE` | 60 s | reactor `measure`, `calibrate_od` |
+| `MEASURE` | 60 s | reactor `measure` |
 | `SCAN` | 60 s | `scan`, `reset_fault`, `reprobe_slot`, supervisor `rescan` |
 | `STOP` | 120 s | `deactivate_script`, `deactivate_all`, `join_experiment`, `leave_experiment` |
 | `LONG` | 120 s | `end_experiment`, `export_csv` |

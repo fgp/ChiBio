@@ -133,7 +133,7 @@ fn reactor_control_over_rpc_with_a_simulated_hal() {
     let t = client.measure(MeasureRequest::Temperatures).unwrap();
     assert!(matches!(t, MeasureResult::Temperatures { temperatures } if temperatures.ir.is_some()));
     let od = client.measure(MeasureRequest::Od { n: 1 }).unwrap();
-    assert!(matches!(od, MeasureResult::Od { od, .. } if od.is_finite()));
+    assert!(matches!(od, MeasureResult::Od { raw, .. } if raw.is_finite()));
     client
         .set_variable(&VarName::new("stir.level").unwrap(), Value::Float(0.5))
         .unwrap();

@@ -194,7 +194,7 @@ fn top_level_rules() {
     let bad = [
         ("let x = 1;", "top-level `let` is not allowed (x)"),
         ("sleep(1.0);", "sleep() is not available"),
-        ("measure_od(4);", "measure_od() is not available at the top level"),
+        ("measure_od_raw(4);", "measure_od_raw() is not available at the top level"),
         ("record(#{a: 1});", "record() is not available at the top level"),
         ("heater.duty = 0.5;", "writing 'heater.duty' is not allowed at the top level"),
         ("on(every(1.0), \"nope\");", "handler 'nope' named in on(..) does not exist"),
@@ -323,7 +323,7 @@ fn record_log_and_measurements() {
         "r",
         r#"on(every(60.0), "run");
            fn run(ev) {
-               let od = measure_od(2);
+               let od = measure_od_raw(2);
                let s = measure_spectrum(["nm510", "CLEAR"], 1, 255);
                let fp = measure_fp("LEDD", ["CLEAR", "nm510"], 1);
                let t = read_temperatures();
@@ -332,13 +332,13 @@ fn record_log_and_measurements() {
                print("printed");
            }"#,
     )]);
-    h.adv(1.0); // measure_od waits 0.25 s between readings
+    h.adv(1.0); // measure_od_raw waits 0.25 s between readings
     let s = h.rec.samples();
     assert!(h.errors("r").is_empty(), "{:?}", h.errors("r"));
     assert_eq!(s.len(), 1);
     let v = &s[0].1;
-    // od = 1.833·r + 0.226·r², r = log10(65000/6500) = 1.
-    assert!((v["r.od"].as_f64().unwrap() - 2.059).abs() < 1e-9);
+    // The raw mean of the readings (no zero is applied by the native).
+    assert!((v["r.od"].as_f64().unwrap() - 6500.0).abs() < 1e-9);
     assert_eq!(v["r.nm510"], Value::Int(6500));
     assert_eq!(v["r.ir"], Value::Float(26.0));
     assert_eq!(v["r.ratio"], Value::Float(1.0));
@@ -347,7 +347,7 @@ fn record_log_and_measurements() {
     let logs = h.rec.events(chibio_api::data::events::SCRIPT_LOG);
     assert_eq!(logs.len(), 1);
     assert_eq!(logs[0].1["message"], "hello");
-    // measure_od waited 0.25 s on the clock between its two readings.
+    // measure_od_raw waited 0.25 s on the clock between its two readings.
     assert!((h.status("r").last_run.unwrap().duration_s - 0.25).abs() < 1e-9);
     assert_eq!(h.rec.runs("r").len(), 1);
 }
@@ -361,9 +361,9 @@ fn hal_errors_are_script_errors() {
             message: "x".into(),
         },
     );
-    h.run(&[("r", r#"on(every(60.0), "run"); fn run(ev) { measure_od(1); }"#)]);
+    h.run(&[("r", r#"on(every(60.0), "run"); fn run(ev) { measure_od_raw(1); }"#)]);
     let e = h.errors("r");
-    assert!(e[0].contains("measure_od: HAL"), "{e:?}");
+    assert!(e[0].contains("measure_od_raw: HAL"), "{e:?}");
 }
 
 #[test]
@@ -451,14 +451,14 @@ fn sleep_is_not_available_and_writes_before_a_measurement_warn() {
         "m",
         r#"own(["stir"]); export("od", #{ default: 0.0 });
            on(every(100.0), "run");
-           fn run(ev) { stir.level = 0.0; m.od = measure_od(1); }"#,
+           fn run(ev) { stir.level = 0.0; m.od = measure_od_raw(1); }"#,
     )]);
     h.adv(5.0);
     let warns: Vec<_> = h
         .rec
         .events(chibio_api::data::events::SCRIPT_LOG)
         .into_iter()
-        .filter(|(s, d)| s == "m" && d["message"].as_str().unwrap().contains("measure_od() after stir.level"))
+        .filter(|(s, d)| s == "m" && d["message"].as_str().unwrap().contains("measure_od_raw() after stir.level"))
         .collect();
     assert_eq!(warns.len(), 1, "{:?}", h.rec.events(chibio_api::data::events::SCRIPT_LOG));
 }

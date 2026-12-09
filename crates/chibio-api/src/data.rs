@@ -145,8 +145,6 @@ pub mod events {
     pub const HEATER_UNLOCKED: &str = "heater_unlocked";
     /// A variable was written through the API (`data`: name, value, old).
     pub const VARIABLE_SET: &str = "variable_set";
-    /// OD calibration (`data`: raw, actual_od, od_zero).
-    pub const OD_CALIBRATED: &str = "od_calibrated";
     /// NTP corrected the clock after a user confirmation (`data`: delta_s).
     pub const CLOCK_DISCREPANCY: &str = "clock_discrepancy";
     /// A script `log(...)` at level warn or error (`data`: script, level,

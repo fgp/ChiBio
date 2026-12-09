@@ -62,7 +62,6 @@ pub trait ReactorService {
     async fn history(query: HistoryQuery) -> ControlResult<History>;
     async fn records(query: RecordQuery) -> ControlResult<RecordPage>;
     async fn measure(request: MeasureRequest) -> ControlResult<MeasureResult>;
-    async fn calibrate_od(request: CalibrateOd) -> ControlResult<OdCalibration>;
     async fn join_experiment(experiment: ExperimentRef) -> ControlResult<()>;
     async fn leave_experiment() -> ControlResult<()>;
 }

@@ -221,13 +221,13 @@ pub struct RunConfig {
 }
 
 impl RunConfig {
-    /// The standard set (§5.4.7): `std/thermostat.rhai` + `std/cycle.rhai`.
+    /// The standard set (§5.4.7): thermostat, OD calibration, cycle.
     pub fn standard() -> Self {
         let lib = |name: &str| ScriptSpec {
             name: name.to_string(),
             source: ScriptSource::Library { path: format!("std/{name}.rhai") },
         };
-        RunConfig { scripts: vec![lib("thermostat"), lib("cycle")] }
+        RunConfig { scripts: vec![lib("thermostat"), lib("od_calibration"), lib("cycle")] }
     }
 }
 
@@ -380,7 +380,8 @@ pub struct RecordPage {
 pub enum MeasureRequest {
     Temperatures,
     Spectrum { request: SpectrumRequest },
-    /// `measure_od(n)` (docs/SCRIPTING.md).
+    /// `measure_od_raw(n)` (docs/SCRIPTING.md), converted to OD when the
+    /// experiment has a calibration.
     Od { n: u32 },
     /// `measure_fp(led, bands, gain)`: base band first, then up to two
     /// emission bands.
@@ -393,27 +394,14 @@ pub enum MeasureRequest {
 pub enum MeasureResult {
     Temperatures { temperatures: Temperatures },
     Spectrum { spectrum: Spectrum },
-    Od { od: f64, raw: f64 },
+    /// `raw`: the mean raw laser reading. `od`: the OD by the experiment's
+    /// calibration (`od_calibration.zero`, `od.cal_a`/`od.cal_b`), `None`
+    /// while `od_calibration.calibrated` is false (or the script is not
+    /// loaded).
+    Od { raw: f64, od: Option<f64> },
     /// `base` counts and the emission ratios `emit / base` (legacy
     /// `MeasureFP`).
     Fp { base: f64, emit: Vec<f64> },
-}
-
-/// OD calibration (legacy `CalibrateOD`, laser): sets `od.zero` so that the
-/// raw reading `raw` maps to `actual_od`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CalibrateOd {
-    /// The true OD of the current culture/blank (≥ 0).
-    pub actual_od: f64,
-    /// The raw laser reading to calibrate against; `None` = measure now.
-    pub raw: Option<f64>,
-}
-
-/// Result of [`ReactorControl::calibrate_od`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct OdCalibration {
-    pub raw: f64,
-    pub od_zero: f64,
 }
 
 /// Liveness information.
@@ -501,10 +489,6 @@ pub trait ReactorControl: Send + Sync {
     /// and FP). Its result is also recorded as a `manual` sample if a run is
     /// active.
     fn measure(&self, request: MeasureRequest) -> ControlResult<MeasureResult>;
-
-    /// OD calibration; writes `od.zero` (persisted) and an `od_calibrated`
-    /// event.
-    fn calibrate_od(&self, request: CalibrateOd) -> ControlResult<OdCalibration>;
 
     /// Supervisor → reactor: `experiment` is now current. The process loads
     /// or creates its folder state lazily (on start/resume). Called at

@@ -1713,12 +1713,6 @@ mod tests {
         ) -> ControlResult<chibio_api::control::MeasureResult> {
             Err(stub_err())
         }
-        fn calibrate_od(
-            &self,
-            _: chibio_api::control::CalibrateOd,
-        ) -> ControlResult<chibio_api::control::OdCalibration> {
-            Err(stub_err())
-        }
         fn join_experiment(&self, _: ExperimentRef) -> ControlResult<()> {
             Err(stub_err())
         }

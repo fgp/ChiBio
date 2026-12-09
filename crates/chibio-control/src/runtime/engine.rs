@@ -1067,14 +1067,14 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
 
     // ---- measurements ----
     let c = ctx.clone();
-    engine.register_fn("measure_od", move |n: i64| -> RResult<f64> {
-        c.runtime_call("measure_od")?;
+    engine.register_fn("measure_od_raw", move |n: i64| -> RResult<f64> {
+        c.runtime_call("measure_od_raw")?;
         let hw = c.hw()?;
-        c.warn_pending_effects("measure_od");
-        let n = u32::try_from(n).map_err(|_| rt(format!("measure_od: n = {n} not in 1..=16")))?;
-        let r = hw.measure.measure_od(n);
+        c.warn_pending_effects("measure_od_raw");
+        let n = u32::try_from(n).map_err(|_| rt(format!("measure_od_raw: n = {n} not in 1..=16")))?;
+        let r = hw.measure.measure_od_raw(n);
         c.after_blocking()?;
-        r.map(|m| m.od).map_err(|e| hal_error("measure_od", &e))
+        r.map_err(|e| hal_error("measure_od_raw", &e))
     });
     fn spectrum(
         c: &ScriptCtx,

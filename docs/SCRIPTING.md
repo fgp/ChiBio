@@ -149,7 +149,7 @@ handler of a one-shot; data for the next step goes into `state`
 (continuation style):
 ```rhai
 fn handle_cycle_start(ev) { stir.level = 0.0; on(after(5.0), "handle_settled"); }
-fn handle_settled(ev)     { cycle.od = measure_od(4); stir.level = 0.5; }
+fn handle_settled(ev)     { cycle.od = od_of_raw(measure_od_raw(4)); stir.level = 0.5; }
 ```
 
 ### 3.4 A run's effects apply when it returns
@@ -164,7 +164,7 @@ effects**. Only `log*` messages are written at once.
   step: several outputs change together.
 * Consequence: **measurements first, effects last.** A write followed by a
   measurement in the same handler takes effect *after* the measurement
-  (`stir.level = 0.0; measure_od(4)` measures while stirring). The runtime
+  (`stir.level = 0.0; measure_od_raw(4)` measures while stirring). The runtime
   logs a warning when a handler with pending writes or one-shots makes a
   blocking call (`measure_*`, `read_temperatures`). Split the handler there.
 * Something that must happen even if a step fails is handled with
@@ -298,9 +298,9 @@ re-applied on resume and after a HAL `boot_epoch` change. They are
 |---|---|---|
 | `temp.internal`, `temp.external`, `temp.ir` | float, °C, read-only | refreshed every 10 s and by `read_temperatures()`; reading one before its first successful sample is an error (scripts start only after the first sample); a failed read keeps the last value |
 | `temp.age` | float, s, read-only | age of the newest IR value |
-| `od.zero` | float, default 65000 | legacy `OD0`: raw laser reading of a blank; set by calibration |
+| `od_calibration.zero` | float, 0 … 100000 (script export) | legacy `OD0`: raw laser reading of a blank, measured per experiment by `std/od_calibration` (§11); there is no `od.zero` |
 | `od.cal_a`, `od.cal_b` | float, 0.226 / 1.833 | legacy `LASERa` / `LASERb` |
-| `od.raw` | float, read-only | the last raw laser reading of `measure_od` |
+| `od.raw` | float, read-only | the last raw laser reading of `measure_od_raw` |
 | `device.id` | string | the device ID |
 | `device.slot` | string | `"M0"` … (changes if the reactor is moved) |
 | `device.led_version` | int | 1 or 2 |
@@ -325,7 +325,7 @@ Available in handlers and helpers (not at the top level, except `every`,
 | `now()` | float | current experiment time (s) |
 | `wall_now()` | int | wall clock, epoch ms (tentative while the clock is unconfirmed) |
 | `clock_confirmed()` | bool | whether wall time is trusted |
-| `measure_od(n)` | float | `n` (1–16) laser OD readings, averaged, 0.25 s apart (legacy: n = 4). Each: laser 0.5, band `CLEAR`, gain 1, 255 steps, `exclusive_optics`; `r = log10(od.zero / raw)`, `od = od.cal_b·r + od.cal_a·r²` (`raw ≤ 0.001` → 0). Sets `od.raw` |
+| `measure_od_raw(n)` | float | the mean of `n` (1–16) raw laser readings, 0.25 s apart (legacy: n = 4). Each: laser 0.5, band `CLEAR`, gain 1, 255 steps, `exclusive_optics`. Sets `od.raw`. The conversion to an OD is the script's (`cycle`: `r = log10(zero / raw)`, `od = od.cal_b·r + od.cal_a·r²`, `raw ≤ 0.001` → 0, with `od_calibration.zero`) |
 | `measure_spectrum(bands, gain, steps)` | map | e.g. `measure_spectrum(["nm510", "CLEAR"], 10, 255)` → `#{nm510: 1234, CLEAR: 5678}`; no illumination |
 | `measure_spectrum(bands, gain, steps, illumination)` | map | `illumination` = `#{LEDD: 0.1}` (LEDA…LEDI, LASER650); always `exclusive_optics` |
 | `measure_fp(led, bands, gain)` | map | legacy `MeasureFP`: `led` like `"LEDD"` at 0.1, `bands` = `[base, emit1, emit2]` (1–3), 255 steps; returns `#{base: b, emit: [e1/b, e2/b]}` (ratios; raw counts if `b == 0`) |
@@ -564,7 +564,12 @@ fn handle_cycle_start(ev) {
 }
 
 fn handle_settled(ev) {
-    let od = measure_od(4);
+    // Simplified: a fixed zero; std/cycle.rhai uses the experiment's od_calibration.zero.
+    let raw = measure_od_raw(4);
+    let ca = od.cal_a;                        // read the namespace before a local `od` shadows it
+    let cb = od.cal_b;
+    let r = (65000.0 / raw).ln() / 2.302585092994046;
+    let od = cb * r + ca * r * r;
     cycle.od = od;
 
     let p1 = regulate(od);
@@ -672,7 +677,7 @@ they refine the rules above.
 
 Library scripts live in `scripts/std/`; each file's header documents its
 variables, ownership, behaviour and deviations from legacy. The standard run
-attaches `thermostat`, `cycle` and (optionally) `light`. Tests:
+attaches `thermostat`, `od_calibration`, `cycle` and (optionally) `light`; `cycle` refuses its activation until `od_calibration.calibrated`. Tests:
 `crates/chibio-control/src/runtime/tests/std_scripts.rs` (replay of
 `tests/fixtures/vectors/*.json`, 48 h simulation).
 
@@ -682,7 +687,8 @@ tests call them through the runtime's engine.
 
 | Script | Owns | Variables (E = export, O = option) |
 |---|---|---|
-| `thermostat` | `heater` | E `target` (writable, `temperature_setpoint`, default 37 → capped), E `enabled`, E `duty`. Every 30 s; reads `temp.external`, `pump1.rate`. Without a usable IR reading its duty is the integral term alone, decaying by 0.02 per run (0 within 50 runs, 25 min), until one returns; E `ir_faults` counts the consecutive runs |
+| `thermostat` | `heater` | E `target` (writable, `temperature_setpoint`, default 37 → capped), E `enabled`, E `duty`. Every 30 s; reads `temp.external`, `pump1.rate`. Without a usable IR reading its duty is the integral term alone, decaying by 0.02 per run (0 within 50 runs, 25 min), until one returns; E `ir_faults` counts the consecutive runs. E `thermalized` (read-only, `persist: false`): true once the IR temperature has been within O `thermalized_tol` (0.5 °C) of `target` for O `thermalized_hold_s` (300 s); false after a target change, on a blind run, outside the tolerance, and after every (de)activation |
+| `od_calibration` | `stir` | the OD calibration of the experiment (docs/UI-BACKEND.md B2). O `true_od` (0), `rel_tol` (0.003), `n_min` (10, window), `interval_s` (30), `stir_level` (0.5); E `zero`, `calibrated` (persisted for the experiment), E `status` (`waiting_temperature`/`measuring`/`settled`), `readings`, `mean`, `std_error`, `slope`, `message` (`persist: false`). Waits for `thermostat.thermalized`, measures every `interval_s` (stirrer off 5 s, 4 laser readings), settles when the last `n_min` readings have `sd/√n ≤ rel_tol·mean` and a drift over the window `≤ rel_tol·mean`; then computes `zero` by the inverse of the OD formula, writes `record(#{zero, raw, true_od})`, emits `settled` and deactivates itself. A zero outside 0 … 100000 is rejected (the script keeps measuring and warns once). No timeout: the user cancels by deactivating |
 | `cycle` | `stir`, `pump1`, `pump2` | O `mode` (`turbidostat`/`chemostat`/`off`), E `od_target` (writable), O `chemostat_p1`, O `zigzag`, `zigzag_width`, O `volume_ml`, O `stir_on`, `stir_level`, O `min_mix_s`, O `pump1_direction`, `pump2_direction`, O `fp1_*`, `fp2_*`, `fp3_*` (`enabled`, `led`, `base_band`, `emit1_band`, `emit2_band` (`"OFF"` = unused), `gain`), E `od`, `growth_rate`, `fpN_base`/`fpN_emit1`/`fpN_emit2`, E `cycles`. Every 60 s, later if the previous cycle's pump-out has not ended or the culture has not been stirred for `min_mix_s` since (checked on a 5 s tick); one `record()` row per cycle. Emits `started`, `measured`, `pumped_out` |
 | `light` | `led_a`…`led_g`, `laser` | O `enabled`, `led` (`"LEDA"`…`"LEDG"`, `"LASER650"`), `level`; E `active`. Needs `cycle`: on at `cycle.measured`, off at `cycle.started` (or 60 s after the last `measured`) |
 | `custom/c1` | `led_d`, `led_f` | optogenetic control of `cycle.fp1_emit1`: O `setpoint`, `balance`, `ki`, `kp`, `green_level`, `red_level`. Excludes `light` |

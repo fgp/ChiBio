@@ -16,13 +16,9 @@ use crate::store::Store;
 pub const DEFAULT_PUMP_PERIOD_S: f64 = 63.0;
 /// Default `led_v.scale` (legacy `ScaleFactor`).
 pub const DEFAULT_LEDV_SCALE: f64 = 0.4;
-/// Legacy `OD0` default (raw laser reading of a blank).
-pub const DEFAULT_OD_ZERO: f64 = 65000.0;
 /// Legacy laser calibration constants (`LASERa`, `LASERb`).
 pub const DEFAULT_OD_CAL_A: f64 = 0.226;
 pub const DEFAULT_OD_CAL_B: f64 = 1.833;
-/// Legacy limits of `od.zero`.
-pub const OD_ZERO_RANGE: (f64, f64) = (0.0, 100_000.0);
 
 /// Static device facts for the `device.*` variables (updated later by the
 /// sampler).
@@ -176,20 +172,6 @@ pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
         v.push(sensor(&format!("temp.{n}"), "°C", d));
     }
     v.push(sensor("temp.age", "s", "age of the newest IR value"));
-    v.push(VarMeta {
-        min: Some(OD_ZERO_RANGE.0),
-        max: Some(OD_ZERO_RANGE.1),
-        writable: true,
-        persist: true,
-        description: Some("raw laser reading of a blank (legacy OD0)".into()),
-        owner: Owner::Runtime,
-        ..meta(
-            "od.zero",
-            VarKind::Calibration,
-            VarType::Float,
-            Value::Float(DEFAULT_OD_ZERO),
-        )
-    });
     for (n, d, desc) in [
         (
             "cal_a",
@@ -214,7 +196,7 @@ pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
             )
         });
     }
-    v.push(sensor("od.raw", "", "last raw laser reading of measure_od"));
+    v.push(sensor("od.raw", "", "last raw laser reading of measure_od_raw"));
     v.push(VarMeta {
         description: Some("device ID".into()),
         ..meta(

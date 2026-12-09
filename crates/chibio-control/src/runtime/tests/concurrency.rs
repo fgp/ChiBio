@@ -162,7 +162,7 @@ fn commit_with_emit_does_not_deadlock_against_status() {
 
 // ---- C7 -----------------------------------------------------------------------
 
-const SLOW: &str = r#"on(every(1.0), "run"); fn run(ev) { measure_od(16); }"#;
+const SLOW: &str = r#"on(every(1.0), "run"); fn run(ev) { measure_od_raw(16); }"#;
 const HEATER: &str = r#"own(["heater"]); on(every(1.0), "run"); fn run(ev) { heater.duty = 0.3; }"#;
 
 /// `stop()` releases script B's heater before script A (inside a long

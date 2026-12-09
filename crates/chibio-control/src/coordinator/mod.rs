@@ -1522,6 +1522,20 @@ impl Inner {
         Ok(())
     }
 
+    /// The OD of a raw laser reading by the experiment's calibration
+    /// (`od_calibration.zero`, `od.cal_a`, `od.cal_b`), or `None` while
+    /// `od_calibration.calibrated` is not true (or the script is not loaded).
+    pub(crate) fn od_of(&self, raw: f64) -> Option<f64> {
+        let calibrated = self.store.get("od_calibration.calibrated").ok()?;
+        if calibrated != Value::Bool(true) {
+            return None;
+        }
+        let zero = self.store.get_f64("od_calibration.zero")?;
+        let a = self.store.get_f64("od.cal_a")?;
+        let b = self.store.get_f64("od.cal_b")?;
+        Some(crate::adapters::measure::od_from_raw(raw, zero, a, b))
+    }
+
     /// `ReactorControl::activate_script`: only while joined and not paused.
     pub(crate) fn activate(&self, name: &str) -> ControlResult<()> {
         let life = self.life_by(None)?;

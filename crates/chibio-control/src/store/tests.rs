@@ -153,14 +153,14 @@ fn writer_permissions() {
         Err(ControlError::ReadOnly { .. })
     ));
     assert!(matches!(
-        s.write("od.zero", Value::Float(2.0), Writer::Script("cycle")),
+        s.write("od.cal_b", Value::Float(2.0), Writer::Script("cycle")),
         Err(ControlError::ReadOnly { .. })
     ));
     // API: writable exports and options, calibration; not sensors / info / non-writable.
     s.write("cycle.x", Value::Float(3.0), Writer::Api).unwrap();
     s.write("cycle.opt", Value::Float(3.0), Writer::Api)
         .unwrap();
-    s.write("od.zero", Value::Float(60000.0), Writer::Api)
+    s.write("od.cal_b", Value::Float(60000.0), Writer::Api)
         .unwrap();
     assert!(matches!(
         s.write("cycle.hidden", Value::Float(3.0), Writer::Api),
@@ -526,12 +526,12 @@ fn change_hooks() {
 #[test]
 fn persist_and_restore() {
     let s = std_store();
-    s.write("od.zero", Value::Float(50000.0), Writer::Api)
+    s.write("od.cal_b", Value::Float(50000.0), Writer::Api)
         .unwrap();
     s.write("pump2.period", Value::Float(120.0), Writer::Api)
         .unwrap();
     let p = s.persisted_values();
-    assert_eq!(p[&VarName::new("od.zero").unwrap()], Value::Float(50000.0));
+    assert_eq!(p[&VarName::new("od.cal_b").unwrap()], Value::Float(50000.0));
     assert!(!p.contains_key(&VarName::new("temp.ir").unwrap()));
     let t = std_store();
     let mut p2 = p.clone();
@@ -539,6 +539,6 @@ fn persist_and_restore() {
     p2.insert(VarName::new("od.cal_a").unwrap(), Value::from("bad"));
     let skipped = t.restore(&p2);
     assert_eq!(skipped.len(), 2);
-    assert_eq!(t.get("od.zero").unwrap(), Value::Float(50000.0));
+    assert_eq!(t.get("od.cal_b").unwrap(), Value::Float(50000.0));
     assert_eq!(t.get("pump2.period").unwrap(), Value::Float(120.0));
 }

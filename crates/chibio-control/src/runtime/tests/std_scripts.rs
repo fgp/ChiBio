@@ -27,6 +27,7 @@ use crate::runtime::Env;
 const THERMOSTAT: &str = include_str!("../../../../../scripts/std/thermostat.rhai");
 const CYCLE: &str = include_str!("../../../../../scripts/std/cycle.rhai");
 const LIGHT: &str = include_str!("../../../../../scripts/std/light.rhai");
+const ODCAL: &str = include_str!("../../../../../scripts/std/od_calibration.rhai");
 const C1: &str = include_str!("../../../../../scripts/std/custom/c1.rhai");
 const C2: &str = include_str!("../../../../../scripts/std/custom/c2.rhai");
 const C3: &str = include_str!("../../../../../scripts/std/custom/c3.rhai");
@@ -38,6 +39,7 @@ const ALL: &[(&str, &str)] = &[
     ("thermostat", THERMOSTAT),
     ("cycle", CYCLE),
     ("light", LIGHT),
+    ("od_calibration", ODCAL),
     ("c1", C1),
     ("c2", C2),
     ("c3", C3),
@@ -68,7 +70,7 @@ impl Pure {
             .iter()
             .map(|(n, _)| n.to_string())
             .collect();
-        for n in ["temp", "od", "device", "cycle", "thermostat", "light"] {
+        for n in ["temp", "od", "device", "cycle", "thermostat", "light", "od_calibration"] {
             ns.insert(n.into());
         }
         let c = load(name, src(name), &env, &Arc::new(ns))
@@ -422,7 +424,13 @@ fn every_script_loads_and_the_standard_combinations_have_no_conflicts() {
         h.load(&set).unwrap_or_else(|e| panic!("{n}: {e}"));
     }
     // standard run
-    h.load(&[("thermostat", THERMOSTAT), ("cycle", CYCLE), ("light", LIGHT)]).unwrap();
+    h.load(&[
+        ("thermostat", THERMOSTAT),
+        ("od_calibration", ODCAL),
+        ("cycle", CYCLE),
+        ("light", LIGHT),
+    ])
+    .unwrap();
     // a custom program next to the light, except c1 (shares led_d / led_f)
     h.load(&[("cycle", CYCLE), ("light", LIGHT), ("c2", C2)]).unwrap();
     // Conflicts show at activation: c1 shares led_d / led_f with the light,
@@ -513,24 +521,41 @@ fn sim(physics: PhysicsParams, initial_od: f64, seed: u64) -> Sim {
 
 impl Sim {
     fn start(&self, scripts: &[&str], initial: &[(&str, Value)]) {
+        self.start_with(scripts, initial, true);
+    }
+
+    /// `calibrated`: the experiment's OD calibration is there (`cycle` needs it).
+    fn start_with(&self, scripts: &[&str], initial: &[(&str, Value)], calibrated: bool) {
+        let mut names: Vec<&str> = scripts.to_vec();
+        if !names.contains(&"od_calibration") {
+            names.push("od_calibration"); // `cycle` reads it; stays inactive unless listed
+        }
         let v: Vec<(String, String)> =
-            scripts.iter().map(|n| (n.to_string(), src(n).to_string())).collect();
+            names.iter().map(|n| (n.to_string(), src(n).to_string())).collect();
         self.host.load(&v).unwrap();
+        self.host.start(StartOptions::default()).unwrap();
         // The OD calibration of the simulated blank (`od0_counts` x laser 0.5), as a user
-        // would calibrate a real device (legacy OD0 = 65000 is for real optics).
-        self.store
-            .write("od.zero", Value::Float(20_000.0), Writer::Api)
-            .unwrap();
+        // would calibrate a real device (legacy OD0 = 65000 is for real optics): what a
+        // finished `od_calibration` leaves behind.
+        if calibrated {
+            self.store
+                .write("od_calibration.zero", Value::Float(20_000.0), Writer::Runtime)
+                .unwrap();
+            self.store
+                .write("od_calibration.calibrated", Value::Bool(true), Writer::Runtime)
+                .unwrap();
+        }
         let mut iv = std::collections::BTreeMap::new();
         for (k, x) in initial {
             iv.insert(chibio_api::vars::VarName::new(*k).unwrap(), x.clone());
         }
-        self.host.start(StartOptions::default()).unwrap();
         // Options are set while the scripts are inactive.
         for (k, v) in iv {
             self.store.write(k.as_str(), v, Writer::Api).unwrap();
         }
-        super::activate_all(&self.host);
+        for n in scripts {
+            self.host.activate(n).unwrap();
+        }
     }
 
     fn run_for(&self, secs: f64) {
@@ -1019,5 +1044,292 @@ fn a_pause_just_before_a_cycle_start_starts_the_cycle_once() {
     assert_eq!(s.f("cycle.cycles"), 2.0);
     let rows = s.rec.samples().iter().filter(|(src, _)| src == "cycle").count();
     assert_eq!(rows, 2, "one measurement row per cycle: the cycle after the outage must start exactly once");
+    s.finish();
+}
+
+// ---------------------------------------------------------------------------
+// OD calibration (docs/UI-BACKEND.md B2) and `thermostat.thermalized`
+// ---------------------------------------------------------------------------
+
+use crate::adapters::measure::od_from_raw;
+
+const CAL: (f64, f64) = (0.226, 1.833); // legacy a, b
+
+#[test]
+fn od_formulas_round_trip_and_match_the_oracle() {
+    let (a, b) = CAL;
+    let mut cal = Pure::new("od_calibration");
+    let mut cyc = Pure::new("cycle");
+    for raw in [1500.0, 12000.0, 20000.0, 30000.0, 64000.0] {
+        for zero in [20000.0, 65000.0, 90000.0] {
+            let i = json!({"raw": raw, "zero": zero, "a": a, "b": b});
+            let want = od_from_raw(raw, zero, a, b);
+            assert!(close(cal.call("od_from_raw", &i).as_f64().unwrap(), want), "{i}");
+            assert!(close(cyc.call("od_from_raw", &i).as_f64().unwrap(), want), "{i}");
+        }
+    }
+    // raw ~ 0 and a zero of 0 give 0, not an error.
+    assert_eq!(cyc.call("od_from_raw", &json!({"raw": 0.0, "zero": 6e4, "a": a, "b": b})), json!(0.0));
+    assert_eq!(cyc.call("od_from_raw", &json!({"raw": 5e3, "zero": 0.0, "a": a, "b": b})), json!(0.0));
+    // The inverse: the zero for which a raw reading reads as the true OD.
+    for (a, b) in [(a, b), (0.5, 1.0), (1e-3, 2.0)] {
+        for true_od in [0.0, 0.05, 0.5, 1.2, 3.0] {
+            for raw in [3000.0, 20000.0] {
+                let z = cal
+                    .call("zero_from_raw", &json!({"raw": raw, "true_od": true_od, "a": a, "b": b}))
+                    .as_f64()
+                    .unwrap();
+                let back = od_from_raw(raw, z, a, b);
+                assert!((back - true_od).abs() < 1e-9, "a {a} b {b} od {true_od}: {back}");
+            }
+        }
+    }
+    // A blank (OD 0) needs no correction; a negative true OD counts as 0.
+    let mut z0 = |od: f64| cal.call("zero_from_raw", &json!({"raw": 7000.0, "true_od": od, "a": a, "b": b}));
+    assert!(close(z0(0.0).as_f64().unwrap(), 7000.0));
+    assert!(close(z0(-1.0).as_f64().unwrap(), 7000.0));
+    // Linear curve (a = 0); no curve at all (a = b = 0): no solution.
+    let lin = cal.call("zero_from_raw", &json!({"raw": 1000.0, "true_od": 1.0, "a": 0.0, "b": 2.0}));
+    assert!(close(lin.as_f64().unwrap(), 1000.0 * 10f64.powf(0.5)));
+    assert_eq!(
+        cal.call("zero_from_raw", &json!({"raw": 1000.0, "true_od": 1.0, "a": 0.0, "b": 0.0})),
+        J::Null
+    );
+}
+
+#[test]
+fn od_settling_test() {
+    let mut cal = Pure::new("od_calibration");
+    let st = cal.call("window_stats", &json!({"xs": [10.0, 12.0, 14.0], "ts": [0.0, 10.0, 20.0]}));
+    assert_eq!(st["n"], 3);
+    assert!(close(st["mean"].as_f64().unwrap(), 12.0));
+    assert!(close(st["sd"].as_f64().unwrap(), 2.0));
+    assert!(close(st["se"].as_f64().unwrap(), 2.0 / 3f64.sqrt()));
+    assert!(close(st["slope"].as_f64().unwrap(), 0.2));
+    assert!(close(st["span"].as_f64().unwrap(), 20.0));
+    // Degenerate windows.
+    let st0 = cal.call("window_stats", &json!({"xs": [], "ts": []}));
+    assert_eq!((st0["n"].as_i64(), st0["mean"].as_f64()), (Some(0), Some(0.0)));
+    let st1 = cal.call("window_stats", &json!({"xs": [5.0], "ts": [3.0]}));
+    assert_eq!((st1["se"].as_f64(), st1["slope"].as_f64()), (Some(0.0), Some(0.0)));
+
+    let verdict = |cal: &mut Pure, xs: Vec<f64>, n_min: i64, tol: f64| {
+        let ts: Vec<f64> = (0..xs.len()).map(|k| k as f64 * 30.0).collect();
+        let st = cal.call("window_stats", &json!({"xs": xs, "ts": ts}));
+        cal.call("settle_test", &json!({"st": st, "n_min": n_min, "rel_tol": tol}))
+    };
+    // Not enough readings yet.
+    let v = verdict(&mut cal, vec![20000.0; 4], 10, 0.003);
+    assert_eq!(v["settled"], false);
+    assert!(v["why"].as_str().unwrap().contains("4 of 10"), "{v}");
+    // Constant readings settle.
+    assert_eq!(verdict(&mut cal, vec![20000.0; 10], 10, 0.003)["settled"], true);
+    // Noise: se = sd / sqrt(n) over the tolerance (sd ~ 1 % of the mean, n = 4).
+    let noisy = vec![19800.0, 20200.0, 19800.0, 20200.0];
+    let v = verdict(&mut cal, noisy.clone(), 4, 0.003);
+    assert_eq!(v["settled"], false);
+    assert!(v["why"].as_str().unwrap().contains("too noisy"), "{v}");
+    // … which a larger tolerance accepts.
+    assert_eq!(verdict(&mut cal, noisy, 4, 0.02)["settled"], true);
+    // A drift: 0.2 % per reading over 10 readings, no noise around the line.
+    let drift: Vec<f64> = (0..10).map(|k| 20000.0 + 40.0 * k as f64).collect();
+    let v = verdict(&mut cal, drift, 10, 0.003);
+    assert_eq!(v["settled"], false);
+    assert!(v["why"].as_str().unwrap().contains("drifting"), "{v}");
+    // No light.
+    let v = verdict(&mut cal, vec![0.0; 10], 10, 0.003);
+    assert_eq!(v["settled"], false);
+    assert!(v["why"].as_str().unwrap().contains("no light"), "{v}");
+}
+
+#[test]
+fn thermal_step_rules() {
+    let mut t = Pure::new("thermostat");
+    let step = |t: &mut Pure, ir: J, usable: bool, target: f64, seen: f64, since: f64, now: f64| {
+        t.call(
+            "thermal_step",
+            &json!({"ir": ir, "usable": usable, "target": target, "seen_target": seen,
+                    "since": since, "now": now, "tol": 0.5, "hold": 300.0}),
+        )
+    };
+    // The first run after an activation (no previous target): false, the hold starts.
+    let r = step(&mut t, json!(30.1), true, 30.0, -1000.0, -1.0, 100.0);
+    assert_eq!((r["thermalized"].clone(), r["since"].as_f64()), (json!(false), Some(100.0)));
+    // Within the tolerance, the hold not over: false; over: true (the hold is inclusive).
+    let r = step(&mut t, json!(30.4), true, 30.0, 30.0, 100.0, 399.0);
+    assert_eq!((r["thermalized"].clone(), r["since"].as_f64()), (json!(false), Some(100.0)));
+    let r = step(&mut t, json!(30.4), true, 30.0, 30.0, 100.0, 400.0);
+    assert_eq!(r["thermalized"], true);
+    // Leaving the tolerance: false, the hold is lost.
+    let r = step(&mut t, json!(30.6), true, 30.0, 30.0, 100.0, 500.0);
+    assert_eq!((r["thermalized"].clone(), r["since"].as_f64()), (json!(false), Some(-1.0)));
+    // A target change: false at that run even if long within the tolerance, the hold restarts.
+    let r = step(&mut t, json!(30.2), true, 30.3, 30.0, 100.0, 500.0);
+    assert_eq!((r["thermalized"].clone(), r["since"].as_f64()), (json!(false), Some(500.0)));
+    // A blind run (no usable reading): false, no hold.
+    let r = step(&mut t, J::Null, false, 30.0, 30.0, 100.0, 500.0);
+    assert_eq!((r["thermalized"].clone(), r["since"].as_f64()), (json!(false), Some(-1.0)));
+    let r = step(&mut t, json!(30.0), false, 30.0, 30.0, 100.0, 500.0);
+    assert_eq!(r["thermalized"], false);
+}
+
+#[test]
+fn thermalized_in_the_simulation() {
+    let s = sim(PhysicsParams::default(), 0.0, 5);
+    s.sim.set_temp(Slot::M0, 30.0);
+    s.start_with(
+        &["thermostat"],
+        &[
+            ("thermostat.target", Value::Float(30.0)),
+            ("thermostat.thermalized_hold_s", Value::Float(60.0)),
+            ("thermostat.thermalized_tol", Value::Float(3.0)), // the vial cools a little at first
+        ],
+        false,
+    );
+    let th = |s: &Sim| s.store.get("thermostat.thermalized").unwrap() == Value::Bool(true);
+    // Runs at 0 (starts false), 30, 60 (30 s, 60 s within the tolerance).
+    s.run_for(45.0);
+    assert!(!th(&s));
+    s.run_for(30.0);
+    assert!(th(&s), "held for 60 s");
+    // A target change within the tolerance restarts the hold; false at once at the next run.
+    s.store.write("thermostat.target", Value::Float(30.2), Writer::Api).unwrap();
+    s.run_for(20.0); // t = 95: the run at 90 saw the change
+    assert!(!th(&s));
+    s.run_for(30.0); // t = 125: run at 120, 30 s into the new hold
+    assert!(!th(&s));
+    s.run_for(45.0); // t = 170: run at 150 saw 60 s
+    assert!(th(&s));
+    // Deactivation: false at once (not persisted) and the first run after the
+    // next activation starts from false although the temperature is fine.
+    s.host.deactivate("thermostat", "user").unwrap();
+    assert!(!th(&s));
+    assert!(!s.host.snapshot().values.contains_key(&"thermostat.thermalized".parse().unwrap()));
+    s.host.activate("thermostat").unwrap();
+    s.run_for(1.0);
+    assert!(!th(&s));
+    s.assert_healthy();
+    s.finish();
+}
+
+const THERMOSTAT_STUB: &str = r#"export("thermalized", #{ default: true, persist: false });"#;
+
+#[test]
+fn cycle_needs_the_calibration() {
+    let h = harness();
+    h.load(&[("od_calibration", ODCAL), ("cycle", CYCLE)]).unwrap();
+    h.host.start(StartOptions::default()).unwrap();
+    match h.host.activate("cycle") {
+        Err(chibio_api::control::ControlError::Script { script, message }) => {
+            assert_eq!(script, "cycle");
+            assert!(
+                message.contains("OD not calibrated in this experiment: run the calibration first"),
+                "{message}"
+            );
+        }
+        e => panic!("{e:?}"),
+    }
+    assert_eq!(h.store.owner_of("stir"), Some(Owner::None));
+    h.store.write("od_calibration.calibrated", Value::Bool(true), Writer::Runtime).unwrap();
+    h.store.write("od_calibration.zero", Value::Float(30000.0), Writer::Runtime).unwrap();
+    h.reactor.set_spectrum_fn(|r| vec![30000; r.bands.len()]);
+    h.activate("cycle");
+    assert_eq!(h.status("cycle").state, ScriptState::Idle);
+    // The cycle's OD comes from its raw reading through the experiment's zero: a blank reads 0.
+    h.adv(70.0);
+    assert!(h.errors("cycle").is_empty(), "{:?}", h.errors("cycle"));
+    assert_eq!(h.f("cycle.od"), 0.0);
+    assert_eq!(h.f("od.raw"), 30000.0);
+}
+
+#[test]
+fn od_calibration_rejects_an_implausible_zero_and_can_be_cancelled() {
+    let h = harness();
+    h.reactor.set_spectrum_fn(|r| vec![30000; r.bands.len()]);
+    h.load(&[("thermostat", THERMOSTAT_STUB), ("od_calibration", ODCAL)]).unwrap();
+    h.host.start(StartOptions::default()).unwrap();
+    h.set_api("od_calibration.n_min", 3);
+    h.set_api("od_calibration.interval_s", 6.0);
+    // The thermostat is not thermalized (here: the stub says so): the script waits.
+    h.store.write("thermostat.thermalized", Value::Bool(false), Writer::Runtime).unwrap();
+    h.activate("od_calibration");
+    h.adv(60.0);
+    assert_eq!(h.get("od_calibration.status"), Value::from("waiting_temperature"));
+    assert_eq!(h.store.owner_of("stir"), Some(Owner::Script("od_calibration".into())));
+    assert_eq!(h.f("stir.level"), 0.5);
+    assert_eq!(h.f("od.raw"), 0.0, "no measurement while waiting");
+    // A cancel leaves the previous zero and `calibrated` alone.
+    h.host.deactivate("od_calibration", "user").unwrap();
+    assert_eq!(h.get("od_calibration.calibrated"), Value::Bool(false));
+    assert_eq!(h.get("od_calibration.status"), Value::from("idle"));
+    assert_eq!(h.store.owner_of("stir"), Some(Owner::None));
+
+    // Thermalized, but a true OD of 10 would need a zero of ~1.6e8: not accepted.
+    h.store.write("thermostat.thermalized", Value::Bool(true), Writer::Runtime).unwrap();
+    h.set_api("od_calibration.true_od", 10.0);
+    h.activate("od_calibration");
+    h.adv(120.0);
+    assert_eq!(h.get("od_calibration.calibrated"), Value::Bool(false));
+    assert_eq!(h.get("od_calibration.status"), Value::from("measuring"));
+    assert!(h.get("od_calibration.message").to_string().contains("outside 0 .. 100000"));
+    assert_eq!(h.f("od_calibration.mean"), 30000.0);
+    let warns: Vec<_> = h
+        .rec
+        .events(chibio_api::data::events::SCRIPT_LOG)
+        .into_iter()
+        .filter(|(s, d)| s == "od_calibration" && d["level"] == "warn")
+        .collect();
+    assert_eq!(warns.len(), 1, "warned once: {warns:?}");
+    // The user corrects the true OD: the script settles, keeps the zero, records it and ends itself.
+    h.set_api("od_calibration.true_od", 0.5);
+    h.adv(40.0);
+    assert_eq!(h.get("od_calibration.calibrated"), Value::Bool(true));
+    let zero = h.f("od_calibration.zero");
+    let (a, b) = CAL;
+    assert!((od_from_raw(30000.0, zero, a, b) - 0.5).abs() < 1e-9, "{zero}");
+    assert_eq!(h.state("od_calibration")["zero"], json!(zero));
+    assert_eq!(h.status("od_calibration").state, ScriptState::Inactive);
+    assert_eq!(h.store.owner_of("stir"), Some(Owner::None));
+    let rows: Vec<_> = h.rec.samples().into_iter().filter(|(s, v)| s == "od_calibration" && v.get("od_calibration.zero").is_some()).collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].1["od_calibration.raw"], Value::Float(30000.0));
+    assert_eq!(rows[0].1["od_calibration.true_od"], Value::Float(0.5));
+    let off = h.rec.events(chibio_api::data::events::SCRIPT_DEACTIVATED);
+    assert_eq!(off.last().unwrap().1["by"], "self");
+    // `zero` and `calibrated` are checkpointed, the progress values are not.
+    let snap = h.host.snapshot();
+    assert!(snap.values.contains_key(&"od_calibration.zero".parse().unwrap()));
+    assert!(snap.values.contains_key(&"od_calibration.calibrated".parse().unwrap()));
+    assert!(!snap.values.contains_key(&"od_calibration.status".parse().unwrap()));
+    assert!(h.errors("od_calibration").is_empty(), "{:?}", h.errors("od_calibration"));
+}
+
+#[test]
+fn od_calibration_in_the_simulation() {
+    let s = sim(PhysicsParams::default(), 0.0, 3);
+    s.sim.set_temp(Slot::M0, 30.0);
+    s.start_with(
+        &["thermostat", "od_calibration"],
+        &[
+            ("thermostat.target", Value::Float(30.0)),
+            ("thermostat.thermalized_hold_s", Value::Float(60.0)),
+            ("thermostat.thermalized_tol", Value::Float(3.0)), // the vial cools a little at first
+            ("od_calibration.n_min", Value::Int(3)),
+            ("od_calibration.interval_s", Value::Float(6.0)),
+            ("od_calibration.rel_tol", Value::Float(0.05)),
+        ],
+        false,
+    );
+    // Waits for the thermostat first (thermalized from t = 60).
+    s.run_for(50.0);
+    assert_eq!(s.store.get("od_calibration.status").unwrap(), Value::from("waiting_temperature"));
+    s.run_for(150.0);
+    s.assert_healthy();
+    assert_eq!(s.store.get("od_calibration.calibrated").unwrap(), Value::Bool(true));
+    // The blank of the simulated optics (`od0_counts` x laser 0.5 = 20000, noise).
+    let zero = s.f("od_calibration.zero");
+    assert!((zero - 20_000.0).abs() < 2_000.0, "{zero}");
+    assert!(!s.host.active_scripts().contains(&"od_calibration".to_string()));
+    assert!(s.host.active_scripts().contains(&"thermostat".to_string()));
     s.finish();
 }

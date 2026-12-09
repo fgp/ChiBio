@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chibio_api::control::{
-    CalibrateOd, ControlError, ControlResult, ExperimentRef, History, HistoryQuery, MeasureRequest,
-    MeasureResult, OdCalibration, PingInfo, ReactorControl, ReactorStatus, RecordPage, RecordQuery,
+    ControlError, ControlResult, ExperimentRef, History, HistoryQuery, MeasureRequest,
+    MeasureResult, PingInfo, ReactorControl, ReactorStatus, RecordPage, RecordQuery,
     RunConfig,
 };
 use chibio_api::vars::{Value, VarName, VarSnapshot};
@@ -105,9 +105,6 @@ impl ReactorControl for Served {
     }
     fn measure(&self, request: MeasureRequest) -> ControlResult<MeasureResult> {
         self.off_runtime(move |c| c.measure(request))
-    }
-    fn calibrate_od(&self, request: CalibrateOd) -> ControlResult<OdCalibration> {
-        self.off_runtime(move |c| c.calibrate_od(request))
     }
     fn join_experiment(&self, experiment: ExperimentRef) -> ControlResult<()> {
         let by = by(deadlines::STOP);

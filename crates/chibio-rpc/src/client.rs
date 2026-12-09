@@ -324,7 +324,6 @@ async_client! {
     history(query: HistoryQuery) -> History = DEFAULT;
     records(query: RecordQuery) -> RecordPage = DEFAULT;
     measure(request: MeasureRequest) -> MeasureResult = MEASURE;
-    calibrate_od(request: CalibrateOd) -> OdCalibration = MEASURE;
     join_experiment(experiment: ExperimentRef) -> () = STOP;
     leave_experiment() -> () = STOP;
 }
@@ -633,9 +632,6 @@ impl ReactorControl for ReactorClient {
     }
     fn measure(&self, request: MeasureRequest) -> ControlResult<MeasureResult> {
         self.run(|c| async move { c.measure(request).await })
-    }
-    fn calibrate_od(&self, request: CalibrateOd) -> ControlResult<OdCalibration> {
-        self.run(|c| async move { c.calibrate_od(request).await })
     }
     fn join_experiment(&self, experiment: ExperimentRef) -> ControlResult<()> {
         self.run(|c| async move { c.join_experiment(experiment).await })
