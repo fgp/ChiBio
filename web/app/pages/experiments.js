@@ -1,5 +1,5 @@
-// Experiments page (X1–X4). Notes (X6) wait for backend B7.
-import { html, useState, useEffect, useCallback } from '../lib.js';
+// Experiments page (X1–X4, X6 notes).
+import { html, useState, useEffect, useCallback, useRef } from '../lib.js';
 import { get, post, put, describe, BASE } from '../api.js';
 import { Action, Badge, Banner, Card, KV, openDialog, confirm, toast, useTicker } from '../ui.js';
 import { reactorList, reactors, experiment, timeStatus, deviceNow } from '../store.js';
@@ -24,6 +24,73 @@ function csvUrl(folder, device, includeUnresolved) {
   return `${BASE}/experiments/${encodeURIComponent(folder)}/export.csv?${q}`;
 }
 
+
+// --- X6: notes ---------------------------------------------------------------------------
+
+const NOTES_MAX = 64 * 1024;
+const byteLength = (s) => new TextEncoder().encode(s).length;
+const notesPath = (folder) => `/experiments/${encodeURIComponent(folder)}/notes`;
+
+/**
+ * Notes editor. `saved` is the server's text; the user's unsaved typing is kept
+ * when `saved` changes underneath (periodic reloads) unless the text was unedited.
+ * `onSave(text)` does the PUT; `extra` is rendered next to the Save button.
+ */
+function NotesEditor({ saved, onSave, rows = 5, extra, label }) {
+  const [text, setText] = useState(saved);
+  const [base, setBase] = useState(saved);
+  const area = useRef(null);
+  const grow = () => {
+    const el = area.current;
+    if (el) { el.style.height = 'auto'; el.style.height = `${el.scrollHeight + 2}px`; }
+  };
+  useEffect(() => {
+    setText((t) => (t === base ? saved : t));
+    setBase(saved);
+  }, [saved]);
+  useEffect(grow, [text]);
+  const dirty = text !== base;
+  const bytes = byteLength(text);
+  const tooBig = bytes > NOTES_MAX;
+  const save = async () => {
+    const sent = text;
+    await onSave(sent);
+    setBase(sent);
+  };
+  return html`<div class="notes-editor">
+    <textarea ref=${area} rows=${rows} value=${text} aria-label=${label || 'Notes'}
+      placeholder="Notes about this experiment (strain, medium, settings, observations)…"
+      onInput=${(e) => setText(e.target.value)}
+      onKeyDown=${(e) => {
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && dirty && !tooBig) {
+          e.preventDefault();
+          e.target.closest('.notes-editor').querySelector('.btn.primary')?.click();
+        }
+      }} />
+    <div class="row notes-foot">
+      <${Action} kind="primary" small disabled=${!dirty || tooBig} run=${save} done="Notes saved">Save<//>
+      ${dirty && html`<span class="notes-dirty">unsaved changes</span>`}
+      ${extra}
+      <span class="notes-count ${tooBig ? 'over' : bytes > NOTES_MAX * 0.9 ? 'near' : ''}">
+        ${bytes > NOTES_MAX / 2 || tooBig
+          ? `${(bytes / 1024).toFixed(1)} of 64 KiB${tooBig ? ' - too long' : ''}`
+          : `${text.length} characters`}
+        <span class="muted"> · Ctrl+Enter saves</span></span>
+    </div>
+  </div>`;
+}
+
+function EditNotesDialog({ exp, close, reload }) {
+  return html`<p class="muted">${exp.name}</p>
+    <${NotesEditor} saved=${exp.notes || ''} rows=${10}
+      onSave=${async (text) => { await put(notesPath(exp.folder), { notes: text }); await reload?.(); close(true); }}
+      extra=${html`<button class="btn small" onClick=${() => close()}>Cancel</button>`} />`;
+}
+
+function editNotes(exp, reload) {
+  return openDialog(`Notes: ${exp.name}`, (close) => html`<${EditNotesDialog} exp=${exp} close=${close} reload=${reload} />`);
+}
+
 // --- X1: create ------------------------------------------------------------------
 
 export function newExperimentDialog() {
@@ -33,16 +100,22 @@ export function newExperimentDialog() {
 function NewExperimentForm({ close }) {
   {
     const [name, setName] = useState('');
+    const [notes, setNotes] = useState('');
     useTicker(1000);
     const unconfirmed = timeStatus.value?.trust === 'unconfirmed';
     const trimmed = name.trim();
-    const valid = trimmed.length >= 1 && trimmed.length <= 200;
+    const notesOk = byteLength(notes) <= NOTES_MAX;
+    const valid = trimmed.length >= 1 && trimmed.length <= 200 && notesOk;
     const browser = Date.now();
     const device = deviceNow();
     const diff = (browser - device) / 1000;
     const create = async () => {
       await post('/experiments', { name: trimmed, confirm_time: unconfirmed ? Date.now() : null });
       toast(`Experiment "${trimmed}" created`, 'ok');
+      if (notes.trim()) {
+        try { await put(notesPath('current'), { notes }); }
+        catch (e) { toast(`Experiment created, but the notes were not saved: ${describe(e)}`, 'error'); }
+      }
       close(true);
       location.hash = href();
     };
@@ -51,6 +124,11 @@ function NewExperimentForm({ close }) {
         <input type="text" value=${name} maxlength="200" autofocus placeholder="e.g. Growth curve, strain A"
           onInput=${(e) => setName(e.target.value)}
           onKeyDown=${(e) => { if (e.key === 'Enter' && valid) e.target.closest('.dialog').querySelector('.btn.primary')?.click(); }} />
+      </label>
+      <label class="field"><span>Notes (optional)</span>
+        <textarea rows="4" value=${notes} placeholder="Strain, medium, settings, …"
+          onInput=${(e) => setNotes(e.target.value)} />
+        ${!notesOk && html`<span class="notes-count over">Notes are longer than 64 KiB</span>`}
       </label>
       ${unconfirmed
         ? html`<${Banner} tone="warn">The device clock is not confirmed. Creating the experiment
@@ -120,6 +198,9 @@ function CurrentCard({ exp, reload }) {
       ['Folder', html`<code>${exp.folder}</code>`],
       ['Clock at creation', TRUST[exp.created_clock] || exp.created_clock],
     ]} />
+    <h4>Notes</h4>
+    <${NotesEditor} saved=${exp.notes || ''}
+      onSave=${async (text) => { await put(notesPath(exp.folder || 'current'), { notes: text }); await reload(); }} />
     <h4>Reactors</h4>
     ${exp.devices.length === 0
       ? html`<p class="muted">No reactor has joined yet. Reactors join when they are started in this experiment.</p>`
@@ -160,7 +241,7 @@ export function Experiments() {
     ${current && html`<${CurrentCard} exp=${current} reload=${reload} />`}
     ${list && html`<${Card} title="Past experiments">
       ${past.length === 0 ? html`<p class="muted">None yet.</p>` : html`<div class="table-scroll"><table class="table">
-        <thead><tr><th>Name</th><th>Created</th><th>Ended</th><th>Duration</th><th>Reactors</th><th>CSV</th></tr></thead>
+        <thead><tr><th>Name</th><th>Created</th><th>Ended</th><th>Duration</th><th>Reactors</th><th>CSV</th><th>Notes</th></tr></thead>
         <tbody>${past.map((e) => html`<tr key=${e.folder}>
           <td title=${e.folder}>${e.name}</td>
           <td>${dateTime(e.created)}</td>
@@ -168,6 +249,10 @@ export function Experiments() {
           <td>${e.ended ? duration((e.ended - e.created) / 1000) : '–'}</td>
           <td>${e.devices.length}</td>
           <td>${e.devices.length ? html`<${CsvLinks} exp=${e} unresolved=${false} />` : '–'}</td>
+          <td class="notes-cell">
+            ${e.notes ? html`<div class="notes-text">${e.notes}</div>` : html`<span class="muted">none</span>`}
+            <button class="btn small" onClick=${() => editNotes(e, reload)}>Edit</button>
+          </td>
         </tr>`)}</tbody></table></div>`}
     <//>`}
   </div>`;
