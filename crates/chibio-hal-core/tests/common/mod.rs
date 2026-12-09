@@ -49,6 +49,8 @@ pub struct MockReactor {
     pub slow: Option<Duration>,
     /// Heater writes (`set_output(Heat, _)`) take this long.
     pub slow_heat_write: Option<Duration>,
+    /// The next `probe_nack_next` probes (not ID reads) see an empty slot.
+    pub probe_nack_next: u32,
     pub power_lost: bool,
     pub inits: u32,
     pub init_fail: Option<BackendError>,
@@ -75,6 +77,7 @@ impl MockReactor {
             spectrum_fail: false,
             slow: None,
             slow_heat_write: None,
+            probe_nack_next: 0,
             power_lost: false,
             inits: 0,
             init_fail: None,
@@ -217,6 +220,7 @@ enum Kind {
 impl MockSlot {
     /// Common prologue: log, slow, mux, presence, jam, injected failures.
     fn enter(&mut self, call: Call, kind: Kind) -> Result<(), BackendError> {
+        let is_probe = matches!(call, Call::Probe);
         let slow = {
             let heat = matches!(call, Call::SetOutput(Output::Heat, _));
             let mut w = self.world.lock().unwrap();
@@ -248,6 +252,12 @@ impl MockSlot {
         if !r.present {
             return Err(BackendError::NoDevice {
                 detail: "nothing plugged in".into(),
+            });
+        }
+        if is_probe && r.probe_nack_next > 0 {
+            r.probe_nack_next -= 1;
+            return Err(BackendError::NoDevice {
+                detail: "injected NACK".into(),
             });
         }
         if kind == Kind::Normal && r.fail_next > 0 {
@@ -420,6 +430,7 @@ pub fn fast_options() -> HalCoreOptions {
         jam_backoff: vec![ms(300), ms(600), ms(1200)],
         locked_read_window: Duration::from_secs(5),
         bus_recover_interval: ms(100),
+        scan_confirm_delay: ms(50),
         powercycle_min_interval: ms(1000),
         powercycle_window: Duration::from_secs(10),
         ..HalCoreOptions::default()

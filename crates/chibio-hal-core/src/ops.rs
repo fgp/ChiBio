@@ -14,6 +14,7 @@ use chibio_api::hal::{
 use chibio_api::safety::stir_spinup;
 use chibio_api::{DeviceId, Direction, LeaseId, Output, PumpId, Resource, Slot};
 
+use crate::executor::Beat;
 use crate::interlock::Reading;
 use crate::state::{Lease, OutState, Spinup, State, drive};
 use crate::{Inner, OpError, envelope, scan};
@@ -635,7 +636,7 @@ impl<B: Backend> Inner<B> {
     /// write every dirty resource's desired value.
     pub(crate) fn safety_pass(
         self: &Arc<Self>,
-        sb: &mut B::Slot,
+        sb: &mut Beat<B::Slot>,
         slot: Slot,
         id: &DeviceId,
     ) -> HalResult<()> {
@@ -719,7 +720,7 @@ impl<B: Backend> Inner<B> {
     /// Ready, `boot_epoch` + 1, outputs forgotten (they are off now).
     pub(crate) fn init_device(
         self: &Arc<Self>,
-        sb: &mut B::Slot,
+        sb: &mut Beat<B::Slot>,
         slot: Slot,
         id: &DeviceId,
     ) -> Result<(), OpError> {

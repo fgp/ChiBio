@@ -6,6 +6,14 @@
 //! to the **front** of the queue. The thread blocks only through
 //! [`Clock::wait_until`] and registers as a virtual-time participant.
 //!
+//! **Stuck means no progress, not a long job** (TIMING-REVIEW.md T11, K2).
+//! The backend handed to jobs is a [`Beat`] wrapper: every backend call that
+//! returns (and is not a jam / mux / timeout symptom) is a heartbeat. The
+//! executor is stuck when a job is running and the last heartbeat (or the job
+//! start) is older than `executor_stuck_after`. A job that makes many slow
+//! calls is healthy; one hung call, or a job that keeps selecting a jammed
+//! slot (every call fails with `BusJam`/`Mux`/`Timeout`), is stuck.
+//!
 //! A panicking job is caught; its reply is dropped (→ `Unavailable`) and the
 //! executor carries on.
 
@@ -15,12 +23,94 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chibio_api::Slot;
-use chibio_api::backend::SlotBackend;
+use chibio_api::backend::{
+    BackendError, PumpDrive, ShotResult, SlotBackend, SlotInit, SpectrumShot, TempSensor,
+};
+use chibio_api::{DeviceId, Output, PumpId};
 use chibio_api::hal::ExecutorStatus;
 use chibio_clock::{Clock, MonoTime, Signal};
 
 /// A unit of work for one slot.
-pub(crate) type Job<S> = Box<dyn FnOnce(&mut S) + Send + 'static>;
+pub(crate) type Job<S> = Box<dyn FnOnce(&mut Beat<S>) + Send + 'static>;
+
+/// The last sign of progress of the running job.
+struct Heart {
+    last: Mutex<Option<MonoTime>>,
+}
+
+impl Heart {
+    fn set(&self, t: Option<MonoTime>) {
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = t;
+    }
+}
+
+/// A slot backend that reports every completed call as a heartbeat of its
+/// executor. Calls that end in `BusJam`, `Mux` or `Timeout` are the symptoms
+/// of the hang this check looks for and do not count: a job that keeps
+/// selecting a jammed slot gets no credit for it.
+pub(crate) struct Beat<S> {
+    inner: S,
+    heart: Arc<Heart>,
+    clock: Arc<dyn Clock>,
+}
+
+impl<S> Beat<S> {
+    fn beat<T>(&self, r: Result<T, BackendError>) -> Result<T, BackendError> {
+        if !matches!(
+            r,
+            Err(BackendError::BusJam { .. } | BackendError::Mux { .. } | BackendError::Timeout { .. })
+        ) {
+            self.heart.set(Some(self.clock.now()));
+        }
+        r
+    }
+}
+
+impl<S: SlotBackend> SlotBackend for Beat<S> {
+    fn slot(&self) -> Slot {
+        self.inner.slot()
+    }
+    fn probe(&mut self) -> Result<bool, BackendError> {
+        let r = self.inner.probe();
+        self.beat(r)
+    }
+    fn read_device_id(&mut self) -> Result<DeviceId, BackendError> {
+        let r = self.inner.read_device_id();
+        self.beat(r)
+    }
+    fn init(&mut self) -> Result<SlotInit, BackendError> {
+        let r = self.inner.init();
+        self.beat(r)
+    }
+    fn power_lost(&mut self) -> Result<bool, BackendError> {
+        let r = self.inner.power_lost();
+        self.beat(r)
+    }
+    fn set_output(&mut self, output: Output, level: f64) -> Result<(), BackendError> {
+        let r = self.inner.set_output(output, level);
+        self.beat(r)
+    }
+    fn set_pump(&mut self, pump: PumpId, drive: PumpDrive) -> Result<(), BackendError> {
+        let r = self.inner.set_pump(pump, drive);
+        self.beat(r)
+    }
+    fn read_temperature(&mut self, sensor: TempSensor) -> Result<f64, BackendError> {
+        let r = self.inner.read_temperature(sensor);
+        self.beat(r)
+    }
+    fn read_spectrum(&mut self, shot: &SpectrumShot) -> Result<ShotResult, BackendError> {
+        let r = self.inner.read_spectrum(shot);
+        self.beat(r)
+    }
+    fn emergency_off(&mut self) -> Result<(), BackendError> {
+        let r = self.inner.emergency_off();
+        self.beat(r)
+    }
+    fn all_off(&mut self) -> Result<(), BackendError> {
+        let r = self.inner.all_off();
+        self.beat(r)
+    }
+}
 
 struct Queued<S> {
     name: &'static str,
@@ -37,6 +127,7 @@ struct ExecState<S> {
 pub(crate) struct Exec<S> {
     pub(crate) slot: Slot,
     state: Mutex<ExecState<S>>,
+    heart: Arc<Heart>,
     signal: Signal,
 }
 
@@ -48,6 +139,9 @@ impl<S: SlotBackend> Exec<S> {
                 queue: VecDeque::new(),
                 current: None,
                 stopped: false,
+            }),
+            heart: Arc::new(Heart {
+                last: Mutex::new(None),
             }),
             signal: Signal::new(),
         })
@@ -89,21 +183,35 @@ impl<S: SlotBackend> Exec<S> {
 
     pub(crate) fn status(&self, now: MonoTime, stuck_after: Duration) -> ExecutorStatus {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let (current_op, busy_for) = match st.current {
-            Some((n, since)) => (Some(n.to_string()), now - since),
-            None => (None, Duration::ZERO),
+        let (current_op, busy_for, quiet_for) = match st.current {
+            Some((n, since)) => {
+                let beat = self
+                    .heart
+                    .last
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .unwrap_or(since)
+                    .max(since);
+                (Some(n.to_string()), now - since, now - beat)
+            }
+            None => (None, Duration::ZERO, Duration::ZERO),
         };
         ExecutorStatus {
             slot: self.slot,
             current_op,
             busy_for,
             queue_len: st.queue.len() as u32,
-            stuck: busy_for > stuck_after,
+            stuck: quiet_for > stuck_after,
         }
     }
 
     /// The executor thread's main loop.
-    pub(crate) fn run(self: Arc<Self>, mut backend: S, clock: Arc<dyn Clock>) {
+    pub(crate) fn run(self: Arc<Self>, backend: S, clock: Arc<dyn Clock>) {
+        let mut backend = Beat {
+            inner: backend,
+            heart: self.heart.clone(),
+            clock: clock.clone(),
+        };
         loop {
             self.signal.take();
             loop {
@@ -114,7 +222,9 @@ impl<S: SlotBackend> Exec<S> {
                     }
                     let q = st.queue.pop_front();
                     if let Some(q) = &q {
-                        st.current = Some((q.name, clock.now()));
+                        let t = clock.now();
+                        st.current = Some((q.name, t));
+                        self.heart.set(Some(t));
                     }
                     q
                 };
@@ -128,5 +238,94 @@ impl<S: SlotBackend> Exec<S> {
             }
             clock.wait_until(None, Some(&self.signal));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chibio_clock::SystemClock;
+
+    /// Every `probe` takes 200 ms (real time), then answers or reports a jam.
+    struct Slow {
+        jam: bool,
+    }
+
+    impl SlotBackend for Slow {
+        fn slot(&self) -> Slot {
+            Slot::M0
+        }
+        fn probe(&mut self) -> Result<bool, BackendError> {
+            std::thread::sleep(Duration::from_millis(200));
+            if self.jam {
+                Err(BackendError::BusJam { detail: "SDA low".into() })
+            } else {
+                Ok(true)
+            }
+        }
+        fn read_device_id(&mut self) -> Result<DeviceId, BackendError> {
+            unimplemented!()
+        }
+        fn init(&mut self) -> Result<SlotInit, BackendError> {
+            unimplemented!()
+        }
+        fn power_lost(&mut self) -> Result<bool, BackendError> {
+            unimplemented!()
+        }
+        fn set_output(&mut self, _: Output, _: f64) -> Result<(), BackendError> {
+            unimplemented!()
+        }
+        fn set_pump(&mut self, _: PumpId, _: PumpDrive) -> Result<(), BackendError> {
+            unimplemented!()
+        }
+        fn read_temperature(&mut self, _: TempSensor) -> Result<f64, BackendError> {
+            unimplemented!()
+        }
+        fn read_spectrum(&mut self, _: &SpectrumShot) -> Result<ShotResult, BackendError> {
+            unimplemented!()
+        }
+        fn all_off(&mut self) -> Result<(), BackendError> {
+            unimplemented!()
+        }
+    }
+
+    /// Runs one job of 8 x 200 ms calls with a 600 ms threshold and reports
+    /// whether the executor was ever seen stuck meanwhile.
+    fn ever_stuck(jam: bool) -> bool {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let clock = SystemClock::shared();
+        let ex = Exec::<Slow>::new(Slot::M0);
+        let (e2, c2) = (ex.clone(), clock.clone());
+        let th = std::thread::spawn(move || e2.run(Slow { jam }, c2));
+        let done = Arc::new(AtomicBool::new(false));
+        let d2 = done.clone();
+        ex.push(
+            "burst_loop",
+            false,
+            Box::new(move |sb| {
+                for _ in 0..8 {
+                    let _ = sb.probe();
+                }
+                d2.store(true, Ordering::SeqCst);
+            }),
+        );
+        let mut stuck = false;
+        while !done.load(Ordering::SeqCst) {
+            stuck |= ex.status(clock.now(), Duration::from_millis(600)).stuck;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        ex.stop();
+        th.join().unwrap();
+        stuck
+    }
+
+    #[test]
+    fn long_job_with_progress_is_not_stuck() {
+        assert!(!ever_stuck(false));
+    }
+
+    #[test]
+    fn job_that_keeps_hitting_a_jam_is_stuck_although_calls_return() {
+        assert!(ever_stuck(true));
     }
 }

@@ -24,6 +24,13 @@ pub(crate) struct ScanReq {
     /// Run even while bus traffic is paused (the re-initialisation scan
     /// after the watchdog resumed).
     pub ignore_pause: bool,
+    /// Trust the first probe: a Ready reactor that answers "empty" is
+    /// declared gone at once. Otherwise (the default, TIMING-REVIEW.md T16/K5)
+    /// it must stay silent for `scan_confirm_probes` more probes spaced
+    /// `scan_confirm_delay` apart, so one bad millisecond during the
+    /// periodic scan cannot pause a running reactor. The jam path (`BusJam`)
+    /// is never delayed.
+    pub immediate: bool,
 }
 
 impl ScanReq {
@@ -139,38 +146,54 @@ impl<B: Backend> Inner<B> {
                 .collect()
         };
         // 1. Probe in parallel on the executors.
-        let jobs: Vec<_> = targets
-            .iter()
-            .map(|s| {
-                let s = *s;
-                let was_jammed = self.slot_jammed(s);
-                (
-                    s,
-                    self.submit_slot(s, "probe", false, move |inner, sb| {
-                        // A job ahead of this one may have jammed the slot
-                        // since the scan chose it: do not select it again
-                        // unless this probe was meant for a quarantined slot
-                        // (CONCURRENCY-REVIEW.md C16).
-                        if !was_jammed && inner.slot_jammed(s) {
-                            return Ok(Probe::Jam("quarantined while the probe was queued".into()));
-                        }
-                        let p = probe(sb);
-                        if let Probe::Jam(detail) = &p {
-                            // Handled here, on the executor: the emergency
-                            // off needs the slot backend.
-                            inner.on_jam(s, detail, sb);
-                        }
-                        if !matches!(p, Probe::Failed(_) | Probe::Jam(_)) {
-                            inner.lock().bus_unusable_since = None;
-                        }
-                        Ok(p)
-                    }),
-                )
-            })
-            .collect();
-        let mut results = Vec::new();
-        for (s, j) in jobs {
-            results.push((s, self.wait(&j)?));
+        let mut results = self.probe_slots(&targets)?;
+        // 1b. A Ready reactor that did not answer is probed again after a
+        // short delay before it is declared gone (TIMING-REVIEW.md T16, K5).
+        // Whatever answers later replaces the first result; only silence on
+        // every probe leaves it `Empty`.
+        if !req.immediate {
+            for _ in 0..self.opts.scan_confirm_probes {
+                let suspects: Vec<Slot> = {
+                    let st = self.lock();
+                    // A device that answered in another slot has moved, it
+                    // is not missing: nothing to confirm.
+                    let seen: Vec<&DeviceId> = results
+                        .iter()
+                        .filter_map(|(_, p)| if let Probe::Id(id) = p { Some(id) } else { None })
+                        .collect();
+                    results
+                        .iter()
+                        .filter(|(s, p)| {
+                            matches!(p, Probe::Empty)
+                                && matches!(st.slots.get(s), Some(SlotKind::Device(id))
+                                    if !seen.contains(&id)
+                                        && st.devices.get(id).is_some_and(|d| d.is_ready()))
+                        })
+                        .map(|(s, _)| *s)
+                        .collect()
+                };
+                if suspects.is_empty() {
+                    break;
+                }
+                tracing::info!(?suspects, "Ready reactor did not answer the probe: confirming");
+                self.clock.sleep(self.opts.scan_confirm_delay);
+                {
+                    let st = self.lock();
+                    if st.shutting_down {
+                        return Err(HalError::Unavailable {
+                            message: "HAL is shutting down".into(),
+                        });
+                    }
+                    if st.paused && !req.ignore_pause {
+                        return Err(crate::paused_error());
+                    }
+                }
+                for (s, p) in self.probe_slots(&suspects)? {
+                    if let Some(r) = results.iter_mut().find(|(x, _)| *x == s) {
+                        r.1 = p;
+                    }
+                }
+            }
         }
 
         // 2.–4. Update the routing table.
@@ -359,6 +382,44 @@ impl<B: Backend> Inner<B> {
             devices: st.infos(now),
             at: self.clock.wall(),
         })
+    }
+
+    /// Probes `slots` in parallel on their executors.
+    fn probe_slots(self: &Arc<Self>, slots: &[Slot]) -> HalResult<Vec<(Slot, Probe)>> {
+        let jobs: Vec<_> = slots
+            .iter()
+            .map(|s| {
+                let s = *s;
+                let was_jammed = self.slot_jammed(s);
+                (
+                    s,
+                    self.submit_slot(s, "probe", false, move |inner, sb| {
+                        // A job ahead of this one may have jammed the slot
+                        // since the scan chose it: do not select it again
+                        // unless this probe was meant for a quarantined slot
+                        // (CONCURRENCY-REVIEW.md C16).
+                        if !was_jammed && inner.slot_jammed(s) {
+                            return Ok(Probe::Jam("quarantined while the probe was queued".into()));
+                        }
+                        let p = probe(sb);
+                        if let Probe::Jam(detail) = &p {
+                            // Handled here, on the executor: the emergency
+                            // off needs the slot backend.
+                            inner.on_jam(s, detail, sb);
+                        }
+                        if !matches!(p, Probe::Failed(_) | Probe::Jam(_)) {
+                            inner.lock().bus_unusable_since = None;
+                        }
+                        Ok(p)
+                    }),
+                )
+            })
+            .collect();
+        let mut results = Vec::new();
+        for (s, j) in jobs {
+            results.push((s, self.wait(&j)?));
+        }
+        Ok(results)
     }
 
     fn all_off_job(self: &Arc<Self>, slot: Slot) -> Arc<OneShot<HalResult<()>>> {

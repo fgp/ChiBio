@@ -97,7 +97,7 @@ use chibio_api::hal::{
 use chibio_api::{DeviceId, Slot};
 use chibio_clock::{Clock, EpochMs, MonoTime, Signal};
 
-use crate::executor::Exec;
+use crate::executor::{Beat, Exec};
 use crate::interlock::InterlockTuning;
 use crate::oneshot::{OneShot, Reply};
 use crate::state::State;
@@ -131,6 +131,13 @@ pub struct HalCoreOptions {
     /// This many power cycles for one device within the window make its slot
     /// manual-re-admission only. Default 2.
     pub powercycle_max_in_window: usize,
+    /// A scan that finds a Ready reactor silent probes it this many more
+    /// times, `scan_confirm_delay` apart, before declaring it gone (all must
+    /// be silent). 0 = trust the first probe. Default 2. Not used by
+    /// `reprobe_slot`.
+    pub scan_confirm_probes: u32,
+    /// Delay before each confirming probe. Default 300 ms.
+    pub scan_confirm_delay: Duration,
     /// Reported as `HalHealth::version`. Default: this crate's version.
     pub version: String,
 }
@@ -147,6 +154,8 @@ impl Default for HalCoreOptions {
             jump_reference_age: Duration::from_secs(30),
             bus_recover_interval: Duration::from_secs(1),
             initial_scan: true,
+            scan_confirm_probes: 2,
+            scan_confirm_delay: Duration::from_millis(300),
             powercycle_min_interval: Duration::from_secs(600),
             powercycle_window: Duration::from_secs(1800),
             powercycle_max_in_window: 2,
@@ -225,7 +234,7 @@ impl<B: Backend> Inner<B> {
     ) -> Arc<OneShot<HalResult<T>>>
     where
         T: Send + 'static,
-        F: FnOnce(&Arc<Self>, &mut B::Slot) -> HalResult<T> + Send + 'static,
+        F: FnOnce(&Arc<Self>, &mut Beat<B::Slot>) -> HalResult<T> + Send + 'static,
     {
         let (reply, os) = Reply::new();
         match self.execs.get(&slot) {
@@ -234,7 +243,7 @@ impl<B: Backend> Inner<B> {
                 ex.push(
                     name,
                     front,
-                    Box::new(move |sb: &mut B::Slot| {
+                    Box::new(move |sb: &mut Beat<B::Slot>| {
                         let r = f(&me, sb);
                         reply.send(r);
                     }),
@@ -273,7 +282,7 @@ impl<B: Backend> Inner<B> {
     ) -> HalResult<T>
     where
         T: Send + 'static,
-        F: Fn(&Arc<Self>, &mut B::Slot, Slot) -> Result<T, OpError> + Send + Sync + 'static,
+        F: Fn(&Arc<Self>, &mut Beat<B::Slot>, Slot) -> Result<T, OpError> + Send + Sync + 'static,
     {
         self.device_op_until(chibio_clock::request_deadline(), id, name, f)
     }
@@ -288,7 +297,7 @@ impl<B: Backend> Inner<B> {
     ) -> HalResult<T>
     where
         T: Send + 'static,
-        F: Fn(&Arc<Self>, &mut B::Slot, Slot) -> Result<T, OpError> + Send + Sync + 'static,
+        F: Fn(&Arc<Self>, &mut Beat<B::Slot>, Slot) -> Result<T, OpError> + Send + Sync + 'static,
     {
         self.device_op_until(None, id, name, f)
     }
@@ -310,7 +319,7 @@ impl<B: Backend> Inner<B> {
     ) -> HalResult<T>
     where
         T: Send + 'static,
-        F: Fn(&Arc<Self>, &mut B::Slot, Slot) -> Result<T, OpError> + Send + Sync + 'static,
+        F: Fn(&Arc<Self>, &mut Beat<B::Slot>, Slot) -> Result<T, OpError> + Send + Sync + 'static,
     {
         self.check_running()?;
         let f = Arc::new(f);
@@ -369,7 +378,7 @@ impl<B: Backend> Inner<B> {
         self: &Arc<Self>,
         id: &DeviceId,
         slot: Slot,
-        sb: &mut B::Slot,
+        sb: &mut Beat<B::Slot>,
         r: Result<T, OpError>,
     ) -> HalResult<T> {
         match r {
@@ -408,7 +417,7 @@ impl<B: Backend> Inner<B> {
         self: &Arc<Self>,
         id: Option<&DeviceId>,
         slot: Slot,
-        sb: &mut B::Slot,
+        sb: &mut Beat<B::Slot>,
         e: BackendError,
     ) -> HalError {
         let now = self.now();
@@ -459,7 +468,7 @@ impl<B: Backend> Inner<B> {
     /// schedules a controlled power cycle (docs/SAFETY.md §6.7).
     pub(crate) fn off_or_escalate(
         &self,
-        sb: &mut B::Slot,
+        sb: &mut Beat<B::Slot>,
         slot: Slot,
         hazard: Option<std::time::Duration>,
         why: &str,
@@ -483,7 +492,7 @@ impl<B: Backend> Inner<B> {
     /// quarantine it; if HEAT/UV may be on, make the one emergency-off burst,
     /// reset the mux whatever the outcome, and schedule a controlled power
     /// cycle if the off could not be confirmed (docs/SAFETY.md §6.5).
-    pub fn on_jam(self: &Arc<Self>, slot: Slot, detail: &str, sb: &mut B::Slot) {
+    pub fn on_jam(self: &Arc<Self>, slot: Slot, detail: &str, sb: &mut Beat<B::Slot>) {
         let now = self.now();
         let info =
             self.lock()
@@ -906,6 +915,7 @@ impl<B: Backend> HalAdmin for HalCore<B> {
             scan::ScanReq {
                 only: Some(vec![slot]),
                 force_probe: vec![slot],
+                immediate: true,
                 ..scan::ScanReq::all()
             },
             false,
