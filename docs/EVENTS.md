@@ -416,16 +416,16 @@ Notes:
 
 ## 11. Decisions for the user
 
-| # | Question | Proposal |
-|---|---|---|
-| E-1 | Actuations from a handler: issued at run end (atomic with the run) or at once | at run end |
-| E-2 | Scope of events | per reactor for v1; cross-reactor later via the supervisor |
-| E-3 | Variable-change events | later (§7), not needed for the loop |
-| E-4 | Completion records always written | yes |
-| E-5 | `pulse` for LEDs/UV in the HAL | yes (precise and safe on script failure) |
-| E-6 | Settle | `emit_after(5, "settled")`; the cycle is split at the settle (§8.2) |
-| E-7 | Event data | **decided: none.** Information via `state`, exports and read-only `last_*` / `runtime.*` variables (§2, §3.3) |
-| + | D1–D7 of SCRIPT-SLEEPS.md §8 (cycle stretch policy, chemostat option, outflow rule, minimum mixing time M) | as proposed there |
+| # | Question | Proposal | Status |
+|---|---|---|---|
+| E-1 | Actuations from a handler: issued at run end (atomic with the run) or at once | at run end | **open** |
+| E-2 | Scope of events | per reactor for v1; cross-reactor later via the supervisor | **decided: per reactor** |
+| E-3 | Variable-change events | later (§7), not needed for the loop | **decided: later** |
+| E-4 | Completion records always written | yes | **decided: yes** |
+| E-5 | `pulse` for LEDs/UV in the HAL | yes (precise and safe on script failure) | **decided: yes** |
+| E-6 | Settle | `emit_after(5, "settled")`; the cycle is split at the settle (§8.2) | **decided: yes** |
+| E-7 | Event data | none. Information via `state`, exports and read-only `last_*` / `runtime.*` variables (§2, §3.3) | **decided: none** |
+| + | D1–D7 of SCRIPT-SLEEPS.md §8 (cycle stretch policy, chemostat option, outflow rule, minimum mixing time M) | as proposed there | **open** |
 
 ## 12. Implementation order
 
