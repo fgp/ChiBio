@@ -40,8 +40,8 @@
 //!   thread, health queries).
 //! * Slot-backend methods may block (I2C transfers, the spectrometer
 //!   integration time, LED detection). Expected durations are documented per
-//!   method; the core flags an executor busy for longer than
-//!   `executor_stuck_after` (5 s) as stuck.
+//!   method; the core flags an executor whose job has made no progress (no
+//!   call returned) for longer than `executor_stuck_after` (5 s) as stuck.
 //! * On virtual time, the simulator sleeps through its clock; the core's
 //!   executor threads are virtual-time participants (see `chibio_clock`).
 //!

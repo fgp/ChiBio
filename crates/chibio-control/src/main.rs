@@ -29,6 +29,8 @@ use chibio_rpc::runtime::RpcRuntime;
 use clap::Parser;
 
 /// How long a clean shutdown may take before the process leaves anyway.
+/// Deadline of the reactor's polls of the HAL (`info`, `health`).
+const HAL_POLL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
 /// Must stay below the supervisor's `stop_grace` (30 s), which sends SIGKILL.
 const SHUTDOWN_BOUND: std::time::Duration = std::time::Duration::from_secs(25);
 /// How long the hurried exit waits for the leases to be released.
@@ -98,7 +100,18 @@ fn main() -> anyhow::Result<()> {
     })?;
 
     let rt = RpcRuntime::new().context("RPC runtime")?;
-    let hal: Arc<dyn Controller> = Arc::new(HalClient::with_runtime(&hal_socket, rt.handle()));
+    // `info` and `health` are answered from memory by the HAL and polled
+    // every 2 s: a short deadline, so three failed polls of a hung HAL pause
+    // the run within ≈ 15 s rather than 3 × 30 s (TIMING-FIX review M2).
+    let hal_options = chibio_rpc::client::ClientOptions {
+        method_deadlines: [("info", HAL_POLL_DEADLINE), ("health", HAL_POLL_DEADLINE)]
+            .into_iter()
+            .map(|(m, d)| (m.to_string(), d))
+            .collect(),
+        ..Default::default()
+    };
+    let hal: Arc<dyn Controller> =
+        Arc::new(HalClient::with_runtime(&hal_socket, rt.handle()).with_options(hal_options));
     let fallback = Box::new(TimesyncFile::default());
     let trust: Arc<dyn ClockTrustSource> = if args.no_supervisor {
         Arc::new(TimesyncFile::default())

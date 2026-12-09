@@ -404,7 +404,9 @@ pub struct ExecutorStatus {
     pub busy_for: Duration,
     /// Queued operations.
     pub queue_len: u32,
-    /// `busy_for` exceeded `executor_stuck_after` (5 s): the HAL is unhealthy.
+    /// The running job made no progress (no backend call returned, other
+    /// than with a bus jam or timeout) for longer than `executor_stuck_after`
+    /// (5 s): the HAL is unhealthy. `busy_for` alone may be longer.
     pub stuck: bool,
 }
 
@@ -472,9 +474,11 @@ pub struct HalConfig {
     /// Consecutive failed operations before a reactor becomes `Faulted`.
     /// Default 5.
     pub fault_after_failures: u32,
-    /// An executor busy longer than this makes the HAL unhealthy (watchdog
-    /// stops). Default 5 s. Must exceed the longest legitimate operation
-    /// (a two-shot spectrum ≈ 2 s; chip init with LED detection ≈ 2 s).
+    /// An executor whose job makes no progress (no backend call returns) for
+    /// longer than this makes the HAL unhealthy (watchdog stops). Default
+    /// 5 s. Must exceed the longest single backend call (chip init with LED
+    /// detection ≈ 2 s; a spectrum shot ≈ 1 s; a jam ≈ 1 s kernel timeout);
+    /// a long job with steady progress is not stuck.
     #[serde(with = "secs")]
     pub executor_stuck_after: Duration,
     /// Bus unusable longer than this → `BusState::Fault`. Default 10 s.
