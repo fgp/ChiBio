@@ -21,6 +21,9 @@ const CHARTS = [
     { names: ['temp.external', 'cycle.temp_external'], label: 'external', color: '#8a4fb0' },
     { names: ['thermostat.target'], label: 'target', color: '#c2571a', dash: true },
   ] },
+  { title: 'Heater', unit: 'duty', series: [
+    { names: ['heater.duty'], label: 'heater duty' },
+  ] },
   { title: 'Pumps', unit: 'rate', series: [
     { names: ['cycle.pump1', 'pump1.rate'], label: 'pump 1' },
     { names: ['cycle.pump2', 'pump2.rate'], label: 'pump 2', color: '#c2571a' },

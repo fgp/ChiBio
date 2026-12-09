@@ -20,7 +20,6 @@ const setVar = (r, name, value) => put(`/reactors/${rid(r)}/variables/${name}`, 
 // Which variables this tab shows; labels, units, ranges and steps come from their metadata.
 const OPTIONS = [
   'od_calibration.true_od', 'od_calibration.rel_tol', 'od_calibration.n_min', 'od_calibration.interval_s',
-  'thermostat.thermalized_tol', 'thermostat.thermalized_hold_s',
 ];
 
 const vars = (r, name) => r.vars?.[name];
