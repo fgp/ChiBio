@@ -4,7 +4,7 @@
 
 import { html, useState } from '../lib.js';
 import { post, put, describe } from '../api.js';
-import { Action, Badge, Banner, Card, KV, Metric, openDialog, toast } from '../ui.js';
+import { Action, Badge, Banner, Card, KV, Metric, toast } from '../ui.js';
 import { val } from '../store.js';
 import { num, words } from '../format.js';
 import { script, isActive } from '../phase.js';
@@ -14,38 +14,6 @@ const rid = (r) => encodeURIComponent(r.id);
 const activate = (r, name) => post(`/reactors/${rid(r)}/scripts/${name}/activate`);
 const deactivate = (r, name) => post(`/reactors/${rid(r)}/scripts/${name}/deactivate`);
 const setVar = (r, name, value) => put(`/reactors/${rid(r)}/variables/${name}`, { value });
-
-/** Thermostat on = script active and `thermostat.enabled`. */
-function thermostatOn(r) {
-  const s = script(r, 'thermostat');
-  return !!s && isActive(s) && val(r, 'thermostat.enabled') !== false;
-}
-
-/** A dialog with a message and several choices: [{label, value, kind}]; resolves with the value. */
-function choose(title, text, choices) {
-  return openDialog(title, (close) => html`
-    <p>${text}</p>
-    <div class="actions">
-      <button class="btn" onClick=${() => close(undefined)}>Cancel</button>
-      ${choices.map((c) => html`<button class="btn ${c.kind || ''}" onClick=${() => close(c.value)}>${c.label}</button>`)}
-    </div>`);
-}
-
-/** Switches the thermostat on if it is off, asking first. Returns false if the user cancelled. */
-async function ensureThermostat(r, what) {
-  if (thermostatOn(r)) return true;
-  if (!script(r, 'thermostat')) return true; // no thermostat attached: nothing to offer
-  const target = val(r, 'thermostat.target');
-  const c = await choose('The thermostat is off',
-    `${what} The medium should be at the culture temperature (${num(target, 1)} °C target). Switch the thermostat on?`,
-    [{ label: 'Continue without', value: 'skip' }, { label: 'Switch it on', value: 'on', kind: 'primary' }]);
-  if (c === undefined) return false;
-  if (c === 'on') {
-    await activate(r, 'thermostat');
-    if (val(r, 'thermostat.enabled') === false) await setVar(r, 'thermostat.enabled', true);
-  }
-  return true;
-}
 
 // --- options ----------------------------------------------------------------------
 
@@ -127,8 +95,6 @@ function Progress({ r }) {
       <${Metric} label="difference" value=${num(ir - target, 1)} unit="°C" />
       <${Metric} label="thermalized" value=${therm ? 'yes' : 'no'} tone=${therm ? 'ok' : ''} />
     </div>`}
-    ${waiting && !thermostatOn(r) && html`<${Banner} tone="warn">The thermostat is off, so the temperature is not regulated:
-      the calibration only continues if the thermostat is switched on (or you cancel).<//>`}
     ${!waiting && html`<div class="cal-metrics">
       <${Metric} label="readings" value=${readings ?? 0} unit=${n ? ` (window ${n})` : ''} />
       ${hasStats && html`<${Metric} label="mean (raw)" value=${num(val(r, 'od_calibration.mean'), 1)} />
@@ -145,23 +111,10 @@ function Progress({ r }) {
 
 // --- actions ----------------------------------------------------------------------
 
-async function startCalibration(r) {
-  // A running cycle holds the stirrer: the backend refuses with resource_busy.
-  if (!(await ensureThermostat(r, 'The calibration first waits until the temperature has settled.'))) return;
-  await activate(r, 'od_calibration');
-}
-
-async function startCycle(r) {
-  if (isActive(script(r, 'od_calibration'))) {
-    const c = await choose('The calibration is still running',
-      'The cycle needs the stirrer, which the calibration owns. Cancel the calibration first?',
-      [{ label: 'Cancel the calibration and start the cycle', value: 'go', kind: 'danger' }]);
-    if (c !== 'go') return;
-    await deactivate(r, 'od_calibration');
-  }
-  if (!(await ensureThermostat(r, 'The cycle regulates at the culture temperature.'))) return;
-  await activate(r, 'cycle');
-}
+// Start and Cancel act directly; refusals are the backend's own messages
+// (decided: no client-side orchestration such as switching the thermostat on).
+const startCalibration = (r) => activate(r, 'od_calibration');
+const startCycle = (r) => activate(r, 'cycle');
 
 function StartCycle({ r, calibrated }) {
   const cycle = script(r, 'cycle');
