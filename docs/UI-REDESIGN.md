@@ -457,12 +457,11 @@ Decided (user, 2026-12-09):
 | Q16 | Events for an inactive controller | dropped |
 | Q17 | The old one-shot OD calibration (`od.zero`, `calibrate_od`) | removed with B2 |
 | Q18 | LEDF OD path | dropped for now |
-| Q19 | Long-range history | read outside the reactor process (proposal: `chibio-web`, read-only; UI-BACKEND.md B4) |
+| Q19 | Long-range history | read by `chibio-web` directly from the experiment database, read-only (UI-BACKEND.md B4) |
 | Q13 | Run start/stop | removed: reactors are added to the experiment once; controllers are switched individually (UI-BACKEND.md B1) |
 | Q7 | Bulk actions (O4) | not now; a small change later |
 | Q12 | Multi-point calibration (K7) | no: calibration is on empty medium, then inoculate |
 
 No UI questions are open.
 
-Backend questions still open (where exactly long-range history is read,
-contract sign-offs): see UI-BACKEND.md.
+Backend: only the sign-off of the contract changes is open (UI-BACKEND.md).
