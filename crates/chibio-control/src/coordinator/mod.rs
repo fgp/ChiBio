@@ -152,7 +152,9 @@ use chibio_clock::{Clock, EpochMs, MonoTime, Signal};
 use serde_json::json;
 
 use crate::adapters::vars::{DeviceFacts, declare_standard};
-use crate::adapters::{AdapterConfig, AdapterThread, HealthRegistry, RawAdapters};
+use crate::adapters::{
+    AdapterConfig, AdapterThread, HealthRegistry, ManualTable, RawAdapters, SessionLiveness,
+};
 use crate::runtime::{Hardware, Limits, RestoreData, RuntimeEnv, ScriptHost, StartOptions};
 use crate::storage::db::{
     CheckpointData, DbError, LoadedCheckpoint, ReactorDb, RunConfig as DbRunConfig, ScriptRow,
@@ -312,7 +314,9 @@ pub(crate) struct Inner {
     wake: Signal,
     /// Live manual sessions: id -> the time by which it must be renewed
     /// (`manual.rs`). Not persisted.
-    manual: Mutex<BTreeMap<chibio_api::ids::ManualSession, MonoTime>>,
+    /// Shared with the adapters (`SessionLiveness`): a session whose
+    /// deadline passed is dead for them whatever the maintenance thread does.
+    manual: ManualTable,
     stop: AtomicBool,
     /// Set first thing in [`Coordinator::shutdown`]: from then on no
     /// lifecycle operation (start, stop, join, leave, configure, resume) acts,
@@ -363,11 +367,16 @@ impl Coordinator {
             },
         )?;
         let health = HealthRegistry::new();
+        let manual: ManualTable = Arc::new(Mutex::new(BTreeMap::new()));
         let adapters = RawAdapters::new(
             store.clone(),
             reactor.clone(),
             clock.clone(),
-            health.clone(),
+            Arc::new(SessionLiveness::new(
+                health.clone(),
+                manual.clone(),
+                clock.clone(),
+            )),
             AdapterConfig::from_safety(&safety),
         );
         let hw = Hardware::new(
@@ -423,7 +432,7 @@ impl Coordinator {
                 last_checkpoint: None,
             }),
             wake: Signal::new(),
-            manual: Mutex::new(BTreeMap::new()),
+            manual,
             stop: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             started: clock.now(),

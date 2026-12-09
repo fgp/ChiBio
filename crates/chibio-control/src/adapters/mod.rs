@@ -29,10 +29,13 @@
 //! owner holds (the store enforces that).
 //!
 //! # Liveness (§5.4.6)
-//! The adapters ask a [`Liveness`] whether an owner is healthy (a manual
-//! session always is: the coordinator releases a session that is not renewed
-//! within `manual_session_ttl`, docs/UI-BACKEND.md B8, and that ends its
-//! leases like any release). **Only for healthy owners** do they
+//! The adapters ask a [`Liveness`] whether an owner is healthy. A manual
+//! session is healthy until its own deadline (`manual_session_ttl` after its
+//! last renewal, docs/UI-BACKEND.md B8; [`SessionLiveness`] reads the
+//! coordinator's session table), so the outputs stop being renewed at the
+//! deadline even if the coordinator's maintenance thread, which only does
+//! the bookkeeping (release, record), is late or gone. **Only for healthy
+//! owners** do they
 //! * renew leases and refresh the TTL of `heater.duty` / `uv.level`
 //!   (TTL = `min(max_*_ttl, 30 s)`, refreshed every lease-duration/3),
 //! * start or repeat pump runs, and apply any non-zero output.
@@ -103,11 +106,51 @@ use crate::store::{Store, StoreEvent, Writer};
 /// Tells the adapters whether the owner of a resource is healthy (§5.4.6).
 pub trait Liveness: Send + Sync {
     /// `true` while the owner's handlers run when due and finish within their
-    /// deadlines. Never asked about a manual session.
+    /// deadlines; for a manual session, while its deadline has not passed.
     fn is_healthy(&self, owner: &Owner) -> bool;
     /// Registers a signal to raise when health changes (so the adapter
     /// thread re-evaluates).
     fn subscribe(&self, _wake: Signal) {}
+}
+
+/// The live manual-control sessions: id -> the time by which the session
+/// must be renewed (docs/UI-BACKEND.md B8). Owned by the coordinator, read by
+/// the adapters through [`SessionLiveness`].
+pub type ManualTable = Arc<Mutex<BTreeMap<chibio_api::ids::ManualSession, MonoTime>>>;
+
+/// [`Liveness`] for the reactor: a script is as healthy as the `base`
+/// registry says; a manual session is healthy exactly while it is in the
+/// table and its deadline is in the future. Independent of any thread that
+/// expires sessions (SAFETY.md §8).
+pub struct SessionLiveness {
+    base: Arc<dyn Liveness>,
+    manual: ManualTable,
+    clock: Arc<dyn Clock>,
+}
+
+impl SessionLiveness {
+    pub fn new(base: Arc<dyn Liveness>, manual: ManualTable, clock: Arc<dyn Clock>) -> Self {
+        SessionLiveness { base, manual, clock }
+    }
+}
+
+impl Liveness for SessionLiveness {
+    fn is_healthy(&self, owner: &Owner) -> bool {
+        match owner {
+            Owner::Manual(s) => {
+                let now = self.clock.now();
+                self.manual
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(s)
+                    .is_some_and(|d| *d > now)
+            }
+            _ => self.base.is_healthy(owner),
+        }
+    }
+    fn subscribe(&self, wake: Signal) {
+        self.base.subscribe(wake);
+    }
 }
 
 /// A [`Liveness`] where everybody is healthy.
@@ -420,7 +463,7 @@ impl RawAdapters {
     }
 
     fn healthy(&self, owner: &Owner) -> bool {
-        matches!(owner, Owner::Manual(_)) || self.liveness.is_healthy(owner)
+        self.liveness.is_healthy(owner)
     }
 
     // ---- boot_epoch --------------------------------------------------------

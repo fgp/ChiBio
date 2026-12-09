@@ -64,7 +64,28 @@ struct Args {
     no_supervisor: bool,
 }
 
+/// A panic of the coordinator's maintenance thread or the adapter thread
+/// would leave a process that still serves RPCs but no longer expires manual
+/// sessions, checkpoints, flushes records or drives the outputs: abort, so
+/// the supervisor restarts the reactor (the same rule as the HAL's threads).
+/// Panics elsewhere (RPC handlers, script threads) are caught where they
+/// happen and not affected.
+fn install_panic_hook() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("<unnamed>").to_string();
+        tracing::error!(thread = %name, "panic: {info}");
+        default(info);
+        if name == "coordinator" || name == "adapters" {
+            eprintln!("chibio-reactor: panic in thread {name}: aborting");
+            std::process::abort();
+        }
+    }));
+}
+
 fn main() -> anyhow::Result<()> {
+    install_panic_hook();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

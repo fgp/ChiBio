@@ -819,4 +819,86 @@ fn measure_fp() {
     );
 }
 
+/// S1: a manual session's outputs stop being kept alive at the session's own
+/// deadline, with nobody expiring the session (no coordinator, no maintenance
+/// thread): no lease renewal, no TTL refresh, no pump repeat.
+#[test]
+fn an_expired_manual_session_is_not_kept_alive_without_a_reaper() {
+    let clock = TestClock::new();
+    let safety = SafetyConfig::test();
+    let store = Store::new(clock.clone(), &safety);
+    declare_standard(
+        &store,
+        &safety,
+        &DeviceFacts {
+            id: "dev1".into(),
+            slot: "M0".into(),
+            led_version: 1,
+            boot_epoch: 1,
+        },
+    )
+    .unwrap();
+    let reactor = MockReactor::new();
+    let table: ManualTable = Arc::new(Mutex::new(BTreeMap::new()));
+    let ad = RawAdapters::new(
+        store.clone(),
+        reactor.clone(),
+        clock.clone(),
+        Arc::new(SessionLiveness::new(
+            HealthRegistry::new(),
+            table.clone(),
+            clock.clone(),
+        )),
+        AdapterConfig::from_safety(&safety),
+    );
+    let calls = || {
+        reactor
+            .take_calls()
+            .into_iter()
+            .filter(|c| *c != Call::ReadTemperatures)
+            .collect::<Vec<_>>()
+    };
+    // A session with a 25 s deadline holds the heater and pump 1.
+    table
+        .lock()
+        .unwrap()
+        .insert(sess(), clock.now() + Duration::from_secs(25));
+    let w = Writer::Manual(&sess());
+    store.write("heater.duty", Value::Float(0.2), w).unwrap();
+    store.write("pump1.rate", Value::Float(1.0), w).unwrap();
+    ad.step();
+    let c = calls();
+    assert!(c.iter().any(|c| matches!(c, Call::SetOutputs { .. })), "{c:?}");
+    assert!(c.iter().any(|c| matches!(c, Call::RunPump { .. })), "{c:?}");
+    // Alive: kept alive while the deadline is in the future.
+    let mut kept = 0;
+    for _ in 0..11 {
+        clock.advance(Duration::from_secs(2));
+        ad.step();
+        kept += count(&calls(), |c| {
+            matches!(c, Call::Renew { .. } | Call::SetOutputs { .. } | Call::RunPump { .. })
+        });
+    }
+    assert!(kept > 0, "a live session is kept alive");
+    // Past the deadline (t = 22 s so far; deadline 25 s) plus a margin, with
+    // the session still in the store (nobody released it): nothing more.
+    clock.advance(Duration::from_secs(4));
+    ad.step();
+    let _ = calls();
+    assert_eq!(store.owner_of("heater"), Some(Owner::Manual(sess())));
+    for _ in 0..30 {
+        clock.advance(Duration::from_secs(2));
+        ad.step();
+        let c = calls();
+        assert!(
+            !c.iter().any(|c| matches!(
+                c,
+                Call::Renew { .. } | Call::SetOutputs { .. } | Call::RunPump { .. }
+            )),
+            "an expired session's outputs were renewed at t={}: {c:?}",
+            clock.secs()
+        );
+    }
+}
+
 mod conc;

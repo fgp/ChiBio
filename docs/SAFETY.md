@@ -439,13 +439,19 @@ HAL rules:
   `manual_session_ttl` (default 10 s) without renewal the reactor releases
   everything it holds (`manual_released {by: "expired"}`): the values reset
   to their safe defaults and the adapters stop renewing the HAL leases and
-  TTLs, exactly as for any release. So a crashed browser or `chibioctl`
-  leaves an output on for at most the TTL (plus the maintenance poll, about
-  2 s). A manual owner is therefore "healthy" for the adapters for as long
-  as it exists; the HAL lease (30 s) and the heater/UV TTLs are the backstop
-  if the reactor process itself stops being able to expire sessions (the
-  expiry runs on the reactor's maintenance thread, which also polls the
-  HAL, so a hung HAL call delays it; the lease still ends). Manual sessions
+  TTLs, exactly as for any release. The adapters do not depend on that
+  expiry: for them a manual owner is healthy only until its session's own
+  deadline (the session table is shared with them), so at the deadline the
+  HAL lease, the heater/UV TTL refresh and the pump repeats stop whatever
+  the maintenance thread does. A crashed browser or `chibioctl` therefore
+  leaves an output on for at most the session TTL (10 s) plus the HAL's
+  remaining lease or TTL (a pump: its current run; the heater: its TTL, at
+  most 30 s; other outputs: the lease, 30 s after the last renewal). The
+  maintenance thread only does the bookkeeping (release in the store,
+  `manual_released`); if it is late (a slow HAL or supervisor call) the
+  release is late, the outputs are not kept alive. A panic of the
+  maintenance or adapter thread aborts the reactor process (the supervisor
+  restarts it), as a panic in a HAL thread does. Manual sessions
   are not persisted: a reactor restart ends them. A script that takes a
   resource over ends the session's hold on it. No interlock, cap or TTL of
   the HAL changed.

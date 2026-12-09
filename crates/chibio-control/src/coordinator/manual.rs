@@ -6,11 +6,14 @@
 //! `Owner::Manual(session)` (so a script taking a resource over, which the
 //! store allows, needs no bookkeeping here).
 //!
-//! The maintenance thread calls [`Inner::expire_manual`]: a session not
-//! renewed by its deadline is dropped and every namespace it holds released
-//! (the values reset to their defaults, the adapters stop renewing the lease
-//! and drive the outputs safe). The HAL lease is the backstop if the whole
-//! reactor stops. Nothing here is persisted: a restart ends all sessions.
+//! The table is shared with the adapters (`SessionLiveness`): once a
+//! session's deadline has passed they stop renewing its leases and TTLs and
+//! repeating its pump runs, whatever the maintenance thread does. The
+//! maintenance thread calls [`Inner::expire_manual`] for the bookkeeping: a
+//! session not renewed by its deadline is dropped and every namespace it
+//! holds released (the values reset to their defaults, the outputs driven
+//! safe) and `manual_released` recorded. Nothing here is persisted: a
+//! restart ends all sessions.
 
 use chibio_api::RAW_RESOURCES;
 use chibio_api::control::ControlResult;
