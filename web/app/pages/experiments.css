@@ -1,0 +1,10 @@
+.experiments .page-head { justify-content: space-between; }
+.experiments h4 { margin: 16px 0 6px; }
+.experiments .small-id { font-size: .75rem; font-family: monospace; }
+.experiments .check { margin-top: 10px; gap: 8px; }
+.experiments .table-scroll { overflow-x: auto; }
+.csv-links { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.csv-links a.btn { text-decoration: none; color: var(--text); }
+.experiments td a.btn { text-decoration: none; color: var(--text); }
+.experiments td input[type=text] { min-width: 12rem; }
+.dialog ul { margin: 4px 0 12px; padding-left: 1.2rem; }
