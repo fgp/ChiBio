@@ -107,6 +107,13 @@ fn create(db: &str, page_size: u32, writers: usize, values: usize) {
     c.pragma_update(None, "application_id", schema::APPLICATION_ID).unwrap();
     let tx = c.transaction().unwrap();
     tx.execute_batch(schema::SCHEMA_V1).unwrap();
+    // S0 ran with a stored UI history (dropped from the schema afterwards:
+    // it is rebuilt from the records); kept here to reproduce the numbers.
+    tx.execute_batch(
+        "CREATE TABLE history (dev INTEGER PRIMARY KEY REFERENCES devices, last_record_seq INTEGER NOT NULL,
+           written_at INTEGER NOT NULL, points TEXT NOT NULL) STRICT;",
+    )
+    .unwrap();
     tx.execute(
         "INSERT INTO experiment VALUES (1, 'bench', 'bench', ?1, 'synced', NULL)",
         params![now_ms()],

@@ -111,18 +111,8 @@ CREATE TABLE checkpoints (
   PRIMARY KEY (dev, seq)
 ) STRICT;
 
--- The UI history (STATE.md §8), one row per device, rewritten only every few
--- minutes and at the forced commits; at resume the samples with
--- seq > last_record_seq are replayed into it.
-CREATE TABLE history (
-  dev INTEGER PRIMARY KEY REFERENCES devices,
-  last_record_seq INTEGER NOT NULL,
-  written_at INTEGER NOT NULL,
-  points TEXT NOT NULL
-) STRICT;
-
--- Sample values with the clock corrections applied; unresolved segments are
--- left out (as the CSV export does by default).
+-- Sample values with the clock corrections applied; unresolved (and never
+-- confirmed) segments are left out, as the CSV export does by default.
 CREATE VIEW samples AS
 SELECT d.device_id AS device_id,
        coalesce(d.name, d.device_id) AS reactor,
@@ -142,7 +132,7 @@ JOIN records r ON r.dev = sv.dev AND r.seq = sv.seq
 JOIN devices d ON d.dev = r.dev
 JOIN variables v ON v.var = sv.var
 LEFT JOIN segments s ON s.dev = r.dev AND s.segment = r.segment
-WHERE coalesce(s.unresolved, 0) = 0;
+WHERE NOT (coalesce(s.unresolved, 0) AND s.gap_s IS NULL);
 "#;
 
 /// Migrations: `MIGRATIONS[n - 1]` takes version `n` to `n + 1`.
