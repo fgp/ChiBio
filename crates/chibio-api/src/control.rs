@@ -291,13 +291,76 @@ pub struct History {
     pub points: Vec<HistoryPoint>,
 }
 
-/// Raw record selection (paging through the data stream).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Raw record selection (paging through the data stream), forward or
+/// backward, optionally filtered (docs/UI-BACKEND.md B6).
+///
+/// * **Forward** (`before_seq` is `None`): records with `seq > after_seq`,
+///   oldest first.
+/// * **Backward** (`before_seq` is `Some(n)`): records with `seq < n`, newest
+///   first; `Some(0)` starts at the newest. To page on, pass the `seq` of the
+///   last (oldest) record of the page; an empty page means there are no older
+///   matches. `after_seq` must be 0 then (`InvalidArgument`).
+/// * A filtered page holds at most `limit` matching records; it is short only
+///   at the end of the stream.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RecordQuery {
-    /// Return records with `seq > after_seq`.
+    /// Return records with `seq > after_seq` (forward).
     pub after_seq: u64,
     /// At most this many (1–1000).
     pub limit: u32,
+    /// Backward direction, see above.
+    #[serde(default)]
+    pub before_seq: Option<u64>,
+    #[serde(default)]
+    pub filter: RecordFilter,
+}
+
+/// Which records a [`RecordQuery`] returns. A record must match every list
+/// that is not empty (and be in one entry of that list).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordFilter {
+    /// Record kinds: `sample`, `event`, `clock_confirmed`, `clock_unresolved`.
+    #[serde(default)]
+    pub kinds: Vec<String>,
+    /// Event names (`script_failed`, ...); only event records have one.
+    #[serde(default)]
+    pub events: Vec<String>,
+    /// The record's `source` (a script name, `runtime`, `manual`, `hal`, ...).
+    #[serde(default)]
+    pub sources: Vec<String>,
+}
+
+impl RecordFilter {
+    /// Record kind names accepted in [`kinds`](Self::kinds).
+    pub const KINDS: [&'static str; 4] = ["sample", "event", "clock_confirmed", "clock_unresolved"];
+
+    /// No restriction.
+    pub fn is_empty(&self) -> bool {
+        self.kinds.is_empty() && self.events.is_empty() && self.sources.is_empty()
+    }
+
+    /// `Err(message)` for an unknown kind.
+    pub fn validate(&self) -> Result<(), String> {
+        match self.kinds.iter().find(|k| !Self::KINDS.contains(&k.as_str())) {
+            Some(k) => Err(format!("unknown record kind {k:?} (one of {})", Self::KINDS.join(", "))),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether `r` passes the filter.
+    pub fn matches(&self, r: &Record) -> bool {
+        use crate::data::RecordBody;
+        if !self.kinds.is_empty() && !self.kinds.iter().any(|k| k == r.kind()) {
+            return false;
+        }
+        if !self.events.is_empty() {
+            match &r.body {
+                RecordBody::Event { event, .. } if self.events.contains(event) => {}
+                _ => return false,
+            }
+        }
+        self.sources.is_empty() || self.sources.contains(&r.source)
+    }
 }
 
 /// A page of records, including not-yet-flushed ones.
@@ -493,6 +556,12 @@ pub struct ExperimentInfo {
     pub file: ExperimentFile,
     /// Absolute folder path.
     pub path: String,
+    /// Absolute path of the experiment database (`<path>/experiment.sqlite`).
+    /// `chibio-web` opens it read-only for long-range history (docs/STATE.md
+    /// §14); there is no path building on its side. Empty from an older
+    /// supervisor.
+    #[serde(default)]
+    pub db_path: String,
     /// Whether this is the current experiment.
     pub current: bool,
 }
@@ -572,6 +641,13 @@ pub trait ControlService: Send + Sync {
     /// (stop, final checkpoint, flush), mark `ended`, remove
     /// `current_experiment.json`. Deadline 120 s.
     fn end_experiment(&self) -> ControlResult<ExperimentInfo>;
+
+    /// Replaces the free-text notes of an experiment (`None` = the current
+    /// one, `NoExperiment` if there is none; otherwise a folder name,
+    /// `NotFound` if unknown). At most 64 KiB of UTF-8 (`InvalidArgument`
+    /// beyond); an empty text clears them. Allowed while the experiment is
+    /// current and after it ended. Returns the updated experiment.
+    fn set_experiment_notes(&self, experiment: Option<String>, notes: String) -> ControlResult<ExperimentInfo>;
 
     /// Writes CSV exports into `<experiment>/export/` and returns the paths
     /// (the web service streams the file; nothing large crosses the RPC).

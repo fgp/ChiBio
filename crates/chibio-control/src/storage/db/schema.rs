@@ -2,22 +2,26 @@
 //!
 //! Version history (`PRAGMA user_version`):
 //! * 1 — initial schema.
+//! * 2 — `experiment.notes` (B7, free text, at most [`MAX_NOTES_BYTES`]) and
+//!   the index `records_t_exp (dev, t_exp)` for range queries (B4).
 //!
 //! A migration from version `n` to `n + 1` is `MIGRATIONS[n - 1]`; the
 //! supervisor applies them when it opens an experiment. Reactors refuse a
 //! version they do not know (newer than [`SCHEMA_VERSION`]).
 
-/// `PRAGMA application_id` of an experiment database: `'CHIB'`.
-pub const APPLICATION_ID: i32 = 0x4348_4942;
+// Defined with the readers (`chibio-store-read`).
+pub use chibio_store_read::{APPLICATION_ID, SCHEMA_VERSION};
 
-/// The schema version this build writes and reads.
-pub const SCHEMA_VERSION: i32 = 1;
+/// Limit of `experiment.notes` in bytes (UTF-8).
+pub const MAX_NOTES_BYTES: usize = 64 * 1024;
 
 /// Page size of new databases. Set before the first table is created; S0
 /// measured the flash writes of 4096 vs 1024 (SQLITE-STORAGE-PLAN.md §12).
 pub const PAGE_SIZE: u32 = 4096;
 
-/// Creates schema version 1 in an empty database (inside a transaction).
+/// Creates schema version 1 in an empty database (inside a transaction). A
+/// new database then gets [`MIGRATIONS`] applied, so there is one definition
+/// of each later change.
 pub const SCHEMA_V1: &str = r#"
 -- Experiment metadata (replaces experiment.json); supervisor-owned.
 CREATE TABLE experiment (
@@ -136,4 +140,10 @@ WHERE NOT (coalesce(s.unresolved, 0) AND s.gap_s IS NULL);
 "#;
 
 /// Migrations: `MIGRATIONS[n - 1]` takes version `n` to `n + 1`.
-pub const MIGRATIONS: &[&str] = &[];
+pub const MIGRATIONS: &[&str] = &[
+    // 1 -> 2
+    r#"
+ALTER TABLE experiment ADD COLUMN notes TEXT NOT NULL DEFAULT '';
+CREATE INDEX records_t_exp ON records(dev, t_exp);
+"#,
+];

@@ -345,6 +345,9 @@ pub struct ExperimentFile {
     pub reactor_names: BTreeMap<DeviceId, String>,
     /// Set when the experiment was ended.
     pub ended: Option<EpochMs>,
+    /// Free-text notes (at most 64 KiB; docs/UI-BACKEND.md B7). Empty if none.
+    #[serde(default)]
+    pub notes: String,
 }
 
 /// Source snapshot of one attached script.

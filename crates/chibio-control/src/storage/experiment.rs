@@ -83,6 +83,7 @@ fn experiment_file(r: &DbReader) -> Result<ExperimentFile> {
         devices: devs.iter().filter(|d| d.joined_at.is_some()).map(|d| d.device_id.clone()).collect(),
         reactor_names: devs.into_iter().filter_map(|d| d.name.map(|n| (d.device_id, n))).collect(),
         ended: m.ended,
+        notes: m.notes,
     })
 }
 
@@ -157,7 +158,7 @@ impl ExperimentStore {
             }
         };
         self.io.sync(&self.layout.experiments_dir())?;
-        let meta = ExperimentMeta { folder: folder.clone(), name: name.to_string(), created, created_clock, ended: None };
+        let meta = ExperimentMeta { folder: folder.clone(), name: name.to_string(), created, created_clock, ended: None, notes: String::new() };
         let db = SupervisorDb::create(&self.db_path(&folder), &meta)?;
         for (d, n) in &reactor_names {
             db.set_name(d, Some(n))?;
@@ -208,6 +209,27 @@ impl ExperimentStore {
         self.read_experiment(folder)
     }
 
+    /// Replaces the experiment's free-text notes (at most
+    /// [`MAX_NOTES_BYTES`](super::db::schema::MAX_NOTES_BYTES); `Invalid`
+    /// beyond). Works for the current experiment (the supervisor's cached
+    /// connection) and for ended ones: their database is opened by a
+    /// temporary supervisor handle (migrated to the current schema if it is
+    /// older) and closed again with a truncating checkpoint.
+    pub fn set_notes(&self, folder: &str, notes: &str) -> Result<ExperimentFile> {
+        check_folder(folder)?;
+        let cached = self.sup.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(f, _)| f == folder);
+        if cached {
+            self.with_sup(folder, |db| db.set_notes(notes))?;
+        } else {
+            let db = SupervisorDb::open(&self.db_path(folder))?;
+            db.set_notes(notes)?;
+            if let Err(e) = db.shutdown_tick() {
+                tracing::warn!("checkpoint of {folder} after setting the notes: {e}");
+            }
+        }
+        self.read_experiment(folder)
+    }
+
     /// Marks the experiment ended at `ended` (idempotent: an earlier `ended`
     /// is kept), makes the database durable and closes the supervisor's
     /// connection (truncating the WAL). The caller then calls
@@ -230,8 +252,10 @@ impl ExperimentStore {
     pub fn close(&self) {
         let taken = self.sup.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some((folder, db)) = taken {
-            if let Err(e) = db.shutdown_tick() {
-                tracing::warn!("final checkpoint of {folder}: {e}");
+            match db.shutdown_tick() {
+                Ok(r) if r.busy => tracing::warn!("final checkpoint of {folder}: the WAL was not truncated (busy)"),
+                Ok(_) => {}
+                Err(e) => tracing::warn!("final checkpoint of {folder}: {e}"),
             }
         }
     }
