@@ -18,6 +18,7 @@ docs/STATE.md, docs/RPC.md) and need the user's sign-off (CLAUDE.md).
 | B4 | Long-range history | charts with time ranges (§3.8 D2) | yes (RPC) |
 | B5 | Script library and dry-run validation | Run setup (§3.4 R2, R3) | yes (RPC) |
 | B6 | Event queries | Events page (§3.9 E2) | yes (RPC) |
+| B7 | Experiment notes | §3.2 X6 | yes (RPC, schema) |
 
 Related work in progress: script events (docs/EVENTS.md). B1 and B2 build
 on it.
@@ -186,6 +187,16 @@ attached:
 `records` gains an optional filter (`kinds`, `events`, `sources`) and a
 backward direction (`before_seq`) for "the newest N events".
 
+## B7. Experiment notes (first version, user 2026-12-09)
+
+* A free-text `notes` column in the `experiment` table (schema migration;
+  the supervisor owns that row, STATE.md §2), limited to e.g. 64 KiB.
+* `ControlService::set_experiment_notes(folder | current, text)`; the notes
+  are part of `ExperimentInfo`. Editable while the experiment is current and
+  after it ended.
+* The CSV export writes them next to the data files (`export/notes.txt`), so
+  they travel with the data.
+
 ---
 
 ## Order
@@ -193,6 +204,8 @@ backward direction (`before_seq`) for "the newest N events".
 1. B1 (everything in the calibration workflow depends on it).
 2. B2 (with B1; the std run changes shape).
 3. B3, B5 (Run setup and generated controls).
+
+B7 is small and needed in the UI's phase 1 (U4); it can be done at any time.
 4. B4, B6 (charts with ranges, events page).
 
 The UI's first work packages (`/api/v2` stream, overview, system page) do
