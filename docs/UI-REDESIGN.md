@@ -205,7 +205,7 @@ script, the raw measurement and the cycle changes are UI-BACKEND.md B2.
 | K4b | **Start cycle** per reactor: activates `cycle`; refused with the cycle script's own error if the OD is not calibrated | M | — |
 | K5 | Calibration history per reactor (all recorded calibration results of the experiment) | L | no |
 | K6 | Edit `od.cal_a` / `od.cal_b` (advanced; e.g. per-device fit) | L | no |
-| K7 | Multi-point calibration: calibrate with several samples of known OD (e.g. 0, 0.5, 1.0) and fit the curve constants `a`, `b` per device, instead of the fixed legacy constants and only adjusting the zero ⚠ | L | no |
+| K7 | Multi-point calibration: calibrate with several samples of known OD (e.g. 0, 0.5, 1.0) and fit the curve constants `a`, `b` per device, instead of the fixed legacy constants and only adjusting the zero | N (decided: hard in practice; calibration is on empty medium before inoculation) | no |
 | K8 | Recalibration after the cycle has started | N (proposed) | yes |
 
 The calibration holds for the experiment only (decided, user 2026-12-09): it
@@ -449,12 +449,9 @@ Decided (user, 2026-12-09):
 | Q10 | Manual heater (H4), authentication (Z5) | no; but manual pumps and stirring for filling and cleaning (H1a), disabled while a controller owns them |
 | Q11 | Experiment notes (X6) | first version (U4, B7) |
 | Q7 | Bulk actions (O4) | not now; a small change later |
+| Q12 | Multi-point calibration (K7) | no: calibration is on empty medium, then inoculate |
 
-Open:
-
-| # | Question | Proposal |
-|---|---|---|
-| Q12 | Multi-point calibration (K7): fit the OD curve constants from several standards | later |
+No UI questions are open.
 
 Backend questions (metadata contract, where long-range history is read,
 emitted events in the record stream, events for inactive scripts, the active
