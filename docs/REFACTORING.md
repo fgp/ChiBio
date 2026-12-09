@@ -1161,7 +1161,8 @@ WaitingForReactor ─(device Ready)─► Idle ─start─► Running ─stop─
    process wrote it.
 
 **When checkpoints are written:**
-* **At most one checkpoint per minute** (decided).
+* **At most one checkpoint per minute** (decided; changed to one per
+  15 min on 2026-12-09 with the SQLite storage, docs/STATE.md §5.3).
   * A completed handler run in any script, or a config or lifecycle change,
     marks the state dirty.
   * The writer writes a checkpoint when the state is dirty and at least 60 s

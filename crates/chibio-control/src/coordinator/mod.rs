@@ -85,7 +85,7 @@
 //! with the pending records in one transaction (its `last_flushed_seq` is the
 //! last record of that commit); the first start's commit also carries the run
 //! configuration (scripts, initial values). At most one checkpoint per
-//! `checkpoint_interval` (60 s) while dirty; forced at start, stop, leave and
+//! `checkpoint_interval` (15 min) while dirty; forced at start, stop, leave and
 //! shutdown. Commits are not fsynced: the supervisor's per-minute tick
 //! (`wal_checkpoint`) makes them durable. After a forced commit, and every
 //! [`SELF_TICK`] in case the supervisor's tick is missing, the reactor

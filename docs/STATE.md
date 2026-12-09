@@ -178,8 +178,15 @@ states (never from a handler's working copy), so it is consistent.
 ### 5.3 When
 * **Dirty marking:** any completed handler run, any variable write through
   the API, any lifecycle or ownership change, calibration.
-* **Rate limit:** at most one checkpoint per 60 s; a dirty state is written
-  as soon as 60 s have passed since the last one.
+* **Rate limit:** at most one checkpoint per 15 min
+  (`checkpoint_interval`; user, 2026-12-09, to cut flash writes); a dirty
+  state is written as soon as 15 min have passed since the last one. The
+  records are still committed every minute (§7).
+* **Consequence:** after a crash of the reactor process (or a power cut),
+  the run resumes from a controller state up to 15 min old: script `state`,
+  timers and desired outputs roll back, so a script may repeat what it did
+  in those minutes (e.g. a dilution step). The records of those minutes are
+  kept. A clean shutdown or restart loses nothing (forced checkpoint).
 * **Immediately** (D20), regardless of the limit: run start, run stop,
   `leave_experiment`, clean shutdown (SIGTERM). These are made durable at
   once (§2).

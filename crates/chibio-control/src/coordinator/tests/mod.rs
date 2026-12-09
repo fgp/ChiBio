@@ -142,6 +142,10 @@ pub(super) struct Rig {
     pub exp: ExperimentRef,
     pub exps: ExperimentStore,
     pub poll: Duration,
+    /// Checkpoint interval of the coordinators: 60 s in the tests (resume
+    /// tests count on fresh checkpoints); the production default (15 min)
+    /// in `standard_experiment_48h`.
+    pub checkpoint_interval_s: u64,
 }
 
 impl Rig {
@@ -201,12 +205,14 @@ impl Rig {
             exp,
             exps,
             poll,
+            checkpoint_interval_s: 60,
         }
     }
 
     pub fn config(&self) -> CoordinatorConfig {
         let mut cfg = CoordinatorConfig::new(self.id.clone(), self.dir.path());
         cfg.poll_interval = self.poll;
+        cfg.storage.checkpoint_interval_s = self.checkpoint_interval_s;
         cfg
     }
 

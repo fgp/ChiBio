@@ -10,7 +10,9 @@ use crate::storage::export_csv;
 #[test]
 fn standard_experiment_48h() {
     let hours = 48.0;
-    let rig = Rig::with_poll(Duration::from_secs(10));
+    let mut rig = Rig::with_poll(Duration::from_secs(10));
+    rig.checkpoint_interval_s = crate::storage::StorageConfig::default().checkpoint_interval_s;
+    assert_eq!(rig.checkpoint_interval_s, 900);
     let c = rig.coordinator();
     assert!(matches!(
         c.status().unwrap().run_state,
@@ -34,14 +36,14 @@ fn standard_experiment_48h() {
     rig.run_for(10.0); // past the cycle's settling pause
     assert!(rig.sim.output_level(Slot::M0, Output::Stir).unwrap() > 0.0);
 
-    // Checkpoints: at most one per minute (plus the forced first one).
+    // Checkpoints: at most one per 15 min (plus the forced first one).
     let st = c.status().unwrap();
     let ckpts = st.last_checkpoint.as_ref().unwrap().seq;
-    let minutes = (hours * 60.0) as u64;
-    assert!(ckpts <= minutes + 2, "{ckpts} checkpoints in {minutes} min");
+    let quarters = (hours * 4.0) as u64;
+    assert!(ckpts <= quarters + 2, "{ckpts} checkpoints in {quarters} × 15 min");
     assert!(
-        ckpts >= minutes - 5,
-        "only {ckpts} checkpoints in {minutes} min (dirty every minute)"
+        ckpts >= quarters - 2,
+        "only {ckpts} checkpoints in {quarters} × 15 min (dirty every minute)"
     );
     // Only the two newest are kept.
     let kept = db_checkpoints(&rig);

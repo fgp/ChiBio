@@ -41,19 +41,22 @@ pub use layout::Layout;
 /// Default data root in production (D7).
 pub const DEFAULT_DATA_DIR: &str = "/root/chibio";
 
-/// Intervals (D20, D21). The defaults are the decided values.
+/// Intervals (D20, D21). The defaults are the decided values (checkpoint
+/// interval 15 min: user, 2026-12-09, to cut flash writes; a crash of the
+/// whole controller is rare, and the records are committed every minute
+/// regardless).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StorageConfig {
     /// Data flush interval in seconds (default 60).
     pub flush_interval_s: u64,
-    /// Minimum time between (non-forced) checkpoints in seconds (default 60).
+    /// Minimum time between (non-forced) checkpoints in seconds (default 900).
     pub checkpoint_interval_s: u64,
 }
 
 impl Default for StorageConfig {
     fn default() -> Self {
-        StorageConfig { flush_interval_s: 60, checkpoint_interval_s: 60 }
+        StorageConfig { flush_interval_s: 60, checkpoint_interval_s: 900 }
     }
 }
 

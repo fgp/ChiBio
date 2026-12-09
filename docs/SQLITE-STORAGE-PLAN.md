@@ -477,5 +477,8 @@ time):
 * **Page size stays 4096** (user, 2026-12-09): the page cache, ext4 and
   the block layer write in 4 KiB units, and the eMMC programs flash pages
   of 4 KiB or more, so smaller SQLite pages would mostly still cost whole
-  4 KiB writes. Remaining levers: a checkpoint every 5 min instead of every
-  commit, smaller checkpoint JSON. The S5 soak measures the real stack.
+  4 KiB writes.
+* **Checkpoint interval 15 min** (user, 2026-12-09; was 60 s): a crash of
+  the whole controller is rare, and the records are still committed every
+  minute. Most commits then carry records only. The S5 soak measures the
+  real stack.
