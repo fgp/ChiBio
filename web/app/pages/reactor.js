@@ -10,6 +10,9 @@ import { href } from '../main.js';
 import { Dashboard } from '../reactor/dashboard.js';
 import { Manual } from '../reactor/manual.js';
 import { Events } from '../reactor/events.js';
+import { Setup } from '../reactor/setup.js';
+import { Controllers } from '../reactor/controllers.js';
+import { Calibration } from '../reactor/calibration.js';
 
 const TABS = [
   ['dashboard', 'Dashboard'],
@@ -38,10 +41,6 @@ function renameDialog(r) {
   });
 }
 
-function Placeholder({ what }) {
-  return html`<div class="card"><div class="card-body muted">${what} comes with the controller update.</div></div>`;
-}
-
 export function ReactorPage({ id, tab }) {
   const r = reactors.value[id];
   if (!r) {
@@ -55,9 +54,9 @@ export function ReactorPage({ id, tab }) {
     case 'dashboard': body = html`<${Dashboard} r=${r} />`; break;
     case 'manual': body = html`<${Manual} r=${r} />`; break;
     case 'events': body = html`<${Events} r=${r} />`; break;
-    case 'controllers': body = html`<${Placeholder} what="The controllers page" />`; break;
-    case 'calibration': body = html`<${Placeholder} what="Calibration" />`; break;
-    default: body = html`<${Placeholder} what="Setup" />`;
+    case 'controllers': body = html`<${Controllers} r=${r} />`; break;
+    case 'calibration': body = html`<${Calibration} r=${r} />`; break;
+    default: body = html`<${Setup} r=${r} />`;
   }
   return html`<div class="rp">
     <header class="rp-head">

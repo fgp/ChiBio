@@ -151,11 +151,11 @@ export function deviceNow() {
   return c.now == null ? Date.now() : c.now + (performance.now() - c.at);
 }
 
-/** A reactor's experiment time now (s), extrapolated while it runs. */
+/** A reactor's experiment time now (s), extrapolated while it is in the experiment. */
 export function tExpNow(r) {
   if (r.t_exp == null) return null;
-  const running = r.status?.run_state?.state === 'running';
-  return running ? r.t_exp + (performance.now() - r.t_exp_at) / 1000 : r.t_exp;
+  const rs = r.status?.run_state?.state;
+  return rs === 'joined' || rs === 'paused' ? r.t_exp + (performance.now() - r.t_exp_at) / 1000 : r.t_exp;
 }
 
 /** The value of variable `name` of reactor `r`, or undefined. */

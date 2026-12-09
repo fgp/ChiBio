@@ -4,6 +4,7 @@ import { get, post, put, describe, BASE } from '../api.js';
 import { Action, Badge, Banner, Card, KV, openDialog, confirm, toast, useTicker } from '../ui.js';
 import { reactorList, reactors, experiment, timeStatus, deviceNow } from '../store.js';
 import { dateTime, duration, reactorName } from '../format.js';
+import { isActive } from '../phase.js';
 import { href } from '../main.js';
 
 const TRUST = {
@@ -151,14 +152,14 @@ function NewExperimentForm({ close }) {
 export async function endExperiment() {
   const exp = experiment.value;
   const joined = reactorList.value.filter((r) => r.status?.joined);
-  const running = joined.filter((r) => r.status?.run_state?.state === 'running');
+  const running = joined.filter((r) => (r.status?.scripts || []).some(isActive));
   const ok = await openDialog('End experiment', (close) => html`
     <p>End "<strong>${exp?.name ?? 'the current experiment'}</strong>"? This cannot be undone;
       data stays available for export.</p>
     ${joined.length > 0 && html`<p>Reactors that are part of it:</p>
-      <ul>${joined.map((r) => html`<li>${reactorName(r)}${running.includes(r) && html` <${Badge} tone="warn">running, will be stopped<//>`}</li>`)}</ul>`}
-    ${running.length > 0 && html`<p><strong>${running.length === 1 ? '1 reactor is' : `${running.length} reactors are`} running</strong>
-      and will be stopped.</p>`}
+      <ul>${joined.map((r) => html`<li>${reactorName(r)}${running.includes(r) && html` <${Badge} tone="warn">controllers on, will be switched off<//>`}</li>`)}</ul>`}
+    ${running.length > 0 && html`<p><strong>${running.length === 1 ? '1 reactor is' : `${running.length} reactors are`} running controllers</strong>;
+      they will be switched off.</p>`}
     <div class="actions">
       <button class="btn" onClick=${() => close(false)}>Cancel</button>
       <${Action} kind="danger" run=${async () => { await post('/experiments/current/end'); close(true); }}>End experiment<//>
@@ -203,7 +204,7 @@ function CurrentCard({ exp, reload }) {
       onSave=${async (text) => { await put(notesPath(exp.folder || 'current'), { notes: text }); await reload(); }} />
     <h4>Reactors</h4>
     ${exp.devices.length === 0
-      ? html`<p class="muted">No reactor has joined yet. Reactors join when they are started in this experiment.</p>`
+      ? html`<p class="muted">No reactor has joined yet. Add a reactor on its Setup tab.</p>`
       : html`<table class="table"><thead><tr><th>Reactor</th><th>Name in this experiment</th><th>Data</th></tr></thead><tbody>
           ${exp.devices.map((d) => html`<tr key=${d}>
             <td>${deviceLabel(exp, d)}<div class="muted small-id">${d}</div></td>

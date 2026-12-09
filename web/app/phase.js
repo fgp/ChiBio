@@ -1,8 +1,8 @@
 // A reactor's phase (docs/UI-REDESIGN.md §4.1), derived from its status,
 // its controllers and the calibration exports. No backend state of its own.
 //
-// Works on today's lifecycle (run start/stop) and on the model of
-// UI-BACKEND.md B1 (reactors join once; scripts active / inactive).
+// Lifecycle of UI-BACKEND.md B1: reactors join the experiment once; their
+// scripts (controllers) are switched on and off individually.
 
 import { val } from './store.js';
 
@@ -36,23 +36,20 @@ export function phase(r, experiment) {
   if (!st.joined) return { key: 'not_added', label: 'Not added', tone: 'off' };
   const cycle = script(r, 'cycle');
   const cal = script(r, 'od_calibration');
-  if (isActive(cycle) && (rs === 'running' || rs === undefined)) return { key: 'regulating', label: 'Regulating', tone: 'ok' };
+  if (isActive(cycle)) return { key: 'regulating', label: 'Regulating', tone: 'ok' };
   if (isActive(cal)) {
     const s = val(r, 'od_calibration.status');
     return { key: 'calibrating', label: 'Calibrating', tone: 'info', detail: s ? String(s).replaceAll('_', ' ') : '' };
   }
   if (val(r, 'od_calibration.calibrated') === true) return { key: 'calibrated', label: 'Calibrated', tone: 'info' };
-  // Today's lifecycle: a run that is stopped.
-  if (rs === 'idle' || rs === 'stopping') return { key: 'added', label: 'Stopped', tone: 'off' };
   return { key: 'added', label: 'Added', tone: 'info' };
 }
 
 /** Attached scripts as controller dots: [{name, on, failed}]. */
 export function controllers(r) {
-  const running = r.status?.run_state?.state === 'running';
   return (r.status?.scripts || []).map((s) => ({
     name: s.name,
-    on: running && isActive(s),
+    on: isActive(s),
     failed: s.state?.state === 'failed',
     error: s.last_error?.message,
   }));
