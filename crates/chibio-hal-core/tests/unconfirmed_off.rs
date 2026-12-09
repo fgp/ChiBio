@@ -240,3 +240,36 @@ fn all_off_queued_behind_a_job_that_jams_a_hot_slot_escalates() {
         "the heater that was on must be covered by a power cycle"
     );
 }
+
+#[test]
+fn long_uv_pulse_on_an_unreachable_slot_is_power_cycled_after_the_uv_ttl_cap() {
+    // Review A4: the grace before the controlled power cycle of a pulsed
+    // output was bounded by `max_pulse` (up to 1 h) instead of the output's
+    // TTL cap. Here max_uv_ttl is 300 ms and the pulse 50 s: the cycle must
+    // come within the cap (not after the pulse's own deadline).
+    let mut cfg = fast_config();
+    cfg.safety.max_uv_ttl = ms(300);
+    let r = rig_with(
+        vec![
+            (Slot::M0, MockReactor::new(ID0)),
+            (Slot::M1, MockReactor::new(ID1)),
+        ],
+        cfg,
+        fast_options(),
+    );
+    r.w().wd_trip = Some(ms(150));
+    let rx = r.hal.reactor(&id(ID0));
+    let g = rx
+        .acquire("dev/a", &[Resource::Output(Output::Uv)], Duration::from_secs(30))
+        .unwrap();
+    rx.pulse(g.lease, Output::Uv, 0.3, Duration::from_secs(50), None).unwrap();
+    assert_eq!(r.w().r(Slot::M0).out(Output::Uv), 0.3);
+    r.w().r(Slot::M0).present = false; // NACKs: probe → Empty, all_off fails
+    r.hal.scan().unwrap();
+    assert_eq!(r.w().r(Slot::M0).out(Output::Uv), 0.3, "the mock keeps the hardware output");
+    assert!(
+        eventually(ms(3000), || power_cycles(&r) == 1),
+        "a controlled power cycle must follow within the UV TTL cap, not after the pulse's 50 s"
+    );
+    assert_eq!(r.w().r(Slot::M0).out(Output::Uv), 0.0);
+}

@@ -63,7 +63,7 @@ at cutover (WP 6.2) selects `production`.
 | TTL expiry | that output → 0; the lease stays |
 | Re-setting an output | replaces its TTL; level 0 clears it |
 | Pumps | only `run_pump(pump, dir, duration ≤ 300 s)`; the HAL stops the pump when the duration ends; `duration = 0` stops it; `stop_pumps` stops all pumps of the lease |
-| Pulses | `pulse(output, level, duration)` for `LEDA`..`LEDI`, `UV`, `LASER650` only (not `STIR`, `HEAT`): level in (0, 1], `0 < duration ≤ max_pulse` (3600 s; hard limit 86 400 s). The HAL switches the output on and, at the deadline, off again, on the same precise timer as pump stops. **Not subject to `max_uv_ttl`**: the deadline is its bound (also for `UV`); losing the lease still switches it off at once. A later `set_outputs` or `pulse` of the same output replaces it (level 0 stops it) |
+| Pulses | `pulse(output, level, duration)` for `LEDA`..`LEDI`, `UV`, `LASER650` only (not `STIR`, `HEAT`): level in (0, 1], `0 < duration ≤ max_pulse` (3600 s; hard limit 86 400 s). The HAL switches the output on and, at the deadline, off again, on the same precise timer as pump stops. **Not subject to `max_uv_ttl`**: the deadline is its bound (also for `UV`); losing the lease still switches it off at once. If an off cannot be confirmed (jam, unreachable slot) the grace before the controlled power cycle (§6.5) is the pulse's remaining time, **capped at `max_uv_ttl`** for `UV` (pump runs are capped at `max_pump_run`). A later `set_outputs` or `pulse` of the same output replaces it (level 0 stops it) |
 
 **Worst case when a client dies:** the heater is on for at most its TTL
 (≤ 120 s, test ≤ 30 s); pumps run for at most their remaining duration
@@ -141,7 +141,12 @@ The HAL does **not** judge missing, stale or implausible readings. The heater
 PWM is generated in hardware (PCA9685): a duty that was safe a minute ago
 stays safe, and the TTL still ends it. Sensor failures (no reading, jumps,
 out-of-range values) are handled by the thermostat script, which sets
-`HEAT = 0` itself.
+`HEAT = 0` itself. Without a usable IR reading it flies blind with
+the integral term only (no P, no MPC feed-forward), which decays by 0.02 per
+30 s run: the duty reaches 0 within 50 runs (25 min) at the latest, with or
+without pumping, and stays 0 until a usable reading returns. Nothing else
+bounds a missing IR reading: the script stays healthy, so the lease and the
+heater TTL keep being renewed.
 
 ### 3.3 Trip
 There is one trip. The HAL counts consecutive **good** reads above

@@ -32,11 +32,13 @@
 //     by more than 5 deg C + 2 deg C per minute since that reading (faster
 //     than a reactor can change; the allowance grows so that a real change
 //     during a long outage is accepted eventually).
-//   * Unusable reading -> "fly blind": keep the steady-state part of the duty,
-//     i.e. drop P and keep I + MPC (MPC with the last usable IR), and lower I
-//     by 0.02 on every such run (≈ 0.04 / min), so a long fault ramps the
-//     heater down instead of holding or running away. The run succeeds; the
-//     fault is logged and counted in thermostat.ir_faults.
+//   * Unusable reading -> "fly blind": drop P and the MPC term, keep only the
+//     integral, lowered by 0.02 on every such run (≈ 0.04 / min). The duty is
+//     thus at most the decaying I and reaches 0 within 50 runs (25 min) at
+//     the latest, with or without pumping (the MPC term is a feed-forward
+//     guess from the last usable reading and would not decay). The run
+//     succeeds; the fault is counted in thermostat.ir_faults and logged on
+//     the first blind run and when the duty reaches 0, not on every run.
 //   * The next usable reading resumes normal control with the lowered I.
 //   * The HAL keeps its over-temperature cut-off (three usable readings in a
 //     row above the cut-off) and the heater TTL.
@@ -125,16 +127,35 @@ fn ir_usable(i) {
     true
 }
 
-// i: #{ integral, ir (last usable reading), external, pumping }
-// -> #{ duty, integral }
+// i: #{ integral, .. } -> #{ duty, integral }
+// Blind duty = the decaying integral only (no P, no MPC).
 fn blind_step(i) {
     let integral = i.integral - BLIND_DECAY;
     if integral < 0.0 { integral = 0.0; }
-    let mpc = 0.0;
-    if i.external > 0.0 {
-        mpc = 2.5 * (i.ir - i.external) * i.pumping;
+    #{ duty: clamp(integral, 0.0, 1.0), integral: integral }
+}
+
+// Logged on the first blind run and when the duty reaches 0, not on every run.
+fn warn_blind(ir, was, duty) {
+    if state.faults == 1 {
+        log_warn(`thermostat: no usable IR reading (${ir}), flying blind (duty decays to 0)`);
+    } else if was > 0.0 && duty <= 0.0 {
+        log_warn("thermostat: still no usable IR reading, heater duty has decayed to 0");
     }
-    #{ duty: clamp(integral + mpc, 0.0, 1.0), integral: integral }
+}
+
+// One run without a usable reading: the duty (the decaying integral, 0 if
+// there never was a usable reading).
+fn blind_run(ir, have_last) {
+    let was = state.integral;
+    let duty = 0.0;
+    if have_last {
+        let b = blind_step(#{ integral: was });
+        state.integral = b.integral;
+        duty = b.duty;
+    }
+    warn_blind(ir, was, duty);
+    duty
 }
 
 fn handle_tick(ev) {
@@ -150,16 +171,7 @@ fn handle_tick(ev) {
     if !ok {
         state.faults += 1;
         thermostat.ir_faults = state.faults;
-        log_warn("thermostat: no usable IR reading (" + t.ir + "), flying blind, run "
-                 + state.faults);
-        let duty = 0.0;
-        let bi = #{ integral: state.integral, ir: state.last_good_ir,
-                    external: temp.external, pumping: pump1.rate };
-        if have_last {
-            let b = blind_step(bi);
-            state.integral = b.integral;
-            duty = b.duty;
-        }
+        let duty = blind_run(t.ir, have_last);
         heater.duty = duty;
         thermostat.duty = duty;
         return;
