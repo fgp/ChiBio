@@ -10,15 +10,16 @@
 //!   [`Store::get_many`] copy under a single short read lock, so they are
 //!   consistent.
 //! * **Writes** go through [`Store::write`] with a [`Writer`] identifying who
-//!   writes (a script, the API/manual control, or the runtime itself). The
+//!   writes (a script, the API, a manual session, or the runtime itself). The
 //!   store validates, in this order: existence, writer permission and
 //!   ownership, type (with the contract's only coercion, int to float and
 //!   integral float to int; non-finite floats are rejected), range. Errors are
 //!   the `ControlError` variants of the contract.
 //! * **Ownership** is per resource namespace (`heater`, `pump1`, ...), see
-//!   [`Store::claim`] / [`Store::release`]. Exclusive; the `manual` owner
-//!   yields to scripts; an API write to an unowned raw variable makes
-//!   `manual` take the namespace. Changing the owner of a namespace resets its
+//!   [`Store::claim`] / [`Store::release`]. Exclusive; a manual session
+//!   yields to scripts (a script's claim takes the namespace from it), but
+//!   sessions do not take over from each other (`ResourceBusy`); a manual
+//!   write to an unowned raw variable makes the session take the namespace. Changing the owner of a namespace resets its
 //!   `Raw` variables to their defaults (so hardware goes safe and a script
 //!   starts from 0) and keeps `RawConfig` values.
 //! * **Setpoint cap** (§5.2.3a): every variable with
@@ -36,8 +37,8 @@
 //!
 //! # Decisions
 //! * A manual write to a `RawConfig` variable (e.g. `pump1.period`) also makes
-//!   `manual` take the namespace, like a write to `pump1.rate`.
-//! * `manual` taking `led_v` also takes `led_b` and `led_i` (all or nothing),
+//!   the session take the namespace, like a write to `pump1.rate`.
+//! * A manual session taking `led_v` also takes `led_b` and `led_i` (all or nothing),
 //!   because the virtual LED mixes into them.
 //! * Values of `persist` variables can be exported and restored with
 //!   [`Store::persisted_values`] / [`Store::restore`].
@@ -45,7 +46,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use chibio_api::RAW_RESOURCES;
+use chibio_api::{ManualSession, RAW_RESOURCES};
 use chibio_api::control::{ControlError, ControlResult};
 use chibio_api::safety::SafetyConfig;
 use chibio_api::vars::{
@@ -59,8 +60,13 @@ pub enum Writer<'a> {
     /// A script (by name): may write what it owns (raw variables of owned
     /// namespaces, its own exports).
     Script(&'a str),
-    /// The API / UI (`ReactorControl::set_variable`), including manual control.
+    /// The API / UI (`ReactorControl::set_variable`): exports, options and
+    /// calibration. Raw variables are rejected (`ReadOnly`, pointing to
+    /// `manual_set`).
     Api,
+    /// Manual control (`ReactorControl::manual_set`) by a session: raw
+    /// variables only; takes unowned namespaces for the session.
+    Manual(&'a ManualSession),
     /// The runtime itself (adapters, sampler, calibration action, checkpoint
     /// restore): may write anything, still validating type and range.
     Runtime,
@@ -520,9 +526,12 @@ impl Store {
                 return Ok(stored);
             }
             if !claims.is_empty() {
-                // All checks passed: manual takes the namespaces (and the
-                // companions of led_v), atomically with the writes.
-                self.claim_locked(&mut g, &claims, &Owner::Manual, &mut events, true)?;
+                // All checks passed: the session takes the namespaces (and
+                // the companions of led_v), atomically with the writes.
+                let Writer::Manual(s) = writer else {
+                    unreachable!("only manual writes claim")
+                };
+                self.claim_locked(&mut g, &claims, &Owner::Manual(s.clone()), &mut events, true)?;
             }
             let now = self.clock.wall();
             for (n, v) in checked {
@@ -578,9 +587,7 @@ impl Store {
                     return Err(ro("calibration, written through the API".into()));
                 }
             },
-            Writer::Api => match meta.kind {
-                VarKind::Sensor => return Err(ro("a sensor".into())),
-                VarKind::Info => return Err(ro("device information".into())),
+            Writer::Manual(s) => match meta.kind {
                 VarKind::Raw | VarKind::RawConfig => {
                     if !meta.writable {
                         return Err(ro("not writable".into()));
@@ -592,9 +599,31 @@ impl Store {
                                 owner: meta.owner.to_string(),
                             });
                         }
-                        Owner::Manual => {}
+                        Owner::Manual(o) if o != s => {
+                            return Err(ControlError::ResourceBusy {
+                                resource: n.namespace().to_string(),
+                                owner: meta.owner.to_string(),
+                            });
+                        }
+                        Owner::Manual(_) => {}
                         Owner::None | Owner::Runtime => claim_ns = true,
                     }
+                }
+                _ => {
+                    return Err(ControlError::InvalidArgument {
+                        message: format!("{name} is not a raw variable: use set_variable"),
+                    });
+                }
+            },
+            Writer::Api => match meta.kind {
+                VarKind::Sensor => return Err(ro("a sensor".into())),
+                VarKind::Info => return Err(ro("device information".into())),
+                VarKind::Raw | VarKind::RawConfig => {
+                    return Err(ro(
+                        "a raw output: manual control goes through manual_set (with a manual \
+                         session), not set_variable"
+                            .into(),
+                    ));
                 }
                 VarKind::Exported => {
                     if !meta.writable {
@@ -609,10 +638,10 @@ impl Store {
 
     // ---- ownership ----------------------------------------------------------------
 
-    /// Takes ownership of raw namespaces for `owner` (a script, or manual), all
-    /// or nothing.
+    /// Takes ownership of raw namespaces for `owner` (a script, or a manual
+    /// session), all or nothing.
     ///
-    /// * Unowned or `manual`-owned namespaces can be taken by a script (manual
+    /// * Unowned or manually owned namespaces can be taken by a script (manual
     ///   yields); another script's namespaces cannot (`Script` error naming the
     ///   owner). Taking an already-owned namespace again is a no-op.
     /// * `led_v` requires `led_b` and `led_i` in the same claim or already owned
@@ -638,7 +667,7 @@ impl Store {
         events: &mut Vec<StoreEvent>,
         take_companions: bool,
     ) -> ControlResult<()> {
-        if !matches!(owner, Owner::Manual | Owner::Script(_)) {
+        if !matches!(owner, Owner::Manual(_) | Owner::Script(_)) {
             return Err(ControlError::InvalidArgument {
                 message: format!("cannot claim for owner {owner}"),
             });
@@ -677,11 +706,17 @@ impl Store {
                 None => return Err(err(format!("no variables declared for '{ns}'"))),
                 Some(Owner::Script(o)) if &Owner::Script(o.clone()) != owner => {
                     return Err(match owner {
-                        Owner::Manual => ControlError::ResourceBusy {
+                        Owner::Manual(_) => ControlError::ResourceBusy {
                             resource: ns.clone(),
                             owner: format!("script:{o}"),
                         },
                         _ => err(format!("'{ns}' is already owned by script:{o}")),
+                    });
+                }
+                Some(Owner::Manual(o)) if matches!(owner, Owner::Manual(_)) && &Owner::Manual(o.clone()) != owner => {
+                    return Err(ControlError::ResourceBusy {
+                        resource: ns.clone(),
+                        owner: format!("manual:{o}"),
                     });
                 }
                 _ => {}

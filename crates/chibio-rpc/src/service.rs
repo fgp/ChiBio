@@ -53,7 +53,9 @@ pub trait ReactorService {
     async fn status() -> ControlResult<ReactorStatus>;
     async fn variables() -> ControlResult<VarSnapshot>;
     async fn set_variable(name: VarName, value: Value) -> ControlResult<Value>;
-    async fn release_manual(resource: String) -> ControlResult<()>;
+    async fn manual_set(session: ManualSession, name: VarName, value: Value) -> ControlResult<Value>;
+    async fn release_manual(session: ManualSession, resource: String) -> ControlResult<()>;
+    async fn manual_keepalive(session: ManualSession) -> ControlResult<Vec<String>>;
     async fn script_state(script: String) -> ControlResult<serde_json::Map<String, serde_json::Value>>;
     async fn join(config: RunConfig) -> ControlResult<()>;
     async fn activate_script(name: String) -> ControlResult<()>;

@@ -238,7 +238,7 @@ pub fn var_snapshot() -> VarSnapshot {
                 value: Value::Int(-5),
                 updated: None,
             },
-            VarEntry { meta: meta("heater.on", VarKind::Raw, VarType::Bool, Value::Bool(false), Owner::Manual), value: Value::Bool(true), updated: None },
+            VarEntry { meta: meta("heater.on", VarKind::Raw, VarType::Bool, Value::Bool(false), Owner::Manual(ManualSession::new("s1").unwrap())), value: Value::Bool(true), updated: None },
             VarEntry { meta: meta("device.name", VarKind::Info, VarType::String, Value::String(String::new()), Owner::None), value: Value::String("röttgen \"x\"".into()), updated: None },
         ],
     }
@@ -662,8 +662,16 @@ impl ReactorControl for FakeReactorControl {
         self.beh.enter(format!("set_variable {name} {value:?}"))?;
         Ok(value)
     }
-    fn release_manual(&self, resource: &str) -> ControlResult<()> {
-        self.beh.enter(format!("release_manual {resource}"))
+    fn manual_set(&self, session: &ManualSession, name: &VarName, value: Value) -> ControlResult<Value> {
+        self.beh.enter(format!("manual_set {session} {name} {value:?}"))?;
+        Ok(value)
+    }
+    fn release_manual(&self, session: &ManualSession, resource: &str) -> ControlResult<()> {
+        self.beh.enter(format!("release_manual {session} {resource}"))
+    }
+    fn manual_keepalive(&self, session: &ManualSession) -> ControlResult<Vec<String>> {
+        self.beh.enter(format!("manual_keepalive {session}"))?;
+        Ok(vec!["heater".into()])
     }
     fn script_state(&self, script: &str) -> ControlResult<serde_json::Map<String, serde_json::Value>> {
         self.beh.enter(format!("script_state {script}"))?;

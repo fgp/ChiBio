@@ -178,7 +178,7 @@ The parts of the JSON object:
 
 | Key | Type | Content |
 |---|---|---|
-| `run` | `RunCheckpoint` | the **active set** (`active`: names of the active scripts), `last_runs` (per script and handler: the last run's `t_exp`, for `ev.first`), `elapsed_s` and `last_commit_wall` (taken at the same instant), `segment`, `segment_tentative`, `unresolved_segments`, `last_flushed_seq` (= `last_record_seq`), script timers (including queued named events: `TimerState.event`, SCRIPTING.md §3.6), script health (`failed` persists), resources owned by `manual` |
+| `run` | `RunCheckpoint` | the **active set** (`active`: names of the active scripts), `last_runs` (per script and handler: the last run's `t_exp`, for `ev.first`), `elapsed_s` and `last_commit_wall` (taken at the same instant), `segment`, `segment_tentative`, `unresolved_segments`, `last_flushed_seq` (= `last_record_seq`), script timers (including queued named events: `TimerState.event`, SCRIPTING.md §3.6), script health (`failed` persists) (manual sessions are not checkpointed: B8) |
 | `vars` | `VarsFile` | every `persist` variable (the `persist` and exported values with `persist: true`): desired raw outputs, calibration (`od.*`), exported and option values |
 | `script_state` | `{script: ScriptStateFile}` | the committed `persist` and `state` maps of each script |
 
@@ -288,7 +288,8 @@ read by a different build than the one that wrote it.
 | `slot_changed` | runtime | `{from, to}` |
 | `outputs_reapplied` | runtime | `{boot_epoch}` |
 | `heater_locked` / `heater_unlocked` | hal | the `HeaterLock` / `{}` |
-| `variable_set` | manual | `{name, value, old}` (API writes) |
+| `variable_set` | manual | `{name, value, old}` (API writes); manual control of a raw variable (`manual_set`) adds `session` |
+| `manual_released` | manual | `{session, resources, by: "user" \| "expired"}`: a manual session gave resources back (`release_manual`) or lapsed without renewal (docs/UI-BACKEND.md B8). `ownership_changed` is recorded as well, with owner strings `manual:<session>` |
 | `clock_discrepancy` | runtime | `{delta_s}` |
 | `script_log` | script | `{level, message}` (warn/error only) |
 
@@ -423,8 +424,10 @@ the details):
   a `manual` sample (`manual.od`, `manual.od_raw`, `manual.fp_*`,
   `manual.<band>`, `temp.*`).
 * **Clean shutdown** keeps the active set in its final checkpoint (the
-  resume starts the same scripts without running their checks), and stores the desired outputs and `manual`
-  ownership from *before* the scripts stopped, so the resume re-applies them.
+  resume starts the same scripts without running their checks), and stores the desired outputs
+  from *before* the scripts stopped, so the resume re-applies them. Manual
+  sessions end with the process and are not restored (B8); the raw outputs
+  they held start from their safe defaults.
 * **Joined, waiting for the device** (resume pending): calibration and raw
   configuration values (`od.*`, `pump*.period`, …) are restored at join and
   written into the next checkpoint; everything else is carried over from the

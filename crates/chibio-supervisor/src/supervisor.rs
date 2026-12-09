@@ -1685,7 +1685,18 @@ mod tests {
         ) -> ControlResult<chibio_api::vars::Value> {
             Err(stub_err())
         }
-        fn release_manual(&self, _: &str) -> ControlResult<()> {
+        fn manual_set(
+            &self,
+            _: &chibio_api::ids::ManualSession,
+            _: &chibio_api::vars::VarName,
+            _: chibio_api::vars::Value,
+        ) -> ControlResult<chibio_api::vars::Value> {
+            Err(stub_err())
+        }
+        fn release_manual(&self, _: &chibio_api::ids::ManualSession, _: &str) -> ControlResult<()> {
+            Err(stub_err())
+        }
+        fn manual_keepalive(&self, _: &chibio_api::ids::ManualSession) -> ControlResult<Vec<String>> {
             Err(stub_err())
         }
         fn script_state(

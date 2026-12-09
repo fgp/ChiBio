@@ -6,6 +6,7 @@
 //! | Type | String form(s) |
 //! |---|---|
 //! | [`DeviceId`] | the raw IR-thermometer ID, e.g. `"49163623021729157794"` |
+//! | [`ManualSession`] | the raw id, 1-64 of `[0-9A-Za-z_-]` |
 //! | [`Slot`] | `"M0"` … `"M7"` |
 //! | [`Output`] | `"LEDA"` … `"LEDI"`, `"UV"`, `"LASER650"`, `"STIR"`, `"HEAT"` |
 //! | [`Resource`] | an [`Output`] string, or `"PUMP1"` … `"PUMP4"` |
@@ -79,6 +80,62 @@ impl FromStr for DeviceId {
 }
 
 impl fmt::Display for DeviceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ManualSession
+// ---------------------------------------------------------------------------
+
+/// A manual-control session (docs/UI-BACKEND.md B8): an opaque id chosen by
+/// the client (one per open page / per `chibioctl` command), created
+/// implicitly by its first `manual_set`. Same character rules as
+/// [`DeviceId`] (1-64 of `[0-9A-Za-z_-]`), so it is safe in owner strings,
+/// holder names and logs. Clients should use random ids (e.g. a UUID without
+/// braces); ids are not secret and not checked against any identity.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ManualSession(String);
+
+impl ManualSession {
+    /// Validates and wraps an id.
+    pub fn new(s: impl Into<String>) -> Result<Self, ParseError> {
+        let s = s.into();
+        let ok = !s.is_empty()
+            && s.len() <= 64
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        if ok { Ok(ManualSession(s)) } else { Err(ParseError::new("ManualSession", &s)) }
+    }
+
+    /// The raw id string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ManualSession {
+    type Error = ParseError;
+    fn try_from(s: String) -> Result<Self, ParseError> {
+        ManualSession::new(s)
+    }
+}
+
+impl From<ManualSession> for String {
+    fn from(d: ManualSession) -> String {
+        d.0
+    }
+}
+
+impl FromStr for ManualSession {
+    type Err = ParseError;
+    fn from_str(s: &str) -> Result<Self, ParseError> {
+        ManualSession::new(s)
+    }
+}
+
+impl fmt::Display for ManualSession {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }

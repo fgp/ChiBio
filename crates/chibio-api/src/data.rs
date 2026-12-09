@@ -121,6 +121,9 @@ pub mod events {
     /// A restored `state` field is no longer declared and was dropped
     /// (`data`: script, field).
     pub const STATE_FIELD_DROPPED: &str = "state_field_dropped";
+    /// Manual resources were given back (`data`: session, resources, by:
+    /// "user" | "expired"; docs/UI-BACKEND.md B8).
+    pub const MANUAL_RELEASED: &str = "manual_released";
     /// A resource changed owner (`data`: resource, from, to).
     pub const OWNERSHIP_CHANGED: &str = "ownership_changed";
     /// The HAL reported the device Faulted / Absent (`data`: state, reason);
@@ -195,8 +198,6 @@ pub struct RunCheckpoint {
     /// inactive scripts, so `ev.first` / `ev.dt` survive a re-activation).
     pub last_runs: BTreeMap<String, BTreeMap<String, f64>>,
     pub scripts: BTreeMap<String, PersistedScriptState>,
-    /// Raw resource namespaces held by the `manual` owner.
-    pub manual_owned: Vec<String>,
 }
 
 /// The committed `state` map of one script, in a checkpoint.

@@ -14,6 +14,7 @@ use chibio_api::control::{
     MeasureResult, PingInfo, ReactorControl, ReactorStatus, RecordPage, RecordQuery,
     RunConfig,
 };
+use chibio_api::ids::ManualSession;
 use chibio_api::vars::{Value, VarName, VarSnapshot};
 
 use chibio_rpc::deadlines;
@@ -68,8 +69,14 @@ impl ReactorControl for Served {
     fn set_variable(&self, name: &VarName, value: Value) -> ControlResult<Value> {
         self.0.set_variable(name, value)
     }
-    fn release_manual(&self, resource: &str) -> ControlResult<()> {
-        self.0.release_manual(resource)
+    fn manual_set(&self, session: &ManualSession, name: &VarName, value: Value) -> ControlResult<Value> {
+        self.0.manual_set(session, name, value)
+    }
+    fn release_manual(&self, session: &ManualSession, resource: &str) -> ControlResult<()> {
+        self.0.release_manual(session, resource)
+    }
+    fn manual_keepalive(&self, session: &ManualSession) -> ControlResult<Vec<String>> {
+        self.0.manual_keepalive(session)
     }
     fn script_state(
         &self,

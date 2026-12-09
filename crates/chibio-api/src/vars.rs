@@ -13,6 +13,7 @@ use chibio_clock::EpochMs;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ParseError;
+use crate::ids::ManualSession;
 
 // ---------------------------------------------------------------------------
 // Names
@@ -219,15 +220,17 @@ pub enum VarKind {
 
 /// Who may write a variable now.
 ///
-/// String form: `"runtime"`, `"none"`, `"manual"`, `"script:<name>"`.
+/// String form: `"runtime"`, `"none"`, `"manual:<session>"`, `"script:<name>"`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Owner {
     /// Maintained by the runtime (sensors, info). Nobody else writes it.
     Runtime,
-    /// A raw resource nobody owns. An API write makes `Manual` take it.
+    /// A raw resource nobody owns. A `manual_set` makes the writing session
+    /// take it.
     None,
-    /// The built-in manual owner (API / UI control).
-    Manual,
+    /// A manual-control session (docs/UI-BACKEND.md B8). Lives only while
+    /// the session is renewed.
+    Manual(ManualSession),
     /// A script, by name.
     Script(String),
 }
@@ -237,7 +240,7 @@ impl fmt::Display for Owner {
         match self {
             Owner::Runtime => f.write_str("runtime"),
             Owner::None => f.write_str("none"),
-            Owner::Manual => f.write_str("manual"),
+            Owner::Manual(m) => write!(f, "manual:{m}"),
             Owner::Script(s) => write!(f, "script:{s}"),
         }
     }
@@ -249,9 +252,11 @@ impl FromStr for Owner {
         match s {
             "runtime" => Ok(Owner::Runtime),
             "none" => Ok(Owner::None),
-            "manual" => Ok(Owner::Manual),
-            _ => match s.strip_prefix("script:") {
-                Some(n) if is_identifier(n) => Ok(Owner::Script(n.to_string())),
+            _ => match (s.strip_prefix("script:"), s.strip_prefix("manual:")) {
+                (Some(n), _) if is_identifier(n) => Ok(Owner::Script(n.to_string())),
+                (_, Some(m)) => ManualSession::new(m)
+                    .map(Owner::Manual)
+                    .map_err(|_| ParseError::new("Owner", s)),
                 _ => Err(ParseError::new("Owner", s)),
             },
         }
@@ -347,7 +352,7 @@ mod tests {
 
     #[test]
     fn owner_strings() {
-        for o in [Owner::Runtime, Owner::None, Owner::Manual, Owner::Script("cycle".into())] {
+        for o in [Owner::Runtime, Owner::None, Owner::Manual(ManualSession::new("s-1").unwrap()), Owner::Script("cycle".into())] {
             let j = serde_json::to_string(&o).unwrap();
             assert_eq!(serde_json::from_str::<Owner>(&j).unwrap(), o);
         }

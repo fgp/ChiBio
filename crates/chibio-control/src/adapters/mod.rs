@@ -19,7 +19,7 @@
 //! them waits for a HAL call of the adapter thread.
 //!
 //! # Leases
-//! Resources owned by a script or by `manual` are leased from the HAL: one
+//! Resources owned by a script or by a manual session are leased from the HAL: one
 //! lease per owner and *batch* of resources (holder `"<device-id>/<owner>"`,
 //! lease duration `default_lease`, 30 s), taken when the resource is claimed in
 //! the store. When a lease's resources are no longer all owned by its owner,
@@ -29,8 +29,10 @@
 //! owner holds (the store enforces that).
 //!
 //! # Liveness (§5.4.6)
-//! The adapters ask a [`Liveness`] whether an owner is healthy (`manual`
-//! always is). **Only for healthy owners** do they
+//! The adapters ask a [`Liveness`] whether an owner is healthy (a manual
+//! session always is: the coordinator releases a session that is not renewed
+//! within `manual_session_ttl`, docs/UI-BACKEND.md B8, and that ends its
+//! leases like any release). **Only for healthy owners** do they
 //! * renew leases and refresh the TTL of `heater.duty` / `uv.level`
 //!   (TTL = `min(max_*_ttl, 30 s)`, refreshed every lease-duration/3),
 //! * start or repeat pump runs, and apply any non-zero output.
@@ -101,7 +103,7 @@ use crate::store::{Store, StoreEvent, Writer};
 /// Tells the adapters whether the owner of a resource is healthy (§5.4.6).
 pub trait Liveness: Send + Sync {
     /// `true` while the owner's handlers run when due and finish within their
-    /// deadlines. Never asked about `manual`.
+    /// deadlines. Never asked about a manual session.
     fn is_healthy(&self, owner: &Owner) -> bool;
     /// Registers a signal to raise when health changes (so the adapter
     /// thread re-evaluates).
@@ -312,12 +314,11 @@ fn output_var(o: Output) -> String {
 }
 
 fn holder_name(dev: &str, owner: &Owner) -> String {
-    let who = match owner {
-        Owner::Script(s) => s.as_str(),
-        Owner::Manual => "manual",
-        _ => "runtime",
-    };
-    format!("{dev}/{who}")
+    match owner {
+        Owner::Script(s) => format!("{dev}/{s}"),
+        Owner::Manual(m) => format!("{dev}/manual-{m}"),
+        _ => format!("{dev}/runtime"),
+    }
 }
 
 /// The raw-variable adapters of one reactor. See the module docs.
@@ -419,7 +420,7 @@ impl RawAdapters {
     }
 
     fn healthy(&self, owner: &Owner) -> bool {
-        matches!(owner, Owner::Manual) || self.liveness.is_healthy(owner)
+        matches!(owner, Owner::Manual(_)) || self.liveness.is_healthy(owner)
     }
 
     // ---- boot_epoch --------------------------------------------------------
@@ -602,7 +603,7 @@ impl RawAdapters {
     fn owned_resources(&self) -> BTreeMap<Resource, Owner> {
         let mut m = BTreeMap::new();
         for (ns, resources) in RAW_RESOURCES {
-            if let Some(o @ (Owner::Script(_) | Owner::Manual)) = self.store.owner_of(ns) {
+            if let Some(o @ (Owner::Script(_) | Owner::Manual(_))) = self.store.owner_of(ns) {
                 for r in *resources {
                     m.insert(*r, o.clone());
                 }

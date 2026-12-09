@@ -296,8 +296,21 @@ impl ReactorService for ReactorServer {
     async fn set_variable(self, ctx: Context, name: VarName, value: Value) -> ControlResult<Value> {
         blocking(&ctx, Run::Always, move || self.inner.set_variable(&name, value)).await
     }
-    async fn release_manual(self, ctx: Context, resource: String) -> ControlResult<()> {
-        blocking(&ctx, Run::Always, move || self.inner.release_manual(&resource)).await
+    async fn manual_set(
+        self,
+        ctx: Context,
+        session: ManualSession,
+        name: VarName,
+        value: Value,
+    ) -> ControlResult<Value> {
+        // Switches something on: not started once the deadline has passed.
+        blocking(&ctx, Run::Mutate, move || self.inner.manual_set(&session, &name, value)).await
+    }
+    async fn release_manual(self, ctx: Context, session: ManualSession, resource: String) -> ControlResult<()> {
+        blocking(&ctx, Run::Always, move || self.inner.release_manual(&session, &resource)).await
+    }
+    async fn manual_keepalive(self, ctx: Context, session: ManualSession) -> ControlResult<Vec<String>> {
+        blocking(&ctx, Run::Always, move || self.inner.manual_keepalive(&session)).await
     }
     async fn script_state(
         self,

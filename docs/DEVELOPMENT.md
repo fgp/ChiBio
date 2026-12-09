@@ -211,7 +211,7 @@ chibioctl status | reactors | health | rescan
 chibioctl time status | time confirm <epoch-ms|YYYY-MM-DDTHH:MM:SSZ>
 chibioctl experiment create <name> [--confirm-time T] | current | list | end
 chibioctl experiment name <dev> <name> | name <dev> --clear
-chibioctl reactor <dev> status | vars [--all] [--prefix P] | set <var> <value> | release <res>
+chibioctl reactor <dev> status | vars [--all] [--prefix P] | set <var> <value> [--hold] [--session ID] | release <session> <res>
 chibioctl reactor <dev> join [--std] [--script NAME=lib:std/x.rhai|NAME=file.rhai]... [--config run.json]
 chibioctl reactor <dev> activate <script> | deactivate <script> | all-off
 chibioctl reactor <dev> records [--after N] [--limit N] [--tail] [--follow] [--newest] [--before SEQ] [--kind K]... [--event E]... [--source S]... | history

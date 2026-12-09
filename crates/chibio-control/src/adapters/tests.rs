@@ -1,3 +1,4 @@
+use crate::adapters::testutil::sess;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -547,13 +548,13 @@ fn ambiguous_error_resends() {
 fn manual_owner_is_always_healthy_and_leased() {
     let h = harness();
     h.store
-        .write("heater.duty", Value::Float(0.2), Writer::Api)
+        .write("heater.duty", Value::Float(0.2), Writer::Manual(&sess()))
         .unwrap();
     let c = h.step();
-    assert!(matches!(&c[0], Call::Acquire { holder, .. } if holder == "dev1/manual"));
+    assert!(matches!(&c[0], Call::Acquire { holder, .. } if holder == "dev1/manual-t1"));
     assert_eq!(outs(&c), vec![(vec![(Output::Heat, 0.2)], Some(30 * SEC))]);
     // Giving the namespace back releases the lease and the output is safe.
-    h.store.release("heater", &Owner::Manual);
+    h.store.release("heater", &Owner::Manual(sess()));
     let c = h.step();
     assert_eq!(count(&c, |c| matches!(c, Call::Release { .. })), 1);
 }
@@ -657,7 +658,7 @@ fn adapter_thread_applies_and_releases_on_stop() {
     );
     let th = ad.spawn();
     store
-        .write("stir.level", Value::Float(0.5), Writer::Api)
+        .write("stir.level", Value::Float(0.5), Writer::Manual(&sess()))
         .unwrap();
     let wait = |f: &dyn Fn(&[Call]) -> bool| {
         for _ in 0..300 {
@@ -677,7 +678,7 @@ fn adapter_thread_applies_and_releases_on_stop() {
     );
     // A later change wakes the thread without waiting for any timer.
     store
-        .write("led_a.level", Value::Float(0.2), Writer::Api)
+        .write("led_a.level", Value::Float(0.2), Writer::Manual(&sess()))
         .unwrap();
     assert!(wait(&|c| c.iter().any(
         |c| matches!(c, Call::SetOutputs { levels, .. } if levels == &[(Output::Led(Led::A), 0.2)])

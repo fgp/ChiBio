@@ -160,8 +160,12 @@ fn status_does_not_wait_for_a_hal_call() {
     gate.close();
     // Manual control claims `stir`; the adapter thread wakes and blocks in
     // `acquire`, holding its step lock.
-    c.set_variable(&VarName::new("stir.level").unwrap(), Value::Float(0.5))
-        .unwrap();
+    c.manual_set(
+        &chibio_api::ids::ManualSession::new("s1").unwrap(),
+        &VarName::new("stir.level").unwrap(),
+        Value::Float(0.5),
+    )
+    .unwrap();
     gate.wait_entered();
 
     let (tx, rx) = std::sync::mpsc::channel();

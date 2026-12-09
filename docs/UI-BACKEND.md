@@ -324,6 +324,30 @@ backward direction (`before_seq`) for "the newest N events".
 
 ## B8. Manual control lives only while a client is connected (decided, user 2026-12-09)
 
+**Status: implemented** on `rust-wp-ui-manual` (reactor, RPC, `chibioctl`;
+the session per stream connection and the keep-alive in `chibio-web` are the
+web session's). Decisions made in the implementation:
+
+* The session id is **chosen by the client** (`ManualSession`, 1-64 of
+  `[0-9A-Za-z_-]`, e.g. a UUID without braces); the first `manual_set` creates
+  the session, so there is no `manual_session_open` call and nothing to leak.
+  `manual_keepalive` of an unknown or expired session is not an error: it
+  returns the resources the session holds (empty), which is how a client
+  notices that it lost them (expiry, a script took one over, restart).
+* **No timed manual runs and no duration parameter:** manual outputs are
+  plain on/off/value; a dead client is handled by session expiry.
+* `manual_session_ttl` is `CoordinatorConfig::manual_session_ttl` (default
+  10 s), no command-line flag.
+* Owner strings: `manual:<session>`; the `ResourceBusy` owner names the
+  holder (`script:<name>` or `manual:<session>`).
+* `chibioctl reactor <dev> set <raw var> <value> [--hold] [--session ID]`
+  opens a session (random `ctl-...` id unless `--session`); `--hold` renews
+  it every 3 s until Ctrl-C / SIGTERM, then releases. Without `--hold` the
+  value lasts about one TTL. `chibioctl reactor <dev> release <session> <res>`.
+* Urgent lane: `release_manual` and `manual_keepalive` are never dropped for
+  a passed RPC deadline (`Run::Always`); `manual_set` is `Run::Mutate`.
+
+
 Manual control (raw outputs set by a person: pumps, stirrer, LEDs, heater)
 must not outlive the person watching it. Today `manual` always counts as
 alive, so the adapters renew its HAL lease for ever, and a browser that

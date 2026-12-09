@@ -382,6 +382,7 @@ dependencies = [
  "chibio-rpc",
  "chibio-sim",
  "clap",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",

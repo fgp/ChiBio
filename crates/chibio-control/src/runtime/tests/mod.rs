@@ -150,7 +150,7 @@ impl H {
     }
 
     pub fn set_api(&self, name: &str, v: impl Into<Value>) {
-        self.store.write(name, v.into(), Writer::Api).unwrap();
+        crate::adapters::testutil::api_write(&self.store, name, v.into()).unwrap();
     }
 
     pub fn state(&self, script: &str) -> serde_json::Map<String, serde_json::Value> {

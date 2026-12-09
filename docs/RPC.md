@@ -248,6 +248,35 @@ the completions of timed actions to the reactor process.
   `query_records`), following the reader rules of STATE.md §14, so a long query
   can never block a reactor process.
 
+### 8b. Manual control (docs/UI-BACKEND.md B8)
+
+`ManualSession` is a JSON string (1-64 of `[0-9A-Za-z_-]`), chosen by the
+client. `ReactorService` methods (all deadline `DEFAULT`):
+
+* `manual_set(session, name: VarName, value: Value) -> Value`: manual control
+  of a raw variable (`heater.duty`, `pump1.rate`, `pump1.period`, ...).
+  Creates the session if needed, renews it, and takes the resource namespace
+  if nobody owns it (`led_v` takes `led_b` and `led_i`). A resource owned by a
+  script or another session: `ResourceBusy {resource, owner}` with owner
+  `script:<name>` / `manual:<session>`. A variable that is not raw:
+  `InvalidArgument` (use `set_variable`). Type and range checks as before.
+  Not started once its deadline has passed (it switches something on).
+* `release_manual(session, resource: String) -> ()`: gives a namespace back
+  (outputs go safe); no-op if the session does not hold it. A safety
+  operation: never dropped for a passed deadline.
+* `manual_keepalive(session) -> [String]`: renews the session and returns the
+  namespaces it holds now (`[]` for an unknown or expired session; nothing is
+  created). Never dropped for a passed deadline.
+* `set_variable` on a raw variable is rejected: `ReadOnly {name, reason}`
+  with a reason that points to `manual_set`.
+
+A session not renewed for `manual_session_ttl` (10 s) is released by the
+reactor (record `manual_released`, STATE.md §6.2) and its outputs go safe; it
+is not checkpointed, a reactor restart ends it. `Owner` serialises as
+`"runtime" | "none" | "manual:<session>" | "script:<name>"`.
+`chibio-web` calls `manual_keepalive` about every 3 s for each open stream
+connection and `manual_set` / `release_manual` from its manual-control routes.
+
 ## 9. Fallback: hand-rolled JSON RPC
 
 Only if tarpc proves unworkable (it builds and runs on the device: WP 0.1

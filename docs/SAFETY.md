@@ -432,7 +432,23 @@ HAL rules:
 * **Liveness:** the runtime renews leases and TTLs (heater TTL, pump runs)
   only while the owning script is healthy (§5.4.6). A script that is unhealthy
   or fails 3 times in a row becomes `Failed`, its ownership is released, and
-  the HAL safes its outputs. The `manual` owner is always "healthy".
+  the HAL safes its outputs.
+* **Manual control** (docs/UI-BACKEND.md B8) belongs to a *manual session*
+  (an id chosen by the client), not to a shared owner. A session lives only
+  while it is renewed (`manual_set`, `manual_keepalive`); after
+  `manual_session_ttl` (default 10 s) without renewal the reactor releases
+  everything it holds (`manual_released {by: "expired"}`): the values reset
+  to their safe defaults and the adapters stop renewing the HAL leases and
+  TTLs, exactly as for any release. So a crashed browser or `chibioctl`
+  leaves an output on for at most the TTL (plus the maintenance poll, about
+  2 s). A manual owner is therefore "healthy" for the adapters for as long
+  as it exists; the HAL lease (30 s) and the heater/UV TTLs are the backstop
+  if the reactor process itself stops being able to expire sessions (the
+  expiry runs on the reactor's maintenance thread, which also polls the
+  HAL, so a hung HAL call delays it; the lease still ends). Manual sessions
+  are not persisted: a reactor restart ends them. A script that takes a
+  resource over ends the session's hold on it. No interlock, cap or TTL of
+  the HAL changed.
 * **Recommended client timing:** lease 30 s renewed every 10 s; heater TTL =
   `min(max_heat_ttl, 30 s)` renewed every TTL / 3; pump slow PWM per
   docs/SCRIPTING.md.

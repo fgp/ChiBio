@@ -408,3 +408,23 @@ impl Reactor for MockReactor {
         })
     }
 }
+
+/// The manual session most tests use.
+pub fn sess() -> chibio_api::ids::ManualSession {
+    chibio_api::ids::ManualSession::new("t1").expect("valid id")
+}
+
+/// Writes `name` as the API would: raw variables as manual control in
+/// [`sess`], everything else through `set_variable`'s writer.
+pub fn api_write(
+    store: &crate::store::Store,
+    name: &str,
+    v: chibio_api::vars::Value,
+) -> chibio_api::control::ControlResult<chibio_api::vars::Value> {
+    let ns = name.split('.').next().unwrap_or("");
+    if chibio_api::RAW_RESOURCES.iter().any(|(n, _)| *n == ns) {
+        store.write(name, v, crate::store::Writer::Manual(&sess()))
+    } else {
+        store.write(name, v, crate::store::Writer::Api)
+    }
+}

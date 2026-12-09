@@ -1,6 +1,7 @@
 //! `ReactorControl`: manual control, measurements, and that API calls never
 //! wait for a script.
 
+use crate::adapters::testutil::sess;
 use std::sync::mpsc;
 
 use super::*;
@@ -41,11 +42,11 @@ fn manual_control_and_conflicts() {
     let c = rig.coordinator();
     // Before any run: manual control is always possible.
     assert_eq!(
-        c.set_variable(&name("stir.level"), Value::Float(0.5))
+        c.manual_set(&sess(), &name("stir.level"), Value::Float(0.5))
             .unwrap(),
         Value::Float(0.5)
     );
-    assert_eq!(c.store().owner_of("stir"), Some(Owner::Manual));
+    assert_eq!(c.store().owner_of("stir"), Some(Owner::Manual(sess())));
     rig.run_for(5.0);
     assert!(
         rig.sim
@@ -53,15 +54,15 @@ fn manual_control_and_conflicts() {
             .unwrap()
             > 0.0
     );
-    c.release_manual("stir").unwrap();
+    c.release_manual(&sess(), "stir").unwrap();
     assert_eq!(c.store().owner_of("stir"), Some(Owner::None));
     assert!(matches!(
-        c.release_manual("nonsense"),
+        c.release_manual(&sess(), "nonsense"),
         Err(ControlError::InvalidArgument { .. })
     ));
 
     // Manual holds stir; the run's script takes it (manual yields).
-    c.set_variable(&name("stir.level"), Value::Float(0.5))
+    c.manual_set(&sess(), &name("stir.level"), Value::Float(0.5))
         .unwrap();
     rig.start(&c, &[("heat", HEAT), ("stirrer", STIRRER)]);
     assert_eq!(
@@ -69,7 +70,7 @@ fn manual_control_and_conflicts() {
         Some(Owner::Script("stirrer".into()))
     );
     // A script-owned resource: ResourceBusy naming the owner.
-    match c.set_variable(&name("heater.duty"), Value::Float(0.2)) {
+    match c.manual_set(&sess(), &name("heater.duty"), Value::Float(0.2)) {
         Err(ControlError::ResourceBusy { resource, owner }) => {
             assert_eq!(resource, "heater");
             assert_eq!(owner, "script:heat");
@@ -82,30 +83,30 @@ fn manual_control_and_conflicts() {
         Err(ControlError::ReadOnly { .. })
     ));
     assert!(matches!(
-        c.set_variable(&name("uv.level"), Value::Float(3.0)),
+        c.manual_set(&sess(), &name("uv.level"), Value::Float(3.0)),
         Err(ControlError::OutOfRange { .. })
     ));
     // A free resource is taken by manual during the run.
-    c.set_variable(&name("led_a.level"), Value::Float(0.2))
+    c.manual_set(&sess(), &name("led_a.level"), Value::Float(0.2))
         .unwrap();
     rig.run_for(65.0);
     let recs = all_records(&c);
     let own = events(&recs, "ownership_changed");
     assert!(own.iter().any(|r| event_data(r)["resource"] == "stir"
-        && event_data(r)["from"] == "manual"
+        && event_data(r)["from"] == "manual:t1"
         && event_data(r)["to"] == "script:stirrer"));
     assert!(
         own.iter()
-            .any(|r| event_data(r)["resource"] == "led_a" && event_data(r)["to"] == "manual")
+            .any(|r| event_data(r)["resource"] == "led_a" && event_data(r)["to"] == "manual:t1")
     );
     let vs = events(&recs, "variable_set");
     assert!(vs.iter().any(|r| event_data(r)["name"] == "led_a.level"));
-    // Manual ownership survives in the checkpoint.
+    // Manual sessions are not checkpointed: a restart ends them (B8).
     rig.shutdown(c);
     let c = rig.coordinator();
     assert!(running(&c));
-    assert_eq!(c.store().owner_of("led_a"), Some(Owner::Manual));
-    assert_eq!(c.store().get_f64("led_a.level"), Some(0.2));
+    assert_eq!(c.store().owner_of("led_a"), Some(Owner::None));
+    assert_eq!(c.store().get_f64("led_a.level"), Some(0.0));
     assert_eq!(
         c.store().owner_of("heater"),
         Some(Owner::Script("heat".into()))
@@ -261,12 +262,12 @@ fn records_are_filtered_and_paged_backwards_across_memory_and_database() {
     // Events early on (they end up older than the in-memory tail), samples
     // every 2 s, more events at the end.
     for i in 0..3 {
-        c.set_variable(&name("led_a.level"), Value::Float(0.1 * (i + 1) as f64)).unwrap();
+        c.manual_set(&sess(), &name("led_a.level"), Value::Float(0.1 * (i + 1) as f64)).unwrap();
         rig.run_for(10.0);
     }
     rig.run_for(2200.0);
     for i in 0..2 {
-        c.set_variable(&name("led_a.level"), Value::Float(0.5 + 0.1 * i as f64)).unwrap();
+        c.manual_set(&sess(), &name("led_a.level"), Value::Float(0.5 + 0.1 * i as f64)).unwrap();
         rig.run_for(10.0);
     }
     rig.run_for(65.0);

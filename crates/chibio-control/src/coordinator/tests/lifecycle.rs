@@ -1,5 +1,6 @@
 //! Lifecycle: start/stop, restart within the experiment, faults, leaving.
 
+use crate::adapters::testutil::sess;
 use super::*;
 use chibio_api::control::{ControlError, ScriptState};
 
@@ -239,8 +240,8 @@ fn ownership_conflicts_at_activation() {
     // The manual owner yields to a script.
     rig.drive(|| c.deactivate_script("b").unwrap());
     let stir = chibio_api::vars::VarName::new("stir.level").unwrap();
-    c.set_variable(&stir, Value::Float(0.1)).unwrap();
-    assert_eq!(c.store().owner_of("stir"), Some(chibio_api::vars::Owner::Manual));
+    c.manual_set(&sess(), &stir, Value::Float(0.1)).unwrap();
+    assert_eq!(c.store().owner_of("stir"), Some(chibio_api::vars::Owner::Manual(sess())));
     c.activate_script("s").unwrap();
     assert_eq!(
         c.store().owner_of("stir"),
