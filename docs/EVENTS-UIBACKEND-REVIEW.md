@@ -19,6 +19,12 @@ Paths are relative to the repository root.
 
 ---
 
+
+> **Status (2026-12-09):** A1, A2, A4 fixed as proposed (A2: the cycle always
+> uses `ev.now`). A3 fixed differently (user): blind runs use only the
+> decaying integral, no MPC term, so the duty reaches 0 within 50 runs.
+> B-S1 and B-S3 rejected by the user; B-S2 adopted. Minor findings open.
+
 ## Part A: SERIOUS
 
 ### A1. AB-BA deadlock between a commit with `emit` and the status RPC (reproduced)
