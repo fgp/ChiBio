@@ -49,10 +49,13 @@ and follow it. The non-negotiable core, in case you read nothing else:
   exported by a script or the backend; a feature that needs more is
   proposed as a backend extension (a todo), not worked around in the UI.
 
-- **Control loops stay close to the legacy code** (thermostat PI gains,
-  OD regulation, pump and LED sequences, measurement procedures), unless
-  that violates a stated design goal of the rewrite. Suspected improvements
-  go to docs/todos.md; don't change the behaviour for now.
+- **Keep legacy quirks, drop our own fuss.** Control loops and device
+  handling stay close to the legacy code (thermostat, OD regulation, pump
+  and LED sequences, measurement procedures), including quirky logic: it
+  very often fixes a real bug or hardware issue. Extra checks, filters and
+  special cases that the rewrite invented without such a reason (and that
+  no design goal requires) go. Suspected improvements to legacy logic go
+  to docs/todos.md; don't change the behaviour for now.
 
 ## Branching
 - `rust` is the integration branch. Do each work package on its own branch
