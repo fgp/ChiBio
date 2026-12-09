@@ -377,7 +377,7 @@ impl ReactorDb {
     }
 
     /// Checkpoints the WAL itself (`PASSIVE`), when the supervisor's tick is
-    /// missing or the WAL grew beyond [`super::WAL_LIMIT_BYTES`].
+    /// missing.
     pub fn checkpoint_wal(&self) -> Result<TickReport> {
         wal_checkpoint(&self.conn, "PASSIVE")
     }

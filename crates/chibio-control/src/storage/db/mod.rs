@@ -13,12 +13,13 @@
 //! Every read-write connection uses `journal_mode=WAL`, `synchronous=NORMAL`
 //! and `wal_autocheckpoint=0`: a commit appends to the WAL without an fsync.
 //! It is atomic and survives the crash of any process, but not a power loss.
-//! [`SupervisorDb::tick`] (once a minute, and after forced commits) runs
+//! [`SupervisorDb::tick`] (once a minute) runs
 //! `PRAGMA wal_checkpoint(PASSIVE)`, which fsyncs the WAL, copies the
 //! committed pages into the database file and fsyncs it: the experiment's one
-//! durability sync. A reactor whose supervisor is gone calls
-//! [`ReactorDb::checkpoint_wal`] itself (when [`ReactorDb::wal_bytes`] exceeds
-//! [`WAL_LIMIT_BYTES`] or no tick was seen for a while; the coordinator decides).
+//! durability sync. A reactor calls [`ReactorDb::checkpoint_wal`] itself after
+//! its forced commits and every few minutes (the coordinator's `SELF_TICK`),
+//! in case the supervisor's tick is missing. The WAL file's size is no signal
+//! for that: it never shrinks after a reset (only TRUNCATE shrinks it).
 //!
 //! # Transactions
 //! A writer prepares everything (JSON, validation) before `BEGIN IMMEDIATE`,
@@ -63,7 +64,8 @@ pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// fallback).
 pub const CHECKPOINTS_KEPT: u64 = 2;
 
-/// WAL size above which a reactor should checkpoint the WAL itself.
+/// WAL size above which the crash test checkpoints the WAL itself (the
+/// coordinator uses a time interval instead).
 pub const WAL_LIMIT_BYTES: u64 = 4 << 20;
 
 /// `experiments/<folder>/experiment.sqlite`.
