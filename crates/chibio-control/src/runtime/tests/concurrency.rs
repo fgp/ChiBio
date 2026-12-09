@@ -59,6 +59,7 @@ fn shift_is_atomic_with_timer_evaluation() {
         for k in 1..=400 {
             h.adv(1.0);
             // After k s: `run` fired at 0, 2, .. and `later` at 1, 3, ..
+            assert!(!h.failed("t"), "script failed at {k} s: {:?}", h.status("t").state);
             let s = h.state("t");
             let (runs, laters) = (s["runs"].as_i64().unwrap(), s["laters"].as_i64().unwrap());
             assert_eq!(runs, k / 2 + 1, "runs at {k} s");

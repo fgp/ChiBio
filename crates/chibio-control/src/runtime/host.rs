@@ -770,7 +770,8 @@ fn fail(env: &Env, slot: &Slot, error: String) {
 
 enum Next {
     Run(Fire),
-    Wait(Option<f64>),
+    /// Wait until this monotonic time (`None`: for an event).
+    Wait(Option<chibio_clock::MonoTime>),
 }
 
 fn script_thread(
@@ -795,14 +796,17 @@ fn script_thread(
             match t.earliest() {
                 _ if env.paused.load(Ordering::SeqCst) => Next::Wait(None),
                 Some((i, due)) if due <= now + EPS => Next::Run(t.fire(i, now.max(due))),
-                Some((_, due)) => Next::Wait(Some(due)),
+                // Converted here, under the `timers` lock: a time shift
+                // (which holds it) cannot fall between the due time and the
+                // timeline it is converted with (that gave a deadline in the
+                // past, which the monitor read as a stalled thread).
+                Some((_, due)) => Next::Wait(Some(env.timeline.mono_of(due))),
                 None => Next::Wait(None),
             }
         };
         match next {
             Next::Run(f) => run_handler(&env, &slot, &mut c, f, &monitor),
-            Next::Wait(due) => {
-                let at = due.map(|d| env.timeline.mono_of(d));
+            Next::Wait(at) => {
                 slot.set_phase(Phase::Waiting(at), &monitor);
                 env.clock.wait_until(at, Some(&slot.ctx.wake));
             }
