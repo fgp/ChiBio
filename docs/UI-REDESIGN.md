@@ -17,10 +17,10 @@ or missing" list:
 | New model | Legacy page |
 |---|---|
 | Reactors are **devices** (`DeviceId`), with readable names per experiment; the slot is incidental | M0–M7 buttons, one selected slot shared by all browsers |
-| A run is a **set of scripts** fixed at the first start; before that, a run configuration with initial values. With UI-BACKEND.md B1 each script (controller) is switched on and off during the run | switches that start/stop threads at any time; "pending values" faked by the adapter |
+| A reactor is **added to an experiment** once, with its set of scripts (controllers) fixed from then on; each controller is switched on and off on its own (UI-BACKEND.md B1; no run start/stop) | switches that start/stop threads at any time; "pending values" faked by the adapter |
 | **Variables** with metadata: kind (raw / option / export / sensor / calibration), owner, type, unit, range, description | hard-coded fields; ownership only surfaces as error toasts |
 | Script health (`Loaded`/`Idle`/`InHandler`/`Failed`), timers, last error with line/column | none |
-| Lifecycle `WaitingForReactor` / `Idle` / `Running` / `Paused` / `Stopping`, HAL and process state, heater lock, clock trust | one `Experiment.ON` flag; banners bolted on by `chibio-ui.js` |
+| Reactor state (joined or not, `Paused`, `WaitingForReactor`), HAL and process state, heater lock, clock trust | one `Experiment.ON` flag; banners bolted on by `chibio-ui.js` |
 | Record stream with events (`start`, `resume`, `script_failed`, `ownership_changed`, …) | a terminal of free text |
 | Experiments are device-wide, explicit create/end, CSV export | per-device CSV written continuously |
 | Custom scripts (`Inline`), not only the std library | six fixed custom programs |
@@ -32,8 +32,8 @@ internet, which the device's network often does not have.
 
 Goals
 * Show **all reactors at once** (overview), with drill-down into one.
-* Make the new concepts visible and usable: experiment lifecycle, run
-  configuration before the first start, scripts and their health, variable
+* Make the new concepts visible and usable: experiment lifecycle, adding a
+  reactor with its controllers, controllers and their health, variable
   ownership ("controlled by cycle"), clock trust, faults.
 * Work **offline**: every asset is served by `chibio-web`; nothing from CDNs.
 * Live without hammering the reactors: one server-push stream per browser
@@ -72,7 +72,7 @@ whether the old page had it. ⚠ marks a point that needs a decision.
 | ID | Feature | Prio | Legacy |
 |---|---|---|---|
 | X1 | Create experiment (name; confirms the time if needed) | M | adapter |
-| X2 | End experiment (confirm; lists reactors that will stop) | M | adapter |
+| X2 | End experiment (confirm; lists the reactors with controllers on, which are switched off) | M | adapter |
 | X3 | List past experiments; CSV export per reactor | M | partly (CSV files) |
 | X4 | Readable reactor names per experiment | M | no |
 | X5 | Export of all reactors in one download (zip) | L | no |
@@ -81,32 +81,32 @@ whether the old page had it. ⚠ marks a point that needs a decision.
 ### 3.3 Overview (all reactors at once)
 | ID | Feature | Prio | Legacy |
 |---|---|---|---|
-| O1 | One card per reactor: name, slot, run state, OD, IR temperature, growth rate, setpoints, script health, alerts | M | no (one device at a time) |
+| O1 | One card per reactor: name, slot, phase (§4.1), OD, IR temperature, growth rate, setpoints, script health, alerts | M | no (one device at a time) |
 | O2 | Sparklines of OD and temperature on the card | M | no |
 | O3 | Empty / absent / faulted slots shown as such | M | partly |
-| O4 | Bulk actions: select several reactor cards and apply one action to all (start/stop run, switch a controller, Calibrate, set one value) | L (decided; a small change later) | no |
+| O4 | Bulk actions: select several reactor cards and apply one action to all (add to the experiment, switch a controller, Calibrate, all off, set one value) | L (decided; a small change later) | no |
 
-### 3.4 Run setup (before the first start in an experiment)
+### 3.4 Adding a reactor to the experiment (setup)
 | ID | Feature | Prio | Legacy |
 |---|---|---|---|
-| R1 | Standard preset (thermostat + od_calibration + cycle, none active at the start); add light; add one custom program C1–C6 | M | switches |
-| R2 | Initial values for every option / writable export of the chosen scripts, with defaults, ranges, units | M | adapter ("pending values") |
-| R3 | Validate before start (dry run), errors with script line | M | no |
+| R1 | **Add to experiment** with the standard preset (thermostat + od_calibration + cycle); optionally light and one custom program C1–C6. All controllers start switched off | M | switches |
+| R2 | Settings of every controller (options / writable exports, with defaults, ranges, units) editable while it is off, before switching it on — no separate "initial values" (UI-BACKEND.md B1.1) | M | adapter ("pending values") |
+| R3 | Validate the setup before adding (dry run), errors with script line | M | no |
 | R4 | Copy a setup to other reactors | L (not needed now; calibration is per reactor anyway) | no |
-| R5 | After the first start: setup shown read-only (scripts, origin, hash, initial values) | M | no |
+| R5 | After adding: setup shown read-only (scripts, origin, hash) | M | no |
 | R6 | Custom inline script (upload / paste) | L | no |
 | R7 | Saved setups ("templates") reusable across experiments | L | no |
 
-### 3.5 Run control (std scripts, curated)
+### 3.5 Controllers (std scripts, curated)
 | ID | Feature | Prio | Legacy |
 |---|---|---|---|
 | C0 | **Controllers**: every attached script with an on/off switch (activate / deactivate, B1), its state, and the refusal message when it cannot be switched on ("OD not calibrated …", "stir is owned by od_calibration") | M | switches |
-| C1 | Start / stop the run; start blocked with the reason (no experiment, clock, device not ready). Starting the run switches no controller on | M | yes |
+| C1 | **All off** per reactor: every controller off, outputs safe; the reactor stays in the experiment. Adding a reactor is blocked with the reason (no experiment, clock unconfirmed, device not ready) | M | yes (Stop) |
 | C2 | Cycle: mode (turbidostat / chemostat / off), OD target, chemostat rate, volume, zigzag + width, stir on/level, pump 1/2 direction | M | mostly (chemostat rate: no) |
 | C3 | Thermostat: target, enabled | M | yes |
-| C4 | Light: LED, level, enabled; switched on and off during the run as a controller (B1) | M | yes |
+| C4 | Light: LED, level, enabled; switched on and off as a controller (B1) | M | yes |
 | C5 | FP1–FP3 measurement settings (LED, bands, gain, enabled) | M | yes |
-| C6 | Custom programs: switched on and off during the run (B1); parameters (kp, ki, setpoint, …) changeable at any time | M | no (CSV file) |
+| C6 | Custom programs: switched on and off as controllers (B1); parameters (kp, ki, setpoint, …) changeable at any time | M | no (CSV file) |
 | C7 | "Takes effect at the end of the next cycle" hints for options | M | no |
 | C8 | Generic panel for any script's options / writable exports (from metadata) | M | no |
 
@@ -114,7 +114,7 @@ whether the old page had it. ⚠ marks a point that needs a decision.
 | ID | Feature | Prio | Legacy |
 |---|---|---|---|
 | H1 | LEDs A–I, white (with scale), laser, UV, stir, pumps 1–4 (rate, direction, period) | M | yes (period: no) |
-| H1a | **Pumps and stirring by hand for filling the reactor at the start and cleaning at the end** (prominent on the reactor page; usable whenever no controller owns them, e.g. before the cycle is switched on and after the run) | M | yes |
+| H1a | **Pumps and stirring by hand for filling the reactor at the start and cleaning at the end** (prominent on the reactor page; usable whenever no controller owns them, e.g. before the cycle is switched on and after it is switched off) | M | yes |
 | H2 | Owner shown on each output; disabled with "controlled by cycle" when script-owned; release to safe | M | no |
 | H3 | All outputs off (release all manual) | M | "Reset" |
 | H4 | Manual heater | N (decided) | no |
@@ -147,8 +147,8 @@ after the other.
 
 Per reactor:
 
-1. **Preparation.** The run is started (experiment, clock, scripts fixed as
-   today) with **no script active**. The user enables the controllers one by
+1. **Preparation.** The reactor is added to the experiment (its scripts are
+   fixed from then on) with **no controller on**. The user enables the controllers one by
    one; typically the thermostat first, so the medium warms up.
 2. **Calibration.** **Start calibration** asks for the true OD (default 0 =
    blank medium), writes the option `od_calibration.true_od` and activates
@@ -226,7 +226,7 @@ calibrated again.
 | ID | Feature | Prio | Legacy |
 |---|---|---|---|
 | E1 | Alert banners (paused, faulted, script failed, heater lock, clock) | M | adapter |
-| E2 | Event log per reactor (start/stop/resume, script errors, ownership, device unavailable, heater lock, variable writes, calibrations), filterable | M | terminal |
+| E2 | Event log per reactor (joined, controllers on/off, resume, script errors, ownership, device unavailable, heater lock, variable writes, calibrations), filterable | M | terminal |
 | E3 | Script status: state, timers, last run, failures, last error with line/column | M | no |
 | E4 | Script source view; committed `state` map | L | no |
 | E5 | Notifications when the page is in the background (browser notifications) | L | no |
@@ -247,24 +247,25 @@ names.
 
 ## 4. Information architecture
 
-### 4.1 Run phases
+### 4.1 Reactor phases
 
-What the UI shows as a reactor's phase is derived from the run state, the
-controllers' states and the calibration exports (no new backend state):
+What the UI shows as a reactor's phase is derived from the reactor status,
+the controllers' states and the calibration exports (no new backend state):
 
 | Phase | Condition |
 |---|---|
-| **No experiment** | no current experiment |
-| **Not started** | experiment, run never started (setup editable) |
-| **Stopped** | run started before, now `Idle` |
-| **Preparing** | `Running`, `cycle` inactive, `od_calibration` inactive, not calibrated |
+| **No experiment** | no current experiment (manual control only) |
+| **Not added** | experiment, reactor not joined (setup editable; manual control) |
+| **Added** | joined, no controller on, not calibrated |
 | **Calibrating** | `od_calibration` active (with its `status`: waiting for temperature / measuring) |
-| **Calibrated** | `od_calibration.calibrated`, `cycle` inactive |
-| **Regulating** | `cycle` active |
+| **Calibrated** | `od_calibration.calibrated`, `cycle` off |
+| **Regulating** | `cycle` on |
 | **Paused / Waiting / Faulted** | `Paused`, `WaitingForReactor`, device faulted or absent (banner with the reason) |
 
 The phase appears on the overview card and in the reactor header, together
-with the next action (Start run → Calibrate → Start cycle).
+with the next action (Add to experiment → Calibrate → Start cycle). Which
+other controllers are on (thermostat, light, a custom program) shows next to
+it.
 
 ### 4.2 Pages
 
@@ -274,7 +275,7 @@ with the next action (Start run → Calibrate → Start cycle).
 ├ Overview            one card per reactor: name, slot, phase + next action,
 │                     OD / IR temperature / growth rate with sparklines,
 │                     controller dots (on / off / failed), alerts
-├ Reactor <name>      header: phase, run Start/Stop, controller switches
+├ Reactor <name>      header: phase, next action, controller switches, All off
 │   ├ Dashboard       charts (OD + target, growth rate, temperatures +
 │   │                 setpoint, pumps, FP), key values, calibration status
 │   ├ Controllers     one panel per attached script: switch, state, options
@@ -287,9 +288,9 @@ with the next action (Start run → Calibrate → Start cycle).
 │   ├ Manual          outputs (LEDs, laser, UV, stir, pumps) with owner,
 │   │                 release, all off; measurements (spectrum, temperatures,
 │   │                 OD, FP)
-│   ├ Setup           run configuration before the first start (preset,
-│   │                 extra scripts, initial values, validate); read-only
-│   │                 afterwards (scripts, origin, hash, initial values)
+│   ├ Setup           scripts to attach (preset, light, custom program),
+│   │                 validate, Add to experiment; read-only afterwards
+│   │                 (scripts, origin, hash)
 │   └ Events          the reactor's events, filterable by kind/source
 ├ Experiments         current + past, CSV export per reactor, reactor names
 └ System              HAL health, processes, clock confirm, rescan,
@@ -302,31 +303,33 @@ Each browser keeps its own selection (URL routes such as
 ### 4.3 Key flows
 
 1. **Prepare.** New experiment (name; confirm the time if needed). For each
-   reactor: Setup → preset, optional light or custom program,
-   initial values, validate → **Start run**. Nothing is switched on yet.
-2. **Warm up.** Switch the thermostat on.
-3. **Calibrate.** **Calibrate** (true OD, default 0). The calibration waits for the temperature, measures until it has
-   settled and switches itself off; the phase becomes *Calibrated*. Cancel is
-   always possible; the settling criteria are options set before starting.
-4. **Inoculate, then Start cycle.** Switching the cycle on before
-   calibration is refused with the cycle's own message, shown as is.
+   reactor: Setup → preset, optional light or custom program, validate →
+   **Add to experiment**. Nothing is switched on yet; pumps and stirrer can
+   be run by hand to fill the reactor.
+2. **Warm up.** Set the thermostat target and switch the thermostat on.
+3. **Calibrate.** **Calibrate** (true OD, default 0). The calibration waits
+   for the temperature, measures until it has settled and switches itself
+   off; the phase becomes *Calibrated*. Cancel is always possible; the
+   settling criteria are options set before starting.
+4. **Inoculate, then Start cycle.** Set the cycle's options (mode, OD
+   target, …) and switch it on. Switching it on before calibration is
+   refused with the cycle's own message, shown as is.
 5. **Run.** Watch the overview; banners for paused / failed / faulted
    reactors. Change setpoints and options (the UI says when an option takes
    effect: "at the end of the next cycle"). Switch light or a custom program
    on and off as needed. Manual outputs owned by a controller show "controlled
    by cycle" and are disabled.
-6. **Stop / restart a run.** Stop switches every controller off (outputs
-   safe); what a later Start switches on again is open (UI-BACKEND.md B1).
-7. **End and export.** End experiment (confirm; lists running reactors) →
-   Experiments → download CSV.
-
-Until B1 and B2 exist, the UI works with today's model: the run's scripts
-all start with the run, and calibration is the existing one-shot
-`calibrate_od` (§7, phase 1).
+6. **All off** switches every controller of a reactor off (outputs safe); the
+   reactor stays in the experiment and controllers can be switched on again
+   one by one. Pumps and stirrer by hand for cleaning.
+7. **End and export.** End experiment (confirm; lists the reactors with
+   controllers still on) → Experiments → download CSV.
 
 ## 5. API (`/api/v2`)
 
-`/api/v1` stays as is (chibioctl, tests). v2 is shaped by the UI's needs.
+`/api/v1` is gone (U0); v2 starts from its endpoints and is shaped by the
+UI's needs. With B1, `configure` / `start` / `stop` give way to `join`,
+`activate`, `deactivate` and `deactivate_all`.
 
 ### 5.1 Live stream
 `GET /api/v2/stream` — Server-Sent Events. `chibio-web` polls the supervisor
@@ -349,13 +352,14 @@ Mostly v1 regrouped, plus:
 
 * `GET /api/v2/reactors/{id}` — status + variables + scripts in one response
   (initial load of a reactor page).
-* `POST /api/v2/reactors/{id}/scripts/{name}/activate`, `/deactivate`
-  (UI-BACKEND.md B1).
+* `POST /api/v2/reactors/{id}/join` (`RunConfig`: add to the experiment),
+  `POST /api/v2/reactors/{id}/scripts/{name}/activate`, `/deactivate`,
+  `POST /api/v2/reactors/{id}/all_off` (UI-BACKEND.md B1).
 * `GET /api/v2/reactors/{id}/history?names=&from_t_exp=&to_t_exp=&max_points=`
   — chart data at any range (B4).
 * `GET /api/v2/reactors/{id}/events?before_seq=&kinds=` — paged events (B6).
 * `GET /api/v2/library` — the script library with declarations (B5).
-* `POST /api/v2/reactors/{id}/config:validate` — dry run of `configure` (B5).
+* `POST /api/v2/reactors/{id}/config:validate` — dry run of `join` (B5).
 * `PUT /api/v2/reactors/{id}/variables` — several variables in one request
   (all-or-nothing is not possible across a store; report per variable).
 
@@ -400,39 +404,39 @@ against the full stack on the simulator (`chibio-supervisor --backend sim
 --sim-reactors M0,M2`, DEVELOPMENT.md) with the checklist of the package;
 the device test is the last package.
 
-### Phase 1 — on today's backend (only the small B7)
+### Phase 1 — independent of the lifecycle change (only the small B7)
 
 | WP | Content | Done when |
 |---|---|---|
-| U0 | **Remove the legacy UI and `/api/v1`**: the adapter (`legacy.rs`, `legacy_map.rs`, its tests), `templates/`, `static/`, docs/UI-ADAPTER.md; the v1 endpoints move to `/api/v2` unchanged as its starting point (nothing outside `chibio-web` uses them: `chibioctl` talks RPC); `webload.py` and the service file follow | the crate builds and its tests pass with `/api/v2` only |
+| U0 | **Remove the legacy UI and `/api/v1`** (done, `ec818a6`): the adapter (`legacy.rs`, `legacy_map.rs`, its tests), `templates/`, `static/`, docs/UI-ADAPTER.md; the v1 endpoints move to `/api/v2` unchanged as its starting point (nothing outside `chibio-web` uses them: `chibioctl` talks RPC); `webload.py` and the service file follow | the crate builds and its tests pass with `/api/v2` only |
 | U1 | **API v2 core** in `chibio-web`: `/api/v2/stream` (SSE; one shared poller for all browsers: health, per reactor status + variables + new records; full state on connect, deltas after; resync after lag), `GET /api/v2/state` (the same snapshot without streaming), `GET /api/v2/reactors/{id}` (aggregate) | tests: snapshot then deltas; one poll per tick however many subscribers; poller stops without subscribers; a reactor process down is reported, not fatal; new records arrive once, in order; reset of `seq` at a new experiment |
 | U2 | **Frontend skeleton**: vendored libraries, embedding + `--web-root`, router, store fed by the stream, top bar, **System** page (S1–S6), **Overview** cards (O1–O3) | the page loads with no internet; two browsers see the same live state; System actions work on the simulator |
-| U3 | **Reactor page, part 1**: header with run Start/Stop (C1), Dashboard charts from the in-memory history + live samples (D1, D5), **Manual** (H1–H3, with filling / cleaning by pump and stirrer, H1a) and measurements (G1–G3, G5), Events from the stream (E1, E2 basic) | on the simulator: pumps and stirrer run by hand before and after a run; outputs show their owner; "controlled by cycle" while a run owns them; charts update live; measurements show results |
-| U4 | **Experiments and setup**: New / End experiment (X1, X2), Experiments page with CSV export, reactor names and notes (X3, X4, X6; needs B7), **Setup** with the standard preset, light / custom program, initial values (R1, R2, R5) using `configure`, curated panels for cycle, thermostat, light, FP and custom programs (C2–C7) on the current variables | the full legacy workflow works end to end on the simulator without the legacy page (create, set up, start, change setpoints, stop, end, export) |
+| U3 | **Reactor page, part 1**: Dashboard charts from the in-memory history + live samples (D1, D5), **Manual** (H1–H3, with filling / cleaning by pump and stirrer, H1a) and measurements (G1–G3, G5), Events from the stream (E1, E2 basic) | on the simulator: pumps and stirrer run by hand; outputs show their owner and are disabled while a script owns them; charts update live; measurements show results |
+| U4 | **Experiments**: New / End experiment (X1, X2), Experiments page with CSV export, reactor names and notes (X3, X4, X6; needs B7) | create, rename reactors, write notes, end, export on the simulator |
 
-At the end of phase 1 the new UI replaces the legacy page for the standard
-workflow (calibration still the one-shot `calibrate_od`). The legacy page is
-already gone (U0).
+Phase 1 does not touch starting or stopping reactors: that part of the UI
+is built once, on the new model (phase 2).
 
-### Phase 2 — controllers and calibration (needs B1, B2)
+### Phase 2 — adding reactors, controllers and calibration (needs B1, B2)
 
 | WP | Content | Done when |
 |---|---|---|
-| U5 | **Controllers and calibration**: run phases (§4.1), controller switches (C0) on the reactor page and the overview, activate / deactivate endpoints, **Calibration** tab (K1–K3, K4a, K4b), refusal messages shown as is | on the simulator: start run → thermostat on → calibrate (waits for temperature, settles, switches itself off) → Start cycle; cycle refused before calibration; cancel keeps the previous zero; light and custom programs switch on and off during a run |
+| U5 | **Setup and controllers**: reactor phases (§4.1), **Setup** and Add to experiment (R1, R2, R5), controller switches and All off (C0, C1), curated panels for cycle, thermostat, light, FP and custom programs (C2–C7), refusal messages shown as is | on the simulator: add a reactor → nothing on → thermostat on → light and a custom program on and off → All off; settings changed while a controller is off take effect when it is switched on |
+| U5b | **Calibration** tab and Start cycle (K1–K3, K4a, K4b) | on the simulator: calibrate (waits for temperature, settles, switches itself off) → Start cycle; cycle refused before calibration; cancel keeps the previous zero; the full workflow (§4.3) end to end |
 
 ### Phase 3 — generated controls, setup tools, history (needs B3–B6)
 
 | WP | Content | Done when |
 |---|---|---|
 | U6 | **Generated controls** from metadata (C8) with labels, choices, groups, steps; curated layouts refined (needs B3) | a custom script's options appear with proper controls without UI code |
-| U7 | **Setup tools**: library browser with declarations, validation before start (R3) (needs B5) | errors with script line before start |
+| U7 | **Setup tools**: library browser with declarations, validation before adding (R3) (needs B5) | errors with script line before adding |
 | U8 | **History and events**: chart time ranges and zoom (D2) (needs B4); Events page with filters and paging (E2 full) (needs B6); script status details (E3) | 24 h and whole-run charts without loading all records; events paged backwards |
 
 ### Phase 4 — device and retirement
 
 | WP | Content | Done when |
 |---|---|---|
-| U9 | **Device test** on the Chi.Bio (following the device skill: test profile, short heater use, pumps only seconds), tablet check | the workflow of U4 / U5 runs on the device; `chibio-web` binary size and memory checked |
+| U9 | **Device test** on the Chi.Bio (following the device skill: test profile, short heater use, pumps only seconds), tablet check | the workflow of §4.3 runs on the device; `chibio-web` binary size and memory checked |
 
 ## 8. Decisions and open questions
 
@@ -448,11 +452,13 @@ Decided (user, 2026-12-09):
 | Q9 | Inline custom scripts (R6) | later |
 | Q10 | Manual heater (H4), authentication (Z5) | no; but manual pumps and stirring for filling and cleaning (H1a), disabled while a controller owns them |
 | Q11 | Experiment notes (X6) | first version (U4, B7) |
+| Q13 | Run start/stop | removed: reactors are added to the experiment once; controllers are switched individually (UI-BACKEND.md B1) |
 | Q7 | Bulk actions (O4) | not now; a small change later |
 | Q12 | Multi-point calibration (K7) | no: calibration is on empty medium, then inoculate |
 
 No UI questions are open.
 
-Backend questions (metadata contract, where long-range history is read,
-emitted events in the record stream, events for inactive scripts, the active
-set after stop/start, the LEDF OD path): see UI-BACKEND.md.
+Backend questions (initial values, recording without controllers, events
+for inactive scripts, emitted events in the record stream, removing the old
+`od.zero` calibration, the LEDF OD path, where long-range history is read,
+contract sign-offs): see UI-BACKEND.md.
