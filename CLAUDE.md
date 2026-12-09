@@ -56,6 +56,10 @@ and follow it. The non-negotiable core, in case you read nothing else:
   special cases that the rewrite invented without such a reason (and that
   no design goal requires) go. Suspected improvements to legacy logic go
   to docs/todos.md; don't change the behaviour for now.
+  "Close to legacy" means: given similar culture behaviour, legacy and the
+  rewrite produce identical or very similar control output (similar
+  within typical measurement noise and timing imprecision, not
+  bit-perfect). The code structure may differ.
 
 ## Branching
 - `rust` is the integration branch. Do each work package on its own branch
