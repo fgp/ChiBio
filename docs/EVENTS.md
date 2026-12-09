@@ -48,7 +48,15 @@ An event has:
 | `source` | a script name, or `runtime` |
 | `time` | experiment time `t_exp` at which it occurred (for a HAL completion: when the pump actually stopped) |
 | `seq` | per-reactor sequence number, strictly increasing: the delivery order |
-| `data` | a map of JSON values (numbers, bools, strings, arrays, maps), ≤ 16 KiB |
+
+**Events carry no data.** An event is a signal that something happened.
+Information travels the usual ways: a script keeps its own in `state`,
+publishes what others need as exported variables, and the runtime exposes
+the details of completed actuations as read-only variables of the resource
+(§3.2). A subscriber reads them when its handler runs. This keeps events
+small, schema-free and cheap to persist. The price is that a subscriber
+sees current values, not a snapshot taken when the event occurred (§3.3).
+Optional data can be added later without breaking scripts.
 
 Kinds:
 - **Script events**, from `emit(..)` (§3.1).
@@ -56,7 +64,8 @@ Kinds:
   They are emitted on behalf of the script that started the actuation, so
   they are named after it.
 - **Runtime events**: `runtime.started`, `runtime.resumed`, `runtime.paused`,
-  `runtime.unpaused`, `runtime.script_failed` (§6).
+  `runtime.unpaused`, and `<script>.failed` on behalf of a script that
+  failed (§6).
 - Later: **variable-change events** (§7).
 
 Scope: one reactor. Every script of the reactor's run can subscribe to every
@@ -75,16 +84,17 @@ on(event("cycle.measured"), "on_measured");   // any script's event, by full nam
 on(event("runtime.resumed"), "on_resume");
 
 // in a handler
-emit("measured", #{ n: n, od: od });           // → event "cycle.measured" if this script is `cycle`
-let id = emit_after(5.0, "settled", #{ n: n }); // → "cycle.settled", 5 s from now
-cancel_event(id);                              // withdraw it again (rarely needed)
+emit("measured");                    // → event "cycle.measured" if this script is `cycle`
+let id = emit_after(5.0, "settled"); // → "cycle.settled", 5 s from now
+cancel_event(id);                    // withdraw it again (rarely needed)
 ```
 
-- `emit(name, data)` / `emit(name)`: `name` matches `[a-z][a-z0-9_]{0,31}`
-  and is prefixed with the script's name. Handlers only. The event is
+- `emit(name)`: `name` matches `[a-z][a-z0-9_]{0,31}` and is prefixed with
+  the script's name. The names `failed` and `stopped` are reserved for the
+  runtime (§6). Handlers only. The event is
   **published when the run completes successfully**, like `state` and
   one-shots. A failed run publishes nothing.
-- `emit_after(d, name, data)` / `emit_after(d, name)`: the same event,
+- `emit_after(d, name)`: the same event,
   occurring `d` seconds after the call (`0 ≤ d ≤ 86 400`). Its `time` is
   `now()` at the call + `d`, so the delay counts from the moment the
   script acted (e.g. switched the stirrer off), not from the end of the
@@ -99,7 +109,7 @@ cancel_event(id);                              // withdraw it again (rarely need
   - It is broadcast like any event: every subscriber of `<script>.<name>`
     gets it at its time, in order with the other events and timers.
   - Difference from `on(after(d), "h")`: `after` calls one handler of the
-    same script, carries no data and is invisible to other scripts.
+    same script and is invisible to other scripts.
     `emit_after` is the general form. `after` stays for compatibility and
     simple self-timers.
   - Timing precision is the runtime's timer (ms). For a physical
@@ -109,14 +119,14 @@ cancel_event(id);                              // withdraw it again (rarely need
   script also receives its own events if it subscribes to them, which is
   useful for state machines.
 - The `ev` argument of an event handler has `ev.handler`, `ev.event` (the
-  full name), `ev.source`, `ev.data`, `ev.time` (when it occurred), `ev.now`
+  full name), `ev.source`, `ev.time` (when it occurred), `ev.now`
   (when this run started), and `ev.seq`. The timer fields (`dt`, `missed`,
   ...) do not apply.
 
 ### 3.2 Actuations with a completion event
 
 ```rhai
-pump_run("pump2", 5.7, #{ dir: 1, done: "pumpout_done", data: #{ n: n } });
+pump_run("pump2", 5.7, #{ dir: 1, done: "pumpout_done" });
 pulse("led_d", 0.1, 12.0, #{ done: "green_done" });   // LED / UV: level for seconds, HAL-timed
 stir.level = 0.5;                                      // as now; optional: stir_set(0.5, #{ done: "stir_ready" })
 ```
@@ -130,7 +140,8 @@ stir.level = 0.5;                                      // as now; optional: stir
   `laser`; it replaces the custom programs' `after(d, "off")` timers. Not
   for `heater`, which stays duty + TTL.
 - `opts.done`: the event name to emit on completion (prefixed with the
-  script's name). `opts.data` is copied into the completion's `data`.
+  script's name). Without `done`, the completion only updates the
+  variables below and is recorded.
 - **The actuation is issued when the run completes**, like `emit`, so a
   failed run starts no pump. Inside a run the order of actuations is kept.
   Issuing at run end costs at most the remaining handler time, which is
@@ -138,23 +149,40 @@ stir.level = 0.5;                                      // as now; optional: stir
   issue at once and accept that a later failure leaves the pump running
   until its deadline, which is what `pumpN.rate` writes do today.
   **Decision E-1**.)
-- The completion event's `data`:
+- **Completion details** are read-only variables of the resource, updated
+  when the HAL reports the completion and *before* the event is queued:
 
-| Key | Meaning |
+| Variable | Meaning |
 |---|---|
-| `resource` | `"pump2"` |
-| `requested` | requested seconds |
-| `started`, `stopped` | `t_exp` when the HAL switched it on and off |
-| `actual` | `stopped − started` (seconds) |
-| `reason` | `completed` · `replaced` · `stopped` (`duration 0`, `stop_pumps`) · `lease_lost` · `fault` (device faulted/absent, emergency off) · `hal_restart` |
-| `dir`, plus the user `data` keys | |
+| `pump2.running` | bool: a timed run is in progress |
+| `pump2.last_requested` | requested seconds of the last completed run |
+| `pump2.last_started`, `pump2.last_stopped` | `t_exp` when the HAL switched it on and off |
+| `pump2.last_actual` | `last_stopped − last_started` (s) |
+| `pump2.last_dir` | +1 / −1 |
+| `pump2.last_reason` | `completed` · `replaced` · `stopped` (`duration 0`, `stop_pumps`) · `lease_lost` · `fault` (device faulted/absent, emergency off) · `hal_restart` |
 
-- Every completion is also written as a record (`<script>.<done>` with
-  `actual` and `reason`), whether or not anyone subscribes. The experiment
+  The same set exists for every resource that `pulse` can drive (`led_a` …,
+  `uv`, `laser`; `last_level` instead of `last_dir`). Only one timed action
+  per resource runs at a time, so "the last completed one" is well defined.
+
+- Every completion is also written as a record (`<resource>.last_*`
+  values), whether or not anyone subscribes. The experiment
   data then contains every dose as it really happened.
 - `pumpN.rate` / `period` (slow PWM) stays for manual and continuous use
   and has no completion events. A script uses one style or the other per
   pump (checked at run time).
+
+### 3.3 Reading values in an event handler
+
+A handler reads current values: exports of the emitting script
+(`cycle.od`), its own `state`, the resource's `last_*` variables. Because
+the emitting script's handlers run one at a time, an export cannot change
+between the emitter's `emit` and the end of that run. It can change before
+a slow subscriber runs, if the emitter has run again in between: for
+example, a subscriber that lags a whole cycle sees the next cycle's OD. A
+subscriber that cares checks a counter the emitter exports (`cycle.cycles`)
+or, for completions, `ev.time == pump2.last_stopped`. With handlers taking
+milliseconds to seconds and a 60 s cycle, this is a corner case.
 
 ---
 
@@ -173,7 +201,7 @@ stir.level = 0.5;                                      // as now; optional: stir
   facts. Variable-change events (§7) coalesce.
 - **Limits:** ≤ 100 `emit`/actuation calls per run (else a run error);
   ≤ 1000 queued events per script (on overflow the oldest is dropped with a
-  `script_log` warning); event data ≤ 16 KiB. Loops between scripts (A emits
+  `script_log` warning). Loops between scripts (A emits
   on B's event and B on A's) are possible but always asynchronous, and the
   limits make a storm visible rather than fatal to other scripts.
 - **Paused run** (device faulted or absent): events are queued.
@@ -230,22 +258,24 @@ actual times, so any remaining error is at least visible.
 
 ## 6. Runtime events
 
-| Event | When | `data` |
+| Event | When | Details readable as |
 |---|---|---|
 | `runtime.started` | first event after a start | — |
-| `runtime.resumed` | after a process or HAL restart, or a resume | `gap` (s), `dt_reliable` |
-| `runtime.paused` / `runtime.unpaused` | device faulted/absent and back | `reason` |
-| `runtime.script_failed` | another script of the run became `Failed` | `script`, `error` |
+| `runtime.resumed` | after a process or HAL restart, or a resume | `runtime.gap` (s), `runtime.dt_reliable` |
+| `runtime.paused` / `runtime.unpaused` | device faulted/absent and back | `runtime.pause_reason` |
+| `<script>.failed` | that script became `Failed` (emitted by the runtime on its behalf) | the `script_failed` record and alert |
+| `<script>.stopped` | reserved: that script was detached from a running run (later) | — |
 
-Example: `light` switches its LED off on `runtime.script_failed` for
-`cycle`, instead of waiting for `light_until` to pass.
+Example: `light` subscribes to `cycle.failed` and switches its LED off,
+instead of waiting for `light_until` to pass.
 
 ---
 
 ## 7. Later: variable-change events
 
 `on(changed("temp.ir"), "h")` and `on(crossed("temp.ir", 36.0), "h")`.
-Delivery is coalesced: one event with the latest value and `ev.changes`.
+Delivery is coalesced: one event, the handler reads the variable's current
+value, and `ev.changes` says how many changes were merged.
 This is useful for alarms and for UI-written variables (`od_target`). It is
 not needed for the control loop once completions exist, so it comes after
 §3–§6.
@@ -279,6 +309,7 @@ on(event("cycle.pumpout_done"), "pumpout_done");
 state.phase = "idle";                       // idle | settling | measuring | dosing
 state.tick_pending = false;
 state.n = 0;
+state.settle_id = -1;
 
 fn tick(ev) {
     if state.phase != "idle" { state.tick_pending = true; log_warn("cycle overrun"); return; }
@@ -291,17 +322,19 @@ fn start_cycle() {
     state.n += 1;
     state.phase = "settling";
     stir.level = 0.0;
-    emit("started", #{ n: state.n });
-    emit_after(SETTLE_S, "settled", #{ n: state.n });   // physical: let the liquid settle
+    cycle.cycles = state.n;                 // export: the cycle now running
+    emit("started");
+    state.settle_id = emit_after(SETTLE_S, "settled");  // physical: let the liquid settle
 }
 
 // Part 2: the liquid has settled; measure, regulate, start the doses.
 fn settled(ev) {
-    if state.phase != "settling" || ev.data.n != state.n { return; }   // stale (e.g. after a stop/start)
+    if state.phase != "settling" { return; }
     state.phase = "measuring";
     let od = measure_od(4);
     // temperatures, FP, regulation (regulate_od unchanged; dt from now() - state.last_t) ...
-    emit("measured", #{ n: state.n, od: od /* , fp…, growth_rate */ });
+    cycle.od = od;                          // exports first (fp…, growth_rate likewise),
+    emit("measured");                       // then the signal; subscribers read cycle.od
     let t1 = 1.05 * PERIOD * p1.abs();      // legacy amounts
     let t2 = 1.05 * PERIOD * p2.abs();
     if t1 > 0.0 { pump_run("pump1", t1, #{ dir: sign(p1), done: "pump1_done" }); }
@@ -323,7 +356,7 @@ fn after_pumpout(ev) { end_dosing(); }
 // sign(x): +1 / -1 helper (not shown)
 fn end_dosing() {
     state.phase = "idle";
-    emit("dosed", #{ n: state.n });
+    emit("dosed");
     if state.tick_pending { start_cycle(); } else { restore_stir(); }
 }
 ```
@@ -341,22 +374,19 @@ Notes:
   light, the custom programs. In today's design the cycle's thread is
   blocked for those 5 s; that was harmless, since scripts have their own
   threads, but it is no longer needed.
-- `ev.data.n` guards against a stale `settled` from an earlier cycle. With
-  one cycle at a time it cannot normally happen, but it is cheap.
-- Completions of `pump1` are recorded but need no handler (the subscription
-  is optional). If pump 2's completion is lost (it should not be, §4), the
-  next tick finds `phase == "dosing"`. A backstop
-  `on(after(t2 + 10), "dosing_timeout")` handles that.
+- No stale-event check is needed: only one `settled` can be pending, and
+  the phase gates it. A script that aborts a cycle (e.g. on
+  `runtime.paused`) withdraws it with `cancel_event(state.settle_id)`.
 
 ### 8.3 The other standard scripts
 
 | Script | Today | With events |
 |---|---|---|
-| `light` | polls `cycle.light_until` every 2 s | LED on at `cycle.measured`, off at `cycle.started` and `runtime.script_failed` (cycle). No lag, no polling |
-| `c1` | polls `cycle.cycles` every 5 s, LED off via `after` | runs on `cycle.measured` (reads `ev.data`); LED on-times via `pulse(..)` (HAL-timed) |
+| `light` | polls `cycle.light_until` every 2 s | LED on at `cycle.measured`, off at `cycle.started` and `cycle.failed`. No lag, no polling |
+| `c1` | polls `cycle.cycles` every 5 s, LED off via `after` | runs on `cycle.measured` (reads `cycle.fp1_emit1`); LED on-times via `pulse(..)` (HAL-timed) |
 | `c2`–`c4` | poll `cycle.cycles` | run on `cycle.measured` |
 | `c5`, `c6` | poll; dose after a recomputed pump-out time | dose on `cycle.dosed` with `pulse("uv", level, dose)` |
-| `thermostat` | `every(30)`, reads `pump1.rate` | unchanged; the MPC term reads the dose from `cycle.measured` data or a `cycle.pump1` export |
+| `thermostat` | `every(30)`, reads `pump1.rate` | unchanged; the MPC term reads a `cycle.pump1` export (the pump 1 rate equivalent, legacy `Pump1.target`) |
 
 ---
 
@@ -376,6 +406,7 @@ Notes:
 | Document / crate | Change |
 |---|---|
 | SCRIPTING.md §3, §5, §7, §11 | `event(..)`, `emit`, `emit_after`, `cancel_event`, `pump_run`, `pulse`, `ev` for events, limits, std-library table |
+| SCRIPTING.md §4 | read-only `<resource>.running` / `last_*` variables; `runtime.gap`, `runtime.dt_reliable`, `runtime.pause_reason`; reserved event names `failed`, `stopped` |
 | `chibio-api` `hal::Reactor` | `run_pump(.., tag: Option<u64>)`, `pulse(..)`, `wait_events(..)`, `HalEvent` |
 | RPC.md §8 | events via long poll `wait_events` |
 | SAFETY.md §2 | pulses (HAL-timed outputs) and completion semantics; timing (precise-timing branch) |
@@ -393,6 +424,7 @@ Notes:
 | E-4 | Completion records always written | yes |
 | E-5 | `pulse` for LEDs/UV in the HAL | yes (precise and safe on script failure) |
 | E-6 | Settle | `emit_after(5, "settled")`; the cycle is split at the settle (§8.2) |
+| E-7 | Event data | **decided: none.** Information via `state`, exports and read-only `last_*` / `runtime.*` variables (§2, §3.3) |
 | + | D1–D7 of SCRIPT-SLEEPS.md §8 (cycle stretch policy, chemostat option, outflow rule, minimum mixing time M) | as proposed there |
 
 ## 12. Implementation order
