@@ -19,6 +19,13 @@ element.**
   - those values respond to heating;
   - the control loop actually reduces the heater output as the temperature
     approaches the target.
+- **Regulation is proven** for the standard `thermostat` script with the
+  HAL's test profile on M0 and M2 (WP 6.1 soak, 2026-12-09: 6.7 h at 30 °C,
+  IR 29.7–30.2 °C; docs/VALIDATION.md §1). Regulated runs of that script at
+  any target up to 35 °C are therefore allowed, as long as the other points
+  below hold (test profile, independent cut-off, nothing left running). The
+  1-second rule still applies to new heating code and to reactors not
+  listed here.
 - **The target temperature must never exceed 35 °C.** You work unsupervised
   and the device isn't monitored.
   - The production HAL allows setpoints of 0–50 °C, the legacy range, but that
