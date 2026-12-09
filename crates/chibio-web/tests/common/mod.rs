@@ -514,7 +514,9 @@ impl FakeSupervisor {
                 devices: vec![],
                 reactor_names: BTreeMap::new(),
                 ended: ended.map(EpochMs),
+                notes: String::new(),
             },
+            db_path: path.join(&folder).join("experiment.db").to_string_lossy().into_owned(),
             path: path.join(&folder).to_string_lossy().into_owned(),
             current,
         }
@@ -635,6 +637,24 @@ impl ControlService for FakeSupervisor {
         let mut v: Vec<ExperimentInfo> = st.experiment.iter().cloned().collect();
         v.extend(st.ended.iter().cloned());
         Ok(v)
+    }
+    fn set_experiment_notes(&self, experiment: Option<String>, notes: String) -> ControlResult<ExperimentInfo> {
+        if notes.len() > 64 * 1024 {
+            return Err(ControlError::InvalidArgument { message: "notes longer than 64 KiB".into() });
+        }
+        let mut st = self.st.lock().unwrap();
+        let st = &mut *st;
+        let e = match &experiment {
+            None => st.experiment.as_mut().ok_or(ControlError::NoExperiment)?,
+            Some(f) => st
+                .experiment
+                .iter_mut()
+                .chain(st.ended.iter_mut())
+                .find(|e| &e.file.folder == f)
+                .ok_or_else(|| ControlError::NotFound { what: format!("experiment {f}") })?,
+        };
+        e.file.notes = notes;
+        Ok(e.clone())
     }
     fn end_experiment(&self) -> ControlResult<ExperimentInfo> {
         let cur = self.st.lock().unwrap().experiment.clone().ok_or(ControlError::NoExperiment)?;

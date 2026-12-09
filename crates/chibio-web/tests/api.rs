@@ -381,3 +381,57 @@ async fn stop_does_not_queue_behind_slow_requests() {
     assert_eq!(st, StatusCode::OK);
     assert!(took < std::time::Duration::from_millis(800), "stop took {took:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn experiment_notes() {
+    let s = Stack::new();
+    let (st, e) = s.put("/api/v2/experiments/current/notes", json!({"notes": "x"})).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(e["error"]["kind"], "no_experiment");
+    let (st, _) = s.post("/api/v2/experiments", Some(json!({"name": "n1"}))).await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, e) = s.put("/api/v2/experiments/current/notes", json!({"notes": "strain A, 37 °C"})).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(e["notes"], "strain A, 37 °C");
+    let (_, cur) = s.get("/api/v2/experiments/current").await;
+    assert_eq!(cur["notes"], "strain A, 37 °C");
+    // After the end, by folder.
+    let folder = cur["folder"].as_str().unwrap().to_string();
+    s.post("/api/v2/experiments/current/end", None).await;
+    let (st, e) = s.put(&format!("/api/v2/experiments/{folder}/notes"), json!({"notes": "done"})).await;
+    assert_eq!(st, StatusCode::OK, "{e}");
+    assert_eq!(e["notes"], "done");
+    let (st, _) = s.put("/api/v2/experiments/nope/notes", json!({"notes": ""})).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = s.put(&format!("/api/v2/experiments/{folder}/notes"), json!({"notes": "x".repeat(70_000)})).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn record_filters_and_backward_paging_reach_the_reactor() {
+    let s = Stack::new();
+    let (st, _) = s.get(&format!("/api/v2/reactors/{A}/records?before_seq=0&limit=50&kinds=event&events=script_failed,start&sources=runtime")).await;
+    assert_eq!(st, StatusCode::OK);
+    let q = s.a.st.lock().unwrap().last_records.clone().unwrap();
+    assert_eq!(q.before_seq, Some(0));
+    assert_eq!(q.limit, 50);
+    assert_eq!(q.filter.kinds, vec!["event"]);
+    assert_eq!(q.filter.events, vec!["script_failed", "start"]);
+    assert_eq!(q.filter.sources, vec!["runtime"]);
+    let (st, _) = s.get(&format!("/api/v2/reactors/{A}/records?before_seq=10&after_seq=3")).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn history_range_arguments_and_missing_database() {
+    let s = Stack::new();
+    s.post("/api/v2/experiments", Some(json!({"name": "h"}))).await;
+    let (st, _) = s.get(&format!("/api/v2/experiments/current/history?device={A}&names=&from=0&to=10")).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = s.get(&format!("/api/v2/experiments/current/history?device={A}&names=cycle.od&from=10&to=0")).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // The fake experiment has no database file.
+    let (st, e) = s.get(&format!("/api/v2/experiments/current/history?device={A}&names=cycle.od&from=0&to=10")).await;
+    assert!(st.is_client_error() || st.is_server_error(), "{st}");
+    assert!(e["error"]["kind"].is_string(), "{e}");
+}

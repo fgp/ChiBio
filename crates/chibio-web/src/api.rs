@@ -20,7 +20,7 @@
 //! | `POST /reactors/{id}/start`, `/stop` | `start`, `stop` |
 //! | `PUT  /reactors/{id}/name` `{"name": s or null}` | supervisor `set_reactor_name` |
 //! | `GET  /reactors/{id}/history?since_t_exp=&names=a,b` | `history` |
-//! | `GET  /reactors/{id}/records?after_seq=&limit=` | `records` (without `after_seq`: the latest `limit`) |
+//! | `GET  /reactors/{id}/records?after_seq=&limit=&before_seq=&kinds=&events=&sources=` | `records` (without `after_seq` / `before_seq`: the latest `limit`; `before_seq=0`: newest first, page backwards) |
 //! | `POST /reactors/{id}/measure` (`MeasureRequest`) | `measure` |
 //! | `POST /reactors/{id}/calibrate_od` (`CalibrateOd`) | `calibrate_od` |
 //! | `POST /reactors/{id}/restart`, `/reset_fault`, `/reset_heater_lock` | supervisor |
@@ -29,6 +29,8 @@
 //! | `POST /experiments` (`CreateExperiment`) | `create_experiment` |
 //! | `POST /experiments/current/end` | `end_experiment` |
 //! | `POST /experiments/export` (`ExportRequest`) | `export_csv` |
+//! | `PUT  /experiments/{folder}/notes` `{"notes": s}` | `set_experiment_notes` (also after the end; ≤ 64 KiB) |
+//! | `GET  /experiments/{folder}/history?device=&names=a,b&from=&to=&points=` | long-range history, read here from the experiment database (read-only; UI-BACKEND.md B4) |
 //! | `GET  /experiments/{folder}/export.csv?device=&include_unresolved=` | `export_csv`, then streams the file |
 //! | `GET  /experiments/{folder}/export/{file}?include_unresolved=` | `export_csv`, then streams that file (only paths the supervisor names) |
 //!
@@ -88,6 +90,8 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/experiments/current", get(current_experiment))
         .route("/experiments/current/end", post(end_experiment))
         .route("/experiments/export", post(export))
+        .route("/experiments/{folder}/notes", put(set_notes))
+        .route("/experiments/{folder}/history", get(history_range))
         .route("/experiments/{folder}/export.csv", get(export_csv_download))
         .route("/experiments/{folder}/export/{file}", get(export_file))
         .fallback(|| async { ApiError::not_found("no such endpoint") })
@@ -168,9 +172,9 @@ async fn get_reactor(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Reac
     let r = s.backend.reactor_at(&socket).await?;
     // At most MAX_FAN_OUT (3) calls at once under one guard.
     let records = async {
-        let probe = r.records(RecordQuery { after_seq: PROBE_SEQ, limit: 1 }).await?;
+        let probe = r.records(RecordQuery { after_seq: PROBE_SEQ, limit: 1, ..Default::default() }).await?;
         let after_seq = probe.last_seq.saturating_sub(u64::from(AGGREGATE_RECORDS));
-        r.records(RecordQuery { after_seq, limit: AGGREGATE_RECORDS }).await
+        r.records(RecordQuery { after_seq, limit: AGGREGATE_RECORDS, ..Default::default() }).await
     };
     let (variables, records, history) = futures::join!(
         r.variables(),
@@ -300,6 +304,64 @@ async fn export_file(
     send_file(std::path::Path::new(path)).await
 }
 
+#[derive(Deserialize)]
+struct SetNotes {
+    notes: String,
+}
+
+async fn set_notes(State(s): S, Path(folder): Path<String>, Json(b): Json<SetNotes>) -> ApiResult<Json<ExperimentInfo>> {
+    let which = (folder != "current").then_some(folder);
+    Ok(Json(s.backend.sup().await?.set_experiment_notes(which, b.notes).await?))
+}
+
+#[derive(Deserialize)]
+struct RangeParams {
+    device: String,
+    /// Comma-separated variable names (≤ 64).
+    names: String,
+    /// Experiment time range, seconds.
+    from: f64,
+    to: f64,
+    /// Points per series (1–10000), default 500.
+    points: Option<usize>,
+}
+
+/// Long-range history, read by the web service directly from the experiment
+/// database (read-only, on the blocking pool), never through the reactor
+/// process: a long query must not block it (UI-BACKEND.md B4). The database
+/// lags the live data by up to a minute; `db_last_seq` says where to join
+/// the live stream.
+async fn history_range(
+    State(s): S,
+    Path(folder): Path<String>,
+    Query(q): Query<RangeParams>,
+) -> ApiResult<Json<chibio_store_read::history::HistoryRange>> {
+    let info = experiment_info(&s, &folder).await?;
+    let device = device_id(&q.device)?;
+    let names = list(&Some(q.names));
+    if names.is_empty() {
+        return Err(ApiError::bad_request("names: at least one variable"));
+    }
+    let points = q.points.unwrap_or(500);
+    let db = std::path::PathBuf::from(&info.db_path);
+    let res = tokio::task::spawn_blocking(move || {
+        chibio_store_read::history::history_range(&db, &device, &names, q.from, q.to, points)
+    })
+    .await
+    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()))?;
+    res.map(Json).map_err(db_error)
+}
+
+fn db_error(e: chibio_store_read::DbError) -> ApiError {
+    use chibio_store_read::DbError::*;
+    match e {
+        Invalid(m) => ApiError::bad_request(m),
+        NotFound(p) => ApiError::not_found(format!("no database at {}", p.display())),
+        Timeout(_) => ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "timeout", "the history query took too long; choose a shorter range or fewer points"),
+        e => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "io", e.to_string()),
+    }
+}
+
 // --- reactors -------------------------------------------------------------
 
 async fn variables(State(s): S, Path(id): Path<String>) -> ApiResult<Json<VarSnapshot>> {
@@ -389,6 +451,18 @@ struct RecordParams {
     /// Records with `seq >` this. Absent: the most recent `limit` records.
     after_seq: Option<u64>,
     limit: Option<u32>,
+    /// Backwards, newest first: records with `seq <` this; `0` = from the
+    /// newest. Page on with the oldest `seq` of the previous page.
+    before_seq: Option<u64>,
+    /// Comma-separated filters (UI-BACKEND.md B6): record kinds, event
+    /// names, sources. Each non-empty list must match.
+    kinds: Option<String>,
+    events: Option<String>,
+    sources: Option<String>,
+}
+
+fn list(s: &Option<String>) -> Vec<String> {
+    s.as_deref().unwrap_or("").split(',').map(str::trim).filter(|x| !x.is_empty()).map(str::to_string).collect()
 }
 
 /// An `after_seq` that no record can have: asks the reactor for `last_seq`
@@ -404,14 +478,22 @@ const PROBE_SEQ: u64 = u64::MAX - 1;
 async fn records(State(s): S, Path(id): Path<String>, Query(q): Query<RecordParams>) -> ApiResult<Json<RecordPage>> {
     let r = s.backend.reactor(&device_id(&id)?).await?;
     let limit = q.limit.unwrap_or(200).clamp(1, 1000);
+    let filter = RecordFilter { kinds: list(&q.kinds), events: list(&q.events), sources: list(&q.sources) };
+    if q.before_seq.is_some() || filter != RecordFilter::default() {
+        if q.before_seq.is_some() && q.after_seq.is_some_and(|a| a > 0) {
+            return Err(ApiError::bad_request("before_seq and after_seq cannot be combined"));
+        }
+        let query = RecordQuery { after_seq: q.after_seq.unwrap_or(0), limit, before_seq: q.before_seq, filter };
+        return Ok(Json(r.records(query).await?));
+    }
     let after_seq = match q.after_seq {
         Some(a) => a,
         None => {
-            let probe = r.records(RecordQuery { after_seq: PROBE_SEQ, limit: 1 }).await?;
+            let probe = r.records(RecordQuery { after_seq: PROBE_SEQ, limit: 1, ..Default::default() }).await?;
             probe.last_seq.saturating_sub(u64::from(limit))
         }
     };
-    Ok(Json(r.records(RecordQuery { after_seq, limit }).await?))
+    Ok(Json(r.records(RecordQuery { after_seq, limit, ..Default::default() }).await?))
 }
 
 async fn measure(State(s): S, Path(id): Path<String>, Json(m): Json<MeasureRequest>) -> ApiResult<Json<MeasureResult>> {

@@ -178,9 +178,9 @@ struct Polled {
 /// The latest `n` records (the `records` handler's probe trick).
 async fn latest_records(b: &Backend, socket: &str, n: u32) -> Result<(Vec<Record>, u64), ControlError> {
     let r = b.reactor_at(socket).await?;
-    let probe = r.records(RecordQuery { after_seq: u64::MAX - 1, limit: 1 }).await?;
+    let probe = r.records(RecordQuery { after_seq: u64::MAX - 1, limit: 1, ..Default::default() }).await?;
     let after = probe.last_seq.saturating_sub(u64::from(n));
-    let page = r.records(RecordQuery { after_seq: after, limit: n }).await?;
+    let page = r.records(RecordQuery { after_seq: after, limit: n, ..Default::default() }).await?;
     Ok((page.records, page.last_seq))
 }
 
@@ -196,7 +196,7 @@ async fn poll_reactor(b: &Backend, e: &ReactorEntry, prev: Option<&ReactorSnap>)
     let vars = r.variables().await.ok();
     let records = match prev {
         Some(p) if p.last_seq > 0 || p.status.is_some() => {
-            match r.records(RecordQuery { after_seq: p.last_seq, limit: RECORDS_PER_TICK }).await {
+            match r.records(RecordQuery { after_seq: p.last_seq, limit: RECORDS_PER_TICK, ..Default::default() }).await {
                 Ok(page) if page.last_seq < p.last_seq => {
                     // The stream started again (new experiment): the latest ones.
                     drop(r);
