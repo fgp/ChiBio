@@ -237,6 +237,10 @@ struct StatusCell {
     /// value after an outage means the HAL restarted (its `boot_epoch` starts
     /// at 1 again, so the epoch comparison alone can miss it).
     hal_started: Option<EpochMs>,
+    /// A HAL restart was detected and the outputs have not been re-applied
+    /// yet (kept until the device is Ready again: the restart is detected
+    /// once, possibly while the device is still initialising).
+    reapply_pending: bool,
     experiment: Option<ExperimentRef>,
     joined: bool,
     run_config: Option<RunConfig>,
@@ -360,6 +364,7 @@ impl Coordinator {
                 info,
                 hal_ok,
                 hal_started,
+                reapply_pending: false,
                 experiment: None,
                 joined: false,
                 run_config: None,
@@ -586,15 +591,26 @@ impl Inner {
                 let mut hal_restarted = false;
                 // `hal_ok` only once `health()` succeeded, so a failed call is
                 // retried at the next poll (CONCURRENCY-REVIEW.md C6).
+                // Every poll: a HAL restarted between two polls is only
+                // visible through `started_at` (its `boot_epoch` starts at 1
+                // again, and the outage may fall between polls).
                 let mut health_ok = prev_ok;
-                if !prev_ok {
-                    if let Ok(h) = self.hal.health() {
-                        health_ok = true;
-                        self.store.set_safety(&h.safety);
-                        let mut st = self.status.write().unwrap_or_else(|e| e.into_inner());
-                        hal_restarted = st.hal_started.is_some_and(|t| t != h.started_at);
-                        st.hal_started = Some(h.started_at);
+                if let Ok(h) = self.hal.health() {
+                    health_ok = true;
+                    let mut st = self.status.write().unwrap_or_else(|e| e.into_inner());
+                    let changed = st.hal_started != Some(h.started_at);
+                    if changed && st.hal_started.is_some() {
+                        st.reapply_pending = true;
                     }
+                    st.hal_started = Some(h.started_at);
+                    drop(st);
+                    if changed || !prev_ok {
+                        self.store.set_safety(&h.safety);
+                    }
+                }
+                if info.state == ReactorState::Ready {
+                    let mut st = self.status.write().unwrap_or_else(|e| e.into_inner());
+                    hal_restarted = std::mem::take(&mut st.reapply_pending);
                 }
                 if info.slot.is_some() {
                     self.sink.set_slot(info.slot);
