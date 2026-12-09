@@ -95,12 +95,12 @@ resources.
   `{script, by: "user" | "self" | "failure" | "experiment_end"}`.
 * **Persistence:** the active set is part of the checkpoint and is restored
   on resume (a resume re-activates exactly the scripts that were active,
-  without running the activation check again). `join` and **every change
-  of the active set** (activate; deactivate by user, self, failure or
-  experiment end; `deactivate_all`) write their event record and a
-  checkpoint immediately and durably, as start and stop do today (D20),
-  not on the 15-min checkpoint interval (review B-S1). Otherwise a crash
-  shortly after "All off" would bring the controllers back on.
+  without running the activation check again). Changes of the active set
+  go into the checkpoint on the normal interval; no extra checkpoint
+  (decided, user 2026-12-09, rejecting review B-S1). The split between
+  transactions (committed often, surviving a process crash) and durable
+  checkpoints (written to disk rarely, for a full controller reboot, where
+  falling back up to 15 min is acceptable) is to be revisited separately.
 * Variables of inactive scripts exist (declared at the join); options and
   writable exports remain writable.
 * Later, scripts might activate others (`activate("cycle")`); not needed
