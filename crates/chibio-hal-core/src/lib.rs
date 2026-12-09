@@ -913,6 +913,19 @@ impl<B: Backend> HalAdmin for HalCore<B> {
         self.inner.reset_heater_lock(device)
     }
 
+    fn sim_set_od(&self, device: &DeviceId, od: f64) -> HalResult<()> {
+        self.inner.check_running()?;
+        let slot = {
+            let st = self.inner.lock();
+            st.device(device)?.slot.ok_or_else(|| HalError::Absent { device_id: device.clone() })?
+        };
+        self.inner.backend.sim_set_od(slot, od).map_err(|e| match e {
+            BackendError::Unsupported { detail } | BackendError::InvalidArgument { detail } => HalError::invalid(detail),
+            BackendError::NoDevice { .. } => HalError::Absent { device_id: device.clone() },
+            e => HalError::Internal { message: e.to_string() },
+        })
+    }
+
     /// "Re-probe now" (FORK-ROBUSTNESS §6.5): runs the scan steps for `slot`
     /// even if it is quarantined and its back-off has not elapsed (or it is
     /// manual-re-admission only).

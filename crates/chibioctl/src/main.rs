@@ -106,6 +106,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: HalCmd,
     },
+    /// Simulator control (direct to the HAL; fails against real hardware).
+    Sim {
+        #[command(subcommand)]
+        cmd: SimCmd,
+    },
     /// Scripts.
     Script {
         #[command(subcommand)]
@@ -337,6 +342,18 @@ enum HalCmd {
     },
     ResetHeaterLock {
         device: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum SimCmd {
+    /// Inoculate a simulated vial: set its true OD (simulator HAL only; the
+    /// real HAL refuses).
+    Inoculate {
+        /// Slot (M0), device ID or readable name.
+        device: String,
+        /// True culture density (OD), 0 to 10.
+        od: f64,
     },
 }
 
@@ -595,6 +612,10 @@ fn run(cli: Cli) -> Result<bool> {
             data_dir,
         } => checkpoint(&ctx, &device, experiment, data_dir)?,
         Cmd::Hal { cmd } => hal(&ctx, cmd)?,
+        Cmd::Sim { cmd: SimCmd::Inoculate { device, od } } => {
+            ctx.hal().sim_set_od(&ctx.hal_device(&device)?, od)?;
+            println!("{device}: OD set to {od}");
+        }
         Cmd::Script {
             cmd:
                 ScriptCmd::Test {

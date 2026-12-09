@@ -199,6 +199,14 @@ pub trait Backend: Send + Sync + 'static {
     /// performs the same reset internally while handling a slot jam
     /// ([`BackendError::BusJam`]).
     fn recover_bus(&self) -> Result<(), BackendError>;
+
+    /// **Simulator only:** sets the true culture density (OD) of the reactor
+    /// in `slot` ("inoculates" the vial). Real hardware has no such thing:
+    /// the default, which the real backend keeps, returns `Unsupported`.
+    fn sim_set_od(&self, slot: Slot, od: f64) -> Result<(), BackendError> {
+        let _ = (slot, od);
+        Err(BackendError::Unsupported { detail: "only the simulator backend can set the OD".into() })
+    }
 }
 
 /// Raw operations on one slot (whatever reactor is plugged in there).

@@ -669,6 +669,9 @@ impl HalAdmin for FakeHal {
     fn reset_heater_lock(&self, device: &DeviceId) -> HalResult<()> {
         self.beh.enter(format!("reset_heater_lock {device}"))
     }
+    fn sim_set_od(&self, device: &DeviceId, od: f64) -> HalResult<()> {
+        self.beh.enter(format!("sim_set_od {device} {od}"))
+    }
     fn reprobe_slot(&self, slot: Slot) -> HalResult<SlotStatus> {
         self.beh.enter(format!("reprobe_slot {slot}"))?;
         Ok(SlotStatus { slot, content: SlotContent::Jammed { device_id: Some(m2()), retry_in_s: u64::MAX } })

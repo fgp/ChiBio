@@ -103,6 +103,9 @@ struct Args {
     /// Sim: initial temperature (`chibio-hal --sim-initial-temp`).
     #[arg(long)]
     sim_initial_temp: Option<f64>,
+    /// Sim: initial culture density (`chibio-hal --sim-initial-od`).
+    #[arg(long)]
+    sim_initial_od: Option<f64>,
     /// Sim: real-hardware operation durations.
     #[arg(long)]
     sim_nominal_latency: bool,
@@ -139,6 +142,9 @@ fn main() -> anyhow::Result<()> {
     }
     if let Some(t) = args.sim_initial_temp {
         hal_args.extend(["--sim-initial-temp".to_string(), t.to_string()]);
+    }
+    if let Some(o) = args.sim_initial_od {
+        hal_args.extend(["--sim-initial-od".to_string(), o.to_string()]);
     }
     if args.sim_nominal_latency {
         hal_args.push("--sim-nominal-latency".into());

@@ -829,4 +829,12 @@ pub trait HalAdmin: Send + Sync {
     /// all outputs off). Returns the slot's new status. Fails with
     /// `InvalidArgument` for a slot the backend does not serve.
     fn reprobe_slot(&self, slot: Slot) -> HalResult<SlotStatus>;
+
+    /// **Simulator only:** sets the true culture density (OD, 0-10) of the
+    /// device's simulated vial ("inoculation"), so that tests and demos can
+    /// follow the real workflow (calibrate the zero on a blank vial, then
+    /// inoculate). On the real backend this always fails with
+    /// `InvalidArgument` and changes nothing. Fails with `Absent` if the
+    /// device is not in a slot.
+    fn sim_set_od(&self, device: &DeviceId, od: f64) -> HalResult<()>;
 }

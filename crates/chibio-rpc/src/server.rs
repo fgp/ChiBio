@@ -269,6 +269,9 @@ impl HalService for HalServer {
     async fn reprobe_slot(self, ctx: Context, slot: Slot) -> HalResult<SlotStatus> {
         blocking(&ctx, Run::Mutate, move || self.admin.reprobe_slot(slot)).await
     }
+    async fn sim_set_od(self, ctx: Context, device: DeviceId, od: f64) -> HalResult<()> {
+        blocking(&ctx, Run::Mutate, move || self.admin.sim_set_od(&device, od)).await
+    }
 }
 
 /// Serves a [`ReactorControl`] as `ReactorService`.
