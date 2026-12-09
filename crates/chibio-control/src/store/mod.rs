@@ -171,6 +171,11 @@ fn validate(meta: &VarMeta, value: Value) -> ControlResult<Value> {
             });
         }
     }
+    if !meta.choices.is_empty() && !meta.choices.contains(&v) {
+        return Err(ControlError::InvalidArgument {
+            message: format!("{name} {}", chibio_api::vars::choices_text(&meta.choices)),
+        });
+    }
     if let Some(x) = v.as_f64() {
         let below = meta.min.is_some_and(|m| x < m);
         let above = meta.max.is_some_and(|m| x > m);
@@ -180,6 +185,7 @@ fn validate(meta: &VarMeta, value: Value) -> ControlResult<Value> {
                 value: x,
                 min: meta.min,
                 max: meta.max,
+                unit: meta.unit.clone(),
             });
         }
     }
@@ -323,6 +329,14 @@ impl Store {
             if let (Some(lo), Some(hi)) = (meta.min, meta.max) {
                 if lo > hi {
                     return Err(bad(format!("min {lo} > max {hi}")));
+                }
+            }
+            if !meta.choices.is_empty() {
+                if !matches!(meta.ty, VarType::String | VarType::Int) {
+                    return Err(bad("choices are only allowed for strings and ints".into()));
+                }
+                if let Some(c) = meta.choices.iter().find(|c| c.var_type() != meta.ty) {
+                    return Err(bad(format!("choice {c} is not a {:?}", meta.ty)));
                 }
             }
             let mut slot = Slot {

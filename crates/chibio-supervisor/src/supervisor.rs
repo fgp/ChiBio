@@ -1694,6 +1694,15 @@ mod tests {
         ) -> ControlResult<serde_json::Map<String, serde_json::Value>> {
             Err(stub_err())
         }
+        fn library(&self) -> ControlResult<Vec<chibio_api::control::LibraryScript>> {
+            Err(stub_err())
+        }
+        fn validate_config(
+            &self,
+            _: chibio_api::control::RunConfig,
+        ) -> ControlResult<chibio_api::control::ConfigCheck> {
+            Err(stub_err())
+        }
         fn join(&self, _: chibio_api::control::RunConfig) -> ControlResult<()> {
             Err(stub_err())
         }

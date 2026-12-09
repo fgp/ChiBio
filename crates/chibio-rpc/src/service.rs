@@ -61,6 +61,8 @@ pub trait ReactorService {
     async fn deactivate_all() -> ControlResult<()>;
     async fn history(query: HistoryQuery) -> ControlResult<History>;
     async fn records(query: RecordQuery) -> ControlResult<RecordPage>;
+    async fn library() -> ControlResult<Vec<LibraryScript>>;
+    async fn validate_config(config: RunConfig) -> ControlResult<ConfigCheck>;
     async fn measure(request: MeasureRequest) -> ControlResult<MeasureResult>;
     async fn join_experiment(experiment: ExperimentRef) -> ControlResult<()>;
     async fn leave_experiment() -> ControlResult<()>;

@@ -290,6 +290,84 @@ pub struct VarMeta {
     /// Human-readable description.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Short display name ("OD target"); the UI falls back to the variable's
+    /// own name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Grouping within a script's panel ("Pumps", "FP 1").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// Kept out of the main controls (internal values such as counters).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub advanced: bool,
+    /// The allowed values of a `String` or `Int` variable (empty: any).
+    /// Enforced on every write, the declared default included.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<Value>,
+    /// Step of a numeric input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+    /// Number of decimals shown when a number is displayed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precision: Option<u32>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+impl VarMeta {
+    /// Why `value` is not acceptable for this variable's range or choices, in
+    /// words a user can read ("must be between 6 and 3600 s"), or `None`.
+    /// Does not check the type.
+    pub fn violation(&self, value: &Value) -> Option<String> {
+        if !self.choices.is_empty() && !self.choices.contains(value) {
+            return Some(choices_text(&self.choices));
+        }
+        let x = value.as_f64()?;
+        let below = self.min.is_some_and(|m| x < m);
+        let above = self.max.is_some_and(|m| x > m);
+        (below || above).then(|| range_text(self.min, self.max, self.unit.as_deref()))
+    }
+}
+
+/// `"must be between 6 and 3600 s"`, `"must be at least 0 °C"`,
+/// `"must be at most 35 °C"` (the unit is left out when unknown or empty).
+pub fn range_text(min: Option<f64>, max: Option<f64>, unit: Option<&str>) -> String {
+    let u = match unit {
+        Some(u) if !u.is_empty() => format!(" {u}"),
+        _ => String::new(),
+    };
+    match (min, max) {
+        (Some(a), Some(b)) => format!("must be between {a} and {b}{u}"),
+        (Some(a), None) => format!("must be at least {a}{u}"),
+        (None, Some(b)) => format!("must be at most {b}{u}"),
+        (None, None) => "is out of range".to_string(),
+    }
+}
+
+/// `"must be one of: turbidostat, chemostat, off"`.
+pub fn choices_text(choices: &[Value]) -> String {
+    let list: Vec<String> = choices
+        .iter()
+        .map(|c| match c {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        })
+        .collect();
+    format!("must be one of: {}", list.join(", "))
+}
+
+impl VarType {
+    /// For messages: "a number", "a whole number", "true or false", "text".
+    pub fn phrase(self) -> &'static str {
+        match self {
+            VarType::Float => "a number",
+            VarType::Int => "a whole number",
+            VarType::Bool => "true or false",
+            VarType::String => "text",
+        }
+    }
 }
 
 /// One variable with its value.

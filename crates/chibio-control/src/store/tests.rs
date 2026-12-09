@@ -42,6 +42,12 @@ fn export(name: &str, ty: VarType, default: Value, owner: &str) -> VarMeta {
         role: None,
         owner: script(owner),
         description: None,
+        label: None,
+        group: None,
+        advanced: false,
+        choices: Vec::new(),
+        step: None,
+        precision: None,
     }
 }
 
@@ -541,4 +547,67 @@ fn persist_and_restore() {
     assert_eq!(skipped.len(), 2);
     assert_eq!(t.get("od.cal_b").unwrap(), Value::Float(50000.0));
     assert_eq!(t.get("pump2.period").unwrap(), Value::Float(120.0));
+}
+
+/// Choices are enforced on every write; errors read as sentences (docs/UI-BACKEND.md B3).
+#[test]
+fn choices_and_readable_messages() {
+    let s = std_store();
+    s.declare(VarMeta {
+        choices: vec![Value::from("a"), Value::from("b")],
+        ..export("cycle.mode", VarType::String, Value::from("a"), "cycle")
+    })
+    .unwrap();
+    assert_eq!(s.write("cycle.mode", Value::from("b"), Writer::Api).unwrap(), Value::from("b"));
+    match s.write("cycle.mode", Value::from("c"), Writer::Api) {
+        Err(ControlError::InvalidArgument { message }) => {
+            assert_eq!(message, "cycle.mode must be one of: a, b")
+        }
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(s.get("cycle.mode").unwrap(), Value::from("b"));
+    // The default must be a choice; choices only for strings and ints, of the variable's type.
+    assert!(
+        s.declare(VarMeta {
+            choices: vec![Value::from("a")],
+            ..export("cycle.m2", VarType::String, Value::from("z"), "cycle")
+        })
+        .is_err()
+    );
+    assert!(
+        s.declare(VarMeta {
+            choices: vec![Value::Bool(true)],
+            ..export("cycle.m3", VarType::Bool, Value::Bool(true), "cycle")
+        })
+        .is_err()
+    );
+    assert!(
+        s.declare(VarMeta {
+            choices: vec![Value::Int(1)],
+            ..export("cycle.m4", VarType::String, Value::from("a"), "cycle")
+        })
+        .is_err()
+    );
+
+    // Range messages use the unit where known.
+    s.declare(VarMeta {
+        unit: Some("s".into()),
+        min: Some(6.0),
+        max: Some(3600.0),
+        ..export("cycle.interval_s", VarType::Float, Value::Float(30.0), "cycle")
+    })
+    .unwrap();
+    let e = s.write("cycle.interval_s", Value::Float(2.0), Writer::Api).unwrap_err();
+    assert_eq!(e.to_string(), "cycle.interval_s must be between 6 and 3600 s");
+    s.declare(VarMeta {
+        min: Some(0.0),
+        ..export("cycle.floor", VarType::Float, Value::Float(1.0), "cycle")
+    })
+    .unwrap();
+    let e = s.write("cycle.floor", Value::Float(-1.0), Writer::Api).unwrap_err();
+    assert_eq!(e.to_string(), "cycle.floor must be at least 0");
+    let e = s.write("heater.duty", Value::Float(3.0), Writer::Runtime).unwrap_err();
+    assert_eq!(e.to_string(), "heater.duty must be between 0 and 1");
+    let e = s.write("heater.duty", Value::Bool(true), Writer::Runtime).unwrap_err();
+    assert_eq!(e.to_string(), "heater.duty must be a number, not true or false");
 }

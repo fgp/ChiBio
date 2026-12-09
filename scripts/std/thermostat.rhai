@@ -30,6 +30,13 @@
 //   MPC = 2.5 * (IR - external) * pump1.rate   (only when external > 0)
 //   duty = clamp(P + I + MPC, 0, 1)
 //
+// Settling time: the legacy gains are slow (integral 0.0005 * 30 s * e per run).
+// From a cold start (25 C ambient) to the default 35 C target the simulator's
+// vial passes 34.4 C after about 10 min and is within 0.5 C after about 20 min
+// (`thermalized` follows `thermalized_hold_s` later): the P term alone leaves
+// an offset of about 1.6 C at the 0.4 duty that holds 35 C, which only the
+// slow integral removes.
+//
 // IR sensor faults (the HAL no longer trips the heater on missing or
 // implausible readings; the heater PWM runs in hardware, so a duty that held
 // the culture a moment ago stays safe for a while):
@@ -78,21 +85,29 @@
 // map out); `thermostat_step` is checked against
 // tests/fixtures/vectors/thermostat.json.
 
+describe(#{ title: "Thermostat", standard: true,
+            description: "Keeps the culture at the target temperature (heater)." });
+own(["heater"]);
+
 export("target", #{ unit: "°C", min: 0.0, max: 50.0, default: 37.0,
                     writable: true, record: true, role: "temperature_setpoint",
+                    label: "Target temperature", group: "Temperature", step: 0.5, precision: 1,
                     description: "Culture temperature set-point" });
 export("enabled", #{ default: true, writable: true,
+                     label: "Heating enabled", group: "Temperature",
                      description: "false: heater off" });
-export("duty", #{ default: 0.0, record: true, description: "Last commanded heater duty" });
-export("ir_faults", #{ default: 0, record: true,
+export("duty", #{ default: 0.0, record: true, label: "Heater duty", group: "Status", precision: 2,
+                  description: "Last commanded heater duty" });
+export("ir_faults", #{ default: 0, record: true, label: "IR faults", group: "Status", advanced: true,
                        description: "consecutive control runs without a usable IR reading" });
-export("thermalized", #{ default: false, persist: false,
+export("thermalized", #{ default: false, persist: false, label: "At target", group: "Status",
                          description: "the temperature has been at the target for the hold time" });
 option("thermalized_tol", #{ unit: "°C", min: 0.0, max: 10.0, default: 0.5,
+                             label: "At-target tolerance", group: "At target", step: 0.1, precision: 1,
                              description: "tolerance around the target for `thermalized`" });
 option("thermalized_hold_s", #{ unit: "s", min: 0.0, max: 86400.0, default: 300.0,
+                                label: "At-target hold time", group: "At target",
                                 description: "how long the temperature stays within the tolerance for `thermalized`" });
-own(["heater"]);
 
 const PERIOD = 30.0;
 const IR_MIN = 0.0;          // plausible IR range, deg C

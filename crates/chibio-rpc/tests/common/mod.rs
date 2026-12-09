@@ -223,6 +223,12 @@ pub fn var_snapshot() -> VarSnapshot {
         role: Some(VarRole::TemperatureSetpoint),
         owner,
         description: Some("a variable".into()),
+        label: Some("Target".into()),
+        group: Some("Heating".into()),
+        advanced: true,
+        choices: Vec::new(),
+        step: Some(0.5),
+        precision: Some(1),
     };
     VarSnapshot {
         version: 77,
@@ -234,7 +240,7 @@ pub fn var_snapshot() -> VarSnapshot {
                 updated: Some(EpochMs(9)),
             },
             VarEntry {
-                meta: VarMeta { unit: None, min: None, max: None, role: None, description: None, ..meta("cycle.count", VarKind::Exported, VarType::Int, Value::Int(0), Owner::Runtime) },
+                meta: VarMeta { unit: None, min: None, max: None, role: None, description: None, label: None, group: None, advanced: false, step: None, precision: None, choices: vec![Value::Int(0), Value::Int(1)], ..meta("cycle.count", VarKind::Exported, VarType::Int, Value::Int(0), Owner::Runtime) },
                 value: Value::Int(-5),
                 updated: None,
             },
@@ -250,6 +256,49 @@ pub fn run_config() -> RunConfig {
             ScriptSpec { name: "thermostat".into(), source: ScriptSource::Library { path: "std/thermostat.rhai".into() } },
             ScriptSpec { name: "mine".into(), source: ScriptSource::Inline { code: "fn on_start() { }\n".into() } },
         ],
+    }
+}
+
+pub fn library_script() -> LibraryScript {
+    let opt = VarMeta {
+        name: vn("cycle.mode"),
+        kind: VarKind::Option,
+        ty: VarType::String,
+        unit: None,
+        min: None,
+        max: None,
+        default: Value::String("off".into()),
+        writable: true,
+        record: false,
+        persist: true,
+        role: None,
+        owner: Owner::Script("cycle".into()),
+        description: None,
+        label: Some("Mode".into()),
+        group: Some("Regulation".into()),
+        advanced: false,
+        choices: vec![Value::String("off".into()), Value::String("turbidostat".into())],
+        step: None,
+        precision: None,
+    };
+    LibraryScript {
+        name: "cycle".into(),
+        path: "std/cycle.rhai".into(),
+        title: "Cycle".into(),
+        description: "The cycle".into(),
+        standard: true,
+        needs: vec!["od_calibration".into()],
+        owns: vec!["stir".into(), "pump1".into()],
+        options: vec![opt.clone()],
+        exports: vec![VarMeta { kind: VarKind::Exported, name: vn("cycle.od"), choices: Vec::new(), ..opt }],
+        error: None,
+    }
+}
+
+pub fn config_check() -> ConfigCheck {
+    ConfigCheck {
+        errors: vec![ConfigIssue { script: Some("cycle".into()), message: "needs od_calibration".into() }],
+        warnings: vec![ConfigIssue { script: None, message: "c2 and c3 both control uv".into() }],
     }
 }
 
@@ -668,6 +717,14 @@ impl ReactorControl for FakeReactorControl {
     fn script_state(&self, script: &str) -> ControlResult<serde_json::Map<String, serde_json::Value>> {
         self.beh.enter(format!("script_state {script}"))?;
         Ok(script_state_map())
+    }
+    fn library(&self) -> ControlResult<Vec<LibraryScript>> {
+        self.beh.enter("library".into())?;
+        Ok(vec![library_script()])
+    }
+    fn validate_config(&self, config: RunConfig) -> ControlResult<ConfigCheck> {
+        self.beh.enter(format!("validate_config {config:?}"))?;
+        Ok(config_check())
     }
     fn join(&self, config: RunConfig) -> ControlResult<()> {
         self.beh.enter(format!("join {config:?}"))

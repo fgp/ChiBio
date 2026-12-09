@@ -55,6 +55,8 @@ Allowed at the top level, and nowhere else (except `on(after(..))`, §3.3):
 | `export(name, meta)` | declare an exported variable `<script>.<name>` |
 | `option(name, meta)` | declare a user option `<script>.<name>` |
 | `own([ns, ...])` | own raw resource namespaces (§4.3); may be called several times |
+| `needs([name, ...])` | scripts that must be attached with this one (checked by `validate_config` and `join`, §2.2); may be called several times |
+| `describe(#{ title, description, standard })` | what the script is, for the script library (§2.2); all keys optional; at most once is meaningful (later calls overwrite the given keys) |
 | `on(event, "handler")` | register a handler for an event (§3) |
 | `const NAME = value;` | constants (visible in functions as `global::NAME`, or directly in top-level code) |
 | `state.field = default;` | declare a persistent field with its default (§6) |
@@ -89,6 +91,12 @@ Rules (violations are load errors, shown in the UI and as `ControlError::Script`
 | `persist` | bool | `true` | saved in checkpoints, restored on resume |
 | `role` | string | none | `"temperature_setpoint"`: min/max are clamped to the HAL's safety cap (0–35 °C in the test profile, 0–50 °C in production); writes above the cap are rejected everywhere |
 | `description` | string | none | shown in the UI |
+| `label` | string | none | short display name ("OD target"); the UI falls back to the variable's name |
+| `group` | string | none | grouping within the script's panel ("Pumps", "FP 1") |
+| `advanced` | bool | `false` | kept out of the main controls (internal values such as counters) |
+| `choices` | array of strings or ints | none | the allowed values (type: string or int, the same as `default`, not empty, `default` must be one). **Enforced** on every write (script, API, checkpoint restore), with *"cycle.mode must be one of: turbidostat, chemostat, off"*; the UI shows a selector |
+| `step` | number | none | step of a numeric input (numbers only, > 0) |
+| `precision` | int 0..9 | none | decimals shown for a number (numbers only) |
 
 * **Exports** are outputs of the script (e.g. `cycle.od`) or user-settable
   targets (e.g. `thermostat.target` with `writable: true`). The script may
@@ -103,6 +111,46 @@ Rules (violations are load errors, shown in the UI and as `ControlError::Script`
   deactivated (in every reactor state, whatever the cause) and on resume.
   The reset is an ordinary write: it is recorded and visible at once.
   Exports with `persist: true` keep their value across deactivation.
+* The presentation keys (`label`, `group`, `advanced`, `choices`, `step`,
+  `precision`) have no effect on the runtime besides `choices`; they are part
+  of `VarMeta` (JSON: `label`, `group`, `advanced` (omitted when false),
+  `choices` (omitted when empty), `step`, `precision`) so the UI can generate
+  its controls, labels and groups from the declaration alone. The standard
+  scripts declare all of them for every option and export.
+
+### 2.2 `describe`, `needs` and the script library
+
+* `describe(#{ title: "Cycle", description: "...", standard: true })`: the
+  display title (default: the script's name), a sentence about the script,
+  and whether it belongs to the standard set that a new reactor preselects.
+* `needs(["od_calibration"])`: the scripts that must be attached together
+  with this one. A configuration without one is an **error** of
+  `ReactorControl::validate_config` and refuses `join`. Needs are not
+  transitive-checked beyond what each script declares; they do not order
+  anything. A script and one it needs may own the same resource (they take
+  turns by design: `od_calibration` and `cycle` share `stir`).
+* **The library** (`ReactorControl::library`): every `*.rhai` file under the
+  reactor's script directory (up to three levels deep, hidden files
+  skipped), loaded alone without side effects. A script's name is its
+  file's stem (`std/custom/c1.rhai` is `c1`). Each entry carries `path`,
+  `title`, `description`, `standard`, `needs`, `owns`, and `options` and
+  `exports` with their full `VarMeta`; a file that does not load is listed
+  with `error` set. Standard scripts come first (in the order of
+  `RunConfig::standard()`), then the rest by path.
+* **`validate_config(RunConfig)`**, and the same checks inside `join`:
+  * *errors* (a join is refused): no scripts; a name used twice; a script
+    that cannot be read or does not load (syntax, top-level rules, invalid
+    name, a library path that is absolute or has `..`); a `needs` entry that
+    is not in the set;
+  * *warnings*: two or more scripts own the same resource (e.g. `light` and
+    `c1` both own `led_d` / `led_f`; `c2` to `c6` all own `uv`): only one of
+    them can be switched on at a time, which the activation check enforces
+    (`ResourceBusy`). A script and one it `needs` are not reported (the OD
+    calibration and the cycle share the stirrer).
+  Problems are returned as `{errors: [{script, message}], warnings: [...]}`
+  with ready-to-display messages; every problem is listed, not just the first.
+  `join` returns the first load error as `ControlError::Script`, other
+  errors as `InvalidArgument` (messages joined by "; ").
 
 ---
 
@@ -308,8 +356,9 @@ re-applied on resume and after a HAL `boot_epoch` change. They are
 
 ### 4.5 Writes are checked
 Writes take effect when the handler returns (§3.4). Every write checks ownership, type and range against the metadata, and
-fails with an ordinary script error: *"'heater.duty' = 3 out of range [0,
-1]"*, *"unknown variable 'temp.irr'"*, *"'cycle.mode' is an option and
+fails with an ordinary script error: *"'heater.duty' = 3: must be between 0
+and 1"*, *"heater.duty must be a number, not text"*, *"unknown variable
+'temp.irr'"*, *"'cycle.mode' is an option and
 read-only for the script"*. Ints are accepted for floats (`heater.duty = 1`);
 non-finite floats are rejected.
 
@@ -688,7 +737,7 @@ tests call them through the runtime's engine.
 | Script | Owns | Variables (E = export, O = option) |
 |---|---|---|
 | `thermostat` | `heater` | E `target` (writable, `temperature_setpoint`, default 37 → capped), E `enabled`, E `duty`. Every 30 s; reads `temp.external`, `pump1.rate`. Without a usable IR reading its duty is the integral term alone, decaying by 0.02 per run (0 within 50 runs, 25 min), until one returns; E `ir_faults` counts the consecutive runs. E `thermalized` (read-only, `persist: false`): true once the IR temperature has been within O `thermalized_tol` (0.5 °C) of `target` for O `thermalized_hold_s` (300 s); false after a target change, on a blind run, outside the tolerance, and after every (de)activation |
-| `od_calibration` | `stir` | the OD calibration of the experiment (docs/UI-BACKEND.md B2). O `true_od` (0), `rel_tol` (0.003), `n_min` (10, window), `interval_s` (30), `stir_level` (0.5); E `zero`, `calibrated` (persisted for the experiment), E `status` (`waiting_temperature`/`measuring`/`settled`), `readings`, `mean`, `std_error`, `slope`, `message` (`persist: false`). Waits for `thermostat.thermalized`, measures every `interval_s` (stirrer off 5 s, 4 laser readings), settles when the last `n_min` readings have `sd/√n ≤ rel_tol·mean` and a drift over the window `≤ rel_tol·mean`; then computes `zero` by the inverse of the OD formula, writes `record(#{zero, raw, true_od})`, emits `settled` and deactivates itself. A zero outside 0 … 100000 is rejected (the script keeps measuring and warns once). No timeout: the user cancels by deactivating |
+| `od_calibration` | `stir` | the OD calibration of the experiment (docs/UI-BACKEND.md B2). O `true_od` (0), `rel_tol` (0.003), `n_min` (10, window), `interval_s` (30), `stir_level` (0.5); E `zero`, `calibrated`, `calibrated_at` (experiment time in s, `now()`, of the last accepted calibration; -1 before; all three persisted for the experiment), E `status` (`waiting_temperature`/`measuring`/`settled`), `readings`, `mean`, `std_error`, `slope`, `message` (`persist: false`). Waits for `thermostat.thermalized`, measures every `interval_s` (stirrer off 5 s, 4 laser readings), settles when the last `n_min` readings have `sd/√n ≤ rel_tol·mean` and a drift over the window `≤ rel_tol·mean`; then computes `zero` by the inverse of the OD formula, writes `record(#{zero, raw, true_od})`, emits `settled` and deactivates itself. A zero outside 0 … 100000 is rejected (the script keeps measuring and warns once). No timeout: the user cancels by deactivating |
 | `cycle` | `stir`, `pump1`, `pump2` | O `mode` (`turbidostat`/`chemostat`/`off`), E `od_target` (writable), O `chemostat_p1`, O `zigzag`, `zigzag_width`, O `volume_ml`, O `stir_on`, `stir_level`, O `min_mix_s`, O `pump1_direction`, `pump2_direction`, O `fp1_*`, `fp2_*`, `fp3_*` (`enabled`, `led`, `base_band`, `emit1_band`, `emit2_band` (`"OFF"` = unused), `gain`), E `od`, `growth_rate`, `fpN_base`/`fpN_emit1`/`fpN_emit2`, E `cycles`. Every 60 s, later if the previous cycle's pump-out has not ended or the culture has not been stirred for `min_mix_s` since (checked on a 5 s tick); one `record()` row per cycle. Emits `started`, `measured`, `pumped_out` |
 | `light` | `led_a`…`led_g`, `laser` | O `enabled`, `led` (`"LEDA"`…`"LEDG"`, `"LASER650"`), `level`; E `active`. Needs `cycle`: on at `cycle.measured`, off at `cycle.started` (or 60 s after the last `measured`) |
 | `custom/c1` | `led_d`, `led_f` | optogenetic control of `cycle.fp1_emit1`: O `setpoint`, `balance`, `ki`, `kp`, `green_level`, `red_level`. Excludes `light` |

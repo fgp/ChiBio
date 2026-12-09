@@ -19,7 +19,7 @@ use crate::hal::{HalError, HalHealth, LedVersion, ReactorState, ScanResult, Spec
 use crate::ids::{Band, DeviceId, Output, Slot};
 use crate::safety::HeaterLock;
 use crate::time::TimeStatus;
-use crate::vars::{VarName, VarSnapshot, Value, VarType};
+use crate::vars::{VarMeta, VarName, VarSnapshot, Value, VarType};
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -47,9 +47,17 @@ pub enum ControlError {
     ResourceBusy { resource: String, owner: String },
     /// Outside the variable's range (for setpoints: after clamping to the
     /// safety cap).
-    #[error("{name} = {value} out of range [{min:?}, {max:?}]")]
-    OutOfRange { name: String, value: f64, min: Option<f64>, max: Option<f64> },
-    #[error("{name}: expected {expected:?}, got {got:?}")]
+    /// `unit` is the variable's display unit, used in the message.
+    #[error("{name} {}", crate::vars::range_text(*min, *max, unit.as_deref()))]
+    OutOfRange {
+        name: String,
+        value: f64,
+        min: Option<f64>,
+        max: Option<f64>,
+        #[serde(default)]
+        unit: Option<String>,
+    },
+    #[error("{name} must be {}, not {}", expected.phrase(), got.phrase())]
     TypeMismatch { name: String, expected: VarType, got: VarType },
     /// The operation is not allowed in the current lifecycle state.
     #[error("invalid state: {message}")]
@@ -231,6 +239,55 @@ impl RunConfig {
     }
 }
 
+/// One script of the library (`scripts/`), as declared by its top level
+/// (docs/UI-BACKEND.md B5): what the setup page offers before anything is
+/// attached.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LibraryScript {
+    /// The script's name when attached: the file's stem (`thermostat`).
+    pub name: String,
+    /// Path under the library root, as `ScriptSource::Library` takes it
+    /// (`std/thermostat.rhai`).
+    pub path: String,
+    /// Display title (`describe(#{ title })`); the name if not given.
+    pub title: String,
+    /// What the script does (`describe(#{ description })`).
+    pub description: String,
+    /// Part of the standard set (`describe(#{ standard: true })`):
+    /// preselected for a new reactor.
+    pub standard: bool,
+    /// Scripts that must be attached with it (`needs([...])`).
+    pub needs: Vec<String>,
+    /// Raw resource namespaces it owns (`own([...])`).
+    pub owns: Vec<String>,
+    /// Options, in declaration order, with full metadata (`owner` is
+    /// `script:<name>`; `writable` is true).
+    pub options: Vec<VarMeta>,
+    /// Exports, in declaration order, with full metadata.
+    pub exports: Vec<VarMeta>,
+    /// Set if the file could not be loaded (the other fields besides `name`,
+    /// `path` and `title` are then empty); the message names the problem.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// One finding of [`ReactorControl::validate_config`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigIssue {
+    /// The script it concerns, if one.
+    pub script: Option<String>,
+    /// Ready to display.
+    pub message: String,
+}
+
+/// Result of [`ReactorControl::validate_config`]. `join` refuses a
+/// configuration with errors; warnings do not stop it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigCheck {
+    pub errors: Vec<ConfigIssue>,
+    pub warnings: Vec<ConfigIssue>,
+}
+
 /// The experiment a reactor process takes part in.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExperimentRef {
@@ -373,6 +430,14 @@ pub struct RecordPage {
     pub last_seq: u64,
 }
 
+/// The legacy number of laser readings averaged for one OD value
+/// (`app.py` `runExperiment`: four `MeasureOD` calls, 0.25 s apart).
+pub const OD_READINGS: u32 = 4;
+
+fn od_readings() -> u32 {
+    OD_READINGS
+}
+
 /// A manual measurement (runs on the API thread, directly against the HAL;
 /// always allowed, §5.4.9).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -381,8 +446,13 @@ pub enum MeasureRequest {
     Temperatures,
     Spectrum { request: SpectrumRequest },
     /// `measure_od_raw(n)` (docs/SCRIPTING.md), converted to OD when the
-    /// experiment has a calibration.
-    Od { n: u32 },
+    /// experiment has a calibration. `n` defaults to
+    /// [`OD_READINGS`] (legacy `runExperiment` averages 4 readings) when
+    /// left out of the JSON.
+    Od {
+        #[serde(default = "od_readings")]
+        n: u32,
+    },
     /// `measure_fp(led, bands, gain)`: base band first, then up to two
     /// emission bands.
     Fp { led: Output, bands: Vec<Band>, gain: u8 },
@@ -459,6 +529,19 @@ pub trait ReactorControl: Send + Sync {
     /// Ready (`InvalidState`) and a trusted clock (`ClockUnconfirmed`);
     /// joined already → `InvalidState`. Script errors → `Script`.
     fn join(&self, config: RunConfig) -> ControlResult<()>;
+
+    /// The script library with every script's declarations, loaded without
+    /// attaching anything (docs/UI-BACKEND.md B5): standard scripts first,
+    /// then by path. A file that does not load is listed with `error` set.
+    fn library(&self) -> ControlResult<Vec<LibraryScript>>;
+
+    /// Dry run of [`join`](Self::join)'s checks (B5): loads every script and
+    /// checks the set as a whole (needed scripts, resources two scripts own,
+    /// names), without changing anything and in any state. Problems are
+    /// reported in the result, not as an error; an error means the call
+    /// itself failed. `join` runs the same checks and refuses a
+    /// configuration with errors.
+    fn validate_config(&self, config: RunConfig) -> ControlResult<ConfigCheck>;
 
     /// Switches a script on (B1.2). Only while joined and not paused
     /// (`InvalidState`); unknown name → `NotFound`. Runs the script's
@@ -653,4 +736,38 @@ pub trait ControlService: Send + Sync {
 
     /// Passes through `HalAdmin::reset_heater_lock` (a user action).
     fn reset_heater_lock(&self, device: &DeviceId) -> ControlResult<()>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn od_measurement_defaults_to_the_legacy_reading_count() {
+        let r: MeasureRequest = serde_json::from_str(r#"{"kind": "od"}"#).unwrap();
+        assert_eq!(r, MeasureRequest::Od { n: 4 });
+        let r: MeasureRequest = serde_json::from_str(r#"{"kind": "od", "n": 9}"#).unwrap();
+        assert_eq!(r, MeasureRequest::Od { n: 9 });
+    }
+
+    #[test]
+    fn validation_messages_read_as_sentences() {
+        let e = ControlError::OutOfRange {
+            name: "od_calibration.interval_s".into(),
+            value: 2.0,
+            min: Some(6.0),
+            max: Some(3600.0),
+            unit: Some("s".into()),
+        };
+        assert_eq!(e.to_string(), "od_calibration.interval_s must be between 6 and 3600 s");
+        let e = ControlError::OutOfRange { name: "x.y".into(), value: 9.0, min: None, max: Some(1.5), unit: None };
+        assert_eq!(e.to_string(), "x.y must be at most 1.5");
+        let e = ControlError::TypeMismatch { name: "x.y".into(), expected: VarType::Int, got: VarType::String };
+        assert_eq!(e.to_string(), "x.y must be a whole number, not text");
+        // JSON without `unit` still reads.
+        let e: ControlError =
+            serde_json::from_str(r#"{"kind": "out_of_range", "name": "a.b", "value": 5.0, "min": 0.0, "max": 1.0}"#)
+                .unwrap();
+        assert_eq!(e.to_string(), "a.b must be between 0 and 1");
+    }
 }

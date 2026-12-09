@@ -40,7 +40,7 @@ fn all_control_errors() -> Vec<ControlError> {
         ControlError::UnknownVariable { name: "a.b".into() },
         ControlError::ReadOnly { name: "temp.ir".into(), reason: "sensor".into() },
         ControlError::ResourceBusy { resource: "heater".into(), owner: "script:thermostat".into() },
-        ControlError::OutOfRange { name: "thermostat.target".into(), value: 99.5, min: Some(0.0), max: None },
+        ControlError::OutOfRange { name: "thermostat.target".into(), value: 99.5, min: Some(0.0), max: None, unit: Some("C".into()) },
         ControlError::TypeMismatch { name: "x.y".into(), expected: VarType::Float, got: VarType::String },
         ControlError::InvalidState { message: "running".into() },
         ControlError::NoExperiment,
