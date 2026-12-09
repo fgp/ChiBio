@@ -7,6 +7,7 @@
 //! and every lifecycle call runs on a short-lived plain thread instead.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use chibio_api::control::{
     CalibrateOd, ControlError, ControlResult, ExperimentRef, History, HistoryQuery, MeasureRequest,
@@ -14,6 +15,8 @@ use chibio_api::control::{
     RunConfig,
 };
 use chibio_api::vars::{Value, VarName, VarSnapshot};
+
+use chibio_rpc::deadlines;
 
 use super::Coordinator;
 
@@ -44,6 +47,14 @@ impl Served {
     }
 }
 
+/// The time by which the client of a lifecycle call (default deadline
+/// `deadline`) has given up. The handler future is dropped then, but its
+/// threads stay queued on the lifecycle lock; they check this time when they
+/// get it and do nothing if it has passed (CONCURRENCY-REVIEW.md C14).
+fn by(deadline: Duration) -> Instant {
+    Instant::now() + deadline
+}
+
 impl ReactorControl for Served {
     fn ping(&self) -> ControlResult<PingInfo> {
         self.0.ping()
@@ -67,13 +78,16 @@ impl ReactorControl for Served {
         self.0.script_state(script)
     }
     fn configure(&self, config: RunConfig) -> ControlResult<()> {
-        self.0.configure(config)
+        let by = by(deadlines::LIFECYCLE);
+        self.0.configure_by(config, by)
     }
     fn start(&self) -> ControlResult<()> {
-        self.off_runtime(|c| c.start())
+        let by = by(deadlines::LIFECYCLE);
+        self.off_runtime(move |c| c.start_by(by))
     }
     fn stop(&self) -> ControlResult<()> {
-        self.off_runtime(|c| c.stop())
+        let by = by(deadlines::STOP);
+        self.off_runtime(move |c| c.stop_by(by))
     }
     fn history(&self, query: HistoryQuery) -> ControlResult<History> {
         self.0.history(query)
@@ -88,9 +102,11 @@ impl ReactorControl for Served {
         self.off_runtime(move |c| c.calibrate_od(request))
     }
     fn join_experiment(&self, experiment: ExperimentRef) -> ControlResult<()> {
-        self.off_runtime(move |c| c.join_experiment(experiment))
+        let by = by(deadlines::STOP);
+        self.off_runtime(move |c| c.join_by(experiment, by))
     }
     fn leave_experiment(&self) -> ControlResult<()> {
-        self.off_runtime(|c| c.leave_experiment())
+        let by = by(deadlines::STOP);
+        self.off_runtime(move |c| c.leave_by(by))
     }
 }

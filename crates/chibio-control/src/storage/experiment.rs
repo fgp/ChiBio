@@ -248,7 +248,22 @@ impl ExperimentStore {
     /// a missing experiment, the newest experiment without `ended` is used and
     /// the pointer rewritten (`recovered`); none left means no current
     /// experiment. See the module docs for the pointer-to-ended case.
+    ///
+    /// The pointer belongs to the supervisor: only the supervisor calls this.
+    /// Reactor processes use [`peek_current_experiment`](Self::peek_current_experiment).
     pub fn current_experiment(&self) -> Result<Option<CurrentExperiment>> {
+        self.resolve_current(true)
+    }
+
+    /// Like [`current_experiment`](Self::current_experiment) but never writes
+    /// or deletes anything (no repair of the pointer): for the reactor
+    /// processes, which must not race the supervisor on `state/` and share no
+    /// `.tmp` name with it (CONCURRENCY-REVIEW.md C17).
+    pub fn peek_current_experiment(&self) -> Result<Option<CurrentExperiment>> {
+        self.resolve_current(false)
+    }
+
+    fn resolve_current(&self, repair: bool) -> Result<Option<CurrentExperiment>> {
         let pointer = read_json::<CurrentExperimentFile>(&self.layout.current_pointer())
             .and_then(|p| check_schema(p.schema, "current_experiment.json").map(|()| p));
         match pointer {
@@ -257,7 +272,9 @@ impl ExperimentStore {
                     return Ok(Some(CurrentExperiment { folder: p.folder, experiment: e, recovered: false }));
                 }
                 Ok(_) => {
-                    self.clear_current()?;
+                    if repair {
+                        self.clear_current()?;
+                    }
                     return Ok(None);
                 }
                 Err(e) => tracing::warn!("current experiment pointer is unusable ({e}); scanning"),
@@ -269,7 +286,9 @@ impl ExperimentStore {
         match newest {
             Some(e) => {
                 tracing::warn!("current experiment restored by scan: {}", e.folder);
-                self.set_current(&e.folder, self.clock.wall())?;
+                if repair {
+                    self.set_current(&e.folder, self.clock.wall())?;
+                }
                 Ok(Some(CurrentExperiment { folder: e.folder.clone(), experiment: e, recovered: true }))
             }
             None => Ok(None),

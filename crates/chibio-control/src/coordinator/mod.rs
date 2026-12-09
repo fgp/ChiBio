@@ -21,7 +21,13 @@
 //!   API calls may wait for it (e.g. behind a checkpoint's I/O); read-only API
 //!   calls never take it.
 //! * `status` (an `RwLock`) holds what `status()` reports and is updated at
-//!   every transition; API reads take it briefly.
+//!   every transition; API reads take it briefly. It is a **leaf**: no other
+//!   lock is taken while it is held (`status()` collects the adapter, script
+//!   and sink values first).
+//! * Lifecycle API calls (`start`, `stop`, `join`, `leave`, `configure`) take
+//!   `life` through `life_by`: they refuse once the shutdown began and once
+//!   their RPC deadline has passed while they waited (the client has already
+//!   been told `Timeout`; see `Served`).
 //! * The maintenance thread only ever `try_lock`s `life` (it retries 50 ms
 //!   later), so it never blocks behind a `stop` that waits for script
 //!   threads — on a `VirtualClock` it stays a well-behaved participant.
@@ -113,7 +119,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, TryLockError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chibio_api::RAW_RESOURCES;
 use chibio_api::control::{
@@ -143,6 +149,9 @@ use crate::storage::{
 use crate::store::{Store, StoreEvent, Writer};
 use sink::{Anchor, DataSink, RunRecorder, Stream};
 use trust::ClockTrustSource;
+
+/// How long a clean shutdown waits for the lifecycle lock.
+const SHUTDOWN_LIFE_WAIT: Duration = Duration::from_secs(10);
 
 /// How often the readable name is re-read from `experiment.json`.
 const NAME_REFRESH: Duration = Duration::from_secs(30);
@@ -264,6 +273,10 @@ pub(crate) struct Inner {
     status: RwLock<StatusCell>,
     wake: Signal,
     stop: AtomicBool,
+    /// Set first thing in [`Coordinator::shutdown`]: from then on no
+    /// lifecycle operation (start, stop, join, leave, configure, resume) acts,
+    /// so none can run after the final checkpoint (C13).
+    shutting_down: AtomicBool,
     started: MonoTime,
     names_at: Mutex<Option<MonoTime>>,
 }
@@ -368,6 +381,7 @@ impl Coordinator {
             }),
             wake: Signal::new(),
             stop: AtomicBool::new(false),
+            shutting_down: AtomicBool::new(false),
             started: clock.now(),
             names_at: Mutex::new(None),
             cfg,
@@ -406,7 +420,7 @@ impl Coordinator {
     /// Joins the current experiment as recorded on disk
     /// (`ExperimentStore::current_experiment`), if any. Used at process start.
     pub fn join_current(&self) -> ControlResult<Option<ExperimentRef>> {
-        let cur = self.inner.exps.current_experiment().map_err(io_error)?;
+        let cur = self.inner.exps.peek_current_experiment().map_err(io_error)?;
         match cur {
             None => Ok(None),
             Some(c) => {
@@ -425,9 +439,48 @@ impl Coordinator {
     /// `running` on disk and resumes after the restart), flushes the records,
     /// writes a forced checkpoint with the desired outputs from before the
     /// stop, then stops the threads (leases released: outputs go safe).
+    ///
+    /// Lifecycle calls that are still queued are refused from the first
+    /// moment on. If the lifecycle lock cannot be taken within
+    /// [`SHUTDOWN_LIFE_WAIT`] (a long `join` or `stop` is running), the final
+    /// checkpoint is skipped: the run resumes from the last one.
     pub fn shutdown(&self) {
-        self.inner.shutdown_run();
+        self.inner.shutdown_run(SHUTDOWN_LIFE_WAIT);
         self.stop_threads();
+    }
+
+    /// Releases every lease now, without waiting for anything but the
+    /// adapters' current HAL call (outputs go safe). For a shutdown that took
+    /// too long or was interrupted by a second signal; idempotent.
+    pub fn release_all(&self) {
+        self.inner.shutting_down.store(true, Ordering::SeqCst);
+        self.inner.adapters.shutdown();
+    }
+
+    /// [`start`](ReactorControl::start) unless `by` has passed by the time the
+    /// lifecycle lock is obtained (the caller has given up: C14).
+    pub fn start_by(&self, by: Instant) -> ControlResult<()> {
+        self.inner.start_by(Some(by))
+    }
+
+    /// Like [`start_by`](Self::start_by) for `stop`.
+    pub fn stop_by(&self, by: Instant) -> ControlResult<()> {
+        self.inner.stop_by("user", Some(by))
+    }
+
+    /// Like [`start_by`](Self::start_by) for `configure`.
+    pub fn configure_by(&self, config: RunConfig, by: Instant) -> ControlResult<()> {
+        self.inner.configure_by(config, Some(by))
+    }
+
+    /// Like [`start_by`](Self::start_by) for `join_experiment`.
+    pub fn join_by(&self, r: ExperimentRef, by: Instant) -> ControlResult<()> {
+        self.inner.join_by(r, Some(by))
+    }
+
+    /// Like [`start_by`](Self::start_by) for `leave_experiment`.
+    pub fn leave_by(&self, by: Instant) -> ControlResult<()> {
+        self.inner.leave_by(Some(by))
     }
 
     fn stop_threads(&self) {
@@ -525,8 +578,24 @@ fn maintenance(inner: Arc<Inner>, registered: std::sync::mpsc::Sender<()>) {
 }
 
 impl Inner {
-    fn life(&self) -> MutexGuard<'_, Life> {
-        lock(&self.life)
+    /// The lifecycle lock for an API call. Refuses once the shutdown began
+    /// and once the caller's deadline `by` has passed: a call that waited for
+    /// the lock longer than its RPC deadline (the client has been told
+    /// `Timeout`) must not act afterwards (CONCURRENCY-REVIEW.md C13, C14).
+    fn life_by(&self, by: Option<Instant>) -> ControlResult<MutexGuard<'_, Life>> {
+        let life = lock(&self.life);
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Err(ControlError::Unavailable {
+                message: "the reactor is shutting down".into(),
+            });
+        }
+        if by.is_some_and(|t| Instant::now() >= t) {
+            return Err(ControlError::Timeout {
+                message: "the request's deadline passed while it waited for the lifecycle lock"
+                    .into(),
+            });
+        }
+        Ok(life)
     }
 
     fn set_run_state(&self, s: RunState) {
@@ -700,6 +769,10 @@ impl Inner {
     /// the lifecycle lock was busy (retry soon); otherwise the next
     /// checkpoint due time, if one is pending.
     fn housekeeping(&self) -> Option<Option<MonoTime>> {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            // Nothing may start, resume or checkpoint after the final one.
+            return Some(None);
+        }
         let mut life = match self.life.try_lock() {
             Ok(g) => g,
             Err(TryLockError::WouldBlock) => return None,
@@ -791,7 +864,11 @@ impl Inner {
     }
 
     pub(crate) fn join(&self, r: ExperimentRef) -> ControlResult<()> {
-        let mut life = self.life();
+        self.join_by(r, None)
+    }
+
+    pub(crate) fn join_by(&self, r: ExperimentRef, by: Option<Instant>) -> ControlResult<()> {
+        let mut life = self.life_by(by)?;
         if life
             .experiment
             .as_ref()
@@ -985,7 +1062,7 @@ impl Inner {
                     .filter(|r| r.seq > cp.run.last_flushed_seq)
                 {
                     if let Some(p) = history::point_of(r, Some(&corrections)) {
-                        history::push(&mut h, p);
+                        history::push_replayed(&mut h, p);
                     }
                 }
                 let base = Base {
@@ -1096,7 +1173,11 @@ impl Inner {
     }
 
     pub(crate) fn leave(&self) -> ControlResult<()> {
-        let mut life = self.life();
+        self.leave_by(None)
+    }
+
+    pub(crate) fn leave_by(&self, by: Option<Instant>) -> ControlResult<()> {
+        let mut life = self.life_by(by)?;
         self.leave_locked(&mut life);
         Ok(())
     }
@@ -1333,7 +1414,11 @@ impl Inner {
     }
 
     pub(crate) fn configure(&self, config: RunConfig) -> ControlResult<()> {
-        let mut life = self.life();
+        self.configure_by(config, None)
+    }
+
+    pub(crate) fn configure_by(&self, config: RunConfig, by: Option<Instant>) -> ControlResult<()> {
+        let mut life = self.life_by(by)?;
         if life.active {
             return Err(ControlError::InvalidState {
                 message: "cannot configure while the run is active".into(),
@@ -1359,7 +1444,11 @@ impl Inner {
     }
 
     pub(crate) fn start(&self) -> ControlResult<()> {
-        let mut life = self.life();
+        self.start_by(None)
+    }
+
+    pub(crate) fn start_by(&self, by: Option<Instant>) -> ControlResult<()> {
+        let mut life = self.life_by(by)?;
         let exp = life.experiment.clone().ok_or(ControlError::NoExperiment)?;
         match self.run_state() {
             RunState::Running | RunState::Paused { .. } => return Ok(()),
@@ -1502,19 +1591,27 @@ impl Inner {
         run.base = None;
         life.host_started = true;
         life.active = true;
+        life.resume_pending = false;
         self.set_run_state(RunState::Running);
         self.persist(life, true, None);
         Ok(())
     }
 
     pub(crate) fn stop(&self, reason: &str) -> ControlResult<()> {
-        let mut life = self.life();
+        self.stop_by(reason, None)
+    }
+
+    pub(crate) fn stop_by(&self, reason: &str, by: Option<Instant>) -> ControlResult<()> {
+        let mut life = self.life_by(by)?;
         self.stop_locked(&mut life, reason);
         Ok(())
     }
 
     fn stop_locked(&self, life: &mut Life, reason: &str) {
         if !life.active {
+            if life.resume_pending {
+                self.cancel_resume(life);
+            }
             return;
         }
         self.set_run_state(RunState::Stopping);
@@ -1534,8 +1631,46 @@ impl Inner {
         self.persist(life, true, None);
     }
 
-    fn shutdown_run(&self) {
-        let mut life = self.life();
+    /// `stop` while a resume is pending (the device was not Ready yet): the
+    /// run stays stopped. The checkpoint is rewritten as idle, so a restart
+    /// does not resume it either (CONCURRENCY-REVIEW.md C3).
+    fn cancel_resume(&self, life: &mut Life) {
+        life.resume_pending = false;
+        tracing::info!("stop: the pending resume is cancelled");
+        if let Some(cp) = life.run.as_mut().and_then(|r| r.loaded.as_mut()) {
+            cp.run.lifecycle = PersistedLifecycle::Idle;
+        }
+        let ready = self.device_ready();
+        self.set_run_state(if ready {
+            RunState::Idle {
+                error: life.error.clone(),
+            }
+        } else {
+            RunState::WaitingForReactor {
+                resume_pending: false,
+            }
+        });
+        self.persist(life, true, None);
+    }
+
+    fn shutdown_run(&self, wait: Duration) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        // Bounded: a `join` (reading the packets), a `start` (compiling) or a
+        // `stop` joining a script in a HAL call may hold the lock.
+        let t0 = Instant::now();
+        let mut life = loop {
+            if let Some(g) = lock_try(&self.life) {
+                break g;
+            }
+            if t0.elapsed() >= wait {
+                tracing::error!(
+                    "shutdown: the lifecycle lock is still busy after {wait:?}; \
+                     no final checkpoint (the run resumes from the last one)"
+                );
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
         if life.active {
             // Keep the desired outputs and the manual ownership for the resume.
             let values = self.store.persisted_values();
