@@ -341,7 +341,7 @@ fn all_records(r: &ReactorClient) -> Vec<Record> {
         let page = r
             .records(RecordQuery {
                 after_seq: after,
-                limit: 1000,
+                limit: 1000, ..Default::default()
             })
             .unwrap();
         let Some(last) = page.records.last() else {

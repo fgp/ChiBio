@@ -157,8 +157,19 @@ fn reactor_control_every_method() {
     let q = HistoryQuery { since_t_exp: Some(1.5), names: Some(vec!["temp.ir".into()]) };
     assert_eq!(client.history(q.clone()).unwrap(), history());
     assert_eq!(client.history(HistoryQuery::default()).unwrap(), history());
-    let rq = RecordQuery { after_seq: 10, limit: 100 };
+    let rq = RecordQuery { after_seq: 10, limit: 100, ..Default::default() };
     assert_eq!(client.records(rq.clone()).unwrap(), record_page());
+    let rq2 = RecordQuery {
+        limit: 20,
+        before_seq: Some(0),
+        filter: chibio_api::control::RecordFilter {
+            kinds: vec!["event".into()],
+            events: vec!["script_failed".into()],
+            sources: vec!["runtime".into()],
+        },
+        ..Default::default()
+    };
+    assert_eq!(client.records(rq2.clone()).unwrap(), record_page());
     for req in measure_requests() {
         assert_eq!(client.measure(req.clone()).unwrap(), measure_result_for(&req));
     }
@@ -173,6 +184,7 @@ fn reactor_control_every_method() {
     assert!(calls.contains(&format!("configure {:?}", run_config())));
     assert!(calls.contains(&format!("history {q:?}")));
     assert!(calls.contains(&format!("records {rq:?}")));
+    assert!(calls.contains(&format!("records {rq2:?}")));
     assert!(calls.contains(&format!("calibrate_od {cal:?}")));
     assert!(calls.contains(&format!("join_experiment {:?}", experiment_ref())));
     assert_eq!(calls.last().unwrap(), "leave_experiment");

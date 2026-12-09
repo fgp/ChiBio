@@ -3,16 +3,18 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use chibio_api::control::RecordFilter;
 use chibio_api::data::Record;
 use chibio_api::ids::DeviceId;
 use chibio_api::vars::Value;
 use chibio_clock::EpochMs;
+use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::convert::{RECORD_COLUMNS, RecordRow, VType, value_from};
+use super::convert::{KIND_SAMPLE, RECORD_COLUMNS, RecordRow, VType, kind_of_name, value_from};
 use super::reactor::{RunConfig, load_run_config};
 use super::supervisor::{DeviceInfo, ExperimentMeta, read_devices, read_experiment};
-use super::{Result, open_ro};
+use super::{DbError, Result, open_ro};
 
 /// A segment of a device's stream with its clock correction state
 /// (STATE.md §4, §6.3).
@@ -55,6 +57,69 @@ pub(crate) fn read_records(conn: &Connection, dev: i64, after: u64, limit: Optio
         .map(|r| {
             let v = values.remove(&r.seq);
             r.into_record(v)
+        })
+        .collect()
+}
+
+/// Records of `dev` that pass `filter`: with `before` `Some(b)` the ones with
+/// `seq < b`, newest first; else those with `seq > after`, oldest first; at
+/// most `limit` either way. A scan with a filter walks the primary key (the
+/// `records_event` index serves `events` filters), stopping at `limit`
+/// matches.
+pub(crate) fn query_records(
+    conn: &Connection,
+    dev: i64,
+    after: u64,
+    before: Option<u64>,
+    filter: &RecordFilter,
+    limit: usize,
+) -> Result<Vec<Record>> {
+    if before.is_none() && filter.is_empty() {
+        return read_records(conn, dev, after, Some(limit));
+    }
+    filter.validate().map_err(DbError::Invalid)?;
+    let mut sql = format!(
+        "SELECT {RECORD_COLUMNS} FROM records WHERE dev = ?1 AND seq {} ?2",
+        if before.is_some() { "<" } else { ">" }
+    );
+    let bound = before.unwrap_or(after);
+    let mut args: Vec<SqlValue> = vec![dev.into(), (bound.min(i64::MAX as u64) as i64).into()];
+    let mut add_list = |col: &str, items: Vec<SqlValue>| {
+        if items.is_empty() {
+            return;
+        }
+        let first = args.len() + 1;
+        let marks: Vec<String> = (first..first + items.len()).map(|n| format!("?{n}")).collect();
+        sql.push_str(&format!(" AND {col} IN ({})", marks.join(",")));
+        args.extend(items);
+    };
+    add_list("kind", filter.kinds.iter().map(|k| kind_of_name(k).into()).collect());
+    add_list("event", filter.events.iter().map(|e| e.clone().into()).collect());
+    add_list("source", filter.sources.iter().map(|s| s.clone().into()).collect());
+    sql.push_str(if before.is_some() { " ORDER BY seq DESC" } else { " ORDER BY seq" });
+    sql.push_str(&format!(" LIMIT {limit}"));
+    let mut st = conn.prepare_cached(&sql)?;
+    let rows: Vec<RecordRow> =
+        st.query_map(rusqlite::params_from_iter(args), RecordRow::from_row)?.collect::<std::result::Result<_, _>>()?;
+    drop(st);
+    let mut vst = conn.prepare_cached(
+        "SELECT v.name, v.type, sv.value FROM sample_values sv JOIN variables v ON v.var = sv.var
+         WHERE sv.dev = ?1 AND sv.seq = ?2",
+    )?;
+    rows.into_iter()
+        .map(|r| {
+            let values = if r.kind == KIND_SAMPLE {
+                let mut m = BTreeMap::new();
+                let mut q = vst.query(params![dev, r.seq])?;
+                while let Some(x) = q.next()? {
+                    let t: String = x.get(1)?;
+                    m.insert(x.get::<_, String>(0)?, value_from(VType::parse(&t)?, x.get_ref(2)?)?);
+                }
+                Some(m)
+            } else {
+                None
+            };
+            r.into_record(values)
         })
         .collect()
 }
@@ -133,6 +198,23 @@ impl DbReader {
     pub fn records(&self, device: &DeviceId, after: u64, limit: Option<usize>) -> Result<Vec<Record>> {
         match dev_of(&self.conn, device)? {
             Some(dev) => read_records(&self.conn, dev, after, limit),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Records of `device` that pass `filter` (see [`query_records`]):
+    /// backward (`before` = `Some(b)`: `seq < b`, newest first) or forward
+    /// (`seq > after`), at most `limit`.
+    pub fn query_records(
+        &self,
+        device: &DeviceId,
+        after: u64,
+        before: Option<u64>,
+        filter: &RecordFilter,
+        limit: usize,
+    ) -> Result<Vec<Record>> {
+        match dev_of(&self.conn, device)? {
+            Some(dev) => query_records(&self.conn, dev, after, before, filter, limit),
             None => Ok(Vec::new()),
         }
     }

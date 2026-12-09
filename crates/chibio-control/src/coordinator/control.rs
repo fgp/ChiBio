@@ -143,35 +143,61 @@ impl ReactorControl for Coordinator {
     }
 
     fn records(&self, query: RecordQuery) -> ControlResult<RecordPage> {
+        let invalid = |message: String| ControlError::InvalidArgument { message };
         if !(1..=1000).contains(&query.limit) {
-            return Err(ControlError::InvalidArgument {
-                message: format!("limit {} not in 1..=1000", query.limit),
-            });
+            return Err(invalid(format!("limit {} not in 1..=1000", query.limit)));
+        }
+        query.filter.validate().map_err(invalid)?;
+        if query.before_seq.is_some() && query.after_seq != 0 {
+            return Err(invalid("before_seq and after_seq cannot be combined".into()));
         }
         let i = &self.inner;
         let limit = query.limit as usize;
+        let filter = &query.filter;
         let last_seq = i.sink.last_seq();
-        if let Some(records) = i.sink.tail_after(query.after_seq, limit) {
+        // The database part (older than the in-memory tail) is read through
+        // a read-only connection, safe while the writer works.
+        let db_reader = || {
+            let folder = i
+                .status
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .experiment
+                .as_ref()
+                .map(|e| e.folder.clone());
+            folder
+                .map(|f| DbReader::open(&i.exps.db_path(&f)).map_err(super::io_error))
+                .transpose()
+        };
+        if let Some(before) = query.before_seq {
+            // Newest first: the tail, then the database below it.
+            let before = if before == 0 { u64::MAX } else { before };
+            let (mut records, tail_first) = i.sink.tail_before(before, limit, filter);
+            let bound = before.min(tail_first.unwrap_or(u64::MAX));
+            if records.len() < limit && bound > 1 {
+                if let Some(r) = db_reader()? {
+                    let rest = limit - records.len();
+                    records.extend(
+                        r.query_records(&i.device, 0, Some(bound), filter, rest)
+                            .map_err(super::io_error)?,
+                    );
+                }
+            }
             return Ok(RecordPage { records, last_seq });
         }
-        // Older than the in-memory tail: read the database (read-only
-        // connection, safe while the writer works), then the newer records
-        // from memory.
-        let folder = i
-            .status
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .experiment
-            .as_ref()
-            .map(|e| e.folder.clone());
-        let Some(folder) = folder else {
+        if let Some(records) = i.sink.tail_after(query.after_seq, limit, filter) {
+            return Ok(RecordPage { records, last_seq });
+        }
+        // Older than the in-memory tail: the database, then the newer
+        // records from memory.
+        let Some(reader) = db_reader()? else {
             return Ok(RecordPage {
                 records: Vec::new(),
                 last_seq,
             });
         };
-        let mut records = DbReader::open(&i.exps.db_path(&folder))
-            .and_then(|r| r.records(&i.device, query.after_seq, Some(limit)))
+        let mut records = reader
+            .query_records(&i.device, query.after_seq, None, filter, limit)
             .map_err(super::io_error)?;
         if records.len() < limit {
             let after = records.last().map(|r| r.seq).unwrap_or(query.after_seq);
@@ -179,6 +205,7 @@ impl ReactorControl for Coordinator {
                 i.sink
                     .tail_newer(after)
                     .into_iter()
+                    .filter(|r| filter.matches(r))
                     .take(limit - records.len()),
             );
         }

@@ -38,6 +38,8 @@ mod supervisor;
 mod crash_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod read_tests;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

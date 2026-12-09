@@ -19,7 +19,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use chibio_api::control::{
     ControlService, CreateExperiment, ExportRequest, HistoryQuery, MeasureRequest, ReactorControl,
-    RecordQuery, RunConfig, ScriptSource, ScriptSpec,
+    RecordFilter, RecordQuery, RunConfig, ScriptSource, ScriptSpec,
 };
 use chibio_api::hal::{Controller, HalAdmin, Reactor};
 use chibio_api::ids::{DeviceId, Slot};
@@ -192,6 +192,23 @@ enum ReactorCmd {
         /// Keep polling for new records.
         #[arg(long)]
         follow: bool,
+        /// Newest first: the LIMIT newest records (older than --before).
+        #[arg(long)]
+        newest: bool,
+        /// Newest first, only records with seq < BEFORE (implies --newest).
+        #[arg(long)]
+        before: Option<u64>,
+        /// Only these record kinds (sample, event, clock_confirmed,
+        /// clock_unresolved); repeatable.
+        #[arg(long)]
+        kind: Vec<String>,
+        /// Only these events (script_failed, ...); repeatable.
+        #[arg(long)]
+        event: Vec<String>,
+        /// Only records of these sources (a script, runtime, manual, hal);
+        /// repeatable.
+        #[arg(long)]
+        source: Vec<String>,
     },
     /// The UI history (≤ 200 points).
     History {
@@ -877,31 +894,64 @@ fn reactor(ctx: &Ctx, device: &str, cmd: ReactorCmd) -> Result<bool> {
             limit,
             tail,
             follow,
+            newest,
+            before,
+            kind,
+            event,
+            source,
         } => {
+            let filter = RecordFilter {
+                kinds: kind,
+                events: event,
+                sources: source,
+            };
+            let show = |recs: &[chibio_api::data::Record]| -> Result<()> {
+                for r in recs {
+                    if ctx.json {
+                        println!("{}", serde_json::to_string(r)?);
+                    } else {
+                        println!("{}", fmt::record_line(r));
+                    }
+                }
+                Ok(())
+            };
+            if newest || before.is_some() {
+                let page = rc.records(RecordQuery {
+                    limit: limit.clamp(1, 1000),
+                    before_seq: Some(before.unwrap_or(0)),
+                    filter,
+                    ..Default::default()
+                })?;
+                return show(&page.records).map(|()| true);
+            }
             let mut after = after;
-            if tail {
+            if tail && filter.is_empty() {
                 let last = rc
                     .records(RecordQuery {
                         after_seq: u64::MAX - 1,
                         limit: 1,
+                        ..Default::default()
                     })?
                     .last_seq;
                 after = last.saturating_sub(limit as u64);
+            } else if tail {
+                // With a filter "the last LIMIT" means the newest matches.
+                let page = rc.records(RecordQuery {
+                    limit: limit.clamp(1, 1000),
+                    before_seq: Some(0),
+                    filter: filter.clone(),
+                    ..Default::default()
+                })?;
+                after = page.records.last().map(|r| r.seq - 1).unwrap_or(0);
             }
             loop {
                 let page = rc.records(RecordQuery {
                     after_seq: after,
                     limit: limit.clamp(1, 1000),
+                    filter: filter.clone(),
+                    ..Default::default()
                 })?;
-                if ctx.json {
-                    for r in &page.records {
-                        println!("{}", serde_json::to_string(r)?);
-                    }
-                } else {
-                    for r in &page.records {
-                        println!("{}", fmt::record_line(r));
-                    }
-                }
+                show(&page.records)?;
                 if let Some(r) = page.records.last() {
                     after = r.seq;
                 }

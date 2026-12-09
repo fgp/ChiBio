@@ -78,7 +78,7 @@ fn call_latency() {
         rcl.status().unwrap();
     });
     bench("Reactor records() (4 records)", n, || {
-        rcl.records(chibio_api::control::RecordQuery { after_seq: 0, limit: 10 }).unwrap();
+        rcl.records(chibio_api::control::RecordQuery { after_seq: 0, limit: 10, ..Default::default() }).unwrap();
     });
 
     // throughput with 4 concurrent callers on one connection

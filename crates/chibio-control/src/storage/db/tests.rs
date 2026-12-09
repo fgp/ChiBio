@@ -83,7 +83,7 @@ pub(crate) fn ckpt(last_commit_wall: i64, marker: i64) -> CheckpointData {
     }
 }
 
-fn run_config() -> RunConfig {
+pub(crate) fn run_config() -> RunConfig {
     RunConfig {
         first_start: EpochMs(1_796_800_001_000),
         initial_values: [("thermostat.target".parse().unwrap(), Value::Float(30.0))].into(),
@@ -91,7 +91,7 @@ fn run_config() -> RunConfig {
     }
 }
 
-fn now() -> EpochMs {
+pub(crate) fn now() -> EpochMs {
     EpochMs(1_796_800_100_000)
 }
 

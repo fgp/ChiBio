@@ -214,6 +214,28 @@ the completions of timed actions to the reactor process.
   after it ended. At most 64 KiB (`InvalidArgument` beyond); empty text
   clears. The notes are `ExperimentFile.notes` (flattened into
   `ExperimentInfo`, default `""`).
+* `ReactorControl::records(RecordQuery)` gains a filter and a backward
+  direction (B6). `RecordQuery { after_seq, limit, before_seq: Option<u64>,
+  filter: RecordFilter { kinds, events, sources } }`; the new fields default
+  to "forward, unfiltered", so old callers are unaffected.
+  * `before_seq = None`: records with `seq > after_seq`, oldest first.
+    `before_seq = Some(n)`: records with `seq < n`, **newest first**;
+    `Some(0)` starts at the newest ("the newest N events"); page on with the
+    `seq` of the last (oldest) record of the page; an empty page = nothing
+    older. Combined with `after_seq != 0`: `InvalidArgument`.
+  * The three lists restrict the result when not empty: a record must match
+    every non-empty list (and be in one entry of it). `kinds` are `sample`,
+    `event`, `clock_confirmed`, `clock_unresolved` (others:
+    `InvalidArgument`); `events` are event names (only event records have
+    one); `sources` the record's `source`. `limit` stays 1–1000 and counts
+    matching records; a filtered page is short only at the end of the stream.
+  * Served from the in-memory tail where it reaches, else from the database
+    through a read-only connection (SQL `WHERE`, `LIMIT`). The `events`
+    filter uses the `records_event (dev, event)` index; a `kinds` or
+    `sources` filter walks the primary key backwards or forwards until it has
+    `limit` matches, so a rare match in a long run is a long scan. A client
+    that wants that without the reactor process (the web service) reads the
+    database itself with the shared read crate (docs/UI-BACKEND.md B4).
 
 ## 9. Fallback: hand-rolled JSON RPC
 

@@ -77,6 +77,16 @@ pub(crate) const KIND_EVENT: i64 = 1;
 pub(crate) const KIND_CLOCK_CONFIRMED: i64 = 2;
 pub(crate) const KIND_CLOCK_UNRESOLVED: i64 = 3;
 
+/// The `kind` code of a record kind name (validated by `RecordFilter::validate`).
+pub(crate) fn kind_of_name(n: &str) -> i64 {
+    match n {
+        "sample" => KIND_SAMPLE,
+        "event" => KIND_EVENT,
+        "clock_confirmed" => KIND_CLOCK_CONFIRMED,
+        _ => KIND_CLOCK_UNRESOLVED,
+    }
+}
+
 pub(crate) fn kind_code(b: &RecordBody) -> i64 {
     match b {
         RecordBody::Sample { .. } => KIND_SAMPLE,
