@@ -14,6 +14,17 @@
 //! 60 s). `full` mode: `synchronous=FULL`, default autocheckpoint, no ticker.
 //! Every 60 s one JSON line with the block device's write counters; at the
 //! end one summary line per child and a total.
+//!
+//! ```text
+//! sqlite_bench pages [--reactors 4] [--minutes 360] [--skip 60]
+//! ```
+//! `pages` (SQLITE-STORAGE-PLAN.md §16, see `pages.rs`) needs neither a device
+//! nor waiting: it replays the standard script's data rate against the old and
+//! the new checkpoint layout and reports, from the WAL file itself, the WAL
+//! frames (pages) per reactor commit with and without a checkpoint, and per
+//! WAL checkpoint the frames in the WAL and the pages written to the database.
+
+mod pages;
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -106,7 +117,10 @@ fn create(db: &str, page_size: u32, writers: usize, values: usize) {
     c.pragma_update(None, "journal_mode", "WAL").unwrap();
     c.pragma_update(None, "application_id", schema::APPLICATION_ID).unwrap();
     let tx = c.transaction().unwrap();
+    // The S0 layout (schema 2; the checkpoint table was a pair of text rows).
     tx.execute_batch(schema::SCHEMA_V1).unwrap();
+    let schema::Migration::Sql(m) = &schema::MIGRATIONS[0] else { unreachable!() };
+    tx.execute_batch(m).unwrap();
     // S0 ran with a stored UI history (dropped from the schema afterwards:
     // it is rebuilt from the records); kept here to reproduce the numbers.
     tx.execute_batch(
@@ -133,7 +147,7 @@ fn create(db: &str, page_size: u32, writers: usize, values: usize) {
         ])
         .unwrap();
     }
-    tx.pragma_update(None, "user_version", schema::SCHEMA_VERSION).unwrap();
+    tx.pragma_update(None, "user_version", 2).unwrap();
     tx.commit().unwrap();
     c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
 }
@@ -386,6 +400,7 @@ fn main() {
         Some("run") => run(&args),
         Some("writer") => writer(&args),
         Some("ticker") => ticker(&args),
-        _ => eprintln!("usage: sqlite_bench run|writer|ticker …"),
+        Some("pages") => pages::run(&args),
+        _ => eprintln!("usage: sqlite_bench run|writer|ticker|pages …"),
     }
 }

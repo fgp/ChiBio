@@ -58,7 +58,6 @@ pub(crate) fn ckpt(last_commit_wall: i64, marker: i64) -> CheckpointData {
     CheckpointData {
         run: RunCheckpoint {
             schema: SCHEMA_VERSION,
-            lifecycle: None,
             active: vec![],
             last_runs: BTreeMap::new(),
             elapsed_s: marker as f64,
@@ -173,7 +172,7 @@ fn reactor_round_trip_and_resume() {
     let rep = r
         .commit(&Commit { now: now(), run_config: Some(&rc), records: &records, checkpoint: Some(&ck) })
         .unwrap();
-    assert_eq!(rep, CommitReport { last_seq: 7, checkpoint_seq: Some(1) });
+    assert_eq!(rep, CommitReport { last_seq: 7, checkpoint_seq: Some(7) });
     assert!(r.joined());
     assert_eq!(r.records(0, None).unwrap(), records);
     assert_eq!(r.records(2, Some(2)).unwrap(), records[2..4].to_vec());
@@ -185,9 +184,8 @@ fn reactor_round_trip_and_resume() {
     assert_eq!(l.joined_at, Some(rc.first_start));
     assert_eq!(l.run_config, Some(rc));
     assert_eq!(l.last_seq, 7);
-    assert!(l.fallbacks.is_empty());
     let c = l.checkpoint.unwrap();
-    assert_eq!((c.seq, c.last_record_seq, c.written_at), (1, 7, now()));
+    assert_eq!((c.last_record_seq, c.written_at), (7, now()));
     assert_eq!(c.data, ck);
     let reader = DbReader::open(&p).unwrap();
     assert_eq!(reader.records(&dev(DEV_A), 0, None).unwrap(), records);
@@ -234,42 +232,84 @@ fn invalid_records_are_refused_before_writing() {
 }
 
 #[test]
-fn checkpoint_retention_and_fallback() {
+fn checkpoint_is_one_row_per_device_overwritten_in_place() {
     let tmp = tempfile::tempdir().unwrap();
     let (p, _s) = new_db(tmp.path());
-    let mut r = ReactorDb::open(&p, &dev(DEV_A)).unwrap();
+    let mut a = ReactorDb::open(&p, &dev(DEV_A)).unwrap();
+    let mut b = ReactorDb::open(&p, &dev(DEV_B)).unwrap();
     for i in 1..=5u64 {
         let recs = vec![sample(i, &[("a.b", Value::Int(i as i64))])];
         let ck = ckpt(1_796_800_000_000 + i as i64, i as i64);
-        let rep = r.commit(&Commit { records: &recs, checkpoint: Some(&ck), ..Commit::at(now()) }).unwrap();
+        let rep = a
+            .commit(&Commit { records: &recs, checkpoint: Some(&ck), ..Commit::at(EpochMs(i as i64)) })
+            .unwrap();
         assert_eq!(rep.checkpoint_seq, Some(i));
+        if i == 2 {
+            b.commit(&Commit { checkpoint: Some(&ckpt(7, 77)), ..Commit::at(EpochMs(9)) }).unwrap();
+        }
+        let n: i64 = a.connection().query_row("SELECT count(*) FROM checkpoints", [], |x| x.get(0)).unwrap();
+        assert_eq!(n, if i >= 2 { 2 } else { 1 }, "one row per device");
     }
-    let seqs: Vec<i64> = {
-        let mut st = r.connection().prepare("SELECT seq FROM checkpoints ORDER BY seq").unwrap();
-        st.query_map([], |x| x.get(0)).unwrap().map(|x| x.unwrap()).collect()
-    };
-    assert_eq!(seqs, vec![4, 5]);
-    // A newest checkpoint that does not deserialise: fall back to the previous one.
-    r.connection().execute("UPDATE checkpoints SET run = '{\"schema\": 1}' WHERE seq = 5", []).unwrap();
-    let l = r.load().unwrap();
-    let c = l.checkpoint.unwrap();
-    assert_eq!((c.seq, c.last_record_seq), (4, 4));
-    assert_eq!(c.data.run.elapsed_s, 4.0);
-    assert_eq!(l.fallbacks.len(), 1);
-    assert_eq!((l.fallbacks[0].bad_seq, l.fallbacks[0].used_seq), (5, 4));
-    assert_eq!(l.last_seq, 5);
-    // Neither: do not resume.
-    r.connection().execute("UPDATE checkpoints SET script_state = '[' WHERE seq = 4", []).unwrap();
-    match r.load() {
-        Err(DbError::NoValidCheckpoint { errors }) => assert_eq!(errors.iter().map(|e| e.0).collect::<Vec<_>>(), vec![5, 4]),
-        other => panic!("{other:?}"),
-    }
-    // Checkpoint numbers continue after a reopen (never reused).
+    let c = a.load().unwrap().checkpoint.unwrap();
+    assert_eq!((c.last_record_seq, c.written_at, c.data.run.elapsed_s), (5, EpochMs(5), 5.0));
+    assert_eq!(c.data, ckpt(1_796_800_000_005, 5));
+    // The other device's row is untouched.
+    assert_eq!(b.load().unwrap().checkpoint.unwrap().data.run.elapsed_s, 77.0);
+    // The row is a compressed blob, not clear text.
+    let (ty, len): (String, i64) = a
+        .connection()
+        .query_row("SELECT typeof(data), length(data) FROM checkpoints WHERE dev = 1", [], |x| Ok((x.get(0)?, x.get(1)?)))
+        .unwrap();
+    assert_eq!(ty, "blob");
+    assert!(len < serde_json::to_vec(&c.data).unwrap().len() as i64, "compressed");
+    // A reopen continues; there is still one row.
+    let mut a = ReactorDb::open(&p, &dev(DEV_A)).unwrap();
+    a.commit(&Commit { checkpoint: Some(&ckpt(1, 6)), ..Commit::at(EpochMs(6)) }).unwrap();
+    let n: i64 = a
+        .connection()
+        .query_row("SELECT count(*) FROM checkpoints WHERE dev = 1", [], |x| x.get(0))
+        .unwrap();
+    assert_eq!(n, 1);
+    let c = a.load().unwrap().checkpoint.unwrap();
+    assert_eq!((c.last_record_seq, c.data.run.elapsed_s), (5, 6.0));
+}
+
+#[test]
+fn an_undecodable_checkpoint_is_an_error_not_a_fallback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (p, _s) = new_db(tmp.path());
     let mut r = ReactorDb::open(&p, &dev(DEV_A)).unwrap();
-    let ck = ckpt(1, 6);
-    assert_eq!(r.commit(&Commit { checkpoint: Some(&ck), ..Commit::at(now()) }).unwrap().checkpoint_seq, Some(6));
-    let c = r.load().unwrap().checkpoint.unwrap();
-    assert_eq!((c.seq, c.last_record_seq), (6, 5));
+    for i in 1..=2u64 {
+        r.commit(&Commit {
+            records: &[sample(i, &[])],
+            checkpoint: Some(&ckpt(1, i as i64)),
+            ..Commit::at(now())
+        })
+        .unwrap();
+    }
+    let valid_zlib_wrong_json = chibio_store_read::checkpoint::compress_checkpoint_json(b"{\"run\": 1}").unwrap();
+    for bad in [&b"not zlib at all"[..], &valid_zlib_wrong_json[..], &[][..]] {
+        r.connection().execute("UPDATE checkpoints SET data = ?1", [bad]).unwrap();
+        match r.load() {
+            Err(DbError::BadCheckpoint(e)) => assert!(!e.is_empty()),
+            other => panic!("{other:?}"),
+        }
+    }
+    // A flipped byte in a real blob is caught (zlib checksum or JSON).
+    r.commit(&Commit { checkpoint: Some(&ckpt(1, 3)), ..Commit::at(now()) }).unwrap();
+    let mut blob: Vec<u8> = r.connection().query_row("SELECT data FROM checkpoints", [], |x| x.get(0)).unwrap();
+    let mid = blob.len() / 2;
+    blob[mid] ^= 0xff;
+    r.connection().execute("UPDATE checkpoints SET data = ?1", [&blob]).unwrap();
+    assert!(matches!(r.load(), Err(DbError::BadCheckpoint(_))));
+    // A wrong data schema is refused too.
+    let mut ck = ckpt(1, 4);
+    ck.vars.schema = 99;
+    r.commit(&Commit { checkpoint: Some(&ck), ..Commit::at(now()) }).unwrap();
+    assert!(matches!(r.load(), Err(DbError::BadCheckpoint(_))));
+    // The next good checkpoint overwrites it and resume works again.
+    r.commit(&Commit { checkpoint: Some(&ckpt(1, 5)), ..Commit::at(now()) }).unwrap();
+    assert_eq!(r.load().unwrap().checkpoint.unwrap().data.run.elapsed_s, 5.0);
 }
 
 #[test]
@@ -374,11 +414,11 @@ fn failure_inside_the_transaction_rolls_back_everything() {
     let (p, _s) = new_db(tmp.path());
     let mut r = ReactorDb::open(&p, &dev(DEV_A)).unwrap();
     r.commit(&Commit { records: &[sample(1, &[])], ..Commit::at(now()) }).unwrap();
-    // Someone else (a bug) took checkpoint seq 1: our checkpoint insert fails
-    // after the records and a new variable were inserted.
+    // Our checkpoint write fails after the records and a new variable were
+    // inserted (a trigger stands in for any error).
     let other = Connection::open(&p).unwrap();
     other
-        .execute("INSERT INTO checkpoints VALUES (1, 1, 0, 0, '{}', '{}', '{}')", [])
+        .execute_batch("CREATE TRIGGER boom BEFORE INSERT ON checkpoints BEGIN SELECT RAISE(ABORT, 'boom'); END;")
         .unwrap();
     let recs = vec![sample(2, &[("new.var", Value::Float(1.0))])];
     let ck = ckpt(1, 1);
@@ -386,9 +426,9 @@ fn failure_inside_the_transaction_rolls_back_everything() {
     assert_eq!(r.last_seq(), 1);
     let n: i64 = other.query_row("SELECT count(*) FROM variables", [], |x| x.get(0)).unwrap();
     assert_eq!(n, 0);
-    // Remove the intruder; the same commit goes through, and the variable id
+    // Remove the trigger; the same commit goes through, and the variable id
     // of the rolled-back attempt is not used from the cache.
-    other.execute("DELETE FROM checkpoints", []).unwrap();
+    other.execute_batch("DROP TRIGGER boom").unwrap();
     other.execute("INSERT INTO variables (var, name, type) VALUES (1, 'squatter', 'int')", []).unwrap();
     r.commit(&Commit { records: &recs, checkpoint: Some(&ck), ..Commit::at(now()) }).unwrap();
     assert_eq!(DbReader::open(&p).unwrap().records(&dev(DEV_A), 1, None).unwrap(), recs);

@@ -10,9 +10,7 @@ use crate::storage::export_csv;
 #[test]
 fn standard_experiment_48h() {
     let hours = 48.0;
-    let mut rig = Rig::with_poll(Duration::from_secs(10));
-    rig.checkpoint_interval_s = crate::storage::StorageConfig::default().checkpoint_interval_s;
-    assert_eq!(rig.checkpoint_interval_s, 900);
+    let rig = Rig::with_poll(Duration::from_secs(10));
     let c = rig.coordinator();
     assert!(matches!(
         c.status().unwrap().run_state,
@@ -36,19 +34,15 @@ fn standard_experiment_48h() {
     rig.run_for(10.0); // past the cycle's settling pause
     assert!(rig.sim.output_level(Slot::M0, Output::Stir).unwrap() > 0.0);
 
-    // Checkpoints: at most one per 15 min (plus the forced first one).
+    // The checkpoint rides in the records' commit (every minute while
+    // dirty) and is one row, overwritten: the stored one is the latest.
     let st = c.status().unwrap();
-    let ckpts = st.last_checkpoint.as_ref().unwrap().seq;
-    let quarters = (hours * 4.0) as u64;
-    assert!(ckpts <= quarters + 2, "{ckpts} checkpoints in {quarters} × 15 min");
-    assert!(
-        ckpts >= quarters - 2,
-        "only {ckpts} checkpoints in {quarters} × 15 min (dirty every minute)"
-    );
-    // Only the two newest are kept.
+    let last = st.last_checkpoint.as_ref().unwrap();
     let kept = db_checkpoints(&rig);
-    assert_eq!(kept.len(), 2, "{kept:?}");
-    assert_eq!(kept[1].0, ckpts);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].0, last.seq);
+    let newest = db_records(&rig).last().unwrap().seq;
+    assert!(newest - kept[0].0 < 40, "the checkpoint is at most a flush old: {} vs {newest}", kept[0].0);
     let rc = crate::storage::db::DbReader::open(&rig.exps.db_path(&rig.exp.folder))
         .unwrap()
         .run_config(&rig.id)

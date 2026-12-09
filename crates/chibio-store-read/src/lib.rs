@@ -10,6 +10,7 @@
 //! |---|---|
 //! | [`DbReader`] | a read-only connection: experiment row, devices, records (filtered, forward or backward), segments, run configuration |
 //! | [`corrections`] | [`ClockCorrections`]: applying `clock_confirmed` / `clock_unresolved` |
+//! | [`checkpoint`] | the stored controller checkpoint (compressed JSON, one row per device): [`read_checkpoint`] |
 //! | [`history`] | [`history_range`]: downsampled min/max/mean per bucket over a `t_exp` range |
 //!
 //! # Reader rules (docs/STATE.md §14)
@@ -21,6 +22,7 @@
 //! [`DbError::UnsupportedVersion`]). The `-shm` file of a WAL database
 //! must be writable: the reader needs write access to the experiment folder.
 
+pub mod checkpoint;
 pub mod corrections;
 mod convert;
 pub mod history;
@@ -35,11 +37,12 @@ pub use convert::{
     KIND_CLOCK_CONFIRMED, KIND_CLOCK_UNRESOLVED, KIND_EVENT, KIND_SAMPLE, RECORD_COLUMNS, RecordRow, VType, kind_of_name,
     value_from,
 };
+pub use checkpoint::{CheckpointData, StoredCheckpoint, decode_checkpoint, encode_checkpoint, read_checkpoint};
 pub use corrections::{ClockCorrections, CorrectedTime, TimeState};
 pub use history::{HistoryRange, RangePoint, RangeSeries, ReadLimits, history_range, history_range_with};
 pub use read::{
     DbReader, DeviceInfo, ExperimentMeta, RunConfig, ScriptRow, SegmentInfo, dev_of, last_seq, load_run_config,
-    newest_commit_wall, query_records, read_devices, read_experiment, read_records, read_segments,
+    query_records, read_devices, read_experiment, read_records, read_segments,
 };
 
 /// `PRAGMA application_id` of an experiment database: `'CHIB'`.
@@ -47,7 +50,7 @@ pub const APPLICATION_ID: i32 = 0x4348_4942;
 
 /// The schema version this build writes and reads (history in
 /// `chibio_control::storage::db::schema`).
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 
 /// How long a connection waits for a lock before the call fails with a busy
 /// error (writers retry at the next flush, readers report it).
@@ -75,10 +78,9 @@ pub enum DbError {
     /// Bad argument or inconsistent content.
     #[error("{0}")]
     Invalid(String),
-    /// Checkpoints exist but none deserialises; the run must not resume.
-    /// `errors` lists `(seq, reason)`, newest first.
-    #[error("no valid checkpoint ({} tried)", errors.len())]
-    NoValidCheckpoint { errors: Vec<(u64, String)> },
+    /// The stored checkpoint does not decode; the run must not resume.
+    #[error("the stored checkpoint is not valid: {0}")]
+    BadCheckpoint(String),
     /// A statement exceeded its time limit and was interrupted
     /// ([`history::ReadLimits::statement_timeout`]).
     #[error("query timed out after {0:?}")]

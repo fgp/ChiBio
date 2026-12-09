@@ -8,7 +8,8 @@ use chibio_api::time::ClockTrust;
 use chibio_clock::EpochMs;
 use rusqlite::{Connection, TransactionBehavior, params};
 
-use chibio_store_read::{newest_commit_wall, read_devices, read_experiment};
+use chibio_store_read::checkpoint::newest_commit_wall;
+use chibio_store_read::{read_devices, read_experiment};
 
 use super::{DbError, DeviceInfo, ExperimentMeta, Result, json_err, open_rw, schema, wal_bytes, wal_checkpoint};
 
@@ -82,7 +83,7 @@ impl SupervisorDb {
             let tx = conn.transaction()?;
             tx.execute_batch(schema::SCHEMA_V1)?;
             for m in schema::MIGRATIONS {
-                tx.execute_batch(m)?;
+                m.apply(&tx)?;
             }
             tx.execute(
                 "INSERT INTO experiment (id, folder, name, created, created_clock, ended) VALUES (1, ?1, ?2, ?3, ?4, ?5)",
@@ -108,7 +109,7 @@ impl SupervisorDb {
         if version < schema::SCHEMA_VERSION {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             for m in &schema::MIGRATIONS[(version - 1) as usize..] {
-                tx.execute_batch(m)?;
+                m.apply(&tx)?;
             }
             tx.pragma_update(None, "user_version", schema::SCHEMA_VERSION)?;
             tx.commit()?;
@@ -215,7 +216,7 @@ impl SupervisorDb {
     /// Newest `last_commit_wall` over every device's checkpoints (clock
     /// trust check, REFACTORING.md §5.5).
     pub fn newest_commit_wall(&self) -> Result<Option<EpochMs>> {
-        newest_commit_wall(&self.conn)
+        newest_commit_wall(&self.conn, schema::SCHEMA_VERSION)
     }
 
     /// The connection, for ad-hoc queries (export, tests).

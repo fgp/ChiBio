@@ -490,6 +490,12 @@ impl DataSink {
         }
     }
 
+    /// When the next periodic commit is due (`flush_interval` after the last
+    /// commit), whether or not records are waiting.
+    pub fn flush_due_at(&self) -> MonoTime {
+        lock(&self.last_flush).saturating_add(self.flush_interval)
+    }
+
     /// When the next periodic flush is due (`None`: nothing waiting).
     pub fn next_flush(&self) -> Option<MonoTime> {
         let f = lock(&self.fast);

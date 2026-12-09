@@ -477,16 +477,33 @@ fn kill_tests() {
     wait_for("M0 resumed", Duration::from_secs(30), || {
         running(&r0).then_some(())
     });
-    // The active set goes into the checkpoints on the normal 15 min interval
-    // (docs/UI-BACKEND.md B1.2: no extra checkpoint at an activation), so the
-    // newest checkpoint of a process killed minutes after the join knows no
-    // active script: the user activates them again.
-    // The calibration is in `persist`, which is checkpointed the same way, so
-    // the cycle needs a new one too.
+    // The active set and the calibration go into the checkpoint with the
+    // periodic 60 s commit (docs/UI-BACKEND.md B1.2: none at an activation), so
+    // depending on the timing the respawned process resumes with them or
+    // knows none: what is not active (or not calibrated) is brought back by
+    // the user, as here.
+    let inactive = |n: &str| {
+        r0.status().unwrap().scripts.iter().any(|x| {
+            x.name == n && matches!(x.state, chibio_api::control::ScriptState::Inactive)
+        })
+    };
     for n in ["thermostat", "probe"] {
-        r0.activate_script(n).unwrap();
+        if inactive(n) {
+            r0.activate_script(n).unwrap();
+        }
     }
-    calibrate_and_activate_cycle(&r0);
+    if var(&r0, "od_calibration.calibrated") != Some(Value::Bool(true)) {
+        if inactive("od_calibration") {
+            calibrate_and_activate_cycle(&r0);
+        } else {
+            wait_for("the OD calibration settled", Duration::from_secs(120), || {
+                (var(&r0, "od_calibration.calibrated") == Some(Value::Bool(true))).then_some(())
+            });
+        }
+    }
+    if inactive("cycle") {
+        r0.activate_script("cycle").unwrap();
+    }
     probe_advances(&r0, 3, "M0's probe after the respawn");
     assert!(
         events(&all_records(&r0), "resume") >= 1,
@@ -613,7 +630,8 @@ fn kill_tests() {
                 |row| row.get(0),
             )
             .unwrap();
-        assert!((1..=2).contains(&ckpts), "{ckpts} checkpoints");
+        assert_eq!(ckpts, 1, "one checkpoint row per device");
+        assert!(r.checkpoint(d).unwrap().is_some(), "the checkpoint decodes");
         assert!(r.last_seq(d).unwrap() >= 1);
     }
     drop(r);

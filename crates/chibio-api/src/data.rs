@@ -227,16 +227,6 @@ pub struct ManifestFile {
     pub sha256: String,
 }
 
-/// Persisted lifecycle of a reactor run before B1 (docs/UI-BACKEND.md):
-/// `running` = every script active, `idle` = none. No longer written; read
-/// from older checkpoints only.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PersistedLifecycle {
-    Running,
-    Idle,
-}
-
 /// A timer of a script, persisted so `ev.dt` / `ev.missed` survive restarts.
 /// Times are experiment time (`t_exp`, seconds).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -268,13 +258,8 @@ pub enum PersistedScriptState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunCheckpoint {
     pub schema: u32,
-    /// Before B1 only (see [`PersistedLifecycle`]); not written any more.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lifecycle: Option<PersistedLifecycle>,
     /// The active scripts, restored without running their activation check
-    /// (a checkpoint exists only for a joined reactor). Use
-    /// [`active_set`](Self::active_set).
-    #[serde(default)]
+    /// (a checkpoint exists only for a joined reactor).
     pub active: Vec<String>,
     /// Accumulated experiment time at `last_commit_wall`, seconds.
     pub elapsed_s: f64,
@@ -293,29 +278,10 @@ pub struct RunCheckpoint {
     pub timers: BTreeMap<String, Vec<TimerState>>,
     /// Per script and handler: experiment time of its last run (also of
     /// inactive scripts, so `ev.first` / `ev.dt` survive a re-activation).
-    #[serde(default)]
     pub last_runs: BTreeMap<String, BTreeMap<String, f64>>,
     pub scripts: BTreeMap<String, PersistedScriptState>,
     /// Raw resource namespaces held by the `manual` owner.
     pub manual_owned: Vec<String>,
-}
-
-impl RunCheckpoint {
-    /// The scripts to re-activate on resume: the saved active set, or, for a
-    /// checkpoint written before B1, every script that is not failed if the
-    /// lifecycle was `running`.
-    pub fn active_set(&self) -> Vec<String> {
-        match self.lifecycle {
-            Some(PersistedLifecycle::Running) => self
-                .scripts
-                .iter()
-                .filter(|(_, s)| matches!(s, PersistedScriptState::Active))
-                .map(|(n, _)| n.clone())
-                .collect(),
-            Some(PersistedLifecycle::Idle) => Vec::new(),
-            None => self.active.clone(),
-        }
-    }
 }
 
 /// `script_state/<script>.json` in a checkpoint: the committed `state` map.
@@ -462,27 +428,6 @@ pub fn time_source_str(s: TimeSource) -> &'static str {
 mod tests {
     use super::*;
     use crate::ids::Slot;
-
-    #[test]
-    fn legacy_checkpoint_maps_to_an_active_set() {
-        let mut j = serde_json::json!({
-            "schema": 1, "lifecycle": "running", "elapsed_s": 1.0, "last_commit_wall": 1,
-            "last_commit_trusted": true, "segment": 0, "segment_tentative": false,
-            "unresolved_segments": [], "last_flushed_seq": 0, "timers": {},
-            "scripts": {"a": {"state": "active"}, "b": {"state": "failed", "error": "x"}},
-            "manual_owned": []
-        });
-        let cp: RunCheckpoint = serde_json::from_value(j.clone()).unwrap();
-        assert_eq!(cp.active_set(), vec!["a".to_string()]);
-        j["lifecycle"] = "idle".into();
-        let cp: RunCheckpoint = serde_json::from_value(j.clone()).unwrap();
-        assert!(cp.active_set().is_empty());
-        // New format: no lifecycle, an explicit set; round trip.
-        let cp = RunCheckpoint { lifecycle: None, active: vec!["b".into()], ..cp };
-        let back: RunCheckpoint = serde_json::from_str(&serde_json::to_string(&cp).unwrap()).unwrap();
-        assert_eq!(back.active_set(), vec!["b".to_string()]);
-        assert!(!serde_json::to_string(&cp).unwrap().contains("lifecycle"));
-    }
 
     #[test]
     fn record_json_shape() {
