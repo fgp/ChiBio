@@ -54,10 +54,10 @@ frozen between `BEGIN` and `COMMIT` (SIGSTOP, or blocked in eMMC I/O, which
 would block the others anyway); a commit that hits the busy timeout keeps
 its buffer and retries at the next flush, like any failed commit (§4).
 
-Writes: each reactor still commits its own batch (one fsync per reactor per
-flush); sharing saves one WAL and one stream of WAL checkpoints per reactor
-and the directory/inode churn. Merging all reactors into one commit would
-need a single writer process and is out of scope.
+Writes: **one fsync per minute for the whole experiment** (user decision,
+2026-12-09). Reactors commit without syncing; the supervisor makes their
+commits durable once a minute (§4). No single-writer process: every reactor
+keeps writing its own rows directly.
 
 Ownership by rows, not files: a reactor writes only rows with its
 `device_id`; the supervisor writes the `experiment` and `devices` rows
@@ -140,23 +140,48 @@ Design choices:
   not know.
 
 ## 4. Write path
-* Connection settings: `journal_mode=WAL`, `synchronous=FULL`,
-  `foreign_keys=ON`, `busy_timeout=5000`, `wal_autocheckpoint` default
-  (1000 pages).
-  `page_size` 4096 vs 1024 decided by measurement on the device (P0).
-* **Commit** = one `BEGIN IMMEDIATE … COMMIT`: insert the buffered records,
-  insert the checkpoint row (if due or forced), delete checkpoints older than
-  the two newest. The writer stays the single owner thread in the coordinator
-  (the sink's `writer` slot holds the DB writer instead of `RecordWriter`).
-* Flush cadence unchanged: every 60 s, at lifecycle changes, before a
-  checkpoint, at shutdown. Records not yet committed at a crash are lost
-  (≤ one flush interval), as today.
-* `seq` after resume = `MAX(seq) WHERE device_id = ?` + 1 — no reconciliation between
-  `last_flushed_seq` and packets, no `data_fallback`, no B9-style gaps.
-* A failed commit (disk full, I/O error) is rolled back by SQLite; the
-  buffer is kept and retried at the next flush; after N failures the run is
-  paused with an alert (same policy as a failed packet write today — check
-  coordinator behaviour and keep it).
+* **Reactor connections:** `journal_mode=WAL`, `synchronous=NORMAL`,
+  `wal_autocheckpoint=0`, `foreign_keys=ON`, `busy_timeout=5000`.
+  In WAL mode with `NORMAL` a commit appends the transaction to the WAL and
+  does **not** fsync; it is atomic and survives a crash of any process (the
+  data is in the page cache).
+* **Reactor commit** (every 60 s, at lifecycle changes, at shutdown): one
+  `BEGIN IMMEDIATE … COMMIT` with the buffered records, the checkpoint row
+  (if due or forced) and the deletion of checkpoints older than the two
+  newest. The writer stays the single owner thread in the coordinator (the
+  sink's `writer` slot holds the DB writer instead of `RecordWriter`).
+* **Durability tick (supervisor):** once per minute,
+  `PRAGMA wal_checkpoint(PASSIVE)` on its connection (`synchronous=NORMAL`):
+  SQLite fsyncs the WAL, copies the committed frames into the database and
+  fsyncs the database. This is the experiment's one sync per minute. Also
+  run after `create_experiment`/`end_experiment` and at clean shutdown.
+  The forced commits of a reactor (start, stop, leave, shutdown) ask the
+  supervisor for an immediate tick (`ControlService` call, best effort) so
+  they are durable within seconds.
+* **Fallback when the supervisor is down:** a reactor whose WAL exceeds a
+  size limit (e.g. 4 MB) or whose last tick is older than 5 min runs the
+  checkpoint itself. The WAL never grows without bound.
+* **Power loss:** at most the commits since the last tick are lost (≤ 1 min,
+  the same window as today's flush interval), for all reactors at once.
+  Consistency is kept: WAL frames are checksummed and only whole
+  transactions are replayed, so a reactor's records and its checkpoint are
+  kept or lost together; `synchronous=NORMAL` in WAL mode does not risk
+  corruption, only the last unsynced transactions.
+* **Unknown, measured in S0:** without fsync the kernel still writes dirty
+  pages back on its own (ext4 commits its journal every 5 s when metadata
+  changed; dirty data after `dirty_expire_centisecs`, 30 s). Whether this
+  writeback adds significant flash writes compared with one fsync per minute
+  is the main question for S0. If it does, options are `lazytime`-style
+  mount options (needs the user's permission, outside `/root/chibio`) or the
+  single-writer design (reactors send their batches over RPC to the
+  supervisor, which commits once per minute).
+* `seq` after resume = `MAX(seq) WHERE device_id = ?` + 1 — no reconciliation
+  between `last_flushed_seq` and packets, no `data_fallback`, no B9-style
+  gaps.
+* A failed commit (busy timeout, disk full, I/O error) is rolled back by
+  SQLite; the buffer is kept and retried at the next flush; after N failures
+  the run is paused with an alert (same policy as a failed packet write
+  today — check coordinator behaviour and keep it).
 
 ## 5. Read path
 * `ReactorControl::records` / `history`: indexed queries on the reactor's
@@ -222,7 +247,7 @@ converter can be added later if wanted.
 ## 10. Work packages
 | WP | Content | Done when |
 |---|---|---|
-| **S0** spike (device, no hardware) | rusqlite pinned + cross-built; a tiny bench binary in `/tmp` on the device runs the commit workload of 2–4 reactor writers on one database (1 commit/60 s each, compressed to e.g. 1/s) with page_size 4096 and 1024; measure bytes written via `/proc/diskstats` and busy waits | write volume per commit on eMMC known; page size chosen |
+| **S0** spike (device, no hardware) | rusqlite pinned + cross-built; a bench binary in `/tmp` on the device: 2–4 reactor writers (`synchronous=NORMAL`, no autocheckpoint) committing every 60 s plus one durability tick per minute, run in real time for ≥ 1 h (background writeback depends on real time, so no time compression); compare with `synchronous=FULL` per commit; page_size 4096 vs 1024; bytes written from `/proc/diskstats`, busy waits | flash writes/day of the tick design known; design confirmed or switched to the single writer |
 | **S1** `storage::db` | schema, open/migrate, reactor writer (commit records + checkpoint), supervisor writer (experiment/devices), readers, retention, recovery; unit + crash tests incl. several writer processes killed at random | host tests pass, clippy clean |
 | **S2** coordinator switch | sink/coordinator use the DB writer; `records`/`history` RPCs on SQL; run_config/scripts snapshot in DB; remove packets/checkpoint/io crash layer | `cargo test -p chibio-control` passes (all resume/lifecycle tests) |
 | **S3** supervisor + chibioctl | create/end/names/join list in the DB (replaces experiment.json), trust check, export via SQL, "old format" listing | supervisor tests + full_stack pass |
