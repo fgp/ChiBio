@@ -16,9 +16,9 @@ const CHARTS = [
     { names: ['cycle.growth_rate', 'growth_rate'], label: 'growth rate' },
   ] },
   { title: 'Temperatures', unit: '°C', series: [
-    { names: ['temp.ir', 'cycle.temp_ir'], label: 'IR (culture)' },
-    { names: ['temp.internal', 'cycle.temp_internal'], label: 'internal', color: '#2f8f46' },
-    { names: ['temp.external', 'cycle.temp_external'], label: 'external', color: '#8a4fb0' },
+    { names: ['temp.ir'], label: 'IR (culture)' },
+    { names: ['temp.internal'], label: 'internal', color: '#2f8f46' },
+    { names: ['temp.external'], label: 'external', color: '#8a4fb0' },
     { names: ['thermostat.target'], label: 'target', color: '#c2571a', dash: true },
   ] },
   { title: 'Heater', unit: 'duty', series: [

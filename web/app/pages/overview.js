@@ -50,7 +50,7 @@ function ReactorCard({ r }) {
         </div>
         ${(r.updates || []).length > 0 && html`<div class="ov-sparks">
           <div><${Spark} updates=${r.updates} name="cycle.od" color="var(--accent)" /><span class="muted">OD</span></div>
-          <div><${Spark} updates=${r.updates} name=${['temp.ir', 'cycle.temp_ir']} color="var(--warn)" /><span class="muted">IR temp</span></div>
+          <div><${Spark} updates=${r.updates} name="temp.ir" color="var(--warn)" /><span class="muted">IR temp</span></div>
         </div>`}`}
       ${ctl.length > 0 && html`<div class="row ov-ctl">${ctl.map((c) => html`
         <span class="ov-dot-label" title=${c.failed ? (c.error || 'failed') : words(c.state || '')}>
