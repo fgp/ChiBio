@@ -76,9 +76,9 @@ enum Cmd {
     /// Run `HalCore<RealBackend>` (test safety profile; the core drives the
     /// watchdog): scan, temperatures, leases, a laser measurement, stirrer
     /// spin-up, a 1 s pump run, a heater pulse with a 1 s TTL, envelope
-    /// rejections. Actuation on M0 only; other slots are read.
+    /// rejections, on the first `--slots` entry (default M0).
     Core,
-    /// Verify `emergency_off` electrically on the first slot (M0): init, LEDA
+    /// Verify `emergency_off` electrically on each given slot (default M0): init, LEDA
     /// 0.1 and a ≈ 30 ms heater pulse at 0.1 (only with IR ≤ 33 °C), then the
     /// single-burst emergency off and a read-back of the PWM registers.
     EmergencyOff,
@@ -199,7 +199,8 @@ fn main() -> Result<()> {
     let _lock = hardware_lock()?;
     let be = Arc::new(RealBackend::open_linux(LinuxConfig::default()).context("opening the hardware")?);
     if matches!(cli.cmd, Cmd::Core) {
-        return core_test(be);
+        let slot = cli.slots.first().copied().unwrap_or(Slot::M0);
+        return core_test(be, slot);
     }
     let wd = Watchdog::start(be.clone());
     println!("watchdog toggling; waiting 3 s for the reactors to power up");
@@ -293,9 +294,6 @@ fn ir(h: &mut RealSlot, st: &Stats) -> Result<f64> {
 }
 
 fn outputs(be: &RealBackend, slots: &[Slot], heat: bool, pumps: bool, stir: bool, st: &Stats) -> Result<()> {
-    if (heat || pumps || stir) && slots.iter().any(|s| *s != Slot::M0) {
-        bail!("stirrer, pumps and heater may only be tested on M0");
-    }
     for &slot in slots {
         let mut h = be.slot(slot);
         if !st.time("probe", || h.probe())? {
@@ -424,9 +422,7 @@ fn stress(be: &Arc<RealBackend>, slots: &[Slot], iterations: u32, st: &Stats, _w
             for i in 0..iterations {
                 let _ = st.time("temp_internal", || h.read_temperature(TempSensor::Internal));
                 let _ = st.time("temp_ir", || h.read_temperature(TempSensor::Ir));
-                // Only M0 may be actuated (CLAUDE.md); elsewhere write zeros
-                // (still a full PWM write with read-back).
-                let level = if slot == Slot::M0 && i % 2 == 0 { 0.02 } else { 0.0 };
+                let level = if i % 2 == 0 { 0.02 } else { 0.0 };
                 let _ = st.time("set_output", || h.set_output(Output::Led(Led::A), level));
                 let _ = st.time("set_output_heat0", || h.set_output(Output::Heat, 0.0));
                 if i % 200 == 0 {
@@ -500,7 +496,7 @@ fn jam(be: &Arc<RealBackend>, slots: &[Slot], off_secs: f64, st: &Stats, wd: &Wa
 // HalCore<RealBackend>
 // ---------------------------------------------------------------------------
 
-fn core_test(be: Arc<RealBackend>) -> Result<()> {
+fn core_test(be: Arc<RealBackend>, slot: Slot) -> Result<()> {
     use chibio_api::hal::{Controller, HalConfig, HalError, OutputLevel, ReactorState, SpectrumRequest};
     use chibio_api::ids::{Direction, Resource};
     use chibio_api::safety::SafetyProfile;
@@ -521,11 +517,11 @@ fn core_test(be: Arc<RealBackend>) -> Result<()> {
         }
         println!("health: healthy={} bus={:?} watchdog={:?}", health.healthy, health.bus.state, health.watchdog);
         let devices = core.devices().map_err(|e| anyhow::anyhow!("{e}"))?;
-        let mut m0 = None;
+        let mut target = None;
         for d in &devices {
             println!("device {} slot {:?} state {:?} led {:?} epoch {}", d.device_id, d.slot, d.state, d.led_version, d.boot_epoch);
-            if d.slot == Some(Slot::M0) && d.state == ReactorState::Ready {
-                m0 = Some(d.device_id.clone());
+            if d.slot == Some(slot) && d.state == ReactorState::Ready {
+                target = Some(d.device_id.clone());
             }
         }
         for d in &devices {
@@ -534,7 +530,7 @@ fn core_test(be: Arc<RealBackend>) -> Result<()> {
                 println!("{}: {:?}", d.device_id, r.read_temperatures());
             }
         }
-        let Some(id) = m0 else { bail!("no Ready reactor in M0") };
+        let Some(id) = target else { bail!("no Ready reactor in {slot}") };
         let r = core.reactor(&id);
         let res: Vec<Resource> = vec![
             Resource::Output(Output::Heat),
