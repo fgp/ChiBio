@@ -25,6 +25,13 @@ and follow it. The non-negotiable core, in case you read nothing else:
 - **Hardware lock:** anything touching I2C/GPIO holds `/tmp/chibio-hw.lock`;
   only one stack drives the bus at a time.
 
+## Design assumptions
+- **No software upgrades during an experiment.** The software is updated
+  only between experiments. Don't spend effort on compatibility of
+  in-flight state across versions (checkpoints, timers, script state of a
+  running experiment written by an older build). Ended experiments must
+  stay readable (schema migrations, `chibio-store-read`).
+
 ## Branching
 - `rust` is the integration branch. Do each work package on its own branch
   created from `rust` (e.g. `rust-wp-2.1-rpc`), in its own worktree.
