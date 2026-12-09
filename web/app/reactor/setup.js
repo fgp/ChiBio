@@ -1,100 +1,106 @@
 // Setup tab (docs/UI-REDESIGN.md §3.4): choose the scripts a reactor runs in
 // the experiment and add it (once per experiment, UI-BACKEND.md B1).
 
-import { html, useState } from '../lib.js';
-import { post } from '../api.js';
+import { html, useState, useEffect } from '../lib.js';
+import { get, post, describe } from '../api.js';
 import { Action, Badge, Banner, Card, KV, confirm, toast } from '../ui.js';
 import { experiment } from '../store.js';
 import { href } from '../main.js';
 
-/** The script library (scripts/std): there is no listing endpoint, so this is static. */
-export const LIBRARY = [
-  { name: 'thermostat', path: 'std/thermostat.rhai', std: true, owns: ['heater'],
-    title: 'Thermostat', note: 'Keeps the culture at the target temperature (heater).' },
-  { name: 'od_calibration', path: 'std/od_calibration.rhai', std: true, owns: ['stir'],
-    title: 'OD calibration', note: 'Measures the OD zero with medium in the vial. The cycle cannot be switched on before this has been done.' },
-  { name: 'cycle', path: 'std/cycle.rhai', std: true, owns: ['stir', 'pump1', 'pump2'], needs: ['od_calibration'],
-    title: 'Cycle', note: 'The experiment cycle every minute: OD measurement, turbidostat / chemostat regulation, pumps, stirring, fluorescence.' },
-  { name: 'light', path: 'std/light.rhai', owns: ['led_a..led_g', 'laser'], needs: ['cycle'],
-    title: 'Light', note: 'One chosen LED (or the laser) is on between the end of a measurement and the next cycle.' },
-  { name: 'c1', path: 'std/custom/c1.rhai', owns: ['led_d', 'led_f'], needs: ['cycle'],
-    title: 'C1: optogenetic control', note: 'Integral control of the FP1 emission with a green (LEDD) and a red (LEDF) LED. Needs FP1 enabled in the cycle.' },
-  { name: 'c2', path: 'std/custom/c2.rhai', owns: ['uv'], needs: ['cycle'],
-    title: 'C2: UV growth-rate control', note: 'UV integral control of the growth rate. Needs zigzag on in the cycle.' },
-  { name: 'c3', path: 'std/custom/c3.rhai', owns: ['uv'], needs: ['cycle'],
-    title: 'C3: UV growth-rate control (mark 2)', note: 'C2 plus a second integrator and an exponential output map. Needs zigzag on in the cycle.' },
-  { name: 'c4', path: 'std/custom/c4.rhai', owns: ['uv'], needs: ['cycle'],
-    title: 'C4: exponentially increasing UV', note: 'UV rises exponentially with the time since the program started.' },
-  { name: 'c5', path: 'std/custom/c5.rhai', owns: ['uv'], needs: ['cycle'],
-    title: 'C5: UV dosing, doubling dose', note: 'A UV dose every 300 cycles, doubling each time.' },
-  { name: 'c6', path: 'std/custom/c6.rhai', owns: ['uv'], needs: ['cycle'],
-    title: 'C6: UV dosing, constant dose', note: 'Like C5, but the dose stops doubling after the third doubling.' },
-];
+const libCache = new Map(); // reactor id -> Promise of the library listing
 
-export const libraryEntry = (name) => LIBRARY.find((l) => l.name === name);
-
-/** Problems with a selection: [{tone, text}]. */
-function problems(sel) {
-  const out = [];
-  const has = (n) => sel.has(n);
-  for (const l of LIBRARY) {
-    if (!has(l.name)) continue;
-    for (const n of l.needs || []) {
-      if (!has(n)) out.push({ tone: 'bad', text: `${l.title} needs ${libraryEntry(n).title}.` });
-    }
+/** The script library of a reactor (GET /library), fetched once per reactor. */
+export function loadLibrary(id) {
+  if (!libCache.has(id)) {
+    const p = get(`/reactors/${encodeURIComponent(id)}/library`);
+    p.catch(() => libCache.delete(id));
+    libCache.set(id, p);
   }
-  // Resource conflicts (two attached scripts owning the same thing).
-  const owners = {};
-  for (const l of LIBRARY) {
-    if (!has(l.name)) continue;
-    for (const o of l.owns) (owners[o] ||= []).push(l);
-  }
-  if (has('light') && has('c1')) {
-    out.push({ tone: 'warn', text: 'Light and C1 both control LEDD and LEDF: only one of them can be switched on at a time.' });
-  }
-  const uv = (owners.uv || []).map((l) => l.name.toUpperCase());
-  if (uv.length > 1) {
-    out.push({ tone: 'warn', text: `${uv.join(', ')} all control the UV LED: only one of them can be switched on at a time.` });
-  }
-  return out;
+  return libCache.get(id);
 }
 
-function AddForm({ r }) {
-  const [sel, setSel] = useState(() => new Set(LIBRARY.filter((l) => l.std).map((l) => l.name)));
+/** `{lib, error}`: lib is null until loaded. */
+export function useLibrary(r) {
+  const [st, setSt] = useState({ lib: null, error: null });
+  useEffect(() => {
+    let live = true;
+    loadLibrary(r.id).then((lib) => live && setSt({ lib, error: null }),
+      (error) => live && setSt({ lib: null, error }));
+    return () => { live = false; };
+  }, [r.id]);
+  return st;
+}
+
+const configOf = (lib, sel) => ({
+  scripts: lib.filter((l) => sel.has(l.name)).map((l) => ({ name: l.name, source: { kind: 'library', path: l.path } })),
+});
+
+/** Validation of the selection by the backend (debounced): {errors, warnings} or null. */
+function useValidation(r, lib, sel) {
+  const [res, setRes] = useState(null);
+  const [fail, setFail] = useState(null);
+  useEffect(() => {
+    let live = true;
+    const t = setTimeout(async () => {
+      try {
+        const v = await post(`/reactors/${encodeURIComponent(r.id)}/validate`, configOf(lib, sel));
+        if (live) { setRes(v); setFail(null); }
+      } catch (e) { if (live) { setRes(null); setFail(describe(e)); } }
+    }, 250);
+    return () => { live = false; clearTimeout(t); };
+  }, [r.id, lib, sel]);
+  return { res, fail };
+}
+
+const msg = (p) => (p.script ? `${p.script}: ${p.message}` : p.message);
+
+function AddForm({ r, lib }) {
+  const [sel, setSel] = useState(() => new Set(lib.filter((l) => l.standard).map((l) => l.name)));
   const toggle = (n) => {
     const s = new Set(sel);
     s.has(n) ? s.delete(n) : s.add(n);
     setSel(s);
   };
-  const probs = problems(sel);
-  const blocked = probs.some((p) => p.tone === 'bad') || sel.size === 0;
+  const { res, fail } = useValidation(r, lib, sel);
+  const errors = res?.errors || [];
+  const warnings = res?.warnings || [];
+  const blocked = !res || errors.length > 0;
   const add = async () => {
-    const names = LIBRARY.filter((l) => sel.has(l.name)).map((l) => l.name);
+    const config = configOf(lib, sel);
     const ok = await confirm('Add to the experiment',
-      `Add ${r.entry?.slot || 'this reactor'} to the experiment "${experiment.value.name}" with: ${names.join(', ')}. ` +
+      `Add ${r.entry?.slot || 'this reactor'} to the experiment "${experiment.value.name}" with: ${config.scripts.map((s) => s.name).join(', ')}. ` +
       'This is done once per experiment: the set of scripts cannot be changed afterwards. All scripts start switched off.',
       { ok: 'Add to experiment' });
     if (!ok) return;
-    const scripts = LIBRARY.filter((l) => sel.has(l.name)).map((l) => ({ name: l.name, source: { kind: 'library', path: l.path } }));
-    await post(`/reactors/${encodeURIComponent(r.id)}/join`, { scripts });
+    await post(`/reactors/${encodeURIComponent(r.id)}/join`, config);
     toast('Reactor added; all controllers are off', 'ok');
     location.hash = href('reactor', r.id, 'controllers');
   };
-  const group = (title, items) => html`<div class="su-group"><h4>${title}</h4>
-    ${items.map((l) => html`<label class="su-item">
-      <input type="checkbox" checked=${sel.has(l.name)} onChange=${() => toggle(l.name)} />
-      <span><b>${l.title}</b> <span class="muted su-name">${l.name}</span>
-        <span class="su-note">${l.note}</span></span></label>`)}</div>`;
+  const item = (l) => html`<label class="su-item">
+    <input type="checkbox" checked=${sel.has(l.name)} disabled=${!!l.error} onChange=${() => toggle(l.name)} />
+    <span><b>${l.title || l.name}</b> <span class="muted su-name">${l.name}</span>
+      ${l.description && html`<span class="su-note">${l.description}</span>`}
+      ${l.error && html`<span class="su-note su-error">Does not load: ${l.error}</span>`}</span></label>`;
+  const std = lib.filter((l) => l.standard);
+  const other = lib.filter((l) => !l.standard);
   return html`<${Card} title="Choose the scripts">
     <p class="muted">Each script is a controller that can be switched on and off later. The standard set is preselected.</p>
-    ${group('Standard set', LIBRARY.filter((l) => l.std))}
-    ${group('Light', LIBRARY.filter((l) => l.name === 'light'))}
-    ${group('Custom programs', LIBRARY.filter((l) => /^c\d$/.test(l.name)))}
-    ${probs.map((p) => html`<${Banner} tone=${p.tone}>${p.text}<//>`)}
+    <div class="su-group"><h4>Standard set</h4>${std.map(item)}</div>
+    ${other.length > 0 && html`<div class="su-group"><h4>More scripts</h4>${other.map(item)}</div>`}
+    ${fail && html`<${Banner} tone="bad">${fail}<//>`}
+    ${errors.map((p) => html`<${Banner} tone="bad">${msg(p)}<//>`)}
+    ${warnings.map((p) => html`<${Banner} tone="warn">${msg(p)}<//>`)}
     <div class="actions su-actions">
       <${Action} kind="primary" disabled=${blocked} run=${add}>Add to experiment<//>
     </div>
   <//>`;
+}
+
+function AddSection({ r }) {
+  const { lib, error } = useLibrary(r);
+  if (error) return html`<${Banner} tone="bad">Script library: ${describe(error)}<//>`;
+  if (!lib) return html`<p class="muted">Loading the script library…</p>`;
+  return html`<${AddForm} r=${r} lib=${lib} />`;
 }
 
 export function Setup({ r }) {
@@ -120,5 +126,5 @@ export function Setup({ r }) {
       <a class="btn primary" href=${href('experiments')}>Go to Experiments</a>
     <//>`;
   }
-  return html`<${AddForm} r=${r} />`;
+  return html`<${AddSection} r=${r} />`;
 }

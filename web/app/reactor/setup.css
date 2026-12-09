@@ -8,3 +8,4 @@
 .su-actions { margin-top: 12px; }
 .su-table { border-collapse: collapse; width: 100%; max-width: 640px; }
 .su-table th, .su-table td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.su-error { color: var(--bad); }

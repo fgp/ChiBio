@@ -6,7 +6,7 @@ import { html, useState } from '../lib.js';
 import { post, put, describe } from '../api.js';
 import { Action, Badge, Banner, Card, KV, Metric, toast } from '../ui.js';
 import { val } from '../store.js';
-import { num, words } from '../format.js';
+import { num, words, duration } from '../format.js';
 import { script, isActive } from '../states.js';
 import { href } from '../main.js';
 
@@ -17,16 +17,15 @@ const setVar = (r, name, value) => put(`/reactors/${rid(r)}/variables/${name}`, 
 
 // --- options ----------------------------------------------------------------------
 
+// Which variables this tab shows; labels, units, ranges and steps come from their metadata.
 const OPTIONS = [
-  ['od_calibration.true_od', 'True OD of the medium', '', 'Fill the vial with a medium of known OD; 0 for a blank.'],
-  ['od_calibration.rel_tol', 'Tolerance', 'rel', 'Relative tolerance of the settling test (standard error and drift).'],
-  ['od_calibration.n_min', 'Readings that must agree', 'int', 'Size of the window of readings.'],
-  ['od_calibration.interval_s', 'Interval', 's', 'Time between two measurements.'],
-  ['thermostat.thermalized_tol', 'Temperature tolerance', '°C', 'How close the culture must be to the target.'],
-  ['thermostat.thermalized_hold_s', 'Temperature hold time', 's', 'How long the temperature must stay within the tolerance.'],
+  'od_calibration.true_od', 'od_calibration.rel_tol', 'od_calibration.n_min', 'od_calibration.interval_s',
+  'thermostat.thermalized_tol', 'thermostat.thermalized_hold_s',
 ];
 
-function OptionField({ r, name, label, hint }) {
+const vars = (r, name) => r.vars?.[name];
+
+function OptionField({ r, name }) {
   const v = vars(r, name);
   const meta = v?.meta || {};
   const [text, setText] = useState(null);
@@ -37,26 +36,24 @@ function OptionField({ r, name, label, hint }) {
     const n = Number(text);
     setText(null);
     if (text.trim() === '' || Number.isNaN(n) || n === v.value) return;
-    try { await setVar(r, name, n); } catch (e) { toast(describe(e), 'error'); }
+    try { await setVar(r, name, n); } catch (e) { toast(`${meta.label || name}: ${describe(e)}`, 'error'); }
   };
   const range = [meta.min, meta.max].some((x) => x != null)
-    ? `${meta.min ?? ''} … ${meta.max ?? ''}` : '';
-  return html`<label class="field cal-field" title=${meta.description || hint}>
-    <span>${label}${meta.unit && meta.unit !== 'OD' ? ` (${meta.unit})` : ''}</span>
-    <input type="number" step="any" min=${meta.min} max=${meta.max} value=${shown} 
+    ? `range ${meta.min ?? ''} … ${meta.max ?? ''}` : '';
+  return html`<label class="field cal-field" title=${meta.description || ''}>
+    <span>${meta.label || name}${meta.unit ? ` (${meta.unit})` : ''}</span>
+    <input type="number" step=${meta.step ?? 'any'} min=${meta.min} max=${meta.max} value=${shown}
       onInput=${(e) => setText(e.target.value)} onBlur=${save}
       onKeyDown=${(e) => e.key === 'Enter' && e.target.blur()} />
-    <small class="muted">${hint}${range && ` (${range})`}</small>
+    <small class="muted">${[meta.description, range].filter(Boolean).join(' · ')}</small>
   </label>`;
 }
-
-const vars = (r, name) => r.vars?.[name];
 
 function Options({ r, locked }) {
   return html`<${Card} title="Settings">
     ${locked && html`<p class="muted">The calibration is running; it reads these settings as it goes, so changes apply at once.</p>`}
     <div class="cal-fields">
-      ${OPTIONS.map(([name, label, , hint]) => html`<${OptionField} key=${name} r=${r} name=${name} label=${label} hint=${hint} />`)}
+      ${OPTIONS.map((name) => html`<${OptionField} key=${name} r=${r} name=${name} />`)}
     </div>
   <//>`;
 }
@@ -72,9 +69,11 @@ function Result({ r }) {
     <//>`;
   }
   const zero = val(r, 'od_calibration.zero');
+  const at = val(r, 'od_calibration.calibrated_at');
   return html`<${Card} title="Calibration of this experiment">
     <p><${Badge} tone="ok">Calibrated<//></p>
-    <${KV} rows=${[['Zero (raw reading of the blank)', num(zero, 1)]]} />
+    <${KV} rows=${[['Zero (raw reading of the blank)', num(zero, 1)],
+      at != null && at >= 0 && ['Calibrated at experiment time', duration(at)]]} />
   <//>`;
 }
 
@@ -135,7 +134,7 @@ function StartCycle({ r, calibrated }) {
 
 function MeasureNow({ r, calibrated }) {
   const [res, setRes] = useState(null);
-  const run = async () => setRes(await post(`/reactors/${rid(r)}/measure`, { kind: 'od', n: 4 }));
+  const run = async () => setRes(await post(`/reactors/${rid(r)}/measure`, { kind: 'od' }));
   return html`<${Card} title="Measure now">
     <div class="row"><${Action} run=${run} title="One OD measurement (laser)">Measure OD now<//>
       ${res && html`<span>raw <strong>${num(res.raw, 1)}</strong>, OD <strong>${res.od == null ? 'not calibrated' : num(res.od, 3)}</strong></span>`}</div>
