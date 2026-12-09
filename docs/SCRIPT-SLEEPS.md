@@ -1,7 +1,8 @@
 # Sleeps in the standard scripts: analysis and proposed restructuring
 
 Status: **proposal for discussion, not implemented.** Nothing in `scripts/`,
-the runtime or the HAL has been changed. §8 lists the decisions needed.
+the runtime or the HAL has been changed. §8 lists the decisions needed. The event design
+in §6 is developed further in [EVENTS.md](EVENTS.md), which replaces it.
 
 Rule used to judge each wait (the user's): *a sleep inside a handler is
 legitimate only to separate physical actions, e.g. let the liquid settle
