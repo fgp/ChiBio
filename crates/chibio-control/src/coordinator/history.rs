@@ -56,24 +56,6 @@ pub fn push(points: &mut Vec<HistoryPoint>, p: HistoryPoint) {
     }
 }
 
-/// Appends a point rebuilt from a record that was flushed after the
-/// checkpoint's `last_flushed_seq`, unless the checkpoint's history already
-/// has it: the checkpoint copies the history after its flush, so a sample
-/// produced in between is in both (CONCURRENCY-REVIEW.md C17). Returns whether
-/// the point was added. The match is on segment, `t_exp` (to 1 ms: a
-/// confirmed correction may round differently) and values, among the newest
-/// points only (the downsampling keeps those as they are).
-pub fn push_replayed(points: &mut Vec<HistoryPoint>, p: HistoryPoint) -> bool {
-    let dup = points.iter().rev().take(KEEP_NEWEST + 1).any(|q| {
-        q.segment == p.segment && (q.t_exp - p.t_exp).abs() < 1e-3 && q.values == p.values
-    });
-    if dup {
-        return false;
-    }
-    push(points, p);
-    true
-}
-
 /// Legacy downsampling: keep the newest [`KEEP_NEWEST`] points; resample the
 /// rest to `round(len / 2) − 1` points at evenly spaced `t_exp` (nearest
 /// point).
@@ -157,23 +139,6 @@ mod tests {
         // Sorted, oldest point still near the start.
         assert!(h.windows(2).all(|w| w[0].t_exp < w[1].t_exp));
         assert_eq!(h[0].t_exp, 0.0);
-    }
-
-    #[test]
-    fn replayed_points_are_not_duplicated() {
-        let mut h: Vec<HistoryPoint> = (0..5).map(|i| pt(i as f64)).collect();
-        // Already in the checkpoint's history: skipped.
-        assert!(!push_replayed(&mut h, pt(4.0)));
-        assert!(!push_replayed(&mut h, pt(2.0)));
-        assert_eq!(h.len(), 5);
-        // New: added, once.
-        assert!(push_replayed(&mut h, pt(5.0)));
-        assert!(!push_replayed(&mut h, pt(5.0)));
-        assert_eq!(h.len(), 6);
-        // Same time in another segment is a different point.
-        let mut other = pt(5.0);
-        other.segment = 1;
-        assert!(push_replayed(&mut h, other));
     }
 
     #[test]

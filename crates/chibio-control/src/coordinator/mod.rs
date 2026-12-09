@@ -1701,7 +1701,6 @@ impl Inner {
                         active: snap.active.clone(),
                         elapsed_s: t_exp,
                         last_commit_wall: t_wall,
-                        last_commit_trusted: !tentative,
                         segment,
                         segment_tentative: tentative,
                         unresolved_segments: run.unresolved.clone(),

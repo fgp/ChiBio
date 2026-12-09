@@ -182,8 +182,6 @@ pub struct RunCheckpoint {
     pub elapsed_s: f64,
     /// Wall time of the commit (used for the gap and the clock sanity check).
     pub last_commit_wall: EpochMs,
-    /// Whether `last_commit_wall` was trusted when written.
-    pub last_commit_trusted: bool,
     /// Current segment and whether its timestamps are tentative.
     pub segment: u32,
     pub segment_tentative: bool,

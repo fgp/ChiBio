@@ -62,7 +62,6 @@ pub(crate) fn ckpt(last_commit_wall: i64, marker: i64) -> CheckpointData {
             last_runs: BTreeMap::new(),
             elapsed_s: marker as f64,
             last_commit_wall: EpochMs(last_commit_wall),
-            last_commit_trusted: true,
             segment: 0,
             segment_tentative: false,
             unresolved_segments: vec![],

@@ -197,7 +197,7 @@ The parts of the JSON object:
 
 | Key | Type | Content |
 |---|---|---|
-| `run` | `RunCheckpoint` | the **active set** (`active`: names of the active scripts), `last_runs` (per script and handler: the last run's `t_exp`, for `ev.first`), `elapsed_s` and `last_commit_wall` (taken at the same instant), `last_commit_trusted`, `segment`, `segment_tentative`, `unresolved_segments`, `last_flushed_seq` (= `last_record_seq`), script timers (including queued named events: `TimerState.event`, SCRIPTING.md §3.6), script health (`failed` persists), resources owned by `manual` |
+| `run` | `RunCheckpoint` | the **active set** (`active`: names of the active scripts), `last_runs` (per script and handler: the last run's `t_exp`, for `ev.first`), `elapsed_s` and `last_commit_wall` (taken at the same instant), `segment`, `segment_tentative`, `unresolved_segments`, `last_flushed_seq` (= `last_record_seq`), script timers (including queued named events: `TimerState.event`, SCRIPTING.md §3.6), script health (`failed` persists), resources owned by `manual` |
 | `vars` | `VarsFile` | every `persist` variable (the `persist` and exported values with `persist: true`): desired raw outputs, calibration (`od.*`), exported and option values |
 | `script_state` | `{script: ScriptStateFile}` | the committed `persist` and `state` maps of each script |
 
