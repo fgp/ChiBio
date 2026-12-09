@@ -30,6 +30,13 @@ in `chibio-api` (`Controller`, `Reactor`, `HalAdmin`, `ReactorControl`,
 | supervisor | HAL (`Controller`, `HalAdmin`), reactors (`ping`, `status`, `join_experiment`, `leave_experiment`) |
 | chibioctl | HAL (everything, for diagnostics) |
 
+`HalAdmin::sim_set_od(device, od)` (HAL RPC `sim_set_od`, `DEFAULT`
+deadline; `chibioctl sim inoculate <device> <od>`) sets the true OD (0 to 10)
+of a **simulated** vial, to inoculate it after the OD calibration on a blank
+vial. Only the simulator backend implements it; against the real backend it
+fails with `InvalidArgument` and changes nothing; `Absent` if the device is
+not in a slot.
+
 ## 2. Transport
 
 * `tarpc` **0.38.0** (pinned with `=`), `tarpc::serde_transport::unix` with

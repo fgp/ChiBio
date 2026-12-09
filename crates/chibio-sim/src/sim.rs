@@ -32,7 +32,10 @@ pub struct ReactorConfig {
     /// and the slot (same shape as real IDs: concatenated decimal words).
     pub id: Option<DeviceId>,
     pub led_version: LedVersion,
-    /// Initial culture density (OD).
+    /// Initial culture density (OD). Default 0: a blank vial (medium only,
+    /// no growth: logistic growth from 0 stays 0), as on the real device
+    /// when the zero is calibrated. Inoculate later with
+    /// [`SimBackend::set_od`] / `HalAdmin::sim_set_od`.
     pub initial_od: f64,
     /// Initial temperature (°C); `None` = ambient.
     pub initial_temp_c: Option<f64>,
@@ -44,7 +47,7 @@ impl Default for ReactorConfig {
         ReactorConfig {
             id: None,
             led_version: LedVersion::V1,
-            initial_od: 0.05,
+            initial_od: 0.0,
             initial_temp_c: None,
             physics: PhysicsParams::default(),
         }
@@ -651,6 +654,13 @@ impl Backend for SimBackend {
 
     fn open_slot(&self, slot: Slot) -> Result<SimSlot, BackendError> {
         Ok(SimSlot { slot, backend: self.clone() })
+    }
+
+    fn sim_set_od(&self, slot: Slot, od: f64) -> Result<(), BackendError> {
+        if !od.is_finite() || !(0.0..=10.0).contains(&od) {
+            return Err(BackendError::InvalidArgument { detail: format!("OD {od} out of range 0..=10") });
+        }
+        self.with_reactor(slot, |r| r.state.od = od).ok_or_else(|| BackendError::NoDevice { detail: format!("no simulated reactor in slot {slot}") })
     }
 
     fn set_watchdog_pin(&self, high: bool) -> Result<(), BackendError> {

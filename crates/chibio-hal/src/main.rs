@@ -60,6 +60,10 @@ struct Cli {
     /// Sim: initial reactor temperature in °C (default ambient 25 °C).
     #[arg(long)]
     sim_initial_temp: Option<f64>,
+    /// Sim: initial culture density (default 0: blank vials, no growth;
+    /// inoculate later with `chibioctl sim inoculate`).
+    #[arg(long, default_value_t = 0.0)]
+    sim_initial_od: f64,
 }
 
 static SIGNALS: AtomicUsize = AtomicUsize::new(0);
@@ -131,6 +135,7 @@ fn run(cli: Cli) -> Result<()> {
                 watchdog_powers_reactors: cli.sim_watchdog_powers_reactors,
                 nominal_latency: cli.sim_nominal_latency,
                 initial_temp_c: cli.sim_initial_temp,
+                initial_od: cli.sim_initial_od,
             };
             let mut hal = server::start_sim(cfg, &sim, &socket_dir)?;
             wait_for_signal();

@@ -294,6 +294,7 @@ async_client! {
     reset_fault(device: DeviceId) -> ReactorInfo = SCAN;
     reset_heater_lock(device: DeviceId) -> () = DEFAULT;
     reprobe_slot(slot: Slot) -> SlotStatus = SCAN;
+    sim_set_od(device: DeviceId, od: f64) -> () = DEFAULT;
 }
 
 impl AsyncHalClient {
@@ -492,6 +493,10 @@ impl HalAdmin for HalClient {
     }
     fn reprobe_slot(&self, slot: Slot) -> HalResult<SlotStatus> {
         self.run(|c| async move { c.reprobe_slot(slot).await })
+    }
+    fn sim_set_od(&self, device: &DeviceId, od: f64) -> HalResult<()> {
+        let device = device.clone();
+        self.run(|c| async move { c.sim_set_od(device, od).await })
     }
 }
 

@@ -116,7 +116,8 @@ profile is active**; an unreadable, unknown-key or invalid file makes the HAL
 refuse to start), `--socket-dir` (else `$CHIBIO_SOCKET_DIR`, else
 `/tmp/chibio`), `--log-level` / `RUST_LOG`. Sim only: `--sim-reactors
 M0,M2` (optionally `M0=<device-id>`), `--sim-seed`, `--sim-initial-temp`,
-`--sim-nominal-latency`, `--sim-watchdog-powers-reactors`. Logs go to stderr
+`--sim-initial-od` (default 0), `--sim-nominal-latency`,
+`--sim-watchdog-powers-reactors`. Logs go to stderr
 (journald); the active safety profile is logged at start. The socket
 `<dir>/hal.sock` appears only once the HAL is ready (watchdog running, boot
 wait done, initial scan done).
@@ -170,7 +171,23 @@ test safety profile), `--socket-dir`, `--data-dir` (env `CHIBIO_DATA_DIR`),
 (60 s), `--ping-interval` (5 s), `--max-poll-failures` (6),
 `--hal-ready-timeout` (120 s), `--max-backoff` (60 s), and the sim options of
 `chibio-hal` (`--sim-reactors`, `--sim-seed`, `--sim-initial-temp`,
-`--sim-nominal-latency`, `--sim-watchdog-powers-reactors`).
+`--sim-initial-od`, `--sim-nominal-latency`, `--sim-watchdog-powers-reactors`).
+
+**Simulated vials start blank** (OD 0, medium only; logistic growth from 0
+stays 0), as a real vial does when the zero is calibrated. The workflow on
+the simulator is the one of the device: run `thermostat` + `od_calibration`
+(settles a few minutes after the thermostat reports `thermalized`; about
+25 min from a cold start in all), then **inoculate**, then activate the cycle:
+
+```sh
+chibioctl sim inoculate M0 0.1     # true OD of the simulated vial (0 to 10)
+```
+This calls `HalAdmin::sim_set_od` on the HAL, which only the simulator
+backend implements (the real backend, and so a real HAL, answers
+`InvalidArgument`: it is not possible against hardware). From Rust:
+`HalClient::sim_set_od(&device_id, od)`, in-process tests
+`SimBackend::set_od(slot, od)`. For a growing culture from the start (tests,
+demos) use `--sim-initial-od 0.05` (`ReactorConfig::initial_od`).
 
 * **Children** run in their own process group (Ctrl-C reaches only the
   supervisor, which stops them in order) with inherited stdout/stderr.

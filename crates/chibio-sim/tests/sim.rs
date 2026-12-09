@@ -19,9 +19,16 @@ fn secs(s: u64) -> Duration {
     Duration::from_secs(s)
 }
 
+/// Reactors with a growing culture (the simulator's default is a blank vial).
+fn growing(b: SimBuilder, n: usize) -> SimBuilder {
+    (0..n).fold(b, |b, i| {
+        b.reactor(Slot::from_index(i).unwrap(), ReactorConfig { initial_od: 0.05, ..ReactorConfig::default() })
+    })
+}
+
 fn setup(n: usize) -> (Arc<VirtualClock>, SimBackend) {
     let clock = VirtualClock::new(START);
-    let sim = SimBuilder::new(clock.clone()).seed(42).first_n(n).build();
+    let sim = growing(SimBuilder::new(clock.clone()).seed(42), n).build();
     (clock, sim)
 }
 
@@ -298,7 +305,7 @@ fn deterministic_for_a_seed() {
 #[test]
 fn closed_loop_turbidostat_holds_od_for_24_hours() {
     let clock = VirtualClock::new(START);
-    let sim = SimBuilder::new(clock.clone()).seed(7).first_n(2).build();
+    let sim = growing(SimBuilder::new(clock.clone()).seed(7), 2).build();
     let p = PhysicsParams::default();
     // The test thread is the one virtual-time participant; sleeping lets the
     // clock jump.
@@ -770,4 +777,26 @@ fn many_reactors_on_many_threads_are_deterministic() {
         hs.into_iter().map(|h| h.join().unwrap()).collect()
     }
     assert_eq!(run(), run());
+}
+
+#[test]
+fn a_blank_vial_stays_blank_and_can_be_inoculated() {
+    use chibio_api::backend::Backend;
+    let (c, sim) = {
+        let clock = VirtualClock::new(START);
+        let sim = SimBuilder::new(clock.clone()).seed(5).first_n(1).build();
+        (clock, sim)
+    };
+    let mut s = open(&sim, Slot::M0);
+    let p = PhysicsParams::default();
+    s.init().unwrap();
+    assert_eq!(sim.snapshot(Slot::M0).unwrap().od, 0.0);
+    c.advance(secs(24 * 3600));
+    assert_eq!(sim.snapshot(Slot::M0).unwrap().od, 0.0, "no growth from 0");
+    let od = measure_od(&mut s, &p);
+    assert!(od.abs() < 0.02, "{od}");
+    sim.sim_set_od(Slot::M0, 0.2).unwrap();
+    assert_eq!(sim.snapshot(Slot::M0).unwrap().od, 0.2);
+    assert!(sim.sim_set_od(Slot::M0, -1.0).is_err());
+    assert!(sim.sim_set_od(Slot::M3, 0.2).is_err());
 }

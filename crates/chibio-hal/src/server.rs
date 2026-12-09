@@ -79,6 +79,8 @@ pub struct SimOptions {
     pub nominal_latency: bool,
     /// Initial reactor temperature (°C); default ambient.
     pub initial_temp_c: Option<f64>,
+    /// Initial culture density (OD); default 0 (blank, no growth).
+    pub initial_od: f64,
 }
 
 impl Default for SimOptions {
@@ -89,6 +91,7 @@ impl Default for SimOptions {
             watchdog_powers_reactors: false,
             nominal_latency: false,
             initial_temp_c: None,
+            initial_od: 0.0,
         }
     }
 }
@@ -227,7 +230,7 @@ pub fn start_sim(mut cfg: HalConfig, sim: &SimOptions, socket_dir: &Path) -> Res
     }
     let mut b = SimBuilder::new(SystemClock::shared()).seed(sim.seed).nominal_latency(sim.nominal_latency);
     for (slot, id) in &sim.reactors {
-        let rc = ReactorConfig { id: id.clone(), initial_temp_c: sim.initial_temp_c, ..ReactorConfig::default() };
+        let rc = ReactorConfig { id: id.clone(), initial_temp_c: sim.initial_temp_c, initial_od: sim.initial_od, ..ReactorConfig::default() };
         b = b.reactor(*slot, rc);
     }
     if sim.watchdog_powers_reactors {
