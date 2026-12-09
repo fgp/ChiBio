@@ -400,6 +400,13 @@ back-off (1 min, 5 min, 15 min, then every 15 min), each retry starting from
 the last committed `state`. Keep the alert and the `script_failed` record. A
 script that fails at load time or with a compile error stays terminal.
 
+*Update 2026-12-09:* the thermostat no longer throws on a missing IR
+reading. On a missing or implausible reading it keeps heating with the
+integral term, lowered by 0.02 per run, and logs the fault
+(`thermostat.ir_faults`); the HAL keeps only the over-temperature cut-off.
+So an IR outage no longer fails the script. The retry recommendation still
+applies to other script failures.
+
 **T24 Compute budget (V).** `max_compute` is 1 s between two blocking calls,
 measured with `Instant` (wall time), checked every 1024 operations
 (`engine.rs:300-309`). On the single core with other processes busy, a handler

@@ -345,7 +345,9 @@ fn control(ev) {
         return;
     }
     let t = read_temperatures();
-    if t.ir == () { throw "IR thermometer did not answer"; }
+    // Simplified: std/thermostat.rhai instead keeps heating with a decaying
+    // integral while the IR reading is missing or implausible.
+    if t.ir == () { return; }
     let current = t.ir;
     let target = thermostat.target;
 

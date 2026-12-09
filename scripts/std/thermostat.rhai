@@ -11,8 +11,10 @@
 //            thermostat.enabled  (writable, bool, default true)
 //              false: heater off (legacy `Thermostat.ON == 0`).
 //            thermostat.duty     (record) the heater duty last commanded.
+//            thermostat.ir_faults (record) consecutive control runs without a
+//              usable IR reading (0 = sensor fine).
 // Reads:     temp.external, pump1.rate (the MPC term; written by `cycle`).
-// State:     integral, last_target.
+// State:     integral, last_target, last_good_ir, last_good_t, faults.
 //
 // Behaviour (legacy constants):
 //   e = target - IR; |e| < 2: P = 0.25 e, I += 0.0005 * 30 * e;  else P = 0.5 e
@@ -21,19 +23,39 @@
 //   MPC = 2.5 * (IR - external) * pump1.rate   (only when external > 0)
 //   duty = clamp(P + I + MPC, 0, 1)
 //
+// IR sensor faults (the HAL no longer trips the heater on missing or
+// implausible readings; the heater PWM runs in hardware, so a duty that held
+// the culture a moment ago stays safe for a while):
+//   * A reading is unusable if the IR thermometer did not answer (the HAL
+//     already turns legacy's > 100 deg C glitches into "no answer"), if it is
+//     outside [0, 80] deg C, or if it differs from the last usable reading
+//     by more than 5 deg C + 2 deg C per minute since that reading (faster
+//     than a reactor can change; the allowance grows so that a real change
+//     during a long outage is accepted eventually).
+//   * Unusable reading -> "fly blind": keep the steady-state part of the duty,
+//     i.e. drop P and keep I + MPC (MPC with the last usable IR), and lower I
+//     by 0.02 on every such run (≈ 0.04 / min), so a long fault ramps the
+//     heater down instead of holding or running away. The run succeeds; the
+//     fault is logged and counted in thermostat.ir_faults.
+//   * The next usable reading resumes normal control with the lowered I.
+//   * The HAL keeps its over-temperature cut-off (three usable readings in a
+//     row above the cut-off) and the heater TTL.
+//
 // Intended deviations from legacy:
 //   * The MPC pumping factor is `pump1.rate` instead of
 //     `Pump1.target * Pump1.ON * OD.ON` (pump1.rate is 0 when the turbidostat
 //     is off, so the product is the same).
-//   * If the IR thermometer does not answer, the heater is switched off and
-//     the run fails (legacy used a stale value). Three failed runs in a row
-//     fail the script; the HAL's own TTL / interlock is the second barrier.
+//   * IR faults: legacy kept regulating on the last value (stale) and took
+//     the whole system down after 10 failed bus transfers; here the
+//     controller flies blind with a decaying integral (above) and the HAL's
+//     device-fault rules handle a dead bus.
 //   * Thread supersede / stop-during-sleep logic is replaced by the runtime
 //     (a stopped script's heater goes to 0).
 //   * `read_temperatures()` is used instead of `MeasureTemp(M, 'IR')`.
 //
-// `thermostat_step` is a pure function (map in, map out) so it can be checked
-// against tests/fixtures/vectors/thermostat.json.
+// `thermostat_step`, `ir_usable` and `blind_step` are pure functions (map in,
+// map out); `thermostat_step` is checked against
+// tests/fixtures/vectors/thermostat.json.
 
 export("target", #{ unit: "°C", min: 0.0, max: 50.0, default: 37.0,
                     writable: true, record: true, role: "temperature_setpoint",
@@ -41,13 +63,23 @@ export("target", #{ unit: "°C", min: 0.0, max: 50.0, default: 37.0,
 export("enabled", #{ default: true, writable: true,
                      description: "false: heater off" });
 export("duty", #{ default: 0.0, record: true, description: "Last commanded heater duty" });
+export("ir_faults", #{ default: 0, record: true,
+                       description: "consecutive control runs without a usable IR reading" });
 own(["heater"]);
 
 const PERIOD = 30.0;
+const IR_MIN = 0.0;          // plausible IR range, deg C
+const IR_MAX = 80.0;
+const IR_MAX_JUMP = 5.0;     // vs. the last usable reading, plus ...
+const IR_MAX_DRIFT = 2.0 / 60.0;  // ... this per second since it (deg C/s)
+const BLIND_DECAY = 0.02;    // integral decrease per run without a usable reading
 on(every(PERIOD), "control");
 
 state.integral = 0.0;
 state.last_target = -1.0;
+state.last_good_ir = 0.0;
+state.last_good_t = -1.0;    // experiment time of the last usable reading (< 0: none)
+state.faults = 0;
 
 // i: #{ target, last, integral, dt, ir, external, pumping }
 // -> #{ duty, on, integral, last }
@@ -83,6 +115,28 @@ fn thermostat_step(i) {
     #{ duty: u, on: on, integral: integral, last: i.target }
 }
 
+// i: #{ ir (float or ()), have_last, last, age } -> bool
+fn ir_usable(i) {
+    if i.ir == () { return false; }
+    if i.ir < IR_MIN || i.ir > IR_MAX { return false; }
+    if i.have_last && (i.ir - i.last).abs() > IR_MAX_JUMP + IR_MAX_DRIFT * i.age {
+        return false;
+    }
+    true
+}
+
+// i: #{ integral, ir (last usable reading), external, pumping }
+// -> #{ duty, integral }
+fn blind_step(i) {
+    let integral = i.integral - BLIND_DECAY;
+    if integral < 0.0 { integral = 0.0; }
+    let mpc = 0.0;
+    if i.external > 0.0 {
+        mpc = 2.5 * (i.ir - i.external) * i.pumping;
+    }
+    #{ duty: clamp(integral + mpc, 0.0, 1.0), integral: integral }
+}
+
 fn control(ev) {
     if !thermostat.enabled {
         heater.duty = 0.0;
@@ -90,11 +144,30 @@ fn control(ev) {
         return;
     }
     let t = read_temperatures();
-    if t.ir == () {
-        heater.duty = 0.0;
-        thermostat.duty = 0.0;
-        throw "IR thermometer did not answer";
+    let have_last = state.last_good_t >= 0.0;
+    let ok = ir_usable(#{ ir: t.ir, have_last: have_last, last: state.last_good_ir,
+                          age: now() - state.last_good_t });
+    if !ok {
+        state.faults += 1;
+        thermostat.ir_faults = state.faults;
+        log_warn("thermostat: no usable IR reading (" + t.ir + "), flying blind, run "
+                 + state.faults);
+        let duty = 0.0;
+        let bi = #{ integral: state.integral, ir: state.last_good_ir,
+                    external: temp.external, pumping: pump1.rate };
+        if have_last {
+            let b = blind_step(bi);
+            state.integral = b.integral;
+            duty = b.duty;
+        }
+        heater.duty = duty;
+        thermostat.duty = duty;
+        return;
     }
+    state.faults = 0;
+    thermostat.ir_faults = 0;
+    state.last_good_ir = t.ir;
+    state.last_good_t = now();
     let r = thermostat_step(#{
         target: thermostat.target,
         last: state.last_target,

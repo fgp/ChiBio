@@ -714,3 +714,75 @@ fn custom_uv_program_and_dosing_run_on_top_of_the_cycle() {
     assert!(red == 0.0 || red == 1.0, "red {red}");
     s.finish();
 }
+
+#[test]
+fn thermostat_ir_usable_and_blind_step() {
+    let mut s = Pure::new("thermostat");
+    let usable = |s: &mut Pure, ir: J, have_last: bool, last: f64, age: f64| {
+        s.call("ir_usable", &json!({ "ir": ir, "have_last": have_last, "last": last, "age": age }))
+            .as_bool()
+            .unwrap()
+    };
+    assert!(usable(&mut s, json!(34.0), false, 0.0, 0.0));
+    assert!(!usable(&mut s, J::Null, true, 34.0, 30.0)); // no answer
+    assert!(!usable(&mut s, json!(-1.0), false, 0.0, 0.0)); // below range
+    assert!(!usable(&mut s, json!(81.0), false, 0.0, 0.0)); // above range
+    assert!(!usable(&mut s, json!(40.5), true, 34.0, 30.0)); // 6.5 > 5 + 1 after 30 s
+    assert!(usable(&mut s, json!(40.0), true, 34.0, 60.0)); // 6 <= 5 + 2 after 60 s
+    assert!(!usable(&mut s, json!(60.0), true, 34.0, 600.0)); // 26 > 5 + 20 after 10 min
+    assert!(usable(&mut s, json!(38.5), true, 34.0, 30.0)); // within 5
+
+    // Flying blind: P dropped, I decays by 0.02 per run, MPC kept.
+    let b = s.call("blind_step", &json!({ "integral": 0.05, "ir": 34.0, "external": 0.0, "pumping": 0.0 }));
+    assert!(close(b["integral"].as_f64().unwrap(), 0.03), "{b}");
+    assert!(close(b["duty"].as_f64().unwrap(), 0.03), "{b}");
+    let b = s.call("blind_step", &json!({ "integral": 0.01, "ir": 34.0, "external": 0.0, "pumping": 0.0 }));
+    assert!(close(b["integral"].as_f64().unwrap(), 0.0), "{b}");
+    let b = s.call("blind_step", &json!({ "integral": 0.1, "ir": 34.0, "external": 20.0, "pumping": 0.02 }));
+    assert!(close(b["duty"].as_f64().unwrap(), 0.08 + 2.5 * 14.0 * 0.02), "{b}");
+}
+
+/// A regulated reactor whose IR thermometer fails (no answer, then garbage):
+/// the thermostat keeps heating with a decaying duty instead of switching
+/// off, never runs away, and resumes normal control when the sensor is back.
+#[test]
+fn thermostat_flies_blind_while_the_ir_thermometer_fails() {
+    use chibio_api::backend::TempSensor;
+    use chibio_sim::{FailKind, SensorFault};
+    let s = sim(PhysicsParams::default(), 0.05, 13);
+    s.start(&["thermostat"], &[("thermostat.target", Value::Float(34.0))]);
+    s.run_for(3.0 * 3600.0); // settle at the set-point
+    let steady = s.f("thermostat.duty");
+    assert!(steady > 0.0, "no steady heating ({steady})");
+
+    // No answer for 10 min: heating continues and ramps down, no failure.
+    s.sim.set_sensor_fault(Slot::M0, TempSensor::Ir, Some(SensorFault::Fail(FailKind::Bus)));
+    s.run_for(60.0);
+    let d1 = s.f("thermostat.duty");
+    assert!(d1 > 0.0, "heater switched off at once (duty {d1}, steady {steady})");
+    s.run_for(540.0);
+    let d2 = s.f("thermostat.duty");
+    assert!(d2 < d1 || d2 == 0.0, "duty not decaying: {d1} -> {d2}");
+    assert!(s.f("thermostat.ir_faults") >= 18.0);
+    assert!(s.sim.snapshot(Slot::M0).unwrap().temp_c < 36.0);
+
+    // Sensor back for a while, then garbage in the plausible range but far
+    // from the last reading: rejected the same way.
+    s.sim.set_sensor_fault(Slot::M0, TempSensor::Ir, None);
+    s.run_for(600.0);
+    assert_eq!(s.f("thermostat.ir_faults"), 0.0);
+    s.sim.set_sensor_fault(Slot::M0, TempSensor::Ir, Some(SensorFault::Fixed(60.0)));
+    s.run_for(120.0);
+    assert!(s.f("thermostat.ir_faults") >= 3.0);
+    assert!(s.f("thermostat.duty") > 0.0, "garbage switched the heater off");
+    assert!(s.sim.snapshot(Slot::M0).unwrap().temp_c < 36.0);
+
+    // Sensor back: normal control resumes and holds the set-point again.
+    s.sim.set_sensor_fault(Slot::M0, TempSensor::Ir, None);
+    s.run_for(2.0 * 3600.0);
+    assert_eq!(s.f("thermostat.ir_faults"), 0.0);
+    let t = s.sim.snapshot(Slot::M0).unwrap().temp_c;
+    assert!((t - 34.0).abs() < 1.0, "not back at the set-point: {t}");
+    s.assert_healthy();
+    s.finish();
+}
