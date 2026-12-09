@@ -421,6 +421,8 @@ async fn experiment_history_goes_to_the_supervisor() {
     assert_eq!((exp.as_deref(), q.from_t_exp, q.to_t_exp, q.max_points), (Some(folder.as_str()), None, None, 500));
     let (st, _) = s.get(&h(&format!("nope/history?device={A}&names=cycle.od"))).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = s.get(&h(&format!("..%2Fx/history?device={A}&names=cycle.od"))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 }
 
 fn urlencode(s: &str) -> String {

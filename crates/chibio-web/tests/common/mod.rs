@@ -738,6 +738,9 @@ impl ControlService for FakeSupervisor {
         if query.from_t_exp.zip(query.to_t_exp).is_some_and(|(a, b)| a > b) {
             return Err(ControlError::InvalidArgument { message: "from_t_exp after to_t_exp".into() });
         }
+        if experiment.as_deref().is_some_and(|f| f.is_empty() || f.contains(['/', '\\']) || f.starts_with('.')) {
+            return Err(ControlError::InvalidArgument { message: "experiment: a folder name".into() });
+        }
         match &experiment {
             None if st.experiment.is_none() => return Err(ControlError::NoExperiment),
             Some(f) if st.experiment.as_ref().is_none_or(|e| &e.file.folder != f) && !st.ended.iter().any(|e| &e.file.folder == f) => {
