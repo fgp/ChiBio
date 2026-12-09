@@ -23,8 +23,8 @@ Principles:
 1. **Start, then react.** A script starts a timed physical process and
    handles its completion as an event. Waits between physical actions
    (settling before a measurement) are delayed events (`emit_after`), so no
-   standard handler sleeps. `sleep` stays in the API for short waits inside
-   one sequence of calls.
+   standard handler sleeps. **`sleep` is removed** (implemented, see
+   SCRIPTING.md §3.3): scripts are written in continuation style.
 2. **The HAL reports what happened.** A completion carries the actual start
    and stop times and why it ended. The records then hold the real dose.
 3. **Scripts talk through events.** A script broadcasts what happened
@@ -144,11 +144,11 @@ stir.level = 0.5;                                      // as now; optional: stir
   variables below and is recorded.
 - **The actuation is issued when the run completes**, like `emit`, so a
   failed run starts no pump. Inside a run the order of actuations is kept.
-  Issuing at run end costs at most the remaining handler time, which is
-  small: the call is meant to be the last step of a handler. (Alternative:
-  issue at once and accept that a later failure leaves the pump running
-  until its deadline, which is what `pumpN.rate` writes do today.
-  **Decision E-1**.)
+  (**Decision E-1**, extended: *all* effects of a run, including writes to
+  device variables, apply when it returns; implemented for writes,
+  `state`, `after` and `record`, see SCRIPTING.md §3.4.) Design rule:
+  measurements first, effects last; a step that must happen before a
+  measurement ends the handler.
 - **Completion details** are read-only variables of the resource, updated
   when the HAL reports the completion and *before* the event is queued:
 
@@ -418,7 +418,7 @@ Notes:
 
 | # | Question | Proposal | Status |
 |---|---|---|---|
-| E-1 | Actuations from a handler: issued at run end (atomic with the run) or at once | at run end | **decided: at run end** |
+| E-1 | Actuations from a handler: issued at run end (atomic with the run) or at once | at run end | **decided: at run end, for all effects including device-variable writes; `sleep` removed (implemented)** |
 | E-2 | Scope of events | per reactor for v1; cross-reactor later via the supervisor | **decided: per reactor** |
 | E-3 | Variable-change events | later (§7), not needed for the loop | **decided: later** |
 | E-4 | Completion records always written | yes | **decided: yes** |
