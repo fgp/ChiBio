@@ -220,7 +220,12 @@ fn set(client: &HalClient, device: &str, levels: &[String], ttl: Option<f64>, ho
     while result.is_ok() && t0.elapsed() < Duration::from_secs_f64(hold) {
         std::thread::sleep(Duration::from_millis(100));
         let info = r.info().map_err(e);
-        let ir = r.read_temperatures().ok().and_then(|t| t.ir);
+        // The HAL no longer trips on missing / stale / implausible IR reads:
+        // a failed read, a glitch (the HAL then returns the previous value)
+        // and an implausible value all count as "no valid reading" here.
+        let temps = r.read_temperatures().ok();
+        let glitch = temps.as_ref().is_none_or(|t| t.ir_glitch);
+        let ir = temps.and_then(|t| t.ir).filter(|v| !glitch && (5.0..=40.0).contains(v));
         if let Ok(info) = &info {
             println!(
                 "  t={:.2}s outputs={:?} IR={ir:?}",

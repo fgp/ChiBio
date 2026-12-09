@@ -42,16 +42,10 @@ pub fn heater_locks() -> Vec<HeaterLock> {
         HeaterLock {
             reason: HeaterLockReason::OverTemperature { ir_c: 36.4, cutoff_c: 36.0 },
             since: EpochMs(1_000),
-            trips_in_window: 1,
             latched: false,
         },
-        HeaterLock { reason: HeaterLockReason::StaleReading { last_good_age_s: 7.25 }, since: EpochMs(2_000), trips_in_window: 2, latched: true },
-        HeaterLock {
-            reason: HeaterLockReason::Implausible { value_c: -300.0, previous_c: Some(30.5), detail: "below absolute zero".into() },
-            since: EpochMs(3_000),
-            trips_in_window: 3,
-            latched: true,
-        },
+        // `latched` is deprecated (always false from the HAL) but still on the wire.
+        HeaterLock { reason: HeaterLockReason::OverTemperature { ir_c: 52.25, cutoff_c: 52.0 }, since: EpochMs(2_000), latched: true },
     ]
 }
 
@@ -289,7 +283,7 @@ pub fn status_variants() -> Vec<ReactorStatus> {
             hal_state: Some(if i == 0 { ReactorState::Faulted { reason: faults().remove(4) } } else { ReactorState::Ready }),
             led_version: Some(LedVersion::V1),
             boot_epoch: 3,
-            heater_lock: if i == 1 { Some(heater_locks().remove(2)) } else { None },
+            heater_lock: if i == 1 { Some(heater_locks().remove(1)) } else { None },
             run_state,
             experiment: Some(experiment_ref()),
             joined: true,

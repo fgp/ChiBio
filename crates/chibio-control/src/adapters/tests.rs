@@ -468,8 +468,9 @@ fn hal_errors_are_retried() {
     h.reactor.fail_next(
         "set_outputs",
         HalError::HeaterLocked {
-            reason: chibio_api::safety::HeaterLockReason::StaleReading {
-                last_good_age_s: 7.0,
+            reason: chibio_api::safety::HeaterLockReason::OverTemperature {
+                ir_c: 36.5,
+                cutoff_c: 36.0,
             },
             latched: false,
         },

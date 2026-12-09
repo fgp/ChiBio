@@ -105,10 +105,9 @@ impl<B: Backend> Inner<B> {
     }
 
     /// One safety tick: lease expiry, TTLs, pump stops, spin-up steps, the
-    /// stale-IR rule; queues safety passes for devices that need one.
+    /// over-temperature reads; queues safety passes for devices that need one.
     pub(crate) fn safety_tick(self: &Arc<Self>) {
         let now = self.now();
-        let wall = self.clock.wall();
         let cfg = &self.cfg.safety;
         let mut st = self.lock();
         let ids: Vec<DeviceId> = st.devices.keys().cloned().collect();
@@ -137,10 +136,6 @@ impl<B: Backend> Inner<B> {
                 d.safe_resource(Resource::Output(o));
             }
             fire_timers(d, now);
-            let heating = d.heating();
-            if d.interlock.check_stale(cfg, now, wall, heating) {
-                d.safe_resource(Resource::Output(Output::Heat));
-            }
             if !d.is_ready() {
                 d.dirty.clear();
                 continue;

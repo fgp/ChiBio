@@ -57,12 +57,11 @@
 //!   re-initialisation scan after the watchdog resumed. Otherwise every
 //!   healthy slot would report a jam while the reactors are unpowered.
 //! * **Pre-heat check.** `set_outputs(HEAT > 0)` also trips
-//!   (`OverTemperature`) if the last good IR reading is fresh and above the
-//!   cut-off, even though the heater was off.
-//! * **Admin heater reset** also forgets the trip history (the user has
-//!   acknowledged the trips), and needs a fresh good read that satisfies the
-//!   clearing condition (for sensor faults: `sensor_fault_clear_reads`
-//!   consecutive good reads including this one).
+//!   (`OverTemperature`) if the last `overtemp_reads` good IR readings were
+//!   above the cut-off and the latest is fresh, even though the heater was off.
+//! * **Admin heater reset** (rarely needed: the lock clears by itself) needs a
+//!   fresh good read that satisfies the clearing condition; otherwise it fails
+//!   with `HeaterLocked` and changes nothing.
 //! * **`renew`** extends the lease before the power-loss check; if that check
 //!   fails with a bus error, the lease stays extended and the call returns
 //!   `Bus`.
@@ -115,9 +114,9 @@ pub struct HalCoreOptions {
     /// After a trip, the HAL keeps reading IR on its own for this long.
     /// Default 10 min (docs/SAFETY.md §3.4).
     pub locked_read_window: Duration,
-    /// Jump detection only compares against a good value younger than this.
-    /// Default 30 s (docs/SAFETY.md §3.2).
-    pub jump_reference_age: Duration,
+    /// The pre-heat check only considers a good reading younger than this.
+    /// Default 30 s (docs/SAFETY.md §3.3).
+    pub preheat_read_age: Duration,
     /// Minimum interval between `Backend::recover_bus` calls. Default 1 s.
     pub bus_recover_interval: Duration,
     /// Run a scan at the end of [`HalCore::start`]. Default `true`.
@@ -151,7 +150,7 @@ impl Default for HalCoreOptions {
                 Duration::from_secs(300),
             ],
             locked_read_window: Duration::from_secs(600),
-            jump_reference_age: Duration::from_secs(30),
+            preheat_read_age: Duration::from_secs(30),
             bus_recover_interval: Duration::from_secs(1),
             initial_scan: true,
             scan_confirm_probes: 2,
@@ -684,7 +683,7 @@ impl<B: Backend> HalCore<B> {
         let inner = Arc::new(Inner {
             tuning: InterlockTuning {
                 locked_read_window: opts.locked_read_window,
-                jump_reference_age: opts.jump_reference_age,
+                preheat_read_age: opts.preheat_read_age,
             },
             state: Mutex::new(State::new(&slots, random_seed())),
             execs,

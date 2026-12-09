@@ -1,7 +1,11 @@
 //! The thermal interlock of one reactor (docs/SAFETY.md §3) and the legacy IR
 //! glitch filter. Pure state machine: no I/O, time passed in.
+//!
+//! The only trip is over-temperature: `overtemp_reads` consecutive good IR
+//! reads above the cut-off while heating. Missing, stale or implausible
+//! readings do not trip (the heater PWM runs in hardware; the thermostat
+//! script handles sensor faults).
 
-use std::collections::VecDeque;
 use std::time::Duration;
 
 use chibio_api::hal::HalError;
@@ -13,24 +17,18 @@ use chibio_clock::{EpochMs, MonoTime};
 pub(crate) struct InterlockTuning {
     /// How long after a trip the HAL keeps reading IR on its own (10 min).
     pub locked_read_window: Duration,
-    /// A previous good value older than this is not used for jump detection
+    /// The pre-heat check only looks at a good reading younger than this
     /// (30 s).
-    pub jump_reference_age: Duration,
+    pub preheat_read_age: Duration,
 }
 
 /// Classification of one IR read attempt (docs/SAFETY.md §3.2).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Reading {
-    /// Backend error.
+    /// Backend error or a non-finite value.
     Failed,
     /// Raw value above 100 °C: discarded by the legacy filter (a failed read).
     Glitch(f64),
-    /// Out of the plausible range, or a jump.
-    Implausible {
-        value: f64,
-        previous: Option<f64>,
-        detail: String,
-    },
     Good(f64),
 }
 
@@ -39,10 +37,6 @@ struct Lock {
     reason: HeaterLockReason,
     since: EpochMs,
     since_mono: MonoTime,
-    trips_in_window: u32,
-    latched: bool,
-    /// Consecutive good reads since the trip.
-    good_reads: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -51,62 +45,21 @@ pub(crate) struct Interlock {
     pub last_attempt: Option<MonoTime>,
     /// Last good read: value and time.
     pub last_good: Option<(f64, MonoTime)>,
-    /// When HEAT last went from 0 to > 0 (None while HEAT = 0).
-    pub heat_on_since: Option<MonoTime>,
+    /// Consecutive good reads above the cut-off (reset by a good read at or
+    /// below it; failed and glitch reads neither count nor reset).
+    high_reads: u32,
     lock: Option<Lock>,
-    trips: VecDeque<MonoTime>,
 }
 
 impl Interlock {
     /// Classifies a raw reading (`None` = backend error).
-    pub(crate) fn classify(
-        &self,
-        cfg: &SafetyConfig,
-        t: &InterlockTuning,
-        raw: Option<f64>,
-        now: MonoTime,
-    ) -> Reading {
-        let Some(v) = raw else { return Reading::Failed };
-        if !v.is_finite() {
-            return Reading::Implausible {
-                value: v,
-                previous: self.prev(t, now),
-                detail: "non-finite reading".into(),
-            };
+    pub(crate) fn classify(&self, raw: Option<f64>) -> Reading {
+        match raw {
+            None => Reading::Failed,
+            Some(v) if !v.is_finite() => Reading::Failed,
+            Some(v) if v > legacy::IR_GLITCH_ABOVE_C => Reading::Glitch(v),
+            Some(v) => Reading::Good(v),
         }
-        if v > legacy::IR_GLITCH_ABOVE_C {
-            return Reading::Glitch(v);
-        }
-        if v < cfg.plausible_min_c || v > cfg.plausible_max_c {
-            return Reading::Implausible {
-                value: v,
-                previous: self.prev(t, now),
-                detail: format!(
-                    "outside the plausible range [{}, {}] °C",
-                    cfg.plausible_min_c, cfg.plausible_max_c
-                ),
-            };
-        }
-        if let Some(p) = self.prev(t, now) {
-            if (v - p).abs() > cfg.max_jump_c {
-                return Reading::Implausible {
-                    value: v,
-                    previous: Some(p),
-                    detail: format!(
-                        "jump of {:.2} °C exceeds {} °C",
-                        (v - p).abs(),
-                        cfg.max_jump_c
-                    ),
-                };
-            }
-        }
-        Reading::Good(v)
-    }
-
-    fn prev(&self, t: &InterlockTuning, now: MonoTime) -> Option<f64> {
-        self.last_good
-            .filter(|(_, at)| now - *at < t.jump_reference_age)
-            .map(|(v, _)| v)
     }
 
     /// Feeds one IR read attempt. `heating`: HEAT > 0 right now. Returns the
@@ -115,158 +68,65 @@ impl Interlock {
     pub(crate) fn on_read(
         &mut self,
         cfg: &SafetyConfig,
-        t: &InterlockTuning,
         raw: Option<f64>,
         now: MonoTime,
         wall: EpochMs,
         heating: bool,
     ) -> (Reading, bool) {
-        let r = self.classify(cfg, t, raw, now);
+        let r = self.classify(raw);
         self.last_attempt = Some(now);
         let mut tripped = false;
-        match &r {
-            Reading::Good(v) => {
-                let v = *v;
-                self.last_good = Some((v, now));
-                if let Some(l) = &mut self.lock {
-                    l.good_reads += 1;
-                    if !l.latched && clearing_condition(cfg, l, v) {
-                        tracing::info!(reason = ?l.reason, ir_c = v, "heater lock cleared");
-                        self.lock = None;
-                    }
-                }
-                if heating && v > cfg.heater_cutoff_c {
-                    self.trip(
-                        cfg,
-                        HeaterLockReason::OverTemperature {
-                            ir_c: v,
-                            cutoff_c: cfg.heater_cutoff_c,
-                        },
-                        now,
-                        wall,
-                    );
-                    tripped = true;
-                }
+        if let Reading::Good(v) = r {
+            self.last_good = Some((v, now));
+            if v > cfg.heater_cutoff_c {
+                self.high_reads = self.high_reads.saturating_add(1);
+            } else {
+                self.high_reads = 0;
             }
-            Reading::Implausible {
-                value,
-                previous,
-                detail,
-            } => {
-                if let Some(l) = &mut self.lock {
-                    l.good_reads = 0;
-                }
-                if heating {
-                    let reason = HeaterLockReason::Implausible {
-                        value_c: *value,
-                        previous_c: *previous,
-                        detail: detail.clone(),
-                    };
-                    self.trip(cfg, reason, now, wall);
-                    tripped = true;
-                }
+            if self.lock.is_some() && clearing_condition(cfg, v) {
+                tracing::info!(ir_c = v, "heater lock cleared");
+                self.lock = None;
             }
-            Reading::Failed | Reading::Glitch(_) => {
-                if let Some(l) = &mut self.lock {
-                    l.good_reads = 0;
-                }
+            if heating && self.lock.is_none() && self.high_reads >= cfg.overtemp_reads {
+                self.trip(cfg, v, now, wall);
+                tripped = true;
             }
         }
         (r, tripped)
     }
 
-    /// The stale-reading rule: while heating, no good read for
-    /// `ir_stale_after` counted from the later of heat-on and the last good
-    /// read. Returns `true` if it tripped.
-    pub(crate) fn check_stale(
-        &mut self,
-        cfg: &SafetyConfig,
-        now: MonoTime,
-        wall: EpochMs,
-        heating: bool,
-    ) -> bool {
-        if !heating || self.lock.is_some() {
-            return false;
-        }
-        let Some(on) = self.heat_on_since else {
-            return false;
-        };
-        let since = match self.last_good {
-            Some((_, g)) if g > on => g,
-            _ => on,
-        };
-        if now - since >= cfg.ir_stale_after {
-            let age = self
-                .last_good
-                .map(|(_, g)| (now - g).as_secs_f64())
-                .unwrap_or((now - on).as_secs_f64());
-            self.trip(
-                cfg,
-                HeaterLockReason::StaleReading {
-                    last_good_age_s: age,
-                },
-                now,
-                wall,
-            );
-            return true;
-        }
-        false
-    }
-
-    /// Pre-heat check: a fresh good read above the cut-off refuses (and
-    /// trips) before the heater is even switched on. Returns `true` if it
-    /// tripped.
+    /// Pre-heat check: enough consecutive high good reads, the last one
+    /// fresh, refuse (and trip) before the heater is even switched on.
+    /// Returns `true` if it tripped.
     pub(crate) fn check_before_heating(
         &mut self,
         cfg: &SafetyConfig,
+        t: &InterlockTuning,
         now: MonoTime,
         wall: EpochMs,
     ) -> bool {
-        if self.lock.is_some() {
+        if self.lock.is_some() || self.high_reads < cfg.overtemp_reads {
             return false;
         }
-        if let Some((v, at)) = self.last_good {
-            if now - at < cfg.ir_stale_after && v > cfg.heater_cutoff_c {
-                self.trip(
-                    cfg,
-                    HeaterLockReason::OverTemperature {
-                        ir_c: v,
-                        cutoff_c: cfg.heater_cutoff_c,
-                    },
-                    now,
-                    wall,
-                );
-                return true;
+        match self.last_good {
+            Some((v, at)) if now - at < t.preheat_read_age && v > cfg.heater_cutoff_c => {
+                self.trip(cfg, v, now, wall);
+                true
             }
+            _ => false,
         }
-        false
     }
 
-    fn trip(&mut self, cfg: &SafetyConfig, reason: HeaterLockReason, now: MonoTime, wall: EpochMs) {
-        while let Some(&t0) = self.trips.front() {
-            if now - t0 > cfg.latch_window {
-                self.trips.pop_front()
-            } else {
-                break;
-            };
-        }
-        self.trips.push_back(now);
-        let n = self.trips.len() as u32;
-        let latched = n >= cfg.latch_trips || self.lock.as_ref().is_some_and(|l| l.latched);
-        tracing::warn!(
-            ?reason,
-            trips_in_window = n,
-            latched,
-            "thermal interlock tripped: heater off and locked"
-        );
-        self.heat_on_since = None;
+    fn trip(&mut self, cfg: &SafetyConfig, ir_c: f64, now: MonoTime, wall: EpochMs) {
+        let reason = HeaterLockReason::OverTemperature {
+            ir_c,
+            cutoff_c: cfg.heater_cutoff_c,
+        };
+        tracing::warn!(?reason, "thermal interlock tripped: heater off and locked");
         self.lock = Some(Lock {
             reason,
             since: wall,
             since_mono: now,
-            trips_in_window: n,
-            latched,
-            good_reads: 0,
         });
     }
 
@@ -275,7 +135,7 @@ impl Interlock {
         match &self.lock {
             Some(l) => Err(HalError::HeaterLocked {
                 reason: l.reason.clone(),
-                latched: l.latched,
+                latched: false,
             }),
             None => Ok(()),
         }
@@ -308,47 +168,30 @@ impl Interlock {
         self.lock.as_ref().map(|l| HeaterLock {
             reason: l.reason.clone(),
             since: l.since,
-            trips_in_window: l.trips_in_window,
-            latched: l.latched,
+            latched: false,
         })
     }
 
     /// `HalAdmin::reset_heater_lock`, after a fresh read `r` was fed through
-    /// [`on_read`](Self::on_read). Clears a (possibly latched) lock if the
-    /// clearing condition holds now; also forgets the trip history (the user
-    /// acknowledged the trips).
+    /// [`on_read`](Self::on_read) (which already cleared the lock if the
+    /// clearing condition held). Fails with `HeaterLocked` if the lock is
+    /// still there.
     pub(crate) fn admin_reset(&mut self, cfg: &SafetyConfig, r: &Reading) -> Result<(), HalError> {
         let Some(l) = &self.lock else {
-            self.trips.clear();
             return Ok(());
         };
-        let ok = match r {
-            Reading::Good(v) => clearing_condition(cfg, l, *v),
-            _ => false,
-        };
-        if ok {
+        if matches!(r, Reading::Good(v) if clearing_condition(cfg, *v)) {
             tracing::info!(reason = ?l.reason, "heater lock reset by admin");
             self.lock = None;
-            self.trips.clear();
             Ok(())
         } else {
-            Err(HalError::HeaterLocked {
-                reason: l.reason.clone(),
-                latched: l.latched,
-            })
+            self.heater_allowed()
         }
     }
 }
 
-fn clearing_condition(cfg: &SafetyConfig, l: &Lock, v: f64) -> bool {
-    match l.reason {
-        HeaterLockReason::OverTemperature { .. } => {
-            v < cfg.heater_cutoff_c - cfg.cutoff_clear_margin_c
-        }
-        HeaterLockReason::StaleReading { .. } | HeaterLockReason::Implausible { .. } => {
-            l.good_reads >= cfg.sensor_fault_clear_reads
-        }
-    }
+fn clearing_condition(cfg: &SafetyConfig, v: f64) -> bool {
+    v < cfg.heater_cutoff_c - cfg.cutoff_clear_margin_c
 }
 
 #[cfg(test)]
@@ -358,7 +201,7 @@ mod tests {
     fn t() -> InterlockTuning {
         InterlockTuning {
             locked_read_window: Duration::from_secs(600),
-            jump_reference_age: Duration::from_secs(30),
+            preheat_read_age: Duration::from_secs(30),
         }
     }
     fn at(s: f64) -> MonoTime {
@@ -368,114 +211,91 @@ mod tests {
 
     #[test]
     fn classification() {
-        let c = SafetyConfig::test();
-        let mut i = Interlock::default();
-        assert_eq!(i.classify(&c, &t(), None, at(0.0)), Reading::Failed);
-        assert_eq!(
-            i.classify(&c, &t(), Some(1000.0), at(0.0)),
-            Reading::Glitch(1000.0)
-        );
-        assert!(matches!(
-            i.classify(&c, &t(), Some(-1.0), at(0.0)),
-            Reading::Implausible { .. }
-        ));
-        assert!(matches!(
-            i.classify(&c, &t(), Some(85.0), at(0.0)),
-            Reading::Implausible { .. }
-        ));
-        assert!(matches!(
-            i.classify(&c, &t(), Some(f64::NAN), at(0.0)),
-            Reading::Implausible { .. }
-        ));
-        i.on_read(&c, &t(), Some(25.0), at(0.0), W, false);
-        assert!(matches!(
-            i.classify(&c, &t(), Some(31.0), at(1.0)),
-            Reading::Implausible { .. }
-        ));
-        assert_eq!(
-            i.classify(&c, &t(), Some(29.0), at(1.0)),
-            Reading::Good(29.0)
-        );
-        // Reference older than 30 s is not used.
-        assert_eq!(
-            i.classify(&c, &t(), Some(31.0), at(31.0)),
-            Reading::Good(31.0)
-        );
+        let i = Interlock::default();
+        assert_eq!(i.classify(None), Reading::Failed);
+        assert_eq!(i.classify(Some(f64::NAN)), Reading::Failed);
+        assert_eq!(i.classify(Some(1000.0)), Reading::Glitch(1000.0));
+        assert_eq!(i.classify(Some(-40.0)), Reading::Good(-40.0));
+        assert_eq!(i.classify(Some(85.0)), Reading::Good(85.0));
     }
 
     #[test]
-    fn over_temperature_trip_and_clear() {
+    fn three_in_a_row_trip_and_clear() {
         let c = SafetyConfig::test();
-        let mut i = Interlock {
-            heat_on_since: Some(at(0.0)),
-            ..Default::default()
-        };
-        assert!(!i.on_read(&c, &t(), Some(35.5), at(0.0), W, true).1);
-        assert!(i.on_read(&c, &t(), Some(36.5), at(1.0), W, true).1);
+        let mut i = Interlock::default();
+        assert!(!i.on_read(&c, Some(36.5), at(0.0), W, true).1);
+        assert!(!i.on_read(&c, Some(36.5), at(2.0), W, true).1);
+        assert!(i.on_read(&c, Some(36.5), at(4.0), W, true).1);
         assert!(i.heater_allowed().is_err());
         // 35 is not below 36 - 2.
-        i.on_read(&c, &t(), Some(35.0), at(2.0), W, false);
+        i.on_read(&c, Some(35.0), at(5.0), W, false);
         assert!(i.is_locked());
-        i.on_read(&c, &t(), Some(33.9), at(3.0), W, false);
+        i.on_read(&c, Some(33.9), at(6.0), W, false);
         assert!(!i.is_locked());
     }
 
     #[test]
-    fn stale_counts_from_later_of_on_and_good() {
+    fn no_trip_without_good_reads_for_a_long_time() {
         let c = SafetyConfig::test();
         let mut i = Interlock::default();
-        i.on_read(&c, &t(), Some(25.0), at(0.0), W, false);
-        i.heat_on_since = Some(at(10.0));
-        assert!(!i.check_stale(&c, at(15.9), W, true));
-        assert!(i.check_stale(&c, at(16.0), W, true));
-        assert!(matches!(
-            i.info().unwrap().reason,
-            HeaterLockReason::StaleReading { .. }
-        ));
-        // Sensor fault: three consecutive good reads clear; a failure resets.
-        i.on_read(&c, &t(), Some(25.0), at(17.0), W, false);
-        i.on_read(&c, &t(), None, at(18.0), W, false);
-        i.on_read(&c, &t(), Some(25.0), at(19.0), W, false);
-        i.on_read(&c, &t(), Some(25.0), at(20.0), W, false);
-        assert!(i.is_locked());
-        i.on_read(&c, &t(), Some(25.0), at(21.0), W, false);
-        assert!(!i.is_locked());
-    }
-
-    #[test]
-    fn latching_after_three_trips_in_window() {
-        let c = SafetyConfig::test();
-        let mut i = Interlock::default();
-        for k in 0..3 {
-            let base = k as f64 * 60.0;
-            i.heat_on_since = Some(at(base));
-            assert!(i.on_read(&c, &t(), Some(37.0), at(base), W, true).1);
-            let l = i.info().unwrap();
-            assert_eq!(l.trips_in_window, k + 1);
-            assert_eq!(l.latched, k == 2);
-            i.on_read(&c, &t(), Some(33.0), at(base + 10.0), W, false);
+        i.on_read(&c, Some(25.0), at(0.0), W, true);
+        for k in 1..=30 {
+            let (r, tripped) = i.on_read(&c, None, at(2.0 * k as f64), W, true);
+            assert_eq!((r, tripped), (Reading::Failed, false));
         }
-        assert!(i.is_locked(), "latched lock does not auto-clear");
-        let r = i.on_read(&c, &t(), Some(36.5), at(200.0), W, false).0;
-        assert!(
-            i.admin_reset(&c, &r).is_err(),
-            "clearing condition must hold"
-        );
-        let r = i.on_read(&c, &t(), Some(33.0), at(201.0), W, false).0;
+        assert!(!i.is_locked() && i.heater_allowed().is_ok());
+    }
+
+    #[test]
+    fn reset_and_non_counting_reads() {
+        let c = SafetyConfig::test();
+        let mut i = Interlock::default();
+        i.on_read(&c, Some(37.0), at(0.0), W, true);
+        i.on_read(&c, Some(37.0), at(2.0), W, true);
+        // Failed and glitch reads neither count nor reset.
+        assert!(!i.on_read(&c, None, at(4.0), W, true).1);
+        assert!(!i.on_read(&c, Some(500.0), at(6.0), W, true).1);
+        assert!(i.on_read(&c, Some(37.0), at(8.0), W, true).1);
+        // A read at or below the cut-off resets.
+        let mut i = Interlock::default();
+        i.on_read(&c, Some(37.0), at(0.0), W, true);
+        i.on_read(&c, Some(37.0), at(2.0), W, true);
+        i.on_read(&c, Some(36.0), at(4.0), W, true);
+        assert!(!i.on_read(&c, Some(37.0), at(6.0), W, true).1);
+        assert!(!i.on_read(&c, Some(37.0), at(8.0), W, true).1);
+        assert!(i.on_read(&c, Some(37.0), at(10.0), W, true).1);
+    }
+
+    #[test]
+    fn no_latch_after_many_trips() {
+        let c = SafetyConfig::test();
+        let mut i = Interlock::default();
+        for k in 0..6 {
+            let base = k as f64 * 60.0;
+            for j in 0..3 {
+                i.on_read(&c, Some(37.0), at(base + j as f64), W, true);
+            }
+            assert!(i.is_locked());
+            assert!(!i.info().unwrap().latched);
+            i.on_read(&c, Some(33.0), at(base + 10.0), W, false);
+            assert!(!i.is_locked(), "trip {k} clears by itself");
+        }
+    }
+
+    #[test]
+    fn admin_reset() {
+        let c = SafetyConfig::test();
+        let mut i = Interlock::default();
+        for j in 0..3 {
+            i.on_read(&c, Some(37.0), at(j as f64), W, true);
+        }
+        let r = i.on_read(&c, Some(36.5), at(10.0), W, false).0;
+        assert!(i.admin_reset(&c, &r).is_err());
+        assert!(i.is_locked());
+        let r = i.on_read(&c, Some(33.0), at(11.0), W, false).0;
         i.admin_reset(&c, &r).unwrap();
         assert!(!i.is_locked());
-    }
-
-    #[test]
-    fn trips_outside_window_do_not_latch() {
-        let c = SafetyConfig::test();
-        let mut i = Interlock::default();
-        for k in 0..3 {
-            let base = k as f64 * 1000.0; // > 30 min apart overall
-            i.on_read(&c, &t(), Some(37.0), at(base), W, true);
-            i.on_read(&c, &t(), Some(33.0), at(base + 1.0), W, false);
-        }
-        assert!(!i.is_locked());
+        i.admin_reset(&c, &Reading::Failed).unwrap();
     }
 
     #[test]
@@ -484,21 +304,28 @@ mod tests {
         let mut i = Interlock::default();
         assert!(!i.read_due(&c, &t(), at(0.0), false));
         assert!(i.read_due(&c, &t(), at(0.0), true));
-        i.on_read(&c, &t(), Some(25.0), at(0.0), W, true);
+        i.on_read(&c, Some(25.0), at(0.0), W, true);
         assert!(!i.read_due(&c, &t(), at(1.9), true));
         assert!(i.read_due(&c, &t(), at(2.0), true));
         // Locked: keep reading for 10 min after the trip.
-        i.on_read(&c, &t(), Some(40.0), at(2.0), W, true);
-        assert!(i.read_due(&c, &t(), at(4.0), false));
-        assert!(!i.read_due(&c, &t(), at(603.0), false));
+        for k in 0..3 {
+            i.on_read(&c, Some(40.0), at(2.0 + k as f64), W, true);
+        }
+        assert!(i.is_locked());
+        assert!(i.read_due(&c, &t(), at(6.0), false));
+        assert!(!i.read_due(&c, &t(), at(700.0), false));
     }
 
     #[test]
     fn pre_heat_check() {
         let c = SafetyConfig::test();
         let mut i = Interlock::default();
-        i.on_read(&c, &t(), Some(36.5), at(0.0), W, false);
-        assert!(i.check_before_heating(&c, at(1.0), W));
+        i.on_read(&c, Some(36.5), at(0.0), W, false);
+        i.on_read(&c, Some(36.5), at(1.0), W, false);
+        assert!(!i.check_before_heating(&c, &t(), at(2.0), W));
+        i.on_read(&c, Some(36.5), at(2.0), W, false);
+        assert!(!i.check_before_heating(&c, &t(), at(40.0), W), "stale");
+        assert!(i.check_before_heating(&c, &t(), at(3.0), W));
         assert!(i.heater_allowed().is_err());
     }
 }

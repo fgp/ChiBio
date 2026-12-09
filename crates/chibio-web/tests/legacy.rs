@@ -141,7 +141,6 @@ async fn banners_for_faults_and_script_errors() {
         st.heater_lock = Some(HeaterLock {
             reason: HeaterLockReason::OverTemperature { ir_c: 36.4, cutoff_c: 36.0 },
             since: chibio_api::EpochMs(1),
-            trips_in_window: 1,
             latched: true,
         });
         st.scripts[1].state = ScriptState::Failed { error: "too many operations".into() };

@@ -73,8 +73,8 @@ mechanism); **remove**. "Spurious cost" is what a false firing does.
 | T4 | UV TTL | max 120 s; adapter 30 s | same | UV left on | arbitrary, harmless | UV off briefly | **keep** |
 | T5 | Lease | 30 s (1–120 s), renewed every 10 s, retry 2 s | `safety.rs:255-257`; `adapters/mod.rs:186-193` | any output held by a dead client | arbitrary, sensible | all outputs of the lease off, stirrer re-spins after re-acquire | **keep** |
 | T6 | `max_pump_run` | 300 s | `safety.rs:252` | pump running on after its client died | loose: ≈ one vessel volume (I) | none (it is a cap) | **keep** |
-| T7 | Interlock read interval / stale rule | 2 s / 6 s (hard caps) | `safety.rs:104-106,242-243`; `interlock.rs:181-214` | heating without a working IR sensor | far tighter than the physics needs, but cheap | heater locked ≥ 6 s (3 good reads) | **keep** the times; see T8 |
-| T8 | Heater latch | 3 trips in 30 min → manual reset | `safety.rs:249`; `interlock.rs:244-268` | a heater that keeps tripping | policy | **no heating until a person resets it** | **restructure**: stale-reading trips should not count (needs sign-off) |
+| T7 | Interlock read interval / ~~stale rule~~ | 2 s / ~~6 s~~ (stale rule removed, see update) | `safety.rs:104-106,242-243`; `interlock.rs:181-214` | heating without a working IR sensor | far tighter than the physics needs, but cheap | heater locked ≥ 6 s (3 good reads) | **keep** the times; see T8 |
+| T8 | ~~Heater latch~~ (removed, see update) | 3 trips in 30 min → manual reset | `safety.rs:249`; `interlock.rs:244-268` | a heater that keeps tripping | policy | **no heating until a person resets it** | **restructure**: stale-reading trips should not count (needs sign-off) |
 | T9 | `safety_tick` | 250 ms | `hal.rs:499` | enforcement latency of TTL/lease expiry; backstop for pump stops and spin-up steps | arbitrary, sensible | none | **keep** as backstop. **Changed** (branch `rust-wp-hal-precise-timing`): pump stops and spin-up steps no longer wait for it, see §2.1 |
 | T10 | Stirrer spin-up | 1.5 s, 0.75 s, 0.75 s | `safety.rs:38-48` | stir bar not catching | legacy | none | **keep**; each hold now timed from its own write, no step skipped |
 | T11 | `executor_stuck_after` | 5 s in one job | `hal.rs:501`; `lib.rs:532-547` | hung I2C call: TTLs cannot be enforced on that slot | a legitimate job can take ≈ 3.7 s (REVIEW D6) | **all reactors power-cycled** | **restructure**: progress heartbeat per burst; until then 10 s |
@@ -191,6 +191,16 @@ is lost. Recommendation: stale-reading trips clear on their own (as now) and
 do not count towards the latch, or count only when they follow each other
 without a good read in between. This changes docs/SAFETY.md §3.5, so it needs
 the user's sign-off.
+
+*Update (branch `rust-wp-hal-interlock-simplify`, 2026-12-09).* The user
+decided to simplify the interlock; T7 and T8 no longer apply as described
+above. The stale-reading and implausible-reading trips are gone (the heater
+PWM runs in hardware and stays safe without reads; the thermostat script
+handles sensor faults), and so is the latch (K6 and recommendation 7 are
+moot). The only trip is over-temperature after three consecutive good reads
+above the cut-off (`overtemp_reads`). The 2 s interlock reads remain for
+that check; a delayed read now only delays the over-temperature check and
+can no longer lock a healthy heater. docs/SAFETY.md §3 has the current rules.
 
 **T9/T10 Safety tick and spin-up (V).** The tick sets the latency of every
 HAL deadline (≤ 250 ms plus one job). The spin-up steps are applied on ticks,

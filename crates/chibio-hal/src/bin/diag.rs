@@ -584,8 +584,12 @@ fn core_test(be: Arc<RealBackend>, slot: Slot) -> Result<()> {
         let mut off_seen = None;
         while start.elapsed() < Duration::from_secs(3) {
             std::thread::sleep(Duration::from_millis(200));
+            // Own cut-off: the HAL no longer trips on missing / stale /
+            // implausible reads, so a failed read, a glitch (previous value
+            // substituted) or an implausible value stops the test too.
             let t = r.read_temperatures();
-            let ir = t.as_ref().ok().and_then(|t| t.ir);
+            let glitch = t.as_ref().map_or(true, |t| t.ir_glitch);
+            let ir = t.as_ref().ok().and_then(|t| t.ir).filter(|v| !glitch && (5.0..=40.0).contains(v));
             if ir.is_none_or(|v| v > 35.0) {
                 let _ = r.set_outputs(lease, &[OutputLevel::new(Output::Heat, 0.0)], None);
                 bail!("heater cut-off: IR {ir:?}");

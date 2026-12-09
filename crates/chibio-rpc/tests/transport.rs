@@ -25,7 +25,7 @@ fn all_hal_errors() -> Vec<HalError> {
         HalError::LeaseExpired { lease: LeaseId(3) },
         HalError::NotLeased { lease: LeaseId(4), resource: Resource::Output(Output::Led(Led::C)) },
         HalError::InvalidArgument { message: "level NaN".into() },
-        HalError::HeaterLocked { reason: HeaterLockReason::StaleReading { last_good_age_s: 3.5 }, latched: true },
+        HalError::HeaterLocked { reason: HeaterLockReason::OverTemperature { ir_c: 36.5, cutoff_c: 36.0 }, latched: true },
         HalError::Bus { message: "EIO".into() },
         HalError::Unavailable { message: "domain-level unavailable".into() },
         HalError::Timeout { message: "domain-level timeout".into() },

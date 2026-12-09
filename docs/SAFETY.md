@@ -24,11 +24,7 @@ at cutover (WP 6.2) selects `production`.
 | `heater_cutoff_c` | 52 | **36** | > cap, ≤ cap + 2, ≤ 52; test ≤ 36 |
 | `cutoff_clear_margin_c` | 2 | 2 | > 0 |
 | `interlock_read_interval` | 2 s | 2 s | ≤ 2 s |
-| `ir_stale_after` | 6 s | 6 s | > interval, ≤ 6 s |
-| `plausible_min_c` / `plausible_max_c` | 0 / 80 | 0 / 80 | within [0, 80], max > cut-off |
-| `max_jump_c` | 5 | 5 | (0, 5] |
-| `sensor_fault_clear_reads` | 3 | 3 | ≥ 1 |
-| `latch_trips` / `latch_window` | 3 / 30 min | 3 / 30 min | ≥ 1 |
+| `overtemp_reads` | 3 | 3 | ≥ 1 |
 | `max_heater_duty` | 1.0 | 1.0 | (0, 1] |
 | `max_stir` | 1.0 | 1.0 | (0, 1] |
 | `max_pump_run` | 300 s | 300 s | ≤ 300 s |
@@ -116,45 +112,55 @@ and rejects writes outside it, from scripts and from the API alike
 While a reactor's `HEAT` level is > 0 (including during its TTL):
 * the safety thread queues an IR read on the reactor's executor whenever the
   last IR read attempt is ≥ `interlock_read_interval` (2 s) old. Reads made
-  for `read_temperatures` count too.
+  for `read_temperatures` count too. These reads serve the over-temperature
+  check only.
 * Every IR read attempt is classified:
 
 | Result | Classification |
 |---|---|
-| backend error | failed read |
-| raw value > 100 °C (`legacy::IR_GLITCH_ABOVE_C`) | glitch → failed read (the legacy filter; *not* an implausibility trip) |
-| value < `plausible_min_c` (0) or > `plausible_max_c` (80) | **implausible** |
-| \|value − previous good value\| > `max_jump_c` (5), previous good value < 30 s old | **implausible** |
+| backend error, non-finite value | failed read |
+| raw value > 100 °C (`legacy::IR_GLITCH_ABOVE_C`) | glitch → failed read (the legacy filter) |
 | otherwise | good read |
 
-### 3.3 Trips
-The HAL switches `HEAT` to 0 at once (front of the queue) and **locks** the
-heater when, while `HEAT > 0`:
-1. a good read is > `heater_cutoff_c` → `OverTemperature {ir_c, cutoff_c}`;
-2. there has been no good read for `ir_stale_after` (6 s) → `StaleReading`;
-   the 6 s count from the later of "heater switched on" and "last good read";
-3. a read is implausible → `Implausible {value_c, previous_c, detail}`.
+The HAL does **not** judge missing, stale or implausible readings. The heater
+PWM is generated in hardware (PCA9685): a duty that was safe a minute ago
+stays safe, and the TTL still ends it. Sensor failures (no reading, jumps,
+out-of-range values) are handled by the thermostat script, which sets
+`HEAT = 0` itself.
+
+### 3.3 Trip
+There is one trip. The HAL counts consecutive **good** reads above
+`heater_cutoff_c`; a good read at or below the cut-off resets the count;
+failed and glitch reads neither count nor reset. When, while `HEAT > 0`, the
+count reaches `overtemp_reads` (3), the HAL switches `HEAT` to 0 at once
+(front of the queue) and **locks** the heater:
+`OverTemperature {ir_c, cutoff_c}`. Three in a row guards against a single
+fluke reading switching the heater off.
+
+The pre-heat check in `set_outputs(HEAT > 0)` applies the same rule: if the
+last `overtemp_reads` good reads (the latest younger than 30 s) were above
+the cut-off, the call trips and fails.
 
 A trip is recorded in the HAL log and reported in `ReactorInfo::heater_lock`;
 reactor processes see it there and write a `heater_locked` event record.
 
 ### 3.4 While locked
 * `set_outputs` with `HEAT > 0` fails with `HeaterLocked {reason, latched}`
-  and applies nothing of that call. `HEAT = 0` always succeeds.
+  and applies nothing of that call. `HEAT = 0` always succeeds. `latched` is
+  deprecated and always `false`.
 * The HAL keeps reading the IR temperature every 2 s while locked (to
   evaluate the clearing condition), for at most 10 min after the trip, and
   afterwards only on `read_temperatures`.
 
 ### 3.5 Clearing
-* `OverTemperature`: clears once a good read is < `heater_cutoff_c −
+* The lock clears once a good read is < `heater_cutoff_c −
   cutoff_clear_margin_c` (34 °C in test, 50 °C in production), read after the
   trip.
-* `StaleReading`, `Implausible`: clears after `sensor_fault_clear_reads` (3)
-  consecutive good reads.
-* **Latching:** the `latch_trips`-th (3rd) trip within `latch_window`
-  (30 min) sets `latched = true`. A latched lock clears only through
-  `HalAdmin::reset_heater_lock` (a user action via `ControlService`), which
-  itself requires the clearing condition to hold at that moment.
+* There is no latch: however often it trips, the lock clears this way.
+* `HalAdmin::reset_heater_lock` (a user action via `ControlService`, web,
+  `chibioctl`) is rarely needed. It takes a fresh read and clears the lock
+  early if the clearing condition holds; otherwise it fails with
+  `HeaterLocked` and changes nothing. Without a lock it does nothing.
 * A HAL restart forgets locks (the HAL is restarted rarely and deliberately;
   the TTL still applies).
 
@@ -430,8 +436,8 @@ rewritten. Details: docs/STATE.md §6.
 
 Every row of §2, §3, §4 and §6 has a test on `FakeBus` and on the simulator:
 lease conflict/expiry/release safing, each TTL, pump stop timers,
-over-temperature, stale reads, implausible values and jumps, the IR glitch
-filter, lock/unlock rules, latching and admin reset, the spin-up sequence and
+over-temperature (three in a row), no trip on missing or implausible reads,
+the IR glitch filter, lock/unlock rules, no latch, admin reset, the spin-up sequence and
 its cancellation, out-of-range/NaN rejection, illumination restore on
 success and failure, failure counting → Faulted, bus-jam quarantine and
 back-off, duplicate and unidentified IDs, slot moves, power-loss
