@@ -78,11 +78,11 @@ impl ReactorControl for Served {
         self.0.script_state(script)
     }
     fn configure(&self, config: RunConfig) -> ControlResult<()> {
-        let by = by(deadlines::LIFECYCLE);
+        let by = by(deadlines::DEFAULT);
         self.0.configure_by(config, by)
     }
     fn start(&self) -> ControlResult<()> {
-        let by = by(deadlines::LIFECYCLE);
+        let by = by(deadlines::DEFAULT);
         self.off_runtime(move |c| c.start_by(by))
     }
     fn stop(&self) -> ControlResult<()> {

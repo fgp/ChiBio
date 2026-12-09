@@ -62,8 +62,6 @@ pub use recorder::{MemoryRecorder, NullRecorder, Recorded, Recorder};
 pub struct Limits {
     /// Rhai operations between two blocking runtime calls.
     pub max_operations: u64,
-    /// Real compute time between two blocking runtime calls.
-    pub max_compute: Duration,
     pub max_call_depth: usize,
     /// Characters per string.
     pub max_string_len: usize,
@@ -85,7 +83,6 @@ impl Default for Limits {
     fn default() -> Self {
         Limits {
             max_operations: 1_000_000,
-            max_compute: Duration::from_secs(1),
             max_call_depth: 32,
             max_string_len: 64 * 1024,
             max_collection_len: 10_000,

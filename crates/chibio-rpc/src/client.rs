@@ -266,40 +266,40 @@ async_client! {
     /// Async client of the HAL (`hal.sock`); all `Controller`, `Reactor` and
     /// `HalAdmin` operations, the device as first argument where needed.
     AsyncHalClient, HalServiceClient, HalError;
-    devices() -> Vec<ReactorInfo> = FAST;
+    devices() -> Vec<ReactorInfo> = DEFAULT;
     scan() -> ScanResult = SCAN;
-    health() -> HalHealth = FAST;
-    info(device: DeviceId) -> ReactorInfo = FAST;
-    acquire(device: DeviceId, holder: String, resources: Vec<Resource>, duration: Duration) -> LeaseGrant = ACTUATE;
-    renew(device: DeviceId, lease: LeaseId, duration: Duration) -> LeaseGrant = ACTUATE;
-    release(device: DeviceId, lease: LeaseId) -> () = ACTUATE;
-    set_outputs(device: DeviceId, lease: LeaseId, levels: Vec<OutputLevel>, ttl: Option<Duration>) -> () = ACTUATE;
-    run_pump(device: DeviceId, lease: LeaseId, pump: PumpId, direction: Direction, duration: Duration) -> () = ACTUATE;
-    stop_pumps(device: DeviceId, lease: LeaseId) -> () = ACTUATE;
-    read_temperatures(device: DeviceId) -> Temperatures = TEMPERATURES;
-    measure_spectrum(device: DeviceId, request: SpectrumRequest) -> Spectrum = SPECTRUM;
-    force_release(device: DeviceId, holder_prefix: Option<String>) -> u32 = ACTUATE;
-    all_off(device: DeviceId) -> () = ACTUATE;
-    all_off_everywhere() -> () = ACTUATE;
+    health() -> HalHealth = DEFAULT;
+    info(device: DeviceId) -> ReactorInfo = DEFAULT;
+    acquire(device: DeviceId, holder: String, resources: Vec<Resource>, duration: Duration) -> LeaseGrant = DEFAULT;
+    renew(device: DeviceId, lease: LeaseId, duration: Duration) -> LeaseGrant = DEFAULT;
+    release(device: DeviceId, lease: LeaseId) -> () = DEFAULT;
+    set_outputs(device: DeviceId, lease: LeaseId, levels: Vec<OutputLevel>, ttl: Option<Duration>) -> () = DEFAULT;
+    run_pump(device: DeviceId, lease: LeaseId, pump: PumpId, direction: Direction, duration: Duration) -> () = DEFAULT;
+    stop_pumps(device: DeviceId, lease: LeaseId) -> () = DEFAULT;
+    read_temperatures(device: DeviceId) -> Temperatures = DEFAULT;
+    measure_spectrum(device: DeviceId, request: SpectrumRequest) -> Spectrum = DEFAULT;
+    force_release(device: DeviceId, holder_prefix: Option<String>) -> u32 = DEFAULT;
+    all_off(device: DeviceId) -> () = DEFAULT;
+    all_off_everywhere() -> () = DEFAULT;
     reset_fault(device: DeviceId) -> ReactorInfo = SCAN;
-    reset_heater_lock(device: DeviceId) -> () = LIFECYCLE;
+    reset_heater_lock(device: DeviceId) -> () = DEFAULT;
     reprobe_slot(slot: Slot) -> SlotStatus = SCAN;
 }
 
 async_client! {
     /// Async client of a reactor process (`reactor-<id>.sock`).
     AsyncReactorClient, ReactorServiceClient, ControlError;
-    ping() -> PingInfo = FAST;
-    status() -> ReactorStatus = FAST;
-    variables() -> VarSnapshot = FAST;
-    set_variable(name: VarName, value: Value) -> Value = FAST;
-    release_manual(resource: String) -> () = FAST;
-    script_state(script: String) -> serde_json::Map<String, serde_json::Value> = FAST;
-    configure(config: RunConfig) -> () = LIFECYCLE;
-    start() -> () = LIFECYCLE;
+    ping() -> PingInfo = DEFAULT;
+    status() -> ReactorStatus = DEFAULT;
+    variables() -> VarSnapshot = DEFAULT;
+    set_variable(name: VarName, value: Value) -> Value = DEFAULT;
+    release_manual(resource: String) -> () = DEFAULT;
+    script_state(script: String) -> serde_json::Map<String, serde_json::Value> = DEFAULT;
+    configure(config: RunConfig) -> () = DEFAULT;
+    start() -> () = DEFAULT;
     stop() -> () = STOP;
-    history(query: HistoryQuery) -> History = FAST;
-    records(query: RecordQuery) -> RecordPage = FAST;
+    history(query: HistoryQuery) -> History = DEFAULT;
+    records(query: RecordQuery) -> RecordPage = DEFAULT;
     measure(request: MeasureRequest) -> MeasureResult = MEASURE;
     calibrate_od(request: CalibrateOd) -> OdCalibration = MEASURE;
     join_experiment(experiment: ExperimentRef) -> () = STOP;
@@ -309,20 +309,20 @@ async_client! {
 async_client! {
     /// Async client of the supervisor (`control.sock`).
     AsyncSupervisorClient, SupervisorServiceClient, ControlError;
-    list_reactors() -> Vec<ReactorEntry> = FAST;
+    list_reactors() -> Vec<ReactorEntry> = DEFAULT;
     rescan() -> ScanResult = SCAN;
-    health() -> SystemHealth = FAST;
-    restart_reactor(device: DeviceId) -> () = LIFECYCLE;
-    time_status() -> TimeStatus = FAST;
-    confirm_time(now: EpochMs) -> TimeStatus = LIFECYCLE;
-    set_reactor_name(device: DeviceId, name: Option<String>) -> () = LIFECYCLE;
-    create_experiment(request: CreateExperiment) -> ExperimentInfo = LIFECYCLE;
-    current_experiment() -> Option<ExperimentInfo> = FAST;
-    list_experiments() -> Vec<ExperimentInfo> = FAST;
+    health() -> SystemHealth = DEFAULT;
+    restart_reactor(device: DeviceId) -> () = DEFAULT;
+    time_status() -> TimeStatus = DEFAULT;
+    confirm_time(now: EpochMs) -> TimeStatus = DEFAULT;
+    set_reactor_name(device: DeviceId, name: Option<String>) -> () = DEFAULT;
+    create_experiment(request: CreateExperiment) -> ExperimentInfo = DEFAULT;
+    current_experiment() -> Option<ExperimentInfo> = DEFAULT;
+    list_experiments() -> Vec<ExperimentInfo> = DEFAULT;
     end_experiment() -> ExperimentInfo = LONG;
     export_csv(request: ExportRequest) -> ExportResult = LONG;
     reset_fault(device: DeviceId) -> () = SCAN;
-    reset_heater_lock(device: DeviceId) -> () = LIFECYCLE;
+    reset_heater_lock(device: DeviceId) -> () = DEFAULT;
 }
 
 // ---------------------------------------------------------------------------

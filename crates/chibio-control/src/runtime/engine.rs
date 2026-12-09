@@ -20,7 +20,7 @@
 //! Rhai's own operation limit counts per call; we need "per stretch between
 //! runtime calls", so the progress callback does the accounting itself:
 //! the *blocking* runtime calls (`sleep`, `measure_*`, `read_temperatures`)
-//! reset the operation count and the compute timer. The callback also checks
+//! reset the operation count. The callback also checks
 //! the stop flag on every operation. Stops, deadlines and budget overruns are
 //! `ErrorTerminated`, which `try`/`catch` in a script cannot swallow.
 //!
@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chibio_api::RAW_RESOURCES;
 use chibio_api::control::ControlError;
@@ -113,7 +113,6 @@ pub(crate) struct ScriptCtx {
     pub deadline_hit: AtomicBool,
     last_ops: AtomicU64,
     ops_base: AtomicU64,
-    compute_since: Mutex<Instant>,
     /// Script function name → arities.
     fns: Mutex<HashMap<String, Vec<usize>>>,
 }
@@ -181,7 +180,6 @@ impl ScriptCtx {
             deadline_hit: AtomicBool::new(false),
             last_ops: AtomicU64::new(0),
             ops_base: AtomicU64::new(0),
-            compute_since: Mutex::new(Instant::now()),
             fns: Mutex::new(HashMap::new()),
         }
     }
@@ -214,7 +212,6 @@ impl ScriptCtx {
         self.deadline_hit.store(false, Ordering::SeqCst);
         self.last_ops.store(0, Ordering::Relaxed);
         self.ops_base.store(0, Ordering::Relaxed);
-        *lock(&self.compute_since) = Instant::now();
         let mut r = lock(&self.run);
         r.deadline = deadline.map(|d| d.0);
         r.deadline_len = deadline.map(|d| d.1).unwrap_or_default();
@@ -273,7 +270,6 @@ impl ScriptCtx {
     fn after_blocking(&self) -> RResult<()> {
         self.ops_base
             .store(self.last_ops.load(Ordering::Relaxed), Ordering::Relaxed);
-        *lock(&self.compute_since) = Instant::now();
         self.check_stop()?;
         self.check_deadline()
     }
@@ -290,15 +286,6 @@ impl ScriptCtx {
                 format!(
                     "too many operations ({} without a blocking runtime call)",
                     lim.max_operations
-                )
-                .into(),
-            );
-        }
-        if ops % 1024 == 0 && lock(&self.compute_since).elapsed() > lim.max_compute {
-            return Some(
-                format!(
-                    "compute time exceeded {} s without a blocking runtime call",
-                    lim.max_compute.as_secs_f64()
                 )
                 .into(),
             );

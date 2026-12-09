@@ -86,30 +86,28 @@ pub fn reactor_lock(dir: &Path, device: &DeviceId) -> PathBuf {
 // ---------------------------------------------------------------------------
 
 /// Default deadlines per method group.
+///
+/// Deadlines are not a safety mechanism: outputs are kept safe inside the
+/// HAL (leases, heater/UV TTL, pump cap, interlock), whatever a caller does.
+/// A deadline only frees a caller from a component that hangs, so it must
+/// never fire on one that is merely slow (queueing, CPU load, a slow eMMC
+/// flush). Hence few, generous groups (docs/TIMING-REVIEW.md, RPC.md §3).
 pub mod deadlines {
     use super::Duration;
-    /// Cheap calls served from memory (info, devices, health, status, ping,
-    /// variables, set_variable, history, records, time_status, list_*).
-    pub const FAST: Duration = Duration::from_secs(2);
-    /// HAL actuator and lease calls (acquire, renew, release, set_outputs,
-    /// run_pump, stop_pumps, all_off, force_release).
-    pub const ACTUATE: Duration = Duration::from_secs(3);
-    /// `read_temperatures`.
-    pub const TEMPERATURES: Duration = Duration::from_secs(3);
-    /// `measure_spectrum` (≤ 2 s of work plus queueing behind other ops).
-    pub const SPECTRUM: Duration = Duration::from_secs(10);
+    /// Every call without a longer group below.
+    pub const DEFAULT: Duration = Duration::from_secs(30);
     /// `ReactorControl::measure` / `calibrate_od` (`measure_od(n)` takes
-    /// n × ≈ 1 s).
-    pub const MEASURE: Duration = Duration::from_secs(30);
-    /// `scan`, `reset_fault`, `rescan`.
-    pub const SCAN: Duration = Duration::from_secs(35);
-    /// `configure`, `start`, `confirm_time`, `create_experiment`,
-    /// `set_reactor_name`, `restart_reactor`, `reset_heater_lock`.
-    pub const LIFECYCLE: Duration = Duration::from_secs(15);
+    /// n × ≈ 1.4 s).
+    pub const MEASURE: Duration = Duration::from_secs(60);
+    /// `scan`, `reset_fault`, `reprobe_slot`, `rescan`.
+    pub const SCAN: Duration = Duration::from_secs(60);
     /// `stop`, `join_experiment`, `leave_experiment`.
-    pub const STOP: Duration = Duration::from_secs(60);
+    pub const STOP: Duration = Duration::from_secs(120);
     /// `end_experiment`, `export_csv`.
     pub const LONG: Duration = Duration::from_secs(120);
+    /// Liveness polls of the supervisor (HAL `health`, reactor `status`):
+    /// a hung child is detected after `max_poll_failures` of these.
+    pub const LIVENESS: Duration = Duration::from_secs(10);
 }
 
 #[cfg(test)]

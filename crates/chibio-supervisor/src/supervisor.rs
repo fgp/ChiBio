@@ -408,7 +408,7 @@ impl Supervisor {
         if !poll_due {
             return;
         }
-        let health = self.hal.health();
+        let health = self.hal.with_deadline(chibio_rpc::deadlines::LIVENESS).health();
         let mut h = lock(&self.hal_child);
         let Some(pid) = h.proc.as_ref().map(Proc::pid) else {
             return;
@@ -660,7 +660,7 @@ impl Supervisor {
         if !poll_due {
             return;
         }
-        let res = r.client.status();
+        let res = r.client.with_deadline(chibio_rpc::deadlines::LIVENESS).status();
         let mut check_version = false;
         {
             let mut i = lock(&r.inner);
@@ -1040,10 +1040,10 @@ impl ControlService for Served {
 
     fn health(&self) -> ControlResult<SystemHealth> {
         let s = &self.0;
-        // Well inside the caller's FAST deadline (2 s), so a hung HAL shows
-        // up as "HAL not reachable" instead of a timeout of this call.
+        // Well inside the caller's deadline, so a hung HAL shows up as "HAL
+        // not reachable" instead of a timeout of this call.
         let hal = if s.hal_ready() {
-            s.hal.with_deadline(Duration::from_millis(800)).health().ok()
+            s.hal.with_deadline(Duration::from_secs(5)).health().ok()
         } else {
             None
         };
@@ -1174,7 +1174,7 @@ impl ControlService for Served {
             for rc in &reactors {
                 let r = r.clone();
                 sc.spawn(move || {
-                    // Inside the caller's LIFECYCLE deadline (15 s); a
+                    // Inside the caller's DEFAULT deadline (30 s); a
                     // slower join is finished by the reconciliation poll.
                     if let Err(e) = rc.client.with_deadline(Duration::from_secs(10)).join_experiment(r) {
                         tracing::warn!(device = %rc.device, "join_experiment failed: {e} (will retry)");

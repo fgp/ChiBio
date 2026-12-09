@@ -283,7 +283,6 @@ lights. They take time (an OD reading ≈ 1 s); only this script waits.
 | Limit | Value |
 |---|---|
 | Operations between two blocking runtime calls (`sleep`, `measure_*`, `read_temperatures`) | 1 000 000 (then "too many operations") |
-| Compute time between two blocking runtime calls | 1 s of real time (checked by the progress callback) |
 | Call depth | 32 |
 | String length | 64 KiB |
 | Array / map size | 10 000 elements |
@@ -457,7 +456,7 @@ they refine the rules above.
 * **Modules, `eval`, time.** `import` resolves nothing and `eval` is
   disabled; Rhai's own `timestamp()` and its real-time `sleep` are not
   available — use `now()`, `wall_now()` and `sleep(s)`.
-* **Budgets.** The operation count and the 1 s compute limit are reset only
+* **Budgets.** The operation count is reset only
   by *blocking* runtime calls (`sleep`, `measure_*`, `read_temperatures`);
   reading or writing variables, `log`, `record` do not reset them. Stops,
   deadlines and budget overruns are termination errors: `try`/`catch` cannot

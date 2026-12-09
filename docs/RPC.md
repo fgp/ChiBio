@@ -67,15 +67,28 @@ operation has started it completes, and the client just gets `Timeout`.
 
 | Group | Default | Methods |
 |---|---|---|
-| `FAST` | 2 s | HAL `devices`, `health`, `info`; reactor `ping`, `status`, `variables`, `set_variable`, `release_manual`, `script_state`, `history`, `records`; supervisor `list_reactors`, `health`, `time_status`, `current_experiment`, `list_experiments` |
-| `ACTUATE` | 3 s | `acquire`, `renew`, `release`, `set_outputs`, `run_pump`, `stop_pumps`, `force_release`, `all_off`, `all_off_everywhere` |
-| `TEMPERATURES` | 3 s | `read_temperatures` |
-| `SPECTRUM` | 10 s | `measure_spectrum` |
-| `MEASURE` | 30 s | reactor `measure`, `calibrate_od` |
-| `SCAN` | 35 s | `scan`, `reset_fault`, `reprobe_slot`, supervisor `rescan` |
-| `LIFECYCLE` | 15 s | `configure`, `start`, `confirm_time`, `create_experiment`, `set_reactor_name`, `restart_reactor`, `reset_heater_lock` |
-| `STOP` | 60 s | `stop`, `join_experiment`, `leave_experiment` |
+| `DEFAULT` | 30 s | every method not listed below |
+| `MEASURE` | 60 s | reactor `measure`, `calibrate_od` |
+| `SCAN` | 60 s | `scan`, `reset_fault`, `reprobe_slot`, supervisor `rescan` |
+| `STOP` | 120 s | `stop`, `join_experiment`, `leave_experiment` |
 | `LONG` | 120 s | `end_experiment`, `export_csv` |
+| `LIVENESS` | 10 s | the supervisor's polls of its children (HAL `health`, reactor `status`); a child is killed after `max_poll_failures` (6) failed polls in a row |
+
+**Deadlines are not a safety mechanism.** The HAL keeps outputs safe by
+itself (leases, heater/UV TTL, pump cap, interlock; docs/SAFETY.md),
+whatever a caller does. A deadline only frees the caller from a component
+that hangs, so it is chosen never to fire on one that is merely slow
+(queueing behind other operations, CPU load on the single core, a slow
+eMMC flush). Until 2026-12 the groups were tight (2–3 s for most calls,
+chosen for UI responsiveness); a deadline that fired on a slow but working
+component caused repeated pump doses, script failure strikes and paused runs
+(docs/TIMING-REVIEW.md §2.2, K3). A UI that wants to stay responsive shows
+the call as pending instead of shortening its deadline.
+
+**Nested calls** use a shorter inner deadline than the outer call's, so the
+outer call reports the inner failure instead of timing out itself (supervisor
+`health` → HAL `health` 5 s; `create_experiment` → reactor `join_experiment`
+10 s, finished by the reconciliation poll if slower).
 
 ## 4. Errors
 

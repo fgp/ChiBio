@@ -89,13 +89,13 @@ fn domain_errors_are_preserved_exactly() {
 #[test]
 fn default_deadlines_and_overrides() {
     let mut o = ClientOptions::default();
-    assert_eq!(o.deadline_for("info", deadlines::FAST), Duration::from_secs(2));
-    assert_eq!(o.deadline_for("scan", deadlines::SCAN), Duration::from_secs(35));
+    assert_eq!(o.deadline_for("info", deadlines::DEFAULT), Duration::from_secs(30));
+    assert_eq!(o.deadline_for("scan", deadlines::SCAN), Duration::from_secs(60));
     o.deadline = Some(Duration::from_secs(9));
-    assert_eq!(o.deadline_for("info", deadlines::FAST), Duration::from_secs(9));
+    assert_eq!(o.deadline_for("info", deadlines::DEFAULT), Duration::from_secs(9));
     o.method_deadlines.insert("info".into(), Duration::from_millis(5));
-    assert_eq!(o.deadline_for("info", deadlines::FAST), Duration::from_millis(5));
-    assert_eq!(o.deadline_for("devices", deadlines::FAST), Duration::from_secs(9));
+    assert_eq!(o.deadline_for("info", deadlines::DEFAULT), Duration::from_millis(5));
+    assert_eq!(o.deadline_for("devices", deadlines::DEFAULT), Duration::from_secs(9));
 }
 
 #[test]
