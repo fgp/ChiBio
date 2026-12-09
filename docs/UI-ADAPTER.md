@@ -195,7 +195,7 @@ forward** (0 before the first):
 |---|---|
 | `OD.record`, `OD.targetrecord` | `cycle.od`, `cycle.od_target` |
 | `Thermostat.record` | `thermostat.target` |
-| `Thermometer{IR,Internal,External}.record` | `cycle.temp_ir/_internal/_external` (the cycle's record rows; `temp.*` is not `record`-flagged) |
+| `Thermometer{IR,Internal,External}.record` | `temp.ir/internal/external` (`record`-flagged: in every sample of any script) |
 | `Pump1..4.record` | `pumpN.rate` |
 | `GrowthRate.record` | `cycle.growth_rate` |
 | `FPn.BaseRecord/Emit1Record/Emit2Record` | `cycle.fpN_base/_emit1/_emit2` |

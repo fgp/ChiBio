@@ -175,7 +175,11 @@ pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
         ("external", "air / media reference thermometer"),
         ("ir", "culture (IR) thermometer"),
     ] {
-        v.push(sensor(&format!("temp.{n}"), "°C", d));
+        // Recorded at the source: every sample (after each handler run) carries them.
+        v.push(VarMeta {
+            record: true,
+            ..sensor(&format!("temp.{n}"), "°C", d)
+        });
     }
     v.push(sensor("temp.age", "s", "age of the newest IR value"));
     for (n, d, desc) in [

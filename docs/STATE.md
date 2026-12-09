@@ -267,7 +267,7 @@ read by a different build than the one that wrote it.
 ### 6.2 When records are produced
 * **Samples:** after every completed handler run, one `sample` with
   `source` = the script, containing every `record`-flagged variable
-  (exported, raw and sensor). A script's `record(#{k: v})` adds a sample with
+  (exported, raw and sensor: e.g. `heater.duty`, `stir.level`, `pump*.rate`, `temp.ir/internal/external`). A script's `record(#{k: v})` adds a sample with
   keys `<script>.<k>`. Manual measurements during a run add a `manual`
   sample. No samples while no run is active.
 * **Events** (`data::events`):
