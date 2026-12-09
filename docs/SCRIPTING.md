@@ -458,9 +458,8 @@ fn handle_tick(ev) {
     }
     let t = read_temperatures();
     // Simplified: std/thermostat.rhai instead keeps heating with a decaying
-    // integral (plus the MPC term) while the IR reading is missing or
-    // implausible, for at most BLIND_MAX_RUNS = 10 runs (5 min); then the
-    // duty is 0 until a usable reading returns.
+    // integral only (no P, no MPC) while the IR reading is missing or
+    // implausible: the duty reaches 0 within 50 runs (25 min).
     if t.ir == () { return; }
     let current = t.ir;
     let target = thermostat.target;
@@ -641,7 +640,7 @@ tests call them through the runtime's engine.
 
 | Script | Owns | Variables (E = export, O = option) |
 |---|---|---|
-| `thermostat` | `heater` | E `target` (writable, `temperature_setpoint`, default 37 → capped), E `enabled`, E `duty`. Every 30 s; reads `temp.external`, `pump1.rate`. Without a usable IR reading it flies blind for 10 runs (5 min), then switches the heater off until one returns; E `ir_faults` counts the consecutive runs |
+| `thermostat` | `heater` | E `target` (writable, `temperature_setpoint`, default 37 → capped), E `enabled`, E `duty`. Every 30 s; reads `temp.external`, `pump1.rate`. Without a usable IR reading its duty is the integral term alone, decaying by 0.02 per run (0 within 50 runs, 25 min), until one returns; E `ir_faults` counts the consecutive runs |
 | `cycle` | `stir`, `pump1`, `pump2` | O `mode` (`turbidostat`/`chemostat`/`off`), E `od_target` (writable), O `chemostat_p1`, O `zigzag`, `zigzag_width`, O `volume_ml`, O `stir_on`, `stir_level`, O `min_mix_s`, O `pump1_direction`, `pump2_direction`, O `fp1_*`, `fp2_*`, `fp3_*` (`enabled`, `led`, `base_band`, `emit1_band`, `emit2_band` (`"OFF"` = unused), `gain`), E `od`, `growth_rate`, `fpN_base`/`fpN_emit1`/`fpN_emit2`, E `cycles`. Every 60 s, later if the previous cycle's pump-out has not ended or the culture has not been stirred for `min_mix_s` since (checked on a 5 s tick); one `record()` row per cycle. Emits `started`, `measured`, `pumped_out` |
 | `light` | `led_a`…`led_g`, `laser` | O `enabled`, `led` (`"LEDA"`…`"LEDG"`, `"LASER650"`), `level`; E `active`. Needs `cycle`: on at `cycle.measured`, off at `cycle.started` (or 60 s after the last `measured`) |
 | `custom/c1` | `led_d`, `led_f` | optogenetic control of `cycle.fp1_emit1`: O `setpoint`, `balance`, `ki`, `kp`, `green_level`, `red_level`. Excludes `light` |

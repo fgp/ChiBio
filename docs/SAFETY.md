@@ -141,9 +141,10 @@ The HAL does **not** judge missing, stale or implausible readings. The heater
 PWM is generated in hardware (PCA9685): a duty that was safe a minute ago
 stays safe, and the TTL still ends it. Sensor failures (no reading, jumps,
 out-of-range values) are handled by the thermostat script, which sets
-`HEAT = 0` itself. It flies blind (`I + MPC`, `I` decaying) for at most
-`BLIND_MAX_RUNS` = 10 runs (5 min) without a usable IR reading, then sets
-`HEAT = 0` and keeps it there until a usable reading returns. Nothing else
+`HEAT = 0` itself. Without a usable IR reading it flies blind with
+the integral term only (no P, no MPC feed-forward), which decays by 0.02 per
+30 s run: the duty reaches 0 within 50 runs (25 min) at the latest, with or
+without pumping, and stays 0 until a usable reading returns. Nothing else
 bounds a missing IR reading: the script stays healthy, so the lease and the
 heater TTL keep being renewed.
 

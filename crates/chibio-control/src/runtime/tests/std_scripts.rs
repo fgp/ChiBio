@@ -749,14 +749,15 @@ fn thermostat_ir_usable_and_blind_step() {
     assert!(!usable(&mut s, json!(60.0), true, 34.0, 600.0)); // 26 > 5 + 20 after 10 min
     assert!(usable(&mut s, json!(38.5), true, 34.0, 30.0)); // within 5
 
-    // Flying blind: P dropped, I decays by 0.02 per run, MPC kept.
+    // Flying blind: P and MPC dropped, the duty is the integral, which
+    // decays by 0.02 per run (also with pumping and a large IR - external).
     let b = s.call("blind_step", &json!({ "integral": 0.05, "ir": 34.0, "external": 0.0, "pumping": 0.0 }));
     assert!(close(b["integral"].as_f64().unwrap(), 0.03), "{b}");
     assert!(close(b["duty"].as_f64().unwrap(), 0.03), "{b}");
     let b = s.call("blind_step", &json!({ "integral": 0.01, "ir": 34.0, "external": 0.0, "pumping": 0.0 }));
     assert!(close(b["integral"].as_f64().unwrap(), 0.0), "{b}");
     let b = s.call("blind_step", &json!({ "integral": 0.1, "ir": 34.0, "external": 20.0, "pumping": 0.02 }));
-    assert!(close(b["duty"].as_f64().unwrap(), 0.08 + 2.5 * 14.0 * 0.02), "{b}");
+    assert!(close(b["duty"].as_f64().unwrap(), 0.08), "no MPC when blind: {b}");
 }
 
 /// A regulated reactor whose IR thermometer fails (no answer, then garbage):
@@ -768,7 +769,7 @@ fn thermostat_flies_blind_while_the_ir_thermometer_fails() {
     use chibio_sim::{FailKind, SensorFault};
     let s = sim(PhysicsParams::default(), 0.05, 13);
     // pump1 doses (rate 0.02, as `cycle` would set it), so the MPC term is
-    // positive and does not decay while blind (review A3).
+    // positive; blind runs must not use it (review A3).
     s.start(
         &["thermostat"],
         &[("thermostat.target", Value::Float(34.0)), ("pump1.rate", Value::Float(0.02))],
@@ -777,32 +778,41 @@ fn thermostat_flies_blind_while_the_ir_thermometer_fails() {
     let steady = s.f("thermostat.duty");
     assert!(steady > 0.0, "no steady heating ({steady})");
 
-    // No answer for 10 min: heating continues and ramps down, no failure.
+    let integral = || s.host.script_state("thermostat").unwrap()["integral"].as_f64().unwrap();
+
+    // No answer: every blind run's duty is the decaying integral alone (no
+    // MPC, although MPC alone would be ~0.38 here), 0 within 50 runs, and it
+    // stays 0; no failure.
     s.sim.set_sensor_fault(Slot::M0, TempSensor::Ir, Some(SensorFault::Fail(FailKind::Bus)));
-    s.run_for(60.0);
-    let d1 = s.f("thermostat.duty");
-    assert!(d1 > 0.0, "heater switched off at once (duty {d1}, steady {steady})");
-    // The blind flight is bounded: runs 1..=10 keep I + MPC (MPC > 0 here),
-    // the 11th switches the heater off, and it stays off.
-    while s.f("thermostat.ir_faults") < 10.0 {
+    let mut i_prev = integral();
+    let mut runs_seen = 0.0;
+    for _ in 0..(60 * 60) {
         s.run_for(1.0);
+        let n = s.f("thermostat.ir_faults");
+        if n == runs_seen {
+            continue;
+        }
+        runs_seen = n;
+        let (d, i) = (s.f("thermostat.duty"), integral());
+        assert!(
+            (d - (i_prev - 0.02).max(0.0)).abs() < 1e-9 && (d - i).abs() < 1e-9,
+            "run {n}: duty {d}, integral {i_prev} -> {i} (steady duty {steady})"
+        );
+        assert_eq!(s.f("heater.duty"), d);
+        i_prev = i;
+        if n >= 51.0 {
+            break;
+        }
     }
-    let d10 = s.f("thermostat.duty");
-    assert!(d10 > 0.0, "heater off before BLIND_MAX_RUNS runs ({d10})");
-    // I may already be 0 at the steady state; MPC (> 0) does not decay: this is A3.
-    assert!(d10 <= d1 + 1e-9, "duty grew while blind: {d1} -> {d10}");
-    while s.f("thermostat.ir_faults") < 11.0 {
-        s.run_for(1.0);
-    }
-    assert_eq!(s.f("thermostat.duty"), 0.0, "heater still on after BLIND_MAX_RUNS blind runs");
-    assert_eq!(s.f("heater.duty"), 0.0);
-    s.run_for(540.0);
+    assert!(runs_seen >= 51.0, "only {runs_seen} blind runs");
+    assert_eq!(s.f("thermostat.duty"), 0.0, "duty not 0 after 51 blind runs");
+    s.run_for(600.0);
     assert_eq!(s.f("thermostat.duty"), 0.0, "heater came back on while still blind");
-    assert!(s.f("thermostat.ir_faults") >= 28.0);
-    // One warning at the first blind run, one at the switch-off, none per run.
+    // One warning at the first blind run, at most one when the duty reached 0,
+    // none per run.
     let logs = format!("{:?}", s.rec.events("script_log"));
     assert_eq!(logs.matches("flying blind").count(), 1, "{logs}");
-    assert_eq!(logs.matches("switched off until a usable reading").count(), 1, "{logs}");
+    assert!(logs.matches("has decayed to 0").count() <= 1, "{logs}");
     assert!(s.sim.snapshot(Slot::M0).unwrap().temp_c < 36.0);
 
     // Sensor back for a while, then garbage in the plausible range but far
@@ -814,7 +824,7 @@ fn thermostat_flies_blind_while_the_ir_thermometer_fails() {
     s.sim.set_sensor_fault(Slot::M0, TempSensor::Ir, Some(SensorFault::Fixed(60.0)));
     s.run_for(120.0);
     assert!(s.f("thermostat.ir_faults") >= 3.0);
-    assert!(s.f("thermostat.duty") > 0.0, "garbage switched the heater off");
+    assert!(s.f("thermostat.duty") <= 0.1, "garbage raised the duty: {}", s.f("thermostat.duty"));
     assert!(s.sim.snapshot(Slot::M0).unwrap().temp_c < 36.0);
 
     // Sensor back: normal control resumes and holds the set-point again.
