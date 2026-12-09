@@ -22,7 +22,7 @@ async fn snapshot_then_deltas() {
     assert_eq!(r["entry"]["slot"], "M0");
     assert_eq!(r["status"]["device_id"], A);
     assert!(r["vars"]["vars"].as_array().unwrap().len() > 10);
-    assert_eq!(r["records"].as_array().unwrap().len(), 5);
+    assert_eq!(r["updates"].as_array().unwrap().len(), 5);
     assert_eq!(r["last_seq"], 5);
     assert!(snap["reactors"][B].is_object());
     let t0 = snap["tick"].as_u64().unwrap();
@@ -36,17 +36,19 @@ async fn snapshot_then_deltas() {
     assert_eq!(vals.len(), 1, "{vals:?}");
     assert_eq!(vals["temp.ir"]["value"], 37.5);
 
-    // New records arrive once, in order.
+    // New values arrive once, in order, as variable updates (B9).
     s.a.st.lock().unwrap().rec_last = 8;
-    let d = c.next_named("records", WAIT).await;
+    let d = c.next_named("updates", WAIT).await;
     assert_eq!(d["device"], A);
+    assert_eq!(d["last_seq"], 8);
     assert_eq!(d["reset"], false);
-    let seqs: Vec<u64> = d["records"].as_array().unwrap().iter().map(|r| r["seq"].as_u64().unwrap()).collect();
+    assert_eq!(d["updates"][0]["name"], "cycle.od");
+    let seqs: Vec<u64> = d["updates"].as_array().unwrap().iter().map(|r| r["seq"].as_u64().unwrap()).collect();
     assert_eq!(seqs, vec![6, 7, 8]);
     // No repeat of them in the next ticks.
     for _ in 0..5 {
         let (ev, d) = c.next(WAIT).await;
-        assert!(ev != "records", "{ev} {d}");
+        assert!(ev != "updates", "{ev} {d}");
     }
 
     // Every tick has a clock event.
@@ -66,14 +68,14 @@ async fn unchanged_state_sends_only_clock() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn record_stream_reset_at_new_experiment() {
+async fn updates_reset_at_new_experiment() {
     let s = Stack::new();
     let mut c = Sse::open(&s, "/api/v2/stream").await;
     c.next_named("snapshot", WAIT).await;
     s.a.st.lock().unwrap().rec_last = 2; // a new stream: fewer records than before
-    let d = c.next_named("records", WAIT).await;
+    let d = c.next_named("updates", WAIT).await;
     assert_eq!(d["reset"], true);
-    assert_eq!(d["records"].as_array().unwrap().len(), 2);
+    assert_eq!(d["updates"].as_array().unwrap().len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -168,9 +170,6 @@ async fn reactor_aggregate() {
     assert_eq!(r["device_id"], A);
     assert_eq!(r["status"]["device_id"], A);
     assert!(r["variables"]["vars"].as_array().unwrap().len() > 10);
-    assert_eq!(r["records"]["last_seq"], 5);
-    assert_eq!(r["records"]["records"].as_array().unwrap().len(), 5);
-    assert_eq!(r["history"]["points"].as_array().unwrap().len(), 3);
 
     s.sup.st.lock().unwrap().entries[1].socket = s.dir.path().join("nobody.sock").to_string_lossy().into_owned();
     tokio::time::sleep(Duration::from_millis(1100)).await; // entry cache TTL

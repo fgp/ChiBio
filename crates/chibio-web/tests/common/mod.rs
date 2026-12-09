@@ -12,7 +12,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chibio_api::EpochMs;
 use chibio_api::control::*;
-use chibio_api::data::{ExperimentFile, HistoryPoint, Record, RecordBody};
+use chibio_api::data::{ExperimentFile, Record, RecordBody};
 use chibio_api::hal::*;
 use chibio_api::ids::*;
 use chibio_api::safety::SafetyConfig;
@@ -63,7 +63,6 @@ pub struct ReactorState_ {
     pub delay: Duration,
     /// `status` takes this long.
     pub status_delay: Duration,
-    pub history: Vec<HistoryPoint>,
     /// The scripts of the run were loaded (first start done).
     pub started_once: bool,
     /// `start` fails with `ClockUnconfirmed` (first start, untrusted clock).
@@ -174,18 +173,6 @@ fn script_statuses(config: &RunConfig, decls: &std::collections::BTreeMap<String
 
 impl FakeReactor {
     pub fn new(id: &str, slot: Slot) -> Arc<Self> {
-        let history = (0..3)
-            .map(|i| HistoryPoint {
-                t_exp: 60.0 * i as f64,
-                t_wall: EpochMs(1_796_743_800_000 + 60_000 * i),
-                t_tentative: false,
-                segment: 0,
-                values: BTreeMap::from([
-                    ("cycle.od".to_string(), 0.1 * (i + 1) as f64),
-                    ("cycle.temp_ir".to_string(), 36.0 + i as f64 * 0.1),
-                ]),
-            })
-            .collect();
         let r = Arc::new(FakeReactor {
             id: dev(id),
             slot,
@@ -203,7 +190,6 @@ impl FakeReactor {
                 configured: None,
                 delay: Duration::ZERO,
                 status_delay: Duration::ZERO,
-                history,
                 started_once: false,
                 clock_unconfirmed: false,
                 rec_last: 5,
@@ -485,16 +471,20 @@ impl ReactorControl for FakeReactor {
         self.st.lock().unwrap().log.push("all_off".into());
         Ok(())
     }
-    fn history(&self, query: HistoryQuery) -> ControlResult<History> {
+    fn history(&self, query: HistoryQuery) -> ControlResult<HistoryRange> {
         let mut st = self.st.lock().unwrap();
         st.last_history = Some(query.clone());
-        let points = st
-            .history
-            .iter()
-            .filter(|p| query.since_t_exp.is_none_or(|s| p.t_exp > s))
-            .cloned()
+        Ok(fake_range(&query, st.rec_last))
+    }
+    fn variable_updates(&self, after_seq: u64, names: Vec<String>, limit: u32) -> ControlResult<VariableUpdates> {
+        let st = self.st.lock().unwrap();
+        let last = st.rec_last;
+        let updates = (after_seq.saturating_add(1)..=last)
+            .take(limit as usize)
+            .map(|seq| VariableUpdate { seq, t_exp: seq as f64, t_tentative: false, name: "cycle.od".into(), value: Value::Float(0.5) })
+            .filter(|u| names.is_empty() || names.contains(&u.name))
             .collect();
-        Ok(History { points })
+        Ok(VariableUpdates { updates, last_seq: last, truncated: false })
     }
     fn records(&self, query: RecordQuery) -> ControlResult<RecordPage> {
         let mut st = self.st.lock().unwrap();
@@ -570,6 +560,27 @@ pub struct SupState {
     pub export_dir: PathBuf,
     pub export_files: Vec<String>,
     pub hal_up: bool,
+    /// The last experiment_history call.
+    pub last_history: Option<(Option<String>, DeviceId, HistoryQuery)>,
+}
+
+/// A history of `cycle.od` = 0.5 at t_exp 1..=last (one bucket per second).
+pub fn fake_range(q: &HistoryQuery, last: u64) -> HistoryRange {
+    let series = q
+        .names
+        .iter()
+        .map(|n| RangeSeries {
+            name: n.clone(),
+            points: if n == "cycle.od" {
+                (1..=last)
+                    .map(|i| RangePoint { t_exp: i as f64, min: 0.5, max: 0.5, mean: 0.5, n: 1, tentative: false, unresolved: false })
+                    .collect()
+            } else {
+                vec![]
+            },
+        })
+        .collect();
+    HistoryRange { from_t_exp: q.from_t_exp.unwrap_or(0.0), to_t_exp: q.to_t_exp.unwrap_or(last as f64), bucket_s: 1.0, series, last_seq: last }
 }
 
 pub struct FakeSupervisor {
@@ -721,6 +732,22 @@ impl ControlService for FakeSupervisor {
         v.extend(st.ended.iter().cloned());
         Ok(v)
     }
+    fn experiment_history(&self, experiment: Option<String>, device: &DeviceId, query: HistoryQuery) -> ControlResult<HistoryRange> {
+        let mut st = self.st.lock().unwrap();
+        st.last_history = Some((experiment.clone(), device.clone(), query.clone()));
+        if query.from_t_exp.zip(query.to_t_exp).is_some_and(|(a, b)| a > b) {
+            return Err(ControlError::InvalidArgument { message: "from_t_exp after to_t_exp".into() });
+        }
+        match &experiment {
+            None if st.experiment.is_none() => return Err(ControlError::NoExperiment),
+            Some(f) if st.experiment.as_ref().is_none_or(|e| &e.file.folder != f) && !st.ended.iter().any(|e| &e.file.folder == f) => {
+                return Err(ControlError::NotFound { what: format!("experiment {f}") });
+            }
+            _ => {}
+        }
+        let last = self.reactors.iter().find(|r| &r.id == device).map_or(0, |r| r.st.lock().unwrap().rec_last);
+        Ok(fake_range(&query, last))
+    }
     fn set_experiment_notes(&self, experiment: Option<String>, notes: String) -> ControlResult<ExperimentInfo> {
         if notes.len() > 64 * 1024 {
             return Err(ControlError::InvalidArgument { message: "notes longer than 64 KiB".into() });
@@ -865,6 +892,7 @@ impl Stack {
                 export_dir: dir.path().join("experiments"),
                 export_files: vec![A.to_string(), B.to_string()],
                 hal_up: true,
+                last_history: None,
             }),
             reactors: vec![a.clone(), b.clone()],
         });

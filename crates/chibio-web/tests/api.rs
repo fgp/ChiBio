@@ -177,38 +177,12 @@ async fn names_history_records() {
     let (st, _) = s.put(&format!("/api/v2/reactors/{A}/name"), json!({"name": null})).await;
     assert_eq!(st, StatusCode::OK);
 
-    let (st, h) = s.get(&format!("/api/v2/reactors/{A}/history")).await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(h["points"].as_array().unwrap().len(), 3);
-    assert_eq!(h["points"][1]["values"]["cycle.od"], 0.2);
-    let (_, h) = s.get(&format!("/api/v2/reactors/{A}/history?since_t_exp=60&names=cycle.od,temp.ir")).await;
-    assert_eq!(h["points"].as_array().unwrap().len(), 1);
-    let q = s.a.st.lock().unwrap().last_history.clone().unwrap();
-    assert_eq!(q.since_t_exp, Some(60.0));
-    assert_eq!(q.names, Some(vec!["cycle.od".to_string(), "temp.ir".to_string()]));
-
-    let (st, r) = s.get(&format!("/api/v2/reactors/{A}/records?after_seq=2&limit=2")).await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(r["last_seq"], 5);
-    assert_eq!(r["records"].as_array().unwrap().len(), 2);
-    assert_eq!(r["records"][0]["seq"], 3);
-    assert_eq!(r["records"][0]["kind"], "sample");
-    // Without after_seq: the latest `limit` records, found by asking for last_seq first
-    // (never an old after_seq, which would make the reactor read the packet files).
-    s.a.st.lock().unwrap().record_queries.clear();
-    let (st, r) = s.get(&format!("/api/v2/reactors/{A}/records?limit=2")).await;
-    assert_eq!(st, StatusCode::OK);
-    let seqs: Vec<u64> = r["records"].as_array().unwrap().iter().map(|x| x["seq"].as_u64().unwrap()).collect();
-    assert_eq!(seqs, [4, 5]);
-    let qs = s.a.st.lock().unwrap().record_queries.clone();
-    assert_eq!(qs.len(), 2);
-    assert_eq!(qs[0].limit, 1); // the probe: served from the reactor's in-memory tail
-    assert_eq!(qs[1].after_seq, 3);
-    let (_, r) = s.get(&format!("/api/v2/reactors/{A}/records")).await; // default limit 200: everything there is
-    assert_eq!(r["records"].as_array().unwrap().len(), 5);
-    // limit is clamped to 1..=1000
-    s.get(&format!("/api/v2/reactors/{A}/records?limit=100000")).await;
-    assert_eq!(s.a.st.lock().unwrap().last_records.clone().unwrap().limit, 1000);
+    // The old per-reactor history and record routes are gone (B9; the UI
+    // reads no records).
+    for p in ["history", "records"] {
+        let (st, _) = s.get(&format!("/api/v2/reactors/{A}/{p}")).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{p}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -420,32 +394,37 @@ async fn experiment_notes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn record_filters_and_backward_paging_reach_the_reactor() {
+async fn experiment_history_goes_to_the_supervisor() {
     let s = Stack::new();
-    let (st, _) = s.get(&format!("/api/v2/reactors/{A}/records?before_seq=0&limit=50&kinds=event&events=script_failed,start&sources=runtime")).await;
-    assert_eq!(st, StatusCode::OK);
-    let q = s.a.st.lock().unwrap().last_records.clone().unwrap();
-    assert_eq!(q.before_seq, Some(0));
-    assert_eq!(q.limit, 50);
-    assert_eq!(q.filter.kinds, vec!["event"]);
-    assert_eq!(q.filter.events, vec!["script_failed", "start"]);
-    assert_eq!(q.filter.sources, vec!["runtime"]);
-    let (st, _) = s.get(&format!("/api/v2/reactors/{A}/records?before_seq=10&after_seq=3")).await;
+    let h = |q: &str| format!("/api/v2/experiments/{q}");
+    let (st, e) = s.get(&h(&format!("current/history?device={A}&names=cycle.od"))).await;
+    assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::CONFLICT, "no_experiment"));
+    s.post("/api/v2/experiments", Some(json!({"name": "h"}))).await;
+    let (st, _) = s.get(&h(&format!("current/history?device={A}&names="))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = s.get(&h(&format!("current/history?device={A}&names=cycle.od&from=10&to=0"))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, r) = s.get(&h(&format!("current/history?device={A}&names=cycle.od,temp.ir&from=0&to=10&points=50"))).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    assert_eq!(r["last_seq"], 5);
+    assert_eq!(r["series"][0]["name"], "cycle.od");
+    assert_eq!(r["series"][0]["points"].as_array().unwrap().len(), 5);
+    let (exp, dev, q) = s.sup.st.lock().unwrap().last_history.clone().unwrap();
+    assert_eq!((exp, dev.as_str(), q.names.len(), q.from_t_exp, q.to_t_exp, q.max_points), (None, A, 2, Some(0.0), Some(10.0), 50));
+
+    // By folder; defaults for range and points; unknown folder.
+    let folder = s.sup.st.lock().unwrap().experiment.as_ref().unwrap().file.folder.clone();
+    let (st, _) = s.get(&h(&format!("{}/history?device={A}&names=cycle.od", urlencode(&folder)))).await;
+    assert_eq!(st, StatusCode::OK);
+    let (exp, _, q) = s.sup.st.lock().unwrap().last_history.clone().unwrap();
+    assert_eq!((exp.as_deref(), q.from_t_exp, q.to_t_exp, q.max_points), (Some(folder.as_str()), None, None, 500));
+    let (st, _) = s.get(&h(&format!("nope/history?device={A}&names=cycle.od"))).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn history_range_arguments_and_missing_database() {
-    let s = Stack::new();
-    s.post("/api/v2/experiments", Some(json!({"name": "h"}))).await;
-    let (st, _) = s.get(&format!("/api/v2/experiments/current/history?device={A}&names=&from=0&to=10")).await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-    let (st, _) = s.get(&format!("/api/v2/experiments/current/history?device={A}&names=cycle.od&from=10&to=0")).await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-    // The fake experiment has no database file.
-    let (st, e) = s.get(&format!("/api/v2/experiments/current/history?device={A}&names=cycle.od&from=0&to=10")).await;
-    assert!(st.is_client_error() || st.is_server_error(), "{st}");
-    assert!(e["error"]["kind"].is_string(), "{e}");
+fn urlencode(s: &str) -> String {
+    s.replace(' ', "%20")
 }
 
 #[tokio::test(flavor = "multi_thread")]

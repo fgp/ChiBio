@@ -358,7 +358,6 @@ dependencies = [
  "chibio-clock",
  "chibio-control",
  "chibio-rpc",
- "chibio-store-read",
  "clap",
  "futures",
  "serde",

@@ -3,7 +3,7 @@
 //!
 //! **One poller for all browsers.** The first subscriber starts a poller
 //! task; it polls the supervisor (`health`) and every reactor process
-//! (`status`, `variables`, new `records`) once per interval, keeps the
+//! (`status`, `variables`, new variable `updates`) once per interval, keeps the
 //! current state, and broadcasts what changed. When the last subscriber is
 //! gone the poller stops and forgets its state, so the next one starts from
 //! fresh data. However many browsers are connected, the backend sees one
@@ -18,7 +18,7 @@
 //! | `reactor` | `{tick, device, entry, status, status_error}` — when it changed |
 //! | `vars` | `{tick, device, vars}` — full variable snapshot (metadata changed) |
 //! | `values` | `{tick, device, version, values: {name: {value, updated}}}` — changed values only |
-//! | `records` | `{tick, device, records, reset}` — new records in `seq` order; `reset`: the stream started again (new experiment), drop the old ones |
+//! | `updates` | `{tick, device, updates: [{seq, t_exp, t_tentative, name, value}], last_seq, reset}` — new recorded values in `seq` order (UI-BACKEND.md B9); they continue a history whose `last_seq` is below theirs; `reset`: start again (new experiment, or the poller fell behind the reactor's tail): drop the old ones and reload the history |
 //! | `gone` | `{tick, device}` — the reactor left the supervisor's list |
 //! | `clock` | `{tick, now, t_exp: {device: s}}` — every tick: the fast-moving numbers |
 //!
@@ -38,8 +38,7 @@ use std::time::{Duration, Instant};
 use axum::Json;
 use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
-use chibio_api::control::{ControlError, ReactorEntry, ReactorStatus, RecordQuery, SystemHealth};
-use chibio_api::data::Record;
+use chibio_api::control::{ControlError, ReactorEntry, ReactorStatus, RecordQuery, SystemHealth, VariableUpdate};
 use chibio_api::vars::{VarEntry, VarSnapshot};
 use futures::Stream;
 use futures::future::join_all;
@@ -55,11 +54,13 @@ use crate::error::ApiResult;
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// `system` / `reactor` are re-sent at least this often.
 pub const REFRESH: Duration = Duration::from_secs(10);
-/// Recent records kept per reactor (sent in the snapshot).
-pub const RECENT_RECORDS: usize = 200;
+/// Recent variable updates kept per reactor (sent in the snapshot).
+pub const RECENT_UPDATES: usize = 2000;
+/// How many records back the updates start when a reactor is first seen.
+const START_RECORDS: u64 = 300;
 /// Broadcast buffer (messages); a slower client is resynced.
 const BUFFER: usize = 256;
-/// Most records fetched per reactor and tick.
+/// Most records examined per reactor and tick.
 const RECORDS_PER_TICK: u32 = 1000;
 
 /// One reactor in the state.
@@ -69,9 +70,9 @@ pub struct ReactorSnap {
     pub status: Option<ReactorStatus>,
     pub status_error: Option<ControlError>,
     pub vars: Option<VarSnapshot>,
-    /// The most recent records (≤ [`RECENT_RECORDS`]), oldest first.
-    pub records: VecDeque<Record>,
-    /// Highest `seq` seen.
+    /// The most recent variable updates (≤ [`RECENT_UPDATES`]), oldest first.
+    pub updates: VecDeque<VariableUpdate>,
+    /// The record `seq` the updates cover up to.
     pub last_seq: u64,
 }
 
@@ -171,47 +172,50 @@ const REACTOR_VOLATILE: &[&str] = &[
 struct Polled {
     status: Result<ReactorStatus, ControlError>,
     vars: Option<VarSnapshot>,
-    /// New records (and whether the stream was reset), or `None` on error.
-    records: Option<(Vec<Record>, u64, bool)>,
+    /// New variable updates, the `seq` they cover up to, and whether they
+    /// start again (reset); `None` on error.
+    updates: Option<(Vec<VariableUpdate>, u64, bool)>,
 }
 
-/// The latest `n` records (the `records` handler's probe trick).
-async fn latest_records(b: &Backend, socket: &str, n: u32) -> Result<(Vec<Record>, u64), ControlError> {
+/// Updates from a little before the newest record (a reactor seen for the
+/// first time, a new experiment, or the poller fell behind the tail).
+async fn recent_updates(b: &Backend, socket: &str) -> Result<(Vec<VariableUpdate>, u64), ControlError> {
     let r = b.reactor_at(socket).await?;
+    // `last_seq` only: an `after_seq` no record can have.
     let probe = r.records(RecordQuery { after_seq: u64::MAX - 1, limit: 1, ..Default::default() }).await?;
-    let after = probe.last_seq.saturating_sub(u64::from(n));
-    let page = r.records(RecordQuery { after_seq: after, limit: n, ..Default::default() }).await?;
-    Ok((page.records, page.last_seq))
+    let u = r.variable_updates(probe.last_seq.saturating_sub(START_RECORDS), vec![], RECORDS_PER_TICK).await?;
+    Ok((u.updates, u.last_seq))
 }
 
 async fn poll_reactor(b: &Backend, e: &ReactorEntry, prev: Option<&ReactorSnap>) -> Polled {
     let r = match b.reactor_at(&e.socket).await {
         Ok(r) => r,
-        Err(err) => return Polled { status: Err(err), vars: None, records: None },
+        Err(err) => return Polled { status: Err(err), vars: None, updates: None },
     };
     let status = r.status().await;
     if status.is_err() {
-        return Polled { status, vars: None, records: None };
+        return Polled { status, vars: None, updates: None };
     }
     let vars = r.variables().await.ok();
-    let records = match prev {
+    let fresh = |b, socket| async move { recent_updates(b, socket).await.ok().map(|(v, l)| (v, l, true)) };
+    let updates = match prev {
         Some(p) if p.last_seq > 0 || p.status.is_some() => {
-            match r.records(RecordQuery { after_seq: p.last_seq, limit: RECORDS_PER_TICK, ..Default::default() }).await {
-                Ok(page) if page.last_seq < p.last_seq => {
-                    // The stream started again (new experiment): the latest ones.
+            match r.variable_updates(p.last_seq, vec![], RECORDS_PER_TICK).await {
+                // A new stream (new experiment) or records lost from the tail.
+                Ok(u) if u.truncated || u.last_seq < p.last_seq => {
                     drop(r);
-                    latest_records(b, &e.socket, RECENT_RECORDS as u32).await.ok().map(|(v, l)| (v, l, true))
+                    fresh(b, &e.socket).await
                 }
-                Ok(page) => Some((page.records, page.last_seq, false)),
+                Ok(u) => Some((u.updates, u.last_seq, false)),
                 Err(_) => None,
             }
         }
         _ => {
             drop(r);
-            latest_records(b, &e.socket, RECENT_RECORDS as u32).await.ok().map(|(v, l)| (v, l, true))
+            fresh(b, &e.socket).await
         }
     };
-    Polled { status, vars, records }
+    Polled { status, vars, updates }
 }
 
 /// Polls everything once and folds it into `prev`; returns the new state and
@@ -256,7 +260,7 @@ async fn poll(b: &Backend, prev: &Snapshot) -> (Snapshot, Vec<(&'static str, Str
             status,
             status_error,
             vars: None,
-            records: old.map(|o| o.records.clone()).unwrap_or_default(),
+            updates: old.map(|o| o.updates.clone()).unwrap_or_default(),
             last_seq: old.map_or(0, |o| o.last_seq),
         };
         out.push((
@@ -290,16 +294,16 @@ async fn poll(b: &Backend, prev: &Snapshot) -> (Snapshot, Vec<(&'static str, Str
             (None, _) => snap.vars = old.and_then(|o| o.vars.clone()),
         }
 
-        if let Some((recs, last_seq, reset)) = p.records {
+        if let Some((ups, last_seq, reset)) = p.updates {
             if reset {
-                snap.records.clear();
+                snap.updates.clear();
             }
-            if reset || !recs.is_empty() {
-                out.push(("records", String::new(), json!({"device": id, "records": recs, "reset": reset})));
+            if reset || !ups.is_empty() {
+                out.push(("updates", String::new(), json!({"device": id, "updates": ups, "last_seq": last_seq, "reset": reset})));
             }
-            snap.records.extend(recs);
-            while snap.records.len() > RECENT_RECORDS {
-                snap.records.pop_front();
+            snap.updates.extend(ups);
+            while snap.updates.len() > RECENT_UPDATES {
+                snap.updates.pop_front();
             }
             snap.last_seq = last_seq;
         }
