@@ -187,7 +187,7 @@ depends on, what it delivers and when it is done.
 ### Goals
 | # | Goal | Main mechanism in this plan |
 |---|---|---|
-| G1 | Separate the web UI from experiment control | Separate services. The web UI holds no hardware state and no experiment state. |
+| G1 | Separate the web UI from experiment control | Separate services. The web UI holds no hardware state and no experiment state. It talks to the supervisor and the reactors over RPC; the one exception (decided 2026-12-09, docs/UI-BACKEND.md B4) is that `chibio-web` may open experiment databases **read-only**, for long-range history, with the shared read crate `chibio-store-read` and under the reader rules of docs/STATE.md §14. It never writes them. |
 | G2 | Make the system robust to failures | Each reactor and each control loop is its own fault domain. Leases and time-to-live limits are enforced by the HAL. Experiment state is persisted and resumed. |
 | G3 | Fix the fragile locking | One process owns the I2C bus. Inside it, each reactor has its own serial executor, and the bus lock is scoped. |
 | G4 | Make the control loop easier to extend | Control loops are user-editable **Rhai scripts** attached to a reactor. They own resources, export variables and react to (timer) events. Rust keeps the HAL, the runtime and safety. |

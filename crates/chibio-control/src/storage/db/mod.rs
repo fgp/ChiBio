@@ -32,37 +32,41 @@ pub mod schema;
 
 mod convert;
 mod reactor;
-mod read;
 mod supervisor;
 #[cfg(test)]
 mod crash_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod read_tests;
+#[cfg(test)]
+mod history_tests;
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
 
-pub use convert::VType;
 pub(crate) use convert::validate_record;
-pub use reactor::{
-    CheckpointData, CheckpointFallback, Commit, CommitReport, Loaded, LoadedCheckpoint, ReactorDb, RunConfig,
-    ScriptRow,
+// The read side lives in `chibio-store-read` (docs/UI-BACKEND.md B4).
+pub use chibio_store_read::{
+    BUSY_TIMEOUT, DbError, DbReader, DeviceInfo, ExperimentMeta, Result, RunConfig, ScriptRow, SegmentInfo, VType,
+    json_err,
 };
-pub use read::{DbReader, SegmentInfo};
-pub use supervisor::{DeviceInfo, ExperimentMeta, SupervisorDb, TickReport};
+pub use reactor::{CheckpointData, CheckpointFallback, Commit, CommitReport, Loaded, LoadedCheckpoint, ReactorDb};
+pub use supervisor::{SupervisorDb, TRUNCATE_ATTEMPTS, TRUNCATE_PAUSE, TickReport};
+use chibio_store_read::{check_header, wal_bytes};
 
 /// File name of the experiment database inside the experiment folder.
 pub const DB_FILE: &str = "experiment.sqlite";
 
-/// How long a writer waits for the write lock before the commit fails with a
-/// busy error (the caller keeps its data and retries at the next flush).
-pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-
 /// Checkpoints kept per device (the newest is used, the one before is the
 /// fallback).
 pub const CHECKPOINTS_KEPT: u64 = 2;
+
+/// Live WAL size ([`TickReport::wal_live_bytes`]) above which the supervisor's
+/// durability tick raises an alert: something (a reader that never ended its
+/// transaction) keeps the WAL from being reset.
+pub const WAL_ALERT_BYTES: u64 = 64 << 20;
 
 /// WAL size above which the crash test checkpoints the WAL itself (the
 /// coordinator uses a time interval instead).
@@ -71,53 +75,6 @@ pub const WAL_LIMIT_BYTES: u64 = 4 << 20;
 /// `experiments/<folder>/experiment.sqlite`.
 pub fn db_path(experiment_dir: &Path) -> PathBuf {
     experiment_dir.join(DB_FILE)
-}
-
-/// Errors of the database layer.
-#[derive(Debug, thiserror::Error)]
-pub enum DbError {
-    #[error("sqlite: {0}")]
-    Sqlite(#[from] rusqlite::Error),
-    #[error("{what}: {source}")]
-    Json { what: String, source: serde_json::Error },
-    #[error("{}: {source}", path.display())]
-    Io { path: PathBuf, source: std::io::Error },
-    #[error("{}: not an experiment database (application_id {found:#x})", path.display())]
-    NotExperimentDb { path: PathBuf, found: i32 },
-    #[error("{}: schema version {found} is not supported by this build (knows 1..={})", path.display(), schema::SCHEMA_VERSION)]
-    UnsupportedVersion { path: PathBuf, found: i32 },
-    #[error("{}: integrity check failed: {detail}", path.display())]
-    Corrupt { path: PathBuf, detail: String },
-    #[error("already exists: {}", .0.display())]
-    AlreadyExists(PathBuf),
-    #[error("not found: {}", .0.display())]
-    NotFound(PathBuf),
-    /// Bad argument or inconsistent content.
-    #[error("{0}")]
-    Invalid(String),
-    /// Checkpoints exist but none deserialises; the run must not resume.
-    /// `errors` lists `(seq, reason)`, newest first.
-    #[error("no valid checkpoint ({} tried)", errors.len())]
-    NoValidCheckpoint { errors: Vec<(u64, String)> },
-}
-
-impl DbError {
-    /// The write lock could not be taken within [`BUSY_TIMEOUT`] (or the
-    /// database was locked): retry later.
-    pub fn is_busy(&self) -> bool {
-        matches!(
-            self,
-            DbError::Sqlite(rusqlite::Error::SqliteFailure(e, _))
-                if matches!(e.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
-        )
-    }
-}
-
-pub type Result<T> = std::result::Result<T, DbError>;
-
-pub(crate) fn json_err(what: impl Into<String>) -> impl FnOnce(serde_json::Error) -> DbError {
-    let what = what.into();
-    move |source| DbError::Json { what, source }
 }
 
 /// Opens an existing database read-write (never creates it) and sets the
@@ -141,39 +98,6 @@ pub(crate) fn open_rw(path: &Path) -> Result<(Connection, i32)> {
     conn.pragma_update(None, "wal_autocheckpoint", 0)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     Ok((conn, version))
-}
-
-/// Opens an existing database read-only.
-pub(crate) fn open_ro(path: &Path) -> Result<(Connection, i32)> {
-    if !path.exists() {
-        return Err(DbError::NotFound(path.to_path_buf()));
-    }
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI,
-    )?;
-    conn.busy_timeout(BUSY_TIMEOUT)?;
-    let version = check_header(&conn, path)?;
-    Ok((conn, version))
-}
-
-fn check_header(conn: &Connection, path: &Path) -> Result<i32> {
-    let app: i32 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
-    if app != schema::APPLICATION_ID {
-        return Err(DbError::NotExperimentDb { path: path.to_path_buf(), found: app });
-    }
-    let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version < 1 || version > schema::SCHEMA_VERSION {
-        return Err(DbError::UnsupportedVersion { path: path.to_path_buf(), found: version });
-    }
-    Ok(version)
-}
-
-/// Size of the WAL file (0 if absent).
-pub(crate) fn wal_bytes(path: &Path) -> u64 {
-    let mut p = path.as_os_str().to_owned();
-    p.push("-wal");
-    std::fs::metadata(PathBuf::from(p)).map(|m| m.len()).unwrap_or(0)
 }
 
 /// `PRAGMA wal_checkpoint(<mode>)`.

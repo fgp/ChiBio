@@ -280,7 +280,8 @@ fn csv_export() {
         assert!(Path::new(f).is_absolute() && Path::new(f).exists(), "{f}");
     }
     let dir = t.path().join("experiments").join(&e.folder).join("export");
-    assert_eq!(list_names(&dir), ["D3.csv", "Reactor-A-D2.csv", "Reactor-A.csv"]);
+    assert_eq!(list_names(&dir), ["D3.csv", "Reactor-A-D2.csv", "Reactor-A.csv", "notes.txt"]);
+    assert_eq!(fs::read_to_string(dir.join("notes.txt")).unwrap(), "");
     let csv = fs::read_to_string(dir.join("Reactor-A.csv")).unwrap();
     let lines: Vec<&str> = csv.lines().collect();
     assert_eq!(
@@ -314,6 +315,44 @@ fn csv_export() {
     s.end_experiment(&e.folder, T0).unwrap();
     s.clear_current().unwrap();
     assert!(export_csv(&s, &req).is_err());
+}
+
+#[test]
+fn notes_are_set_for_the_current_and_for_ended_experiments_and_exported() {
+    let t = tempfile::tempdir().unwrap();
+    let clock = vclock();
+    let s = estore(t.path(), &clock);
+    let e = s.create_experiment("exp", T0, ClockTrust::Synced, BTreeMap::new()).unwrap();
+    assert_eq!(e.notes, "");
+    s.set_current(&e.folder, T0).unwrap();
+    write_dev(&s, &e.folder, &dev("D1"), vec![sample_at(0, false, 1.0, T0.0, 0.5)]);
+
+    let n = s.set_notes(&e.folder, "strain A\nOD target 0.4 \u{fc}").unwrap();
+    assert_eq!(n.notes, "strain A\nOD target 0.4 \u{fc}");
+    assert_eq!(s.read_experiment(&e.folder).unwrap().notes, n.notes);
+    assert_eq!(s.current_experiment().unwrap().unwrap().experiment.notes, n.notes);
+    // The limit (bytes) and unknown folders.
+    let max = "x".repeat(db::schema::MAX_NOTES_BYTES);
+    s.set_notes(&e.folder, &max).unwrap();
+    assert!(matches!(s.set_notes(&e.folder, &format!("{max}!")), Err(StorageError::Invalid(_))));
+    assert_eq!(s.read_experiment(&e.folder).unwrap().notes.len(), max.len());
+    assert!(matches!(s.set_notes("nope", "x"), Err(StorageError::NotFound(_))));
+    s.set_notes(&e.folder, "final, with \"quotes\"").unwrap();
+
+    // Exported next to the CSV files.
+    let req = ExportRequest { experiment: None, devices: None, include_unresolved: false };
+    export_csv(&s, &req).unwrap();
+    let dir = t.path().join("experiments").join(&e.folder).join("export");
+    assert_eq!(fs::read_to_string(dir.join("notes.txt")).unwrap(), "final, with \"quotes\"");
+
+    // After the end, by a fresh store (no cached connection).
+    s.end_experiment(&e.folder, T0).unwrap();
+    s.clear_current().unwrap();
+    let s2 = estore(t.path(), &clock);
+    let n = s2.set_notes(&e.folder, "after the end").unwrap();
+    assert_eq!((n.notes.as_str(), n.ended), ("after the end", Some(T0)));
+    export_csv(&s2, &ExportRequest { experiment: Some(e.folder.clone()), ..req }).unwrap();
+    assert_eq!(fs::read_to_string(dir.join("notes.txt")).unwrap(), "after the end");
 }
 
 #[test]

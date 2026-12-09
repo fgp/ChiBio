@@ -19,7 +19,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use chibio_api::control::{
     ControlService, CreateExperiment, ExportRequest, HistoryQuery, MeasureRequest, ReactorControl,
-    RecordQuery, RunConfig, ScriptSource, ScriptSpec,
+    RecordFilter, RecordQuery, RunConfig, ScriptSource, ScriptSpec,
 };
 use chibio_api::hal::{Controller, HalAdmin, Reactor};
 use chibio_api::ids::{DeviceId, Slot};
@@ -123,6 +123,21 @@ enum ExpCmd {
     List,
     /// End the current experiment (stops every run).
     End,
+    /// Show or set the notes of an experiment (default: the current one).
+    /// Give TEXT, or --file PATH (`-` = stdin), or --clear to set them.
+    Notes {
+        /// The new notes.
+        text: Option<String>,
+        /// Read the new notes from this file (`-` = stdin).
+        #[arg(long, conflicts_with_all = ["text", "clear"])]
+        file: Option<PathBuf>,
+        /// Remove the notes.
+        #[arg(long, conflicts_with = "text")]
+        clear: bool,
+        /// Experiment folder (default: the current one).
+        #[arg(long)]
+        experiment: Option<String>,
+    },
     /// Set (or with --clear remove) a reactor's readable name.
     Name {
         device: String,
@@ -179,6 +194,23 @@ enum ReactorCmd {
         /// Keep polling for new records.
         #[arg(long)]
         follow: bool,
+        /// Newest first: the LIMIT newest records (older than --before).
+        #[arg(long)]
+        newest: bool,
+        /// Newest first, only records with seq < BEFORE (implies --newest).
+        #[arg(long)]
+        before: Option<u64>,
+        /// Only these record kinds (sample, event, clock_confirmed,
+        /// clock_unresolved); repeatable.
+        #[arg(long)]
+        kind: Vec<String>,
+        /// Only these events (script_failed, ...); repeatable.
+        #[arg(long)]
+        event: Vec<String>,
+        /// Only records of these sources (a script, runtime, manual, hal);
+        /// repeatable.
+        #[arg(long)]
+        source: Vec<String>,
     },
     /// The UI history (≤ 200 points).
     History {
@@ -616,6 +648,40 @@ fn experiment(ctx: &Ctx, cmd: ExpCmd) -> Result<()> {
             let e = sup.end_experiment()?;
             ctx.print(&e, || show(&e))?;
         }
+        ExpCmd::Notes {
+            text,
+            file,
+            clear,
+            experiment,
+        } => {
+            let new = match (text, file, clear) {
+                (Some(t), _, _) => Some(t),
+                (None, Some(f), _) if f.as_os_str() == "-" => {
+                    let mut s = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)?;
+                    Some(s)
+                }
+                (None, Some(f), _) => Some(
+                    std::fs::read_to_string(&f).map_err(|e| anyhow!("{}: {e}", f.display()))?,
+                ),
+                (None, None, true) => Some(String::new()),
+                (None, None, false) => None,
+            };
+            let e = match new {
+                Some(n) => sup.set_experiment_notes(experiment, n)?,
+                None => match experiment {
+                    Some(f) => sup
+                        .list_experiments()?
+                        .into_iter()
+                        .find(|e| e.file.folder == f)
+                        .ok_or_else(|| anyhow!("no experiment {f:?}"))?,
+                    None => sup
+                        .current_experiment()?
+                        .ok_or_else(|| anyhow!("no current experiment (use --experiment FOLDER)"))?,
+                },
+            };
+            ctx.print(&e, || print!("{}", e.file.notes))?;
+        }
         ExpCmd::Name {
             device,
             name,
@@ -811,31 +877,64 @@ fn reactor(ctx: &Ctx, device: &str, cmd: ReactorCmd) -> Result<bool> {
             limit,
             tail,
             follow,
+            newest,
+            before,
+            kind,
+            event,
+            source,
         } => {
+            let filter = RecordFilter {
+                kinds: kind,
+                events: event,
+                sources: source,
+            };
+            let show = |recs: &[chibio_api::data::Record]| -> Result<()> {
+                for r in recs {
+                    if ctx.json {
+                        println!("{}", serde_json::to_string(r)?);
+                    } else {
+                        println!("{}", fmt::record_line(r));
+                    }
+                }
+                Ok(())
+            };
+            if newest || before.is_some() {
+                let page = rc.records(RecordQuery {
+                    limit: limit.clamp(1, 1000),
+                    before_seq: Some(before.unwrap_or(0)),
+                    filter,
+                    ..Default::default()
+                })?;
+                return show(&page.records).map(|()| true);
+            }
             let mut after = after;
-            if tail {
+            if tail && filter.is_empty() {
                 let last = rc
                     .records(RecordQuery {
                         after_seq: u64::MAX - 1,
                         limit: 1,
+                        ..Default::default()
                     })?
                     .last_seq;
                 after = last.saturating_sub(limit as u64);
+            } else if tail {
+                // With a filter "the last LIMIT" means the newest matches.
+                let page = rc.records(RecordQuery {
+                    limit: limit.clamp(1, 1000),
+                    before_seq: Some(0),
+                    filter: filter.clone(),
+                    ..Default::default()
+                })?;
+                after = page.records.last().map(|r| r.seq - 1).unwrap_or(0);
             }
             loop {
                 let page = rc.records(RecordQuery {
                     after_seq: after,
                     limit: limit.clamp(1, 1000),
+                    filter: filter.clone(),
+                    ..Default::default()
                 })?;
-                if ctx.json {
-                    for r in &page.records {
-                        println!("{}", serde_json::to_string(r)?);
-                    }
-                } else {
-                    for r in &page.records {
-                        println!("{}", fmt::record_line(r));
-                    }
-                }
+                show(&page.records)?;
                 if let Some(r) = page.records.last() {
                     after = r.seq;
                 }

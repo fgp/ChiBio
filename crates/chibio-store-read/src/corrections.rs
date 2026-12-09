@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chibio_api::data::{Record, RecordBody};
 use chibio_clock::EpochMs;
 
-use super::db::SegmentInfo;
+use crate::read::SegmentInfo;
 
 /// How trustworthy a record's timestamps are after applying corrections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +99,26 @@ impl ClockCorrections {
     /// Whether `segment` was marked unresolved (and never confirmed).
     pub fn is_unresolved(&self, segment: u32) -> bool {
         self.unresolved.contains(&segment) && !self.confirmed.contains_key(&segment)
+    }
+
+    /// The largest `|gap_s|` of any confirmed segment (0 if none): how far a
+    /// corrected time can lie from the stored one.
+    pub fn max_abs_gap_s(&self) -> f64 {
+        self.confirmed.values().fold(0.0, |m, g| m.max(g.abs()))
+    }
+
+    /// Corrected `t_exp` of a record given only its stored `t_exp`,
+    /// `t_tentative` flag and `segment` (as [`apply`](Self::apply), for
+    /// readers that do not build whole records), with its time state.
+    pub fn apply_t_exp(&self, t_tentative: bool, segment: u32, t_exp: f64) -> (f64, TimeState) {
+        if !t_tentative {
+            return (t_exp, TimeState::Final);
+        }
+        match self.confirmed.get(&segment) {
+            Some(gap) => (t_exp + gap, TimeState::Corrected),
+            None if self.is_unresolved(segment) => (t_exp, TimeState::Unresolved),
+            None => (t_exp, TimeState::Tentative),
+        }
     }
 
     /// Corrected timestamps of `r`: for a tentative record, adds the gap of its

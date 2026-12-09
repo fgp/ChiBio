@@ -462,6 +462,8 @@ These are directions suggested by the analysis above, not decisions.
 4. **Separate control from the web server.** Run the control daemon as its own
    long-lived process. Talk to the web UI over a narrow IPC or API. Then
    gunicorn timeouts, worker restarts or UI bugs cannot touch the experiments.
+   (In the new stack the web service may additionally open the experiment
+   databases read-only for history queries: REFACTORING.md G1, STATE.md §14.)
 5. **Persist state and resume.** Checkpoint each reactor's configuration and
    controller state atomically (write to a temporary file, then rename), so
    that experiments resume after a process restart.

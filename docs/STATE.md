@@ -4,7 +4,8 @@ On-disk layout, the experiment database (records, checkpoints, run
 configuration), the record schema, resume, clock corrections and the CSV
 export. The serde types are in `chibio_api::data`, `chibio_api::time` and
 `chibio_api::vars`; the database is implemented in
-`chibio_control::storage::db` (design and measurements:
+`chibio_control::storage::db` (writers) and `chibio-store-read` (readers,
+§14; design and measurements:
 [SQLITE-STORAGE-PLAN.md](SQLITE-STORAGE-PLAN.md)). Plan: REFACTORING.md
 §5.4.5, §5.4.7, §5.4.8, §5.4.11, §5.5.
 
@@ -63,12 +64,18 @@ checkpoints off, `busy_timeout` 5 s, `foreign_keys` on):
   reactor checkpoints the WAL itself after its forced commits (start, stop,
   leave, shutdown) and every 5 minutes, in case the supervisor's tick is
   missing. At the end of an experiment and at the supervisor's shutdown, a
-  `wal_checkpoint(TRUNCATE)` empties the WAL.
+  `wal_checkpoint(TRUNCATE)` empties the WAL; a busy result (a reader or
+  writer in the way) is retried (3 attempts, each waiting up to the busy
+  timeout) and then tolerated: the passive checkpoint has made the commits
+  durable, the WAL is truncated at the next end or start.
 * `create_experiment` builds the database as `experiment.sqlite.tmp` (with a
   rollback journal, fully synced), then renames it into place and syncs the
   folder: a database either exists complete or not at all.
 * Opening: `application_id` must be `0x43484942` ('CHIB') and `user_version`
-  supported (migrations run in the supervisor, which opens first); the
+  supported (migrations run in the supervisor, which opens first: also for an
+  ended experiment, on its first `set_experiment_notes`; read-only readers and
+  reactors accept every version from 1 up to the current one and must not
+  assume the newer columns); the
   supervisor runs `quick_check` when it opens the current experiment.
 
 **Ownership by rows:** the **supervisor** writes the `experiment` row and
@@ -78,9 +85,10 @@ which is the join), `run_config`, `scripts`, `records`, `sample_values`,
 `segments`, `checkpoints`; `variables` rows are shared and only inserted.
 One process per device (`chibio_rpc::reactor_lock`).
 
-Readers (CSV export, `records()`, `sqlite3`, Python) open the database
-read-only and keep their transactions short: a long-open read transaction
-keeps the WAL from being reset, so it grows (DEVELOPMENT.md).
+Readers (CSV export, `records()`, the web service's history, `sqlite3`,
+Python) open the database read-only and keep their transactions short: a
+long-open read transaction keeps the WAL from being reset, so it grows
+(DEVELOPMENT.md). The rules for the code readers are in §14.
 
 ## 3. Experiment files
 
@@ -94,13 +102,15 @@ Written by `create_experiment`, deleted (then directory `fsync`) by
 `ended IS NULL`, uses it, rewrites the pointer and logs the fallback. No
 candidate → no current experiment.
 
-### 3.2 The experiment database (`experiment.sqlite`, schema version 1)
-The schema is `storage::db::schema::SCHEMA_V1` (commented SQL; tables
+### 3.2 The experiment database (`experiment.sqlite`, schema version 2)
+The schema is `storage::db::schema::SCHEMA_V1` plus `MIGRATIONS` (a new
+database is created as version 1 and migrated at once, so each later change
+is defined once; commented SQL; tables
 `STRICT`). In short:
 
 | Table | Content | Written by |
 |---|---|---|
-| `experiment` | one row: `folder`, `name`, `created`, `created_clock`, `ended` | supervisor |
+| `experiment` | one row: `folder`, `name`, `created`, `created_clock`, `ended`, `notes` (v2) | supervisor |
 | `devices` | `dev` (integer key), `device_id`, `name`, `joined_at` (`NULL` = named but never started) | reactor (join), supervisor (`name`) |
 | `run_config` | per device: `first_start`, `initial_values` (JSON) | reactor, once |
 | `scripts` | per device and script: `name`, `origin`, `sha256`, `source` | reactor, once |
@@ -109,6 +119,13 @@ The schema is `storage::db::schema::SCHEMA_V1` (commented SQL; tables
 | `sample_values` | one row per value of a sample record (`dev`, `seq`, `var`, `value`) | reactor |
 | `segments` | per segment: `tentative`, `gap_s`, `true_resume_wall`, `unresolved` (§6.3) | reactor |
 | `checkpoints` | controller checkpoints (§5): `seq`, `written_at`, `last_record_seq`, `run`, `vars`, `script_state` (JSON) | reactor |
+
+Schema history (`PRAGMA user_version`):
+* **1** — the initial schema.
+* **2** — `experiment.notes TEXT NOT NULL DEFAULT ''` (free text, at most
+  64 KiB of UTF-8, set by `ControlService::set_experiment_notes` while the
+  experiment is current and after it ended; docs/UI-BACKEND.md B7) and the
+  index `records_t_exp (dev, t_exp)` for range queries (B4).
 
 View for analysis: `samples` (one row per sample value with readable names
 and the clock corrections applied; unresolved segments left out).
@@ -317,6 +334,9 @@ from the database.
 
 ## 10. CSV export (`ControlService::export_csv`, `chibioctl export`)
 * Read from the database in one read transaction per export.
+* `<experiment>/export/notes.txt` holds the experiment's notes (UTF-8, empty if
+  there are none), written atomically with every export, so they travel with
+  the data.
 * One file per joined device: `<experiment>/export/<label>.csv`, where `<label>` is
   the readable name sanitised like folder names, or the device ID; written
   atomically. A second run overwrites it.
@@ -407,7 +427,9 @@ the details):
   re-read when a reactor reports `joined`, at start-up, at `end_experiment`
   and at `export_csv`.
 * **Durability tick:** the supervisor runs `wal_checkpoint(PASSIVE)` on the
-  current experiment every 60 s, opens (and `quick_check`s) it at start-up,
+  current experiment every 60 s (and logs an error when the live WAL, frames
+  in use after the checkpoint, exceeds 64 MB: a reader holds it up; once, and
+  again after a recovery), opens (and `quick_check`s) it at start-up,
   and truncates the WAL at `end_experiment` and at its shutdown (after the
   reactors stopped).
 * **`end_experiment`** fails (the experiment stays current) if a reachable
@@ -420,3 +442,56 @@ the details):
   changes nothing (it returns the status). The `clock_discrepancy` after a
   user confirmation is logged by the supervisor; no `clock_discrepancy`
   record is written into the reactors' data streams (no RPC carries it).
+
+## 14. Readers: `chibio-store-read` and the reader rules (docs/UI-BACKEND.md B4)
+
+The read code of the CSV export and of the reactor's record queries lives in
+the small crate `crates/chibio-store-read` (dependencies: `chibio-api`,
+`chibio-clock`, `rusqlite`), so that `chibio-web` can open experiment
+databases without linking the control runtime. `chibio-control::storage::db`
+re-exports it (`DbReader`, `DbError`, `SegmentInfo`, ...) and
+`chibio-control` writes through its own handles (`SupervisorDb`,
+`ReactorDb`). The crate has: `DbReader` (experiment row, devices, records
+with filter and direction, segments, run configuration), `ClockCorrections`
+(§6.3), and `history_range`.
+
+**`history_range(db_path, device, names, from_t_exp, to_t_exp, max_points)`**
+cuts `[from_t_exp, to_t_exp]` (corrected experiment seconds) into
+`max_points` equal buckets (1–10 000) and returns for each requested
+variable, per non-empty bucket, `min`, `max`, `mean`, the sample count `n`,
+the mean corrected `t_exp`, and the flags `tentative` (some sample's time is
+still uncorrected) and `unresolved` (its segment is marked
+`clock_unresolved`); samples of unresolved segments are included, flagged.
+Numeric values only (float, int, bool as 0/1). The result also carries
+`db_last_seq` (the highest `seq` of the device in the database) for joining
+with the live stream. The path is `ExperimentInfo.db_path` (supervisor).
+A `device` argument selects whose `t_exp` axis is meant: each device has its
+own.
+
+**Reader rules** (every long read must follow them; the reactor and the
+writers never wait for a reader, but a careless reader keeps the WAL from
+being reset and it grows until the disk is full):
+* **Chunked and materialised.** A long read runs as a sequence of short
+  statements (`history_range`: 2000 records per chunk, keyset paging on
+  `(t_exp, seq)` through the index `records_t_exp`). Each statement is
+  executed to completion and its rows collected before the next starts; no
+  transaction stays open between statements, and nothing (no HTTP response)
+  is ever streamed from an open cursor.
+* **A time limit per statement** (5 s by default, `ReadLimits`): a watchdog
+  interrupts the statement and the call fails with `DbError::Timeout`.
+  Busy waits are 2 s.
+* **`user_version` is checked at open**: the application ID must match and a
+  newer schema is refused cleanly (`DbError::UnsupportedVersion`); every older
+  version back to 1 is read (columns of newer versions are not assumed).
+* **Write access to the experiment folder** is needed even for a read-only
+  connection: a WAL database needs its `-shm` file (and for an ended
+  experiment the `-wal`/`-shm` files do not exist and are created).
+  Everything runs as root on the device.
+* **The database lags the reactor by up to 60 s** (flush interval, §7):
+  a chart joins the range with the live `records` stream by `seq`
+  (`db_last_seq`).
+* **Time is corrected time.** `from_t_exp`, `to_t_exp` and the returned
+  `t_exp` are corrected by the `segments` table's gaps (§6.3); the raw range
+  to scan is widened by the largest gap and filtered exactly.
+* The supervisor's durability tick alerts when the live WAL exceeds 64 MB
+  (§13), the sign that some reader does not follow these rules.

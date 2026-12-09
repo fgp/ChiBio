@@ -339,7 +339,7 @@ pub(super) fn all_records(c: &Coordinator) -> Vec<Record> {
         let page = c
             .records(RecordQuery {
                 after_seq: after,
-                limit: 1000,
+                limit: 1000, ..Default::default()
             })
             .unwrap();
         if page.records.is_empty() {

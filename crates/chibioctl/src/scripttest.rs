@@ -286,7 +286,7 @@ fn all_records(c: &Coordinator) -> Vec<Record> {
     let mut after = 0;
     while let Ok(page) = c.records(RecordQuery {
         after_seq: after,
-        limit: 1000,
+        limit: 1000, ..Default::default()
     }) {
         let Some(last) = page.records.last() else {
             break;

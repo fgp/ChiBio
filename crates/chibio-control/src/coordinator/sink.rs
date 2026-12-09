@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use chibio_api::control::HandlerRun;
+use chibio_api::control::{HandlerRun, RecordFilter};
 use chibio_api::data::{HistoryPoint, Record, RecordBody};
 use chibio_api::ids::Slot;
 use chibio_api::time::TimeSource;
@@ -505,9 +505,9 @@ impl DataSink {
         lock(&self.fast).next_seq.saturating_sub(1)
     }
 
-    /// Records with `seq > after` from the in-memory tail, if the tail covers
-    /// that range (`None`: read the database).
-    pub fn tail_after(&self, after: u64, limit: usize) -> Option<Vec<Record>> {
+    /// Records with `seq > after` that pass `filter` from the in-memory tail,
+    /// if the tail covers that range (`None`: read the database).
+    pub fn tail_after(&self, after: u64, limit: usize, filter: &RecordFilter) -> Option<Vec<Record>> {
         let f = lock(&self.fast);
         let covered = match f.tail.front() {
             Some(first) => first.seq <= after + 1,
@@ -516,7 +516,7 @@ impl DataSink {
         covered.then(|| {
             f.tail
                 .iter()
-                .filter(|r| r.seq > after)
+                .filter(|r| r.seq > after && filter.matches(r))
                 .take(limit)
                 .cloned()
                 .collect()
@@ -531,6 +531,23 @@ impl DataSink {
             .filter(|r| r.seq > after)
             .cloned()
             .collect()
+    }
+
+    /// The newest records with `seq < before` that pass `filter` from the
+    /// tail, newest first, at most `limit`; with the first `seq` the tail
+    /// holds (everything from there on is in memory; `None` for an empty
+    /// tail).
+    pub fn tail_before(&self, before: u64, limit: usize, filter: &RecordFilter) -> (Vec<Record>, Option<u64>) {
+        let f = lock(&self.fast);
+        let records = f
+            .tail
+            .iter()
+            .rev()
+            .filter(|r| r.seq < before && filter.matches(r))
+            .take(limit)
+            .cloned()
+            .collect();
+        (records, f.tail.front().map(|r| r.seq))
     }
 
     pub fn history(&self) -> Vec<HistoryPoint> {

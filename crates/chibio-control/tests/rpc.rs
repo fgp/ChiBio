@@ -148,7 +148,7 @@ fn reactor_control_over_rpc_with_a_simulated_hal() {
     let page = client
         .records(RecordQuery {
             after_seq: 0,
-            limit: 1000,
+            limit: 1000, ..Default::default()
         })
         .unwrap();
     assert!(page.records.len() >= 5);

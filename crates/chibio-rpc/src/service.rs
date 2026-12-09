@@ -81,6 +81,7 @@ pub trait SupervisorService {
     async fn current_experiment() -> ControlResult<Option<ExperimentInfo>>;
     async fn list_experiments() -> ControlResult<Vec<ExperimentInfo>>;
     async fn end_experiment() -> ControlResult<ExperimentInfo>;
+    async fn set_experiment_notes(experiment: Option<String>, notes: String) -> ControlResult<ExperimentInfo>;
     async fn export_csv(request: ExportRequest) -> ControlResult<ExportResult>;
     async fn reset_fault(device: DeviceId) -> ControlResult<()>;
     async fn reset_heater_lock(device: DeviceId) -> ControlResult<()>;

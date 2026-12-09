@@ -413,8 +413,10 @@ pub fn experiment_info(current: bool) -> ExperimentInfo {
             devices: vec![m0(), m2()],
             reactor_names: names,
             ended: if current { None } else { Some(EpochMs(1_796_747_400_000)) },
+            notes: "notes".into(),
         },
         path: "/data/experiments/2026-12-08T15-30-00_test".into(),
+        db_path: "/data/experiments/2026-12-08T15-30-00_test/experiment.sqlite".into(),
         current,
     }
 }
@@ -767,6 +769,12 @@ impl ControlService for FakeSupervisor {
     fn end_experiment(&self) -> ControlResult<ExperimentInfo> {
         self.beh.enter("end_experiment".into())?;
         Ok(experiment_info(false))
+    }
+    fn set_experiment_notes(&self, experiment: Option<String>, notes: String) -> ControlResult<ExperimentInfo> {
+        self.beh.enter(format!("set_experiment_notes {experiment:?} {notes:?}"))?;
+        let mut e = experiment_info(experiment.is_none());
+        e.file.notes = notes;
+        Ok(e)
     }
     fn export_csv(&self, request: ExportRequest) -> ControlResult<ExportResult> {
         self.beh.enter(format!("export_csv {request:?}"))?;

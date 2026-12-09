@@ -343,6 +343,7 @@ async_client! {
     current_experiment() -> Option<ExperimentInfo> = DEFAULT;
     list_experiments() -> Vec<ExperimentInfo> = DEFAULT;
     end_experiment() -> ExperimentInfo = LONG;
+    set_experiment_notes(experiment: Option<String>, notes: String) -> ExperimentInfo = DEFAULT;
     export_csv(request: ExportRequest) -> ExportResult = LONG;
     reset_fault(device: DeviceId) -> () = SCAN;
     reset_heater_lock(device: DeviceId) -> () = DEFAULT;
@@ -702,6 +703,9 @@ impl ControlService for SupervisorClient {
     }
     fn end_experiment(&self) -> ControlResult<ExperimentInfo> {
         self.run(|c| async move { c.end_experiment().await })
+    }
+    fn set_experiment_notes(&self, experiment: Option<String>, notes: String) -> ControlResult<ExperimentInfo> {
+        self.run(|c| async move { c.set_experiment_notes(experiment, notes).await })
     }
     fn export_csv(&self, request: ExportRequest) -> ControlResult<ExportResult> {
         self.run(|c| async move { c.export_csv(request).await })
