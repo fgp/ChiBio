@@ -48,9 +48,9 @@ resources.
   deactivates every controller, writes the final checkpoint and releases the
   reactor (as `leave_experiment` today).
 * Not joined: manual control only (as `Idle` outside an experiment today).
-* ⚠ **Initial values** (`RunConfig.initial_values`) become unnecessary:
-  options and writable exports can be set while a script is inactive, so the
-  UI sets them before switching the controller on. Proposal: drop them; the
+* **No initial values** (decided, user 2026-12-09):
+  `RunConfig.initial_values` is removed. Options and writable exports are
+  set while a script is inactive, before switching the controller on; the
   run configuration is only the list of scripts.
 
 ### B1.2 Active and inactive scripts
