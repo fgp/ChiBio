@@ -20,6 +20,7 @@ docs/STATE.md, docs/RPC.md); the user signed them off on 2026-12-09
 | B5 | Script library and dry-run validation | reactor setup (§3.4 R2, R3) | yes (RPC) |
 | B6 | Event queries | Events page (§3.9 E2) | yes (RPC) |
 | B7 | Experiment notes | §3.2 X6 | yes (RPC, schema) |
+| B8 | Manual control lives only while a client is connected | manual control (§3.6), safety | yes (RPC) |
 
 Script events (docs/EVENTS.md) are implemented on `rust`; B1 and B2 build
 on them.
@@ -320,6 +321,47 @@ backward direction (`before_seq`) for "the newest N events".
 
 ---
 
+## B8. Manual control lives only while a client is connected (decided, user 2026-12-09)
+
+Manual control (raw outputs set by a person: pumps, stirrer, LEDs, heater)
+must not outlive the person watching it. Today `manual` always counts as
+alive, so the adapters renew its HAL lease for ever, and a browser that
+crashes during a manual pump run leaves the pump running.
+
+* **Manual sessions.** Manual ownership belongs to a *manual session*
+  (`ManualSession`, an opaque id), not to one shared `manual` owner.
+  `chibio-web` creates one per live-stream (SSE) connection, i.e. per open
+  page, and tells the page its id; a reload is a new connection and a new
+  session. `chibioctl` creates one for the duration of a command.
+* **API.** `ReactorControl::manual_set(session, name, value)` replaces
+  `set_variable` on raw variables (`set_variable` on a raw variable is
+  rejected with a pointer to `manual_set`); `release_manual(session,
+  resource)`; `manual_keepalive(session)` renews every resource of that
+  session. Ownership rules as today: a script owning the resource →
+  `ResourceBusy`. A resource held by **another** manual session →
+  `ResourceBusy` naming it as well (sessions do not take over each other's
+  pumps); the holder releases, or its session expires.
+* **Liveness.** A session is alive while it is renewed: `chibio-web` calls
+  `manual_keepalive` every few seconds for each open stream connection
+  (server-side, so background-tab timer throttling does not matter), and
+  stops when the connection closes. After `manual_session_ttl` (default
+  10 s) without renewal, the reactor releases all resources of the session:
+  ownership ends, outputs go safe through the adapters (and the HAL lease
+  expires anyway if the reactor itself is gone). Record:
+  `manual_released {session, resources, by: "user" | "expired"}`.
+* **Consequences (accepted):** manual settings end when the page is closed
+  or reloaded, the network drops for longer than the TTL, or the
+  `chibioctl` command ends (`chibioctl` gets a `--hold` mode that keeps the
+  session alive until Ctrl-C). Timed manual doses stay browser-timed; after
+  a crash a pump runs at most the TTL too long. A HAL-timed manual run can
+  be added later if exact manual doses are needed.
+* **Not persisted.** Manual sessions are not checkpointed; a reactor
+  restart ends them all (as today's manual ownership is not restored).
+
+Touches: `chibio-api` (`ReactorControl`, `Owner`, events), the coordinator
+and adapters (ownership, liveness), RPC, `chibioctl`; `chibio-web` (session
+per stream connection, keep-alive) is the web session's.
+
 ## Order
 
 1. B1 (everything in the calibration workflow depends on it; the largest
@@ -328,6 +370,7 @@ backward direction (`before_seq`) for "the newest N events".
 3. B3, B5 (reactor setup and generated controls).
 
 B7 is small and needed in the UI's phase 1 (U4); it can be done at any time.
+B8 before any device test of the new UI.
 4. B4, B6 (charts with ranges, events page).
 
 The UI's first work packages (`/api/v2` stream, overview, system page) do
