@@ -335,12 +335,6 @@ pub trait Clock: Send + Sync + fmt::Debug + 'static {
     /// just shifts the simulated wall time.
     fn set_system_time(&self, wall: EpochMs) -> Result<(), ClockError>;
 
-    /// `true` for simulated clocks. Lets code skip real-time-only checks
-    /// (e.g. reading `NTPSynchronized`) in simulations.
-    fn is_virtual(&self) -> bool {
-        false
-    }
-
     /// Registers the **current thread** as a virtual-time participant for as
     /// long as the returned guard lives (see [`VirtualClock`]). Generic code
     /// (script threads, HAL-core executors) calls this unconditionally at
@@ -920,10 +914,6 @@ impl Clock for VirtualClock {
         Ok(())
     }
 
-    fn is_virtual(&self) -> bool {
-        true
-    }
-
     fn participant(&self, name: &str) -> Participant {
         let tid = std::thread::current().id();
         let mut st = self.inner.lock();
@@ -1101,7 +1091,6 @@ mod tests {
     #[test]
     fn virtual_time_starts_at_zero_and_wall_follows() {
         let c = VirtualClock::new(START);
-        assert!(c.is_virtual());
         assert_eq!(c.now(), MonoTime::ZERO);
         assert_eq!(c.wall(), START);
         c.advance(secs(90));

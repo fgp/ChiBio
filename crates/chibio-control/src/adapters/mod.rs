@@ -109,9 +109,11 @@ pub trait Liveness: Send + Sync {
 }
 
 /// A [`Liveness`] where everybody is healthy.
+#[cfg(test)]
 #[derive(Debug, Default)]
 pub struct AlwaysHealthy;
 
+#[cfg(test)]
 impl Liveness for AlwaysHealthy {
     fn is_healthy(&self, _owner: &Owner) -> bool {
         true

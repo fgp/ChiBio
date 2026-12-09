@@ -206,8 +206,7 @@ impl ExperimentStore {
     /// [`MAX_NOTES_BYTES`](super::db::schema::MAX_NOTES_BYTES); `Invalid`
     /// beyond). Works for the current experiment (the supervisor's cached
     /// connection) and for ended ones: their database is opened by a
-    /// temporary supervisor handle (migrated to the current schema if it is
-    /// older) and closed again with a truncating checkpoint.
+    /// temporary supervisor handle and closed again with a truncating checkpoint.
     pub fn set_notes(&self, folder: &str, notes: &str) -> Result<ExperimentFile> {
         check_folder(folder)?;
         let cached = self.sup.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(f, _)| f == folder);

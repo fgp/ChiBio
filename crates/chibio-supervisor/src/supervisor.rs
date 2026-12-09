@@ -283,7 +283,7 @@ impl Supervisor {
             .iter()
             .filter_map(|e| store.newest_commit_wall(&e.folder))
             .max();
-        // Opens (migrates, checks) the current experiment's database and
+        // Opens (checks) the current experiment's database and
         // makes whatever the last run left in the WAL durable.
         if let Some(c) = &current
             && let Err(e) = store.tick(&c.folder)

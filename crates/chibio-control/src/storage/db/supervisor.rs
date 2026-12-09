@@ -1,4 +1,4 @@
-//! The supervisor's handle: creation, migration and integrity check,
+//! The supervisor's handle: creation and integrity check,
 //! experiment metadata, readable names, and the durability tick.
 
 use std::path::{Path, PathBuf};
