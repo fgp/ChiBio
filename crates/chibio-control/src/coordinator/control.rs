@@ -17,7 +17,7 @@ use chibio_api::vars::{Owner, Value, VarName, VarSnapshot};
 use serde_json::json;
 
 use super::Coordinator;
-use crate::storage::RecordReader;
+use crate::storage::db::DbReader;
 use crate::store::Writer;
 
 impl Coordinator {
@@ -154,8 +154,9 @@ impl ReactorControl for Coordinator {
         if let Some(records) = i.sink.tail_after(query.after_seq, limit) {
             return Ok(RecordPage { records, last_seq });
         }
-        // Older than the in-memory tail: read the packets (read-only, safe
-        // while the writer works), then the newer records from memory.
+        // Older than the in-memory tail: read the database (read-only
+        // connection, safe while the writer works), then the newer records
+        // from memory.
         let folder = i
             .status
             .read()
@@ -169,11 +170,9 @@ impl ReactorControl for Coordinator {
                 last_seq,
             });
         };
-        let dir = i.exps.layout().data_dir(&folder, &i.device);
-        let mut records: Vec<_> = RecordReader::new(dir, folder, i.device.clone())
-            .read_after(query.after_seq)
-            .records;
-        records.truncate(limit);
+        let mut records = DbReader::open(&i.exps.db_path(&folder))
+            .and_then(|r| r.records(&i.device, query.after_seq, Some(limit)))
+            .map_err(super::io_error)?;
         if records.len() < limit {
             let after = records.last().map(|r| r.seq).unwrap_or(query.after_seq);
             records.extend(

@@ -84,7 +84,6 @@ fn reactor_control_over_rpc_with_a_simulated_hal() {
             "rpc",
             clock.wall(),
             ClockTrust::Synced,
-            vec![],
             BTreeMap::new(),
         )
         .unwrap();

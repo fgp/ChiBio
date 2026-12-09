@@ -10,11 +10,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chibio_api::data::{Record, RecordBody};
-use chibio_api::ids::Slot;
-use chibio_api::time::TimeSource;
 use chibio_clock::EpochMs;
 
-use super::packets::RecordDraft;
+use super::db::SegmentInfo;
 
 /// How trustworthy a record's timestamps are after applying corrections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +62,21 @@ impl ClockCorrections {
         c
     }
 
+    /// The corrections recorded in the database's `segments` table (the same
+    /// as [`from_records`](Self::from_records) over the whole stream).
+    pub fn from_segments(segments: &[SegmentInfo]) -> Self {
+        let mut c = ClockCorrections::default();
+        for s in segments {
+            if let Some(g) = s.gap_s {
+                c.confirmed.insert(s.segment, g);
+            }
+            if s.unresolved {
+                c.unresolved.insert(s.segment);
+            }
+        }
+        c
+    }
+
     /// Takes note of `r` if it is a correction record. Feed new records
     /// as they are written to keep the history up to date.
     pub fn add(&mut self, r: &Record) {
@@ -107,48 +120,5 @@ impl ClockCorrections {
                 state: if self.is_unresolved(r.segment) { TimeState::Unresolved } else { TimeState::Tentative },
             },
         }
-    }
-}
-
-/// Draft of the `clock_confirmed` record for `segment` (`source` = `ntp` /
-/// `user`). The record itself is not tentative.
-pub fn clock_confirmed_draft(
-    segment: u32,
-    gap_s: f64,
-    true_resume_wall: EpochMs,
-    source: TimeSource,
-    slot: Option<Slot>,
-    t_wall: EpochMs,
-    t_exp: f64,
-) -> RecordDraft {
-    RecordDraft {
-        body: RecordBody::ClockConfirmed { gap_s, true_resume_wall },
-        source: source.as_str().to_string(),
-        slot,
-        t_wall,
-        t_exp,
-        t_tentative: false,
-        segment,
-    }
-}
-
-/// Draft of the `clock_unresolved` record for the earlier tentative `segment`.
-/// `t_wall`/`t_exp`/`t_tentative`: the time at which it is written (the
-/// record's `segment` field is the unresolved one).
-pub fn clock_unresolved_draft(
-    segment: u32,
-    slot: Option<Slot>,
-    t_wall: EpochMs,
-    t_exp: f64,
-    t_tentative: bool,
-) -> RecordDraft {
-    RecordDraft {
-        body: RecordBody::ClockUnresolved {},
-        source: "runtime".to_string(),
-        slot,
-        t_wall,
-        t_exp,
-        t_tentative,
-        segment,
     }
 }

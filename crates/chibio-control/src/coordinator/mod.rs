@@ -79,23 +79,29 @@
 //! latest HAL `info`. Flushes: every `flush_interval` (60 s), at every
 //! lifecycle change and before every checkpoint.
 //!
-//! # Checkpoints (§5.4.8, STATE.md §5)
-//! At most one per `checkpoint_interval` (60 s) while dirty; forced (with a
-//! flush first) at start, stop, leave and shutdown. Order: flush records →
-//! `last_flushed_seq` into `run.json` → write. On clean shutdown the
-//! lifecycle stays `running` (the run resumes after the restart) and the
-//! desired outputs are taken *before* the scripts stop, so they are
-//! re-applied at the resume.
+//! # Checkpoints and durability (§5.4.8, STATE.md §5; SQLITE-STORAGE-PLAN.md)
+//! Records and checkpoints live in the experiment database
+//! (`experiment.sqlite`, [`ReactorDb`]). A checkpoint is committed together
+//! with the pending records in one transaction (its `last_flushed_seq` is the
+//! last record of that commit); the first start's commit also carries the run
+//! configuration (scripts, initial values). At most one checkpoint per
+//! `checkpoint_interval` (15 min) while dirty; forced at start, stop, leave and
+//! shutdown. Commits are not fsynced: the supervisor's per-minute tick
+//! (`wal_checkpoint`) makes them durable. After a forced commit, and every
+//! [`SELF_TICK`] in case the supervisor's tick is missing, the reactor
+//! checkpoints the WAL itself. On clean shutdown the lifecycle stays
+//! `running` (the run resumes after the restart) and the desired outputs are
+//! taken *before* the scripts stop, so they are re-applied at the resume.
 //!
-//! # Supervisor integration (docs/RPC.md; open for WP 4.2)
+//! # Supervisor integration (docs/RPC.md)
 //! * `chibio-reactor` joins the current experiment at start-up by reading
 //!   `state/current_experiment.json` ([`Coordinator::join_current`]); the
 //!   supervisor's `join_experiment` for the same folder is then a no-op, and
 //!   `create_experiment` / `end_experiment` use `join_experiment` /
 //!   `leave_experiment`.
-//! * `status().joined` turns true at the first start (`reactor.json`
-//!   written); the supervisor appends the device to `experiment.json →
-//!   devices` (the CSV exporter needs that).
+//! * `status().joined` turns true at the first start (its commit registers
+//!   the device in the database's `devices` table, which the supervisor and
+//!   the CSV exporter read).
 //! * Clock trust is asked from the supervisor (`time_status`) with
 //!   systemd-timesyncd's flag file as the fallback ([`trust`]).
 //!
@@ -127,8 +133,8 @@ use chibio_api::control::{
     ScriptSource as ApiScriptSource, ScriptSpec,
 };
 use chibio_api::data::{
-    HistoryFile, PersistedLifecycle, PersistedScriptState, ReactorFile, Record, RunCheckpoint,
-    SCHEMA_VERSION, ScriptStateFile, VarsFile, events,
+    PersistedLifecycle, PersistedScriptState, Record, RunCheckpoint, SCHEMA_VERSION,
+    ScriptStateFile, VarsFile, events,
 };
 use chibio_api::hal::{Controller, LedVersion, Reactor, ReactorInfo, ReactorState};
 use chibio_api::ids::DeviceId;
@@ -141,11 +147,10 @@ use serde_json::json;
 use crate::adapters::vars::{DeviceFacts, declare_standard};
 use crate::adapters::{AdapterConfig, AdapterThread, HealthRegistry, RawAdapters};
 use crate::runtime::{Hardware, Limits, RestoreData, RuntimeEnv, ScriptHost, StartOptions};
-use crate::storage::{
-    CheckpointLoader, CheckpointPayload, CheckpointWriter, ClockCorrections, ExperimentStore, Io,
-    Layout, LoadOutcome, LoadedCheckpoint, RecordReader, RecordWriter, ScriptSource, StorageConfig,
-    StorageError, WriteOutcome,
+use crate::storage::db::{
+    CheckpointData, DbError, LoadedCheckpoint, ReactorDb, RunConfig as DbRunConfig, ScriptRow,
 };
+use crate::storage::{ClockCorrections, ExperimentStore, Io, Layout, StorageConfig, StorageError};
 use crate::store::{Store, StoreEvent, Writer};
 use sink::{Anchor, DataSink, RunRecorder, Stream};
 use trust::ClockTrustSource;
@@ -153,8 +158,17 @@ use trust::ClockTrustSource;
 /// How long a clean shutdown waits for the lifecycle lock.
 const SHUTDOWN_LIFE_WAIT: Duration = Duration::from_secs(10);
 
-/// How often the readable name is re-read from `experiment.json`.
+/// How often the readable name is re-read from the experiment database.
 const NAME_REFRESH: Duration = Duration::from_secs(30);
+
+/// How often the reactor makes its own commits durable
+/// (`wal_checkpoint(PASSIVE)`), in case the supervisor's per-minute tick is
+/// missing (supervisor down). Bounds the loss window on a power cut without
+/// a supervisor; costs one fsync per interval.
+const SELF_TICK: Duration = Duration::from_secs(300);
+
+/// Records read per query when a run is reopened (history and tail rebuild).
+const REPLAY_PAGE: usize = 5000;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -204,24 +218,36 @@ struct Base {
     tentative: bool,
 }
 
-/// A reactor run on disk (this device in the current experiment).
+/// A reactor run in the experiment database (this device in the current
+/// experiment).
 struct Run {
-    /// `None` until the first start.
-    reactor: Option<ReactorFile>,
-    ckpt: CheckpointWriter,
+    /// The run configuration (scripts, initial values): `None` until the
+    /// first start.
+    config: Option<DbRunConfig>,
+    /// `config` is not committed yet (it goes into the first start's commit).
+    config_pending: bool,
     /// The checkpoint resumed from, until the run is started/resumed.
     loaded: Option<LoadedCheckpoint>,
     /// Time base for the next start/resume when no stream is live.
     base: Option<Base>,
-    /// Highest segment found in the packets.
+    /// Highest segment found in the records.
     max_segment: Option<u32>,
-    /// `last_seq` found in the packets when the run was opened.
+    /// `last_seq` found in the database when the run was opened.
     data_seq: u64,
     /// Events to write as soon as the stream is live (fallbacks).
     pending: Vec<(String, serde_json::Value)>,
     fallback: bool,
     unresolved: Vec<u32>,
     last_ckpt_mono: Option<MonoTime>,
+    /// Last time this process made its commits durable itself.
+    last_self_tick: MonoTime,
+}
+
+impl Run {
+    /// The first start's configuration is committed.
+    fn joined(&self) -> bool {
+        self.config.is_some() && !self.config_pending
+    }
 }
 
 #[derive(Default)]
@@ -764,7 +790,7 @@ impl Inner {
         }
     }
 
-    /// Re-reads the readable name from `experiment.json` (at most every 30 s;
+    /// Re-reads the readable name from the database (at most every 30 s;
     /// the supervisor writes it, `set_reactor_name`).
     fn refresh_name(&self) {
         let now = self.clock.now();
@@ -870,18 +896,33 @@ impl Inner {
             }
         }
 
-        if let Err(e) = self.sink.flush_if_due() {
-            tracing::error!("flushing records: {e}");
-        }
-
-        // Rate-limited checkpoint.
+        // Rate-limited checkpoint (it commits the pending records too).
+        let now = self.clock.now();
         let mut next = None;
         if self.sink.is_dirty() && life.run.is_some() {
-            let due = life.run.as_ref().is_some_and(|r| r.ckpt.is_due());
-            if due {
-                self.persist(&mut life, false, None);
-            } else if let Some(t) = life.run.as_ref().and_then(|r| r.last_ckpt_mono) {
-                next = Some(t + self.cfg.storage.checkpoint_interval());
+            let due_at = life
+                .run
+                .as_ref()
+                .and_then(|r| r.last_ckpt_mono)
+                .map(|t| t + self.cfg.storage.checkpoint_interval());
+            match due_at {
+                Some(t) if t > now => next = Some(t),
+                _ => {
+                    let _ = self.persist(&mut life, false, None);
+                }
+            }
+        }
+        if let Err(e) = self.sink.flush_if_due() {
+            tracing::error!("committing records: {e}");
+        }
+
+        // Durability without the supervisor's tick.
+        if let Some(run) = life.run.as_mut()
+            && now.saturating_duration_since(run.last_self_tick) >= SELF_TICK
+        {
+            run.last_self_tick = now;
+            if let Some(Err(e)) = self.sink.checkpoint_wal() {
+                tracing::warn!("checkpointing the WAL: {e}");
             }
         }
         Some(next)
@@ -890,10 +931,6 @@ impl Inner {
     // -----------------------------------------------------------------------
     // Joining and leaving
     // -----------------------------------------------------------------------
-
-    fn layout(&self) -> &Layout {
-        self.exps.layout()
-    }
 
     pub(crate) fn join(&self, r: ExperimentRef) -> ControlResult<()> {
         self.join_by(r, None)
@@ -927,41 +964,41 @@ impl Inner {
         if life.experiment.is_some() {
             self.leave_locked(&mut life);
         }
-        self.exps
-            .cleanup_device_tmp(&r.folder, &self.device)
-            .map_err(io_error)?;
         tracing::info!(experiment = %r.folder, "joining experiment");
         life.experiment = Some(r.clone());
         life.error = None;
-        let rf = match self.exps.read_reactor(&r.folder, &self.device) {
-            Ok(rf) => rf,
-            Err(e) => {
-                life.error = Some(format!("reactor.json: {e}"));
-                None
-            }
-        };
         let mut resume = false;
-        if let Some(rf) = rf {
-            match self.open_existing(&r.folder, rf, &mut life) {
-                Ok(run) => {
-                    resume = run
-                        .loaded
-                        .as_ref()
-                        .is_some_and(|c| c.run.lifecycle == PersistedLifecycle::Running);
-                    life.run = Some(run);
+        match self.open_db(&r.folder) {
+            Ok((db, loaded)) if loaded.run_config.is_some() => {
+                match self.open_existing(db, loaded, &mut life) {
+                    Ok(run) => {
+                        resume = run
+                            .loaded
+                            .as_ref()
+                            .is_some_and(|c| c.data.run.lifecycle == PersistedLifecycle::Running);
+                        life.run = Some(run);
+                    }
+                    Err(msg) => {
+                        tracing::error!("the run of this device cannot be resumed: {msg}");
+                        self.sink.alert(msg.clone());
+                        life.error = Some(msg);
+                    }
                 }
-                Err(msg) => {
-                    tracing::error!("the run of this device cannot be resumed: {msg}");
-                    self.sink.alert(msg.clone());
-                    life.error = Some(msg);
-                }
+            }
+            // Never started in this experiment: the database is opened again
+            // at the first start.
+            Ok(_) => {}
+            Err(msg) => {
+                tracing::error!("{msg}");
+                self.sink.alert(msg.clone());
+                life.error = Some(msg);
             }
         }
         life.resume_pending = resume;
         {
             let mut st = self.status.write().unwrap_or_else(|e| e.into_inner());
             st.experiment = Some(r);
-            st.joined = life.run.as_ref().is_some_and(|run| run.reactor.is_some());
+            st.joined = life.run.as_ref().is_some_and(Run::joined);
             st.run_config = life.config.clone();
             st.name = file.reactor_names.get(&self.device).cloned();
             st.run_state = RunState::WaitingForReactor {
@@ -973,88 +1010,90 @@ impl Inner {
         Ok(())
     }
 
-    /// Opens an existing run: verifies the snapshot, loads the scripts and
-    /// the checkpoint, opens the packet writer (with recovery), restores
-    /// calibration, rebuilds history, tail and corrections.
-    fn open_existing(&self, folder: &str, rf: ReactorFile, life: &mut Life) -> Result<Run, String> {
-        self.exps
-            .verify_snapshot(folder, &self.device, &rf)
-            .map_err(|e| format!("script snapshot: {e}"))?;
+    /// Opens this device's writer on the experiment database and loads what
+    /// a resume needs.
+    fn open_db(&self, folder: &str) -> Result<(ReactorDb, crate::storage::db::Loaded), String> {
+        let db = ReactorDb::open(&self.exps.db_path(folder), &self.device)
+            .map_err(|e| format!("opening the experiment database: {e}"))?;
+        let loaded = db.load().map_err(|e| match e {
+            DbError::NoValidCheckpoint { errors } => format!(
+                "no valid checkpoint ({}); not resuming, the database is left for inspection",
+                errors
+                    .iter()
+                    .map(|(s, e)| format!("{s}: {e}"))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+            e => format!("loading the run: {e}"),
+        })?;
+        Ok((db, loaded))
+    }
+
+    /// Opens an existing run: loads the snapshotted scripts and restores
+    /// calibration from the checkpoint, rebuilds history, tail and
+    /// corrections from the records, and attaches the writer.
+    fn open_existing(
+        &self,
+        db: ReactorDb,
+        loaded: crate::storage::db::Loaded,
+        life: &mut Life,
+    ) -> Result<Run, String> {
+        let rc = loaded.run_config.clone().ok_or("no run configuration")?;
         let mut pairs = Vec::new();
         let mut specs = Vec::new();
-        for s in &rf.scripts {
-            let src = self
-                .exps
-                .read_script(folder, &self.device, s)
-                .map_err(|e| format!("script {}: {e}", s.name))?;
+        for s in &rc.scripts {
             let source = match s.origin.strip_prefix("library:") {
                 Some(p) => ApiScriptSource::Library {
                     path: p.to_string(),
                 },
-                None => ApiScriptSource::Inline { code: src.clone() },
+                None => ApiScriptSource::Inline {
+                    code: s.source.clone(),
+                },
             };
             specs.push(ScriptSpec {
                 name: s.name.clone(),
                 source,
             });
-            pairs.push((s.name.clone(), src));
+            pairs.push((s.name.clone(), s.source.clone()));
         }
         self.host
             .load(&pairs)
             .map_err(|e| format!("loading the snapshotted scripts: {e}"))?;
         life.config = Some(RunConfig {
             scripts: specs,
-            initial_values: rf.initial_values.clone(),
+            initial_values: rc.initial_values.clone(),
         });
 
-        let layout = self.layout().clone();
-        let state_dir = layout.checkpoint_dir(folder, &self.device);
-        let hashes = ExperimentStore::script_hashes(&rf);
-        let io = self.exps.io().clone();
-        let (loaded, ck_fallbacks) = match CheckpointLoader::load(
-            &io,
-            &state_dir,
-            &self.device,
-            folder,
-            Some(&hashes),
-            &self.cfg.storage,
-        ) {
-            Ok(LoadOutcome::Fresh) => (None, Vec::new()),
-            Ok(LoadOutcome::Loaded {
-                checkpoint,
-                fallbacks,
-            }) => (Some(*checkpoint), fallbacks),
-            Err(StorageError::NoValidCheckpoint { errors }) => {
-                return Err(format!(
-                    "no valid checkpoint ({}); not resuming, directories left for inspection",
-                    errors
-                        .iter()
-                        .map(|(s, e)| format!("{s}: {e}"))
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                ));
+        let corrections = ClockCorrections::from_segments(&loaded.segments);
+        let max_segment = loaded.segments.iter().map(|s| s.segment).max();
+        // History (downsampled) and tail, rebuilt from the records page by page.
+        let mut history = Vec::new();
+        let mut tail: std::collections::VecDeque<Record> = Default::default();
+        let mut after = 0;
+        loop {
+            let page = db
+                .records(after, Some(REPLAY_PAGE))
+                .map_err(|e| format!("reading the records: {e}"))?;
+            let Some(last) = page.last() else { break };
+            after = last.seq;
+            let n = page.len();
+            for r in page {
+                if let Some(p) = history::point_of(&r, Some(&corrections)) {
+                    history::push(&mut history, p);
+                }
+                if tail.len() == sink::TAIL_LEN {
+                    tail.pop_front();
+                }
+                tail.push_back(r);
             }
-            Err(e) => return Err(format!("loading checkpoints: {e}")),
-        };
-        let min_seq = loaded.as_ref().map(|c| c.run.last_flushed_seq).unwrap_or(0);
-        let data_dir = layout.data_dir(folder, &self.device);
-        let (writer, report) = RecordWriter::open(
-            io.clone(),
-            data_dir.clone(),
-            folder,
-            self.device.clone(),
-            self.cfg.storage.clone(),
-            self.clock.clone(),
-            min_seq,
-        )
-        .map_err(|e| format!("opening the data packets: {e}"))?;
-        let all = RecordReader::new(data_dir, folder, self.device.clone()).read_all();
-        let corrections = ClockCorrections::from_records(&all.records);
-        let max_segment = all.records.iter().map(|r| r.segment).max();
-        let last_rec: Option<&Record> = all.records.last();
+            if n < REPLAY_PAGE {
+                break;
+            }
+        }
+        let last_rec = tail.back().cloned();
 
         let mut pending = Vec::new();
-        for f in &ck_fallbacks {
+        for f in &loaded.fallbacks {
             let msg = format!(
                 "checkpoint {} was invalid ({}); resumed from {}",
                 f.bad_seq, f.error, f.used_seq
@@ -1066,74 +1105,36 @@ impl Inner {
                 json!({"bad_seq": f.bad_seq, "used_seq": f.used_seq, "error": f.error}),
             ));
         }
-        for d in &report.fallbacks {
-            let msg = format!(
-                "data packet {} version {} was unreadable; records after seq {} lost",
-                d.packet, d.bad_version, d.lost_after_seq
-            );
-            tracing::warn!("{msg}");
-            self.sink.alert(msg);
-            pending.push((
-                events::DATA_FALLBACK.to_string(),
-                json!({"packet": d.packet, "bad_version": d.bad_version, "used_version": d.used_version,
-                       "lost_after_seq": d.lost_after_seq}),
-            ));
-        }
-        for p in &report.problems {
-            tracing::error!("data packet {}: {}", p.file, p.error);
-            self.sink
-                .alert(format!("data packet {}: {}", p.file, p.error));
-        }
 
-        let (history, base, unresolved) = match &loaded {
-            Some(cp) => {
-                let mut h = cp.history.points.clone();
-                for r in all
-                    .records
-                    .iter()
-                    .filter(|r| r.seq > cp.run.last_flushed_seq)
-                {
-                    if let Some(p) = history::point_of(r, Some(&corrections)) {
-                        history::push_replayed(&mut h, p);
-                    }
-                }
-                let base = Base {
-                    elapsed_s: cp.run.elapsed_s,
-                    last_commit_wall: cp.run.last_commit_wall,
-                    segment: cp.run.segment,
-                    tentative: cp.run.segment_tentative,
-                };
-                (h, Some(base), cp.run.unresolved_segments.clone())
-            }
-            None => {
-                let mut h = Vec::new();
-                for r in &all.records {
-                    if let Some(p) = history::point_of(r, Some(&corrections)) {
-                        history::push(&mut h, p);
-                    }
-                }
-                let base = last_rec.map(|r| Base {
+        let cp = loaded.checkpoint;
+        let (base, unresolved) = match &cp {
+            Some(cp) => (
+                Some(Base {
+                    elapsed_s: cp.data.run.elapsed_s,
+                    last_commit_wall: cp.data.run.last_commit_wall,
+                    segment: cp.data.run.segment,
+                    tentative: cp.data.run.segment_tentative,
+                }),
+                cp.data.run.unresolved_segments.clone(),
+            ),
+            // No checkpoint (not written by this version: the first start
+            // commits one with its configuration): the last record is the base.
+            None => (
+                last_rec.as_ref().map(|r| Base {
                     elapsed_s: r.t_exp,
                     last_commit_wall: r.t_wall,
                     segment: r.segment,
                     tentative: r.t_tentative && corrections.gap_s(r.segment).is_none(),
-                });
-                (h, base, Vec::new())
-            }
+                }),
+                Vec::new(),
+            ),
         };
-        let tail: Vec<Record> = all
-            .records
-            .iter()
-            .rev()
-            .take(sink::TAIL_LEN)
-            .rev()
-            .cloned()
-            .collect();
-        self.sink.attach(writer, history, tail, corrections);
+        self.sink
+            .attach(db, history, tail.into_iter().collect(), corrections);
 
         // Calibration and pump/LED configuration survive while idle.
-        if let Some(cp) = &loaded {
-            for (n, v) in &cp.vars.values {
+        if let Some(cp) = &cp {
+            for (n, v) in &cp.data.vars.values {
                 if let Ok(m) = self.store.meta(n.as_str())
                     && matches!(m.kind, VarKind::Calibration | VarKind::RawConfig)
                 {
@@ -1142,65 +1143,44 @@ impl Inner {
             }
         }
 
-        let ckpt = CheckpointWriter::new(
-            io,
-            state_dir,
-            self.device.clone(),
-            folder.to_string(),
-            self.cfg.storage.clone(),
-            self.clock.clone(),
-        )
-        .map_err(|e| format!("checkpoint directory: {e}"))?;
         Ok(Run {
-            reactor: Some(rf),
-            ckpt,
-            fallback: !ck_fallbacks.is_empty() || !report.fallbacks.is_empty(),
-            loaded,
+            config: Some(rc),
+            config_pending: false,
+            fallback: !loaded.fallbacks.is_empty(),
+            loaded: cp,
             base,
             max_segment,
-            data_seq: report.last_seq_in_packets,
+            data_seq: loaded.last_seq,
             pending,
             unresolved,
             last_ckpt_mono: None,
+            last_self_tick: self.clock.now(),
         })
     }
 
-    /// A new run (first start): checkpoint and data directories.
+    /// A new run (first start): attaches the writer.
     fn open_fresh(&self, folder: &str) -> ControlResult<Run> {
-        let layout = self.layout().clone();
-        let io = self.exps.io().clone();
-        let (writer, report) = RecordWriter::open(
-            io.clone(),
-            layout.data_dir(folder, &self.device),
-            folder,
-            self.device.clone(),
-            self.cfg.storage.clone(),
-            self.clock.clone(),
-            0,
-        )
-        .map_err(io_error)?;
+        let (db, loaded) = self.open_db(folder).map_err(io_error)?;
+        if loaded.run_config.is_some() {
+            return Err(ControlError::Internal {
+                message: "the device already started in this experiment".into(),
+            });
+        }
+        let max_segment = loaded.segments.iter().map(|s| s.segment).max();
         self.sink
-            .attach(writer, Vec::new(), Vec::new(), ClockCorrections::default());
-        let ckpt = CheckpointWriter::new(
-            io,
-            layout.checkpoint_dir(folder, &self.device),
-            self.device.clone(),
-            folder.to_string(),
-            self.cfg.storage.clone(),
-            self.clock.clone(),
-        )
-        .map_err(io_error)?;
+            .attach(db, Vec::new(), Vec::new(), ClockCorrections::default());
         Ok(Run {
-            reactor: None,
-            ckpt,
+            config: None,
+            config_pending: false,
             loaded: None,
             base: None,
-            max_segment: None,
-            data_seq: report.last_seq_in_packets,
+            max_segment,
+            data_seq: loaded.last_seq,
             pending: Vec::new(),
             fallback: false,
             unresolved: Vec::new(),
             last_ckpt_mono: None,
+            last_self_tick: self.clock.now(),
         })
     }
 
@@ -1221,10 +1201,13 @@ impl Inner {
         if life.active {
             self.stop_locked(life, "experiment_end");
         } else if life.run.is_some() && (self.sink.stream().is_some() || self.sink.is_dirty()) {
-            self.persist(life, true, None);
+            let _ = self.persist(life, true, None);
         }
         if let Err(e) = self.sink.flush() {
             tracing::error!("final flush: {e}");
+        }
+        if let Some(Err(e)) = self.sink.checkpoint_wal() {
+            tracing::warn!("checkpointing the WAL: {e}");
         }
         self.sink.detach();
         self.host.unload();
@@ -1331,13 +1314,15 @@ impl Inner {
     fn restore_from(&self, cp: &LoadedCheckpoint, keep_failed: bool) -> RestoreData {
         RestoreData {
             states: cp
+                .data
                 .script_state
                 .iter()
                 .map(|(k, v)| (k.clone(), v.state.clone()))
                 .collect(),
-            timers: cp.run.timers.clone(),
+            timers: cp.data.run.timers.clone(),
             failed: if keep_failed {
-                cp.run
+                cp.data
+                    .run
                     .scripts
                     .iter()
                     .filter_map(|(k, v)| match v {
@@ -1348,12 +1333,12 @@ impl Inner {
             } else {
                 BTreeMap::new()
             },
-            values: cp.vars.values.clone(),
+            values: cp.data.vars.values.clone(),
         }
     }
 
     fn reclaim_manual(&self, cp: &LoadedCheckpoint) {
-        for ns in &cp.run.manual_owned {
+        for ns in &cp.data.run.manual_owned {
             if let Err(e) = self.store.claim(&[ns.as_str()], &Owner::Manual) {
                 tracing::warn!("re-claiming {ns} for manual control: {e}");
             }
@@ -1398,7 +1383,7 @@ impl Inner {
                 life.host_started = true;
                 life.active = true;
                 self.set_run_state(RunState::Running);
-                self.persist(life, true, None);
+                let _ = self.persist(life, true, None);
             }
             Err(e) => {
                 let msg = format!("resume failed: {e}");
@@ -1411,7 +1396,7 @@ impl Inner {
         }
     }
 
-    fn resolve_sources(&self, config: &RunConfig) -> ControlResult<Vec<ScriptSource>> {
+    fn resolve_sources(&self, config: &RunConfig) -> ControlResult<Vec<ScriptRow>> {
         let mut out = Vec::new();
         for s in &config.scripts {
             let (origin, source) = match &s.source {
@@ -1436,11 +1421,7 @@ impl Inner {
                     (format!("library:{path}"), code)
                 }
             };
-            out.push(ScriptSource {
-                name: s.name.clone(),
-                origin,
-                source,
-            });
+            out.push(ScriptRow::new(s.name.clone(), origin, source));
         }
         Ok(out)
     }
@@ -1456,7 +1437,7 @@ impl Inner {
                 message: "cannot configure while the run is active".into(),
             });
         }
-        if life.run.as_ref().is_some_and(|r| r.reactor.is_some()) {
+        if life.run.as_ref().is_some_and(|r| r.config.is_some()) {
             return Err(ControlError::InvalidState {
                 message: "the scripts are fixed after the first start in this experiment".into(),
             });
@@ -1503,7 +1484,7 @@ impl Inner {
         if let Some(e) = &life.error {
             return Err(ControlError::InvalidState { message: e.clone() });
         }
-        let first = life.run.as_ref().is_none_or(|r| r.reactor.is_none());
+        let first = life.run.as_ref().is_none_or(|r| r.config.is_none());
         if first {
             self.first_start(&mut life, &exp)?;
         } else {
@@ -1548,32 +1529,36 @@ impl Inner {
             self.sink.discard_pending();
             return Err(e);
         }
-        let rf = match self.exps.write_reactor_snapshot(
-            &exp.folder,
-            &self.device,
-            self.clock.wall(),
-            &sources,
-            config.initial_values.clone(),
-        ) {
-            Ok(rf) => rf,
-            Err(e) => {
-                self.host.stop();
-                self.sink.discard_pending();
-                return Err(io_error(e));
-            }
-        };
-        tracing::info!(experiment = %exp.folder, "first start in this experiment");
-        run.reactor = Some(rf);
-        life.config = Some(config.clone());
+        // The configuration is committed with the first records and the
+        // first checkpoint, in one transaction.
+        run.config = Some(DbRunConfig {
+            first_start: self.clock.wall(),
+            initial_values: config.initial_values.clone(),
+            scripts: sources,
+        });
+        run.config_pending = true;
         life.host_started = true;
         life.active = true;
+        if let Err(e) = self.persist(life, true, None) {
+            self.host.stop();
+            self.sink.discard_pending();
+            life.host_started = false;
+            life.active = false;
+            if let Some(run) = life.run.as_mut() {
+                run.config = None;
+                run.config_pending = false;
+                run.last_ckpt_mono = None;
+            }
+            return Err(io_error(format!("writing the first start: {e}")));
+        }
+        tracing::info!(experiment = %exp.folder, "first start in this experiment");
+        life.config = Some(config.clone());
         {
             let mut st = self.status.write().unwrap_or_else(|e| e.into_inner());
             st.joined = true;
             st.run_config = Some(config);
             st.run_state = RunState::Running;
         }
-        self.persist(life, true, None);
         Ok(())
     }
 
@@ -1593,11 +1578,7 @@ impl Inner {
             RestoreData::default()
         };
         let (gap, unconfirmed) = self.go_live(run);
-        let hashes = run
-            .reactor
-            .as_ref()
-            .map(ExperimentStore::script_hashes)
-            .unwrap_or_default();
+        let hashes = run.config.as_ref().map(script_hashes).unwrap_or_default();
         self.sink.set_samples(true);
         self.sink.event(
             "runtime",
@@ -1625,7 +1606,7 @@ impl Inner {
         life.active = true;
         life.resume_pending = false;
         self.set_run_state(RunState::Running);
-        self.persist(life, true, None);
+        let _ = self.persist(life, true, None);
         Ok(())
     }
 
@@ -1660,7 +1641,7 @@ impl Inner {
                 resume_pending: false,
             }
         });
-        self.persist(life, true, None);
+        let _ = self.persist(life, true, None);
     }
 
     /// `stop` while a resume is pending (the device was not Ready yet): the
@@ -1670,7 +1651,7 @@ impl Inner {
         life.resume_pending = false;
         tracing::info!("stop: the pending resume is cancelled");
         if let Some(cp) = life.run.as_mut().and_then(|r| r.loaded.as_mut()) {
-            cp.run.lifecycle = PersistedLifecycle::Idle;
+            cp.data.run.lifecycle = PersistedLifecycle::Idle;
         }
         let ready = self.device_ready();
         self.set_run_state(if ready {
@@ -1682,12 +1663,12 @@ impl Inner {
                 resume_pending: false,
             }
         });
-        self.persist(life, true, None);
+        let _ = self.persist(life, true, None);
     }
 
     fn shutdown_run(&self, wait: Duration) {
         self.shutting_down.store(true, Ordering::SeqCst);
-        // Bounded: a `join` (reading the packets), a `start` (compiling) or a
+        // Bounded: a `join` (reading the records), a `start` (compiling) or a
         // `stop` joining a script in a HAL call may hold the lock.
         let t0 = Instant::now();
         let mut life = loop {
@@ -1713,9 +1694,9 @@ impl Inner {
             self.sink
                 .event("runtime", events::STOP, json!({"reason": "shutdown"}));
             // Still `running` on disk: the run resumes after the restart.
-            self.persist(&mut life, true, Some((values, manual)));
+            let _ = self.persist(&mut life, true, Some((values, manual)));
         } else if life.run.is_some() && (self.sink.stream().is_some() || self.sink.is_dirty()) {
-            self.persist(&mut life, true, None);
+            let _ = self.persist(&mut life, true, None);
         }
         if let Err(e) = self.sink.flush() {
             tracing::error!("final flush: {e}");
@@ -1726,47 +1707,58 @@ impl Inner {
     // Checkpoints
     // -----------------------------------------------------------------------
 
-    /// Flush → payload → write. `over`: values and manual ownership to store
-    /// instead of the current ones (shutdown).
+    /// Commits the pending records with a checkpoint (and, at the first
+    /// start, the run configuration) in one transaction. `force`: also make
+    /// it durable now (`wal_checkpoint`), for lifecycle changes. `over`:
+    /// values and manual ownership to store instead of the current ones
+    /// (shutdown).
     fn persist(
         &self,
         life: &mut Life,
         force: bool,
         over: Option<(BTreeMap<VarName, Value>, Vec<String>)>,
-    ) {
-        if let Err(e) = self.sink.flush() {
-            tracing::error!("flushing records before a checkpoint: {e}");
-            self.sink.alert(format!("writing data failed: {e}"));
-        }
+    ) -> Result<(), DbError> {
         let active = life.active;
         let host_started = life.host_started;
-        let Some(run) = life.run.as_mut() else { return };
-        self.sink.take_dirty();
-        let payload = match self.payload(run, active, host_started, over) {
-            Some(p) => p,
-            None => return,
+        let Some(run) = life.run.as_mut() else {
+            return self.sink.flush().map(|_| ());
         };
-        match run.ckpt.write(&payload, force) {
-            Ok(WriteOutcome::Written { seq }) => {
-                run.last_ckpt_mono = Some(self.clock.now());
-                self.status
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .last_checkpoint = Some(CheckpointInfo {
-                    seq,
-                    at: self.clock.wall(),
-                });
-                if let Some(cp) = run.loaded.as_mut() {
-                    // An idle run written without a live stream: keep the
-                    // loaded state in step with what is on disk.
-                    cp.vars = payload.vars.clone();
+        let was_dirty = self.sink.take_dirty();
+        let payload = self.payload(run, active, host_started, over);
+        let rc = run.config.as_ref().filter(|_| run.config_pending);
+        match self.sink.commit(rc, payload.clone()) {
+            Ok(rep) => {
+                run.config_pending = false;
+                if let Some(seq) = rep.checkpoint_seq {
+                    run.last_ckpt_mono = Some(self.clock.now());
+                    self.status
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .last_checkpoint = Some(CheckpointInfo {
+                        seq,
+                        at: self.clock.wall(),
+                    });
+                    if let (Some(cp), Some(p)) = (run.loaded.as_mut(), payload) {
+                        // An idle run written without a live stream: keep the
+                        // loaded state in step with what is in the database.
+                        cp.data.vars = p.vars;
+                    }
                 }
+                if force {
+                    run.last_self_tick = self.clock.now();
+                    if let Some(Err(e)) = self.sink.checkpoint_wal() {
+                        tracing::warn!("checkpointing the WAL: {e}");
+                    }
+                }
+                Ok(())
             }
-            Ok(WriteOutcome::RateLimited) => self.sink.mark_dirty(),
             Err(e) => {
                 tracing::error!("writing a checkpoint: {e}");
-                self.sink.alert(format!("writing a checkpoint failed: {e}"));
-                self.sink.mark_dirty();
+                self.sink.alert(format!("writing data failed: {e}"));
+                if was_dirty || payload.is_some() {
+                    self.sink.mark_dirty();
+                }
+                Err(e)
             }
         }
     }
@@ -1777,24 +1769,18 @@ impl Inner {
         active: bool,
         host_started: bool,
         over: Option<(BTreeMap<VarName, Value>, Vec<String>)>,
-    ) -> Option<CheckpointPayload> {
-        let script_hashes = run.reactor.as_ref().map(ExperimentStore::script_hashes)?;
-        let names: Vec<String> = script_hashes.keys().cloned().collect();
+    ) -> Option<CheckpointData> {
+        let names: Vec<String> = run.config.as_ref()?.scripts.iter().map(|s| s.name.clone()).collect();
         let lifecycle = if active {
             PersistedLifecycle::Running
         } else {
             PersistedLifecycle::Idle
-        };
-        let history = HistoryFile {
-            schema: SCHEMA_VERSION,
-            points: self.sink.history(),
         };
         let (over_values, over_manual) = match over {
             Some((v, m)) => (Some(v), Some(m)),
             None => (None, None),
         };
         let manual = over_manual.unwrap_or_else(|| manual_owned(&self.store));
-        let last_flushed_seq = self.sink.last_flushed_seq();
         let state_files =
             |states: &BTreeMap<String, serde_json::Map<String, serde_json::Value>>| {
                 states
@@ -1815,7 +1801,7 @@ impl Inner {
             Some((t_wall, t_exp, tentative, segment)) if host_started => {
                 let snap = self.host.snapshot();
                 let values = over_values.unwrap_or(snap.values.clone());
-                Some(CheckpointPayload {
+                Some(CheckpointData {
                     run: RunCheckpoint {
                         schema: SCHEMA_VERSION,
                         lifecycle,
@@ -1825,7 +1811,8 @@ impl Inner {
                         segment,
                         segment_tentative: tentative,
                         unresolved_segments: run.unresolved.clone(),
-                        last_flushed_seq,
+                        // Set to the commit's last record by the sink.
+                        last_flushed_seq: 0,
                         timers: snap.timers.clone(),
                         scripts: snap.persisted_scripts(&names),
                         manual_owned: manual,
@@ -1834,16 +1821,14 @@ impl Inner {
                         schema: SCHEMA_VERSION,
                         values,
                     },
-                    history,
                     script_state: state_files(&snap.states),
-                    script_hashes,
                 })
             }
             _ => {
                 // Not started in this process: carry the loaded checkpoint
                 // over, with the current calibration/configuration values.
                 let cp = run.loaded.as_ref()?;
-                let mut values = cp.vars.values.clone();
+                let mut values = cp.data.vars.values.clone();
                 for (n, v) in self.store.persisted_values() {
                     if let Ok(m) = self.store.meta(n.as_str())
                         && matches!(m.kind, VarKind::Calibration | VarKind::RawConfig)
@@ -1853,21 +1838,25 @@ impl Inner {
                 }
                 // The lifecycle stays as loaded: only a start makes the run
                 // live, and a pending resume must survive this checkpoint.
-                let mut r = cp.run.clone();
-                r.last_flushed_seq = r.last_flushed_seq.max(last_flushed_seq);
-                Some(CheckpointPayload {
-                    run: r,
+                Some(CheckpointData {
+                    run: cp.data.run.clone(),
                     vars: VarsFile {
                         schema: SCHEMA_VERSION,
                         values,
                     },
-                    history,
-                    script_state: cp.script_state.clone(),
-                    script_hashes,
+                    script_state: cp.data.script_state.clone(),
                 })
             }
         }
     }
+}
+
+/// Script name → SHA-256 (the `start` event's `scripts`).
+fn script_hashes(rc: &DbRunConfig) -> BTreeMap<String, String> {
+    rc.scripts
+        .iter()
+        .map(|s| (s.name.clone(), s.sha256.clone()))
+        .collect()
 }
 
 fn lock_try<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {

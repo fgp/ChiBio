@@ -126,6 +126,42 @@ priority would need permission).
   time by −3.9 s: logged as `clock_discrepancy`, trust → `Synced`.
 The clock was NTP-synchronised again afterwards.
 
+## 6b. SQLite storage soak (S5, 2026-12-09, 37 min)
+Stack from `claude/rust-wp-sqlite-storage-a12bb4` (rebased on `rust` at
+80c2a93), started by hand from the branch's dev folder (sockets in
+`/tmp/cs5`). Experiment `s5 sqlite soak`; M0 and M2 ran the standard scripts
+(`thermostat` at **35 °C**, `cycle` with pumping off, stirring 0.5),
+checkpoint interval 15 min, records committed every 60 s. `monitor.py` ran
+with `CHIBIO_MONITOR_LIMIT=36` and never triggered. Ended early on the
+user's request once the flash rate was steady.
+
+* **Regulation:** heat-up from 26.5 °C at full duty, about 1 °C/min; duty
+  backed off from 33.5 °C and both reactors settled at 34.8–35.1 °C (duty
+  0.1–0.3). Highest IR reading 35.69 °C (one sample, M0, during the first
+  settling, duty already 0.03). Note: with a 35 °C target, readings come
+  within ≈ 0.3 °C of the test profile's 36 °C cut-off.
+* **Flash writes** (`stats.py`, 28 min steady window, logs subtracted, idle
+  baseline 44.7 MB/day from S0): ≈ 260 KB/min, ≈ 32 write I/Os/min
+  ⇒ **≈ 174 MB/day per reactor** (packet storage, §2: ≈ 700). The database
+  grows by only a few KB per minute; the volume is per-commit overhead
+  (WAL pages, ext4 journal commits). See SQLITE-STORAGE-PLAN.md §15.
+* **WAL** stayed ≤ 103 KB (the supervisor's tick works); after
+  `experiment end` only `experiment.sqlite` is left (WAL truncated and
+  removed).
+* **Resources:** reactors 8.2 MB RSS and ≈ 0.6 % CPU each, supervisor 5.2 MB
+  / 0.56 %, HAL 3.1 MB / 1.1 %. No WARN/ERROR in the log except the
+  deliberate kill.
+* **Kill test:** `kill -9` of M0's reactor process; the supervisor respawned
+  it after 1 s and it resumed from checkpoint 3 (no fallback): records 1–158
+  contiguous, new segment, `gap_s` 359 s since the checkpoint, so `t_exp`
+  continued correctly (2159 s after a 2137 s run + 22 s downtime).
+  The 2–3 records produced in the last seconds before the kill were not
+  committed yet and are lost (≤ one flush interval, by design); their `seq`
+  numbers were reused after the resume.
+* **Export** while running: 286 rows, one CSV per reactor. **Clean stop**
+  (SIGTERM to the supervisor): 2 s, reactors then HAL, outputs off, lock
+  released.
+
 ## 7. Not yet done (needs the user)
 * A short real run with water or medium (pumps connected).
 * Supervised unplug tests and reactor crash tests on hardware.

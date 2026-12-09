@@ -418,7 +418,7 @@ fn kill_tests() {
     r0.start().unwrap();
     probe_advances(&r0, 3, "M0's probe");
     let e = sup.current_experiment().unwrap().unwrap();
-    wait_for("M0 in experiment.json", Duration::from_secs(10), || {
+    wait_for("M0 in the join list", Duration::from_secs(10), || {
         sup.current_experiment()
             .unwrap()
             .unwrap()
@@ -551,21 +551,32 @@ fn kill_tests() {
     }
     assert!(!st.data.join("state/current_experiment.json").exists());
     let dir = PathBuf::from(&ended.path);
-    assert!(dir.join("experiment.json").is_file());
+    // Everything is in the experiment database; the WAL was truncated at the end.
+    let db = dir.join("experiment.sqlite");
+    assert!(db.is_file());
+    assert_eq!(
+        std::fs::metadata(dir.join("experiment.sqlite-wal")).map(|m| m.len()).unwrap_or(0),
+        0,
+        "WAL truncated"
+    );
+    let r = chibio_control::storage::db::DbReader::open(&db).unwrap();
     for d in [&m0, &m2] {
-        let dd = dir.join(d.as_str());
-        assert!(dd.join("reactor.json").is_file());
-        for s in ["thermostat", "cycle", "probe"] {
-            assert!(dd.join(format!("scripts/{s}.rhai")).is_file());
-        }
-        let ckpts = std::fs::read_dir(dd.join("state"))
-            .unwrap()
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with("ckpt-"))
-            .count();
+        let rc = r.run_config(d).unwrap().expect("run configuration");
+        let mut names: Vec<&str> = rc.scripts.iter().map(|s| s.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["cycle", "probe", "thermostat"]);
+        let ckpts: i64 = r
+            .connection()
+            .query_row(
+                "SELECT count(*) FROM checkpoints JOIN devices USING (dev) WHERE device_id = ?1",
+                [d.as_str()],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert!((1..=2).contains(&ckpts), "{ckpts} checkpoints");
-        assert!(std::fs::read_dir(dd.join("data")).unwrap().count() >= 1);
+        assert!(r.last_seq(d).unwrap() >= 1);
     }
+    drop(r);
     let x = sup
         .export_csv(ExportRequest {
             experiment: Some(ended.file.folder.clone()),

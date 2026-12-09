@@ -21,7 +21,7 @@
 //! `exp_op` (RwLock) serialises `create_experiment` / `end_experiment`
 //! (write) against the reactor threads' reconciliation (`try_read`, skipped
 //! while an operation runs). `current` guards the cached current experiment
-//! and every write of `experiment.json`. Per child, `op` serialises process
+//! and every write of the experiment metadata. Per child, `op` serialises process
 //! operations (spawn, kill, restart); `inner` is only held briefly for
 //! reporting. No lock is held across an RPC except `exp_op` (by design) and
 //! `op` during a restart.
@@ -49,7 +49,7 @@ use tokio::runtime::Handle;
 
 use crate::children::{Backoff, Proc, proc_cmdline, socket_peer_pid};
 use crate::trust::{
-    ConfirmationFile, NtpProbe, TrustEvent, TrustTracker, boot_id, newest_commit_wall,
+    ConfirmationFile, NtpProbe, TrustEvent, TrustTracker, boot_id,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -275,12 +275,18 @@ impl Supervisor {
 
         // Clock trust: newest commit over all experiments, a confirmation
         // from this boot.
-        let exp_dirs: Vec<PathBuf> = store
+        let newest = store
             .list_experiments()
             .iter()
-            .map(|e| store.layout().experiment_dir(&e.folder))
-            .collect();
-        let newest = newest_commit_wall(exp_dirs.iter().map(PathBuf::as_path));
+            .filter_map(|e| store.newest_commit_wall(&e.folder))
+            .max();
+        // Opens (migrates, checks) the current experiment's database and
+        // makes whatever the last run left in the WAL durable.
+        if let Some(c) = &current
+            && let Err(e) = store.tick(&c.folder)
+        {
+            tracing::error!(folder = %c.folder, "opening the experiment database: {e}");
+        }
         let confirmed = Self::load_confirmation(store.layout());
         let mut tracker = TrustTracker::new(newest, confirmed);
         let ntp = NtpProbe::new(&cfg.ntp_flag, cfg.timedatectl);
@@ -776,7 +782,7 @@ impl Supervisor {
     }
 
     /// Brings the process's experiment in line with the current one, and
-    /// records a joined device in `experiment.json`.
+    /// refreshes the cached device list when a device joined.
     fn reconcile(&self, r: &ReactorChild, st: &ReactorStatus) {
         if st.joined {
             if let Some(e) = &st.experiment {
@@ -815,36 +821,33 @@ impl Supervisor {
         }
     }
 
-    /// Appends `device` to the current experiment's `devices` (once).
+    /// A reactor reports `joined`: its first commit registered it in the
+    /// database; refresh the cached device list.
     fn note_joined(&self, folder: &str, device: &DeviceId) {
-        let mut cur = lock(&self.current);
-        let Some(c) = cur.as_mut() else { return };
-        if c.folder != folder || c.devices.contains(device) {
-            return;
-        }
-        match self.store.add_device(folder, device) {
-            Ok(e) => {
-                tracing::info!(device = %device, experiment = %folder, "device joined the experiment");
-                *c = e;
-            }
-            Err(e) => tracing::error!("adding {device} to {folder}/experiment.json: {e}"),
+        let known = lock(&self.current)
+            .as_ref()
+            .is_none_or(|c| c.folder != folder || c.devices.contains(device));
+        if !known {
+            self.sync_devices(folder);
         }
     }
 
-    /// Adds every device folder with a `reactor.json` to `devices`.
+    /// Re-reads the joined devices (and names) of the current experiment
+    /// from its database.
     fn sync_devices(&self, folder: &str) {
-        let dir = self.store.layout().experiment_dir(folder);
-        let Ok(rd) = std::fs::read_dir(&dir) else {
+        let mut cur = lock(&self.current);
+        let Some(c) = cur.as_mut() else { return };
+        if c.folder != folder {
             return;
-        };
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let Ok(dev) = DeviceId::new(name) else {
-                continue;
-            };
-            if e.path().join("reactor.json").is_file() {
-                self.note_joined(folder, &dev);
+        }
+        match self.store.read_experiment(folder) {
+            Ok(e) => {
+                for d in e.devices.iter().filter(|d| !c.devices.contains(d)) {
+                    tracing::info!(device = %d, experiment = %folder, "device joined the experiment");
+                }
+                *c = e;
             }
+            Err(e) => tracing::error!("reading {folder}: {e}"),
         }
     }
 
@@ -891,9 +894,14 @@ impl Supervisor {
         while !self.stopping() {
             if last_commit_scan.elapsed() >= Duration::from_secs(60) {
                 last_commit_scan = Instant::now();
+                // The durability tick: every process's commits become durable.
                 if let Some(c) = lock(&self.current).clone() {
-                    let dir = self.store.layout().experiment_dir(&c.folder);
-                    let n = newest_commit_wall([dir.as_path()]);
+                    match self.store.tick(&c.folder) {
+                        Ok(r) if r.busy => tracing::debug!("durability tick: busy ({} WAL frames)", r.wal_frames),
+                        Ok(_) => {}
+                        Err(e) => tracing::error!("durability tick: {e}"),
+                    }
+                    let n = self.store.newest_commit_wall(&c.folder);
                     lock(&self.trust).note_commit_wall(n);
                 }
             }
@@ -1036,6 +1044,10 @@ impl Supervisor {
         }
         h.state = ProcessState::Stopped;
         h.ready = false;
+        drop(h);
+        // The reactors have committed their final checkpoints: make them
+        // durable and truncate the WAL.
+        self.store.close();
     }
 
     fn reactor_entry(&self, r: &ReactorChild, names: &BTreeMap<DeviceId, String>) -> ReactorEntry {
@@ -1230,7 +1242,7 @@ impl ControlService for Served {
         let created = s.clock.wall();
         let exp = s
             .store
-            .create_experiment(&request.name, created, trust, Vec::new(), BTreeMap::new())
+            .create_experiment(&request.name, created, trust, BTreeMap::new())
             .map_err(io_err)?;
         s.store.set_current(&exp.folder, created).map_err(io_err)?;
         *lock(&s.current) = Some(exp.clone());
@@ -1312,8 +1324,8 @@ impl ControlService for Served {
         // list, mark the experiment ended, clear the pointer.
         *lock(&s.current) = Some(cur.experiment.clone());
         s.sync_devices(&cur.folder);
-        // `current` guards every write of experiment.json: a concurrent
-        // name change cannot write the file back without `ended`.
+        // `current` guards every metadata write: a concurrent
+        // name change cannot interleave with the end.
         let ended = {
             let mut g = lock(&s.current);
             let ended = s

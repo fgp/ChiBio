@@ -2,8 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use chibio_api::ids::DeviceId;
-
 /// Path computation for the on-disk layout. No I/O.
 #[derive(Clone, Debug)]
 pub struct Layout {
@@ -30,27 +28,11 @@ impl Layout {
     pub fn experiment_dir(&self, folder: &str) -> PathBuf {
         self.experiments_dir().join(folder)
     }
-    pub fn experiment_file(&self, folder: &str) -> PathBuf {
-        self.experiment_dir(folder).join("experiment.json")
+    /// `experiments/<folder>/experiment.sqlite`.
+    pub fn experiment_db(&self, folder: &str) -> PathBuf {
+        super::db::db_path(&self.experiment_dir(folder))
     }
     pub fn export_dir(&self, folder: &str) -> PathBuf {
         self.experiment_dir(folder).join("export")
-    }
-    pub fn device_dir(&self, folder: &str, device: &DeviceId) -> PathBuf {
-        self.experiment_dir(folder).join(device.as_str())
-    }
-    pub fn reactor_file(&self, folder: &str, device: &DeviceId) -> PathBuf {
-        self.device_dir(folder, device).join("reactor.json")
-    }
-    pub fn scripts_dir(&self, folder: &str, device: &DeviceId) -> PathBuf {
-        self.device_dir(folder, device).join("scripts")
-    }
-    /// Checkpoint directory of a device (`<device>/state`).
-    pub fn checkpoint_dir(&self, folder: &str, device: &DeviceId) -> PathBuf {
-        self.device_dir(folder, device).join("state")
-    }
-    /// Packet directory of a device (`<device>/data`).
-    pub fn data_dir(&self, folder: &str, device: &DeviceId) -> PathBuf {
-        self.device_dir(folder, device).join("data")
     }
 }

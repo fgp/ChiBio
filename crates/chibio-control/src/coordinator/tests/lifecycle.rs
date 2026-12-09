@@ -2,7 +2,7 @@
 
 use super::*;
 use chibio_api::control::ControlError;
-use chibio_api::data::{PersistedLifecycle, RunCheckpoint};
+use chibio_api::data::PersistedLifecycle;
 
 fn n(c: &Coordinator) -> i64 {
     c.store().get("probe.n").unwrap().as_f64().unwrap() as i64
@@ -95,26 +95,12 @@ fn restart_within_experiment() {
     assert!(st.experiment.is_none());
     assert!(!st.joined);
     assert!(matches!(c.start(), Err(ControlError::NoExperiment)));
-    let state_dir = rig.exps.layout().checkpoint_dir(&rig.exp.folder, &rig.id);
-    let mut ck: Vec<String> = std::fs::read_dir(&state_dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
-    ck.sort();
-    let run: RunCheckpoint = serde_json::from_slice(
-        &std::fs::read(state_dir.join(ck.last().unwrap()).join("run.json")).unwrap(),
-    )
-    .unwrap();
+    let (_, last_record_seq, run) = db_checkpoints(&rig).pop().unwrap();
     assert_eq!(run.lifecycle, PersistedLifecycle::Idle);
     // The final checkpoint knows every record.
-    let recs2 = crate::storage::RecordReader::new(
-        rig.exps.layout().data_dir(&rig.exp.folder, &rig.id),
-        rig.exp.folder.clone(),
-        rig.id.clone(),
-    )
-    .read_all()
-    .records;
-    assert_eq!(run.last_flushed_seq, recs2.last().unwrap().seq);
+    let recs2 = db_records(&rig);
+    assert_eq!(last_record_seq, recs2.last().unwrap().seq);
+    assert_eq!(run.last_flushed_seq, last_record_seq);
     assert!(!events(&recs2, "stop").is_empty());
     assert_eq!(
         event_data(events(&recs2, "stop").last().unwrap())["reason"],
@@ -223,8 +209,9 @@ fn bad_scripts_are_refused_without_side_effects() {
     assert!(c.start().is_err());
     assert!(!c.status().unwrap().joined);
     assert!(
-        rig.exps
-            .read_reactor(&rig.exp.folder, &rig.id)
+        crate::storage::db::DbReader::open(&rig.exps.db_path(&rig.exp.folder))
+            .unwrap()
+            .run_config(&rig.id)
             .unwrap()
             .is_none()
     );

@@ -273,33 +273,15 @@ fn resume_after_the_device_moved_slots() {
 }
 
 #[test]
-fn checkpoint_and_data_fallbacks_are_recorded() {
+fn checkpoint_fallback_is_recorded() {
     let rig = Rig::new();
     run_then_crash(&rig, 10.0 * 60.0 + 30.0);
-    let layout = rig.exps.layout();
-    // Corrupt the newest checkpoint.
-    let state_dir = layout.checkpoint_dir(&rig.exp.folder, &rig.id);
-    let mut ck: Vec<String> = std::fs::read_dir(&state_dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
-    ck.sort();
+    // Damage the newest checkpoint.
+    let ck = db_checkpoints(&rig);
     assert_eq!(ck.len(), 2);
-    std::fs::write(state_dir.join(&ck[1]).join("run.json"), b"{ broken").unwrap();
-    // Corrupt the newest version of the newest packet.
-    let data_dir = layout.data_dir(&rig.exp.folder, &rig.id);
-    let mut pk: Vec<String> = std::fs::read_dir(&data_dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
-    pk.sort();
-    let newest = pk
-        .iter()
-        .filter(|n| n.contains(".v"))
-        .max()
-        .unwrap()
-        .clone();
-    std::fs::write(data_dir.join(&newest), b"garbage").unwrap();
+    db_rw(&rig)
+        .execute("UPDATE checkpoints SET run = '{ broken' WHERE seq = ?1", [ck[1].0 as i64])
+        .unwrap();
 
     let c = rig.coordinator();
     assert!(running(&c), "{:?}", c.status().unwrap().run_state);
@@ -307,27 +289,19 @@ fn checkpoint_and_data_fallbacks_are_recorded() {
     assert_contiguous(&recs);
     let cf = events(&recs, "checkpoint_fallback");
     assert_eq!(cf.len(), 1);
-    assert!(
-        event_data(cf[0])["error"]
-            .as_str()
-            .unwrap()
-            .contains("run.json")
-    );
-    let df = events(&recs, "data_fallback");
-    assert_eq!(df.len(), 1);
+    assert_eq!(event_data(cf[0])["bad_seq"], ck[1].0);
+    assert_eq!(event_data(cf[0])["used_seq"], ck[0].0);
     assert_eq!(event_data(events(&recs, "resume")[0])["fallback"], true);
-    assert!(c.status().unwrap().alerts.len() >= 2);
-    assert!(state_dir.join(format!("{}.corrupt", ck[1])).exists());
+    assert!(!c.status().unwrap().alerts.is_empty());
 }
 
 #[test]
 fn no_valid_checkpoint_refuses_to_resume() {
     let rig = Rig::new();
     run_then_crash(&rig, 200.0);
-    let state_dir = rig.exps.layout().checkpoint_dir(&rig.exp.folder, &rig.id);
-    for e in std::fs::read_dir(&state_dir).unwrap() {
-        std::fs::write(e.unwrap().path().join("MANIFEST.json"), b"x").unwrap();
-    }
+    db_rw(&rig)
+        .execute("UPDATE checkpoints SET vars = 'x'", [])
+        .unwrap();
     let c = rig.coordinator();
     let st = c.status().unwrap();
     assert!(
@@ -336,66 +310,12 @@ fn no_valid_checkpoint_refuses_to_resume() {
     );
     assert!(matches!(c.start(), Err(ControlError::InvalidState { .. })));
     // Left untouched for inspection.
-    assert_eq!(std::fs::read_dir(&state_dir).unwrap().count(), 2);
+    assert_eq!(db_checkpoints_raw_count(&rig), 2);
 }
 
-/// Another device's checkpoints in this device's folder are rejected
-/// (MANIFEST device ID), so a run never resumes with foreign state.
-#[test]
-fn device_id_mismatch_is_rejected() {
-    let rig = Rig::new();
-    run_then_crash(&rig, 200.0);
-    let layout = rig.exps.layout();
-    let other = DeviceId::new("11111111111111111111").unwrap();
-    let from = layout.device_dir(&rig.exp.folder, &rig.id);
-    let to = layout.device_dir(&rig.exp.folder, &other);
-    std::fs::create_dir_all(to.join("state")).unwrap();
-    std::fs::create_dir_all(to.join("scripts")).unwrap();
-    for sub in ["scripts"] {
-        for e in std::fs::read_dir(from.join(sub)).unwrap() {
-            let e = e.unwrap();
-            std::fs::copy(e.path(), to.join(sub).join(e.file_name())).unwrap();
-        }
-    }
-    let rf = std::fs::read_to_string(from.join("reactor.json"))
+fn db_checkpoints_raw_count(rig: &Rig) -> i64 {
+    db_rw(rig)
+        .query_row("SELECT count(*) FROM checkpoints", [], |r| r.get(0))
         .unwrap()
-        .replace(rig.id.as_str(), other.as_str());
-    std::fs::write(to.join("reactor.json"), rf).unwrap();
-    for e in std::fs::read_dir(from.join("state")).unwrap() {
-        let e = e.unwrap();
-        let d = to.join("state").join(e.file_name());
-        std::fs::create_dir_all(d.join("script_state")).unwrap();
-        for f in walk(&e.path()) {
-            let rel = f.strip_prefix(e.path()).unwrap();
-            std::fs::copy(&f, d.join(rel)).unwrap();
-        }
-    }
-    let mut cfg = rig.config();
-    cfg.device_id = other.clone();
-    // The other device is not present, so the coordinator waits; its join
-    // already finds no valid checkpoint.
-    let c = Coordinator::new(cfg, rig.clock.clone(), rig.hal.clone(), rig.trust.clone()).unwrap();
-    c.join_current().unwrap();
-    rig.settle();
-    rig.sim.set_device_id(Slot::M0, other.clone());
-    let _ = rig.hal.scan();
-    rig.run_for(5.0);
-    let st = c.status().unwrap();
-    assert!(
-        matches!(&st.run_state, RunState::Idle { error: Some(e) } if e.contains("no valid checkpoint")),
-        "{st:?}"
-    );
 }
 
-fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut out = Vec::new();
-    for e in std::fs::read_dir(dir).unwrap() {
-        let p = e.unwrap().path();
-        if p.is_dir() {
-            out.extend(walk(&p))
-        } else {
-            out.push(p)
-        }
-    }
-    out
-}

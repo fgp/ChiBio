@@ -190,10 +190,10 @@ test safety profile), `--socket-dir`, `--data-dir` (env `CHIBIO_DATA_DIR`),
   then the control socket is removed; exit 0.
 * **Experiments:** `create_experiment` needs a trusted clock (or
   `confirm_time` in the request) and tells every reactor (`join_experiment`);
-  `end_experiment` calls `leave_experiment` on every reactor, completes
-  `experiment.json → devices` (from the reactors' `joined` status and the
-  device folders with a `reactor.json`), marks it ended and removes the
-  pointer. A reactor process whose experiment differs from the current one is
+  `end_experiment` calls `leave_experiment` on every reactor, marks the
+  experiment ended in its database, truncates the WAL and removes the
+  pointer. Every 60 s the supervisor runs the durability tick
+  (`wal_checkpoint`) on the current experiment's database (STATE.md §2). A reactor process whose experiment differs from the current one is
   told to join/leave by the supervisor's poll (reconciliation).
 * **Clock trust** (`time_status`, polled by the reactors every 2 s):
   `Synced` from the NTP flag file or `timedatectl show -p NTPSynchronized`,
@@ -240,6 +240,43 @@ chibioctl experiment end && chibioctl export
 Tests: `cargo test -p chibio-supervisor --test full_stack` runs the real
 binaries on the simulator (kill -9 of a reactor, the HAL and the supervisor;
 clean restart; end and CSV export; clock trust and pointer repair).
+
+## Inspecting experiment data
+
+Each experiment is one SQLite database,
+`<data-dir>/experiments/<folder>/experiment.sqlite` (STATE.md §3.2). It can
+be read while the experiment runs, with any SQLite tool of **version 3.37
+or newer** (the tables are `STRICT`; older versions refuse the schema as
+malformed; Debian 10's Python has 3.27). Two rules:
+* **Open it read-only** (`sqlite3 -readonly`, `?mode=ro` in a URI, or
+  `sqlite3.connect("file:…?mode=ro", uri=True)` in Python). Only the
+  supervisor and the reactor processes write; a manual write can break the
+  invariants the reactors rely on (contiguous `seq`, one run configuration).
+* **Keep transactions short** and close the connection when done. An open
+  read transaction (an unfinished query, a notebook holding a cursor, a
+  `BEGIN` without `COMMIT`) keeps the WAL from being reset, so
+  `experiment.sqlite-wal` grows until it is closed.
+
+```sh
+sqlite3 -readonly experiments/<folder>/experiment.sqlite \
+  "SELECT device_id, name, joined_at FROM devices;"
+# Sample values with readable names and clock corrections applied:
+sqlite3 -readonly -header -csv experiments/<folder>/experiment.sqlite \
+  "SELECT * FROM samples WHERE variable = 'cycle.od' ORDER BY device_id, seq;" > od.csv
+# Events:
+sqlite3 -readonly experiments/<folder>/experiment.sqlite \
+  "SELECT seq, t_wall, event, data FROM records WHERE event IS NOT NULL;"
+```
+```python
+import sqlite3, pandas as pd
+con = sqlite3.connect("file:experiment.sqlite?mode=ro", uri=True)
+df = pd.read_sql("SELECT * FROM samples", con)
+con.close()
+```
+The device has no `sqlite3` binary. A plain file copy of a database in use
+can be inconsistent: copy it after the experiment ended (the WAL is then
+empty and only `experiment.sqlite` matters), or use `chibioctl export` (CSV)
+while it runs.
 
 ## Device directories
 

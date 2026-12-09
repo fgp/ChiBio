@@ -6,13 +6,13 @@
 //!   tail. Held only for in-memory work, so script threads (through the
 //!   [`Recorder`](crate::runtime::Recorder)), store hooks and API threads
 //!   never wait for disk I/O.
-//! * `writer` — the [`RecordWriter`]; held while records are moved into it
-//!   and flushed (disk I/O). Only the coordinator (lifecycle calls and the
-//!   maintenance thread) takes it.
+//! * `writer` — the [`ReactorDb`]; held while records are committed (disk
+//!   I/O). Only the coordinator (lifecycle calls and the maintenance thread)
+//!   takes it.
 //!
 //! Records get their `seq` when they are produced (`fast.next_seq`, which
-//! continues the writer's sequence); [`DataSink::flush`] hands them to the
-//! writer in order, which assigns the same numbers.
+//! continues the database's sequence); [`DataSink::commit`] writes them in
+//! order, together with a checkpoint if one is given, in one transaction.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -28,10 +28,11 @@ use chibio_clock::{Clock, EpochMs, MonoTime};
 
 use super::history;
 use crate::runtime::Recorder;
-use crate::storage::{ClockCorrections, RecordDraft, RecordWriter, StorageError};
+use crate::storage::ClockCorrections;
+use crate::storage::db::{CheckpointData, Commit, CommitReport, DbError, ReactorDb, RunConfig as DbRunConfig, TickReport};
 use crate::store::Store;
 
-/// Records kept in memory for `records()` (beyond those, the packets are
+/// Records kept in memory for `records()` (beyond those, the database is
 /// read).
 pub const TAIL_LEN: usize = 1000;
 /// Alerts kept for the UI banner.
@@ -100,7 +101,7 @@ pub struct DataSink {
     clock: Arc<dyn Clock>,
     store: Arc<Store>,
     fast: Mutex<Fast>,
-    writer: Mutex<Option<RecordWriter>>,
+    writer: Mutex<Option<ReactorDb>>,
     dirty: AtomicBool,
     flushed: AtomicU64,
     alerts: Mutex<VecDeque<String>>,
@@ -129,11 +130,11 @@ impl DataSink {
 
     // ---- attach / detach -------------------------------------------------------
 
-    /// Attaches the record writer of a run, with the history, tail and
-    /// corrections recovered from disk.
+    /// Attaches the database writer of a run, with the history, tail and
+    /// corrections recovered from it.
     pub fn attach(
         &self,
-        writer: RecordWriter,
+        writer: ReactorDb,
         history: Vec<HistoryPoint>,
         tail: Vec<Record>,
         corrections: ClockCorrections,
@@ -148,14 +149,13 @@ impl DataSink {
         f.corrections = corrections;
         f.stream = None;
         f.samples = false;
-        self.flushed
-            .store(writer.last_flushed_seq(), Ordering::SeqCst);
+        self.flushed.store(writer.last_seq(), Ordering::SeqCst);
         *w = Some(writer);
     }
 
     /// Detaches the writer (after the final flush); unwritten records are
     /// dropped.
-    pub fn detach(&self) -> Option<RecordWriter> {
+    pub fn detach(&self) -> Option<ReactorDb> {
         let mut w = lock(&self.writer);
         let mut f = lock(&self.fast);
         let slot = f.slot;
@@ -363,70 +363,82 @@ impl DataSink {
         })
     }
 
-    /// Moves the pending records into the writer and flushes it; returns
-    /// `last_flushed_seq` (0 without a writer). On error the records stay in
-    /// the writer's buffer and the next flush retries.
+    /// Commits the pending records; returns the last committed `seq` (0
+    /// without a writer). See [`commit`](Self::commit).
+    pub fn flush(&self) -> Result<u64, DbError> {
+        self.commit(None, None).map(|r| r.last_seq)
+    }
+
+    /// Commits the pending records, and the run configuration and checkpoint
+    /// if given, in one transaction. The checkpoint's `last_flushed_seq` is
+    /// set to the last record of this commit.
     ///
-    /// A record the writer refuses (`Invalid`: it can never be written) is
-    /// replaced by a `record_dropped` event with the same `seq`, so the stream
-    /// stays in step with the writer; any other error puts the record and
-    /// those after it back in front of `pending` for the next flush. Nothing
-    /// of the taken batch is lost either way.
-    pub fn flush(&self) -> crate::storage::Result<u64> {
+    /// A record the database refuses (it can never be written, e.g. a
+    /// non-finite `t_exp`) is replaced by a `record_dropped` event with the
+    /// same `seq`, so the stream stays contiguous. On any error nothing is
+    /// written and the batch goes back in front of `pending` for the next
+    /// commit: nothing is lost.
+    pub fn commit(
+        &self,
+        run_config: Option<&DbRunConfig>,
+        checkpoint: Option<CheckpointData>,
+    ) -> Result<CommitReport, DbError> {
         let mut w = lock(&self.writer);
-        let Some(writer) = w.as_mut() else {
-            return Ok(0);
+        let Some(db) = w.as_mut() else {
+            return Ok(CommitReport { last_seq: 0, checkpoint_seq: None });
         };
-        let pending = std::mem::take(&mut lock(&self.fast).pending);
-        let mut it = pending.into_iter();
-        while let Some(r) = it.next() {
-            let seq = r.seq;
-            let draft = RecordDraft {
-                body: r.body.clone(),
-                source: r.source.clone(),
-                slot: r.slot,
-                t_wall: r.t_wall,
-                t_exp: r.t_exp,
-                t_tentative: r.t_tentative,
-                segment: r.segment,
-            };
-            let got = match writer.push(draft) {
-                Ok(got) => got,
-                Err(StorageError::Invalid(why)) => {
-                    tracing::error!(seq, "dropping a record the writer refuses: {why}");
-                    let placeholder = RecordDraft {
-                        body: RecordBody::Event {
-                            event: "record_dropped".into(),
-                            data: serde_json::json!({"error": why}),
-                        },
-                        source: "runtime".into(),
-                        slot: r.slot,
-                        t_wall: r.t_wall,
-                        t_exp: if r.t_exp.is_finite() { r.t_exp } else { 0.0 },
-                        t_tentative: r.t_tentative,
-                        segment: r.segment,
-                    };
-                    match writer.push(placeholder) {
-                        Ok(got) => got,
-                        Err(e) => {
-                            self.requeue(std::iter::once(r).chain(it));
-                            return Err(e);
-                        }
-                    }
-                }
-                Err(e) => {
-                    self.requeue(std::iter::once(r).chain(it));
-                    return Err(e);
-                }
-            };
-            debug_assert_eq!(got, seq, "record seq out of step with the writer");
+        let mut batch = std::mem::take(&mut lock(&self.fast).pending);
+        for r in batch.iter_mut() {
+            if let Err(e) = crate::storage::db::validate_record(r) {
+                tracing::error!(seq = r.seq, "dropping a record the database refuses: {e}");
+                *r = Record {
+                    seq: r.seq,
+                    body: RecordBody::Event {
+                        event: "record_dropped".into(),
+                        data: serde_json::json!({"error": e.to_string()}),
+                    },
+                    source: "runtime".into(),
+                    slot: r.slot,
+                    t_wall: r.t_wall,
+                    t_exp: if r.t_exp.is_finite() { r.t_exp } else { 0.0 },
+                    t_tentative: r.t_tentative,
+                    segment: r.segment,
+                };
+            }
         }
-        let r = writer.flush();
-        if let Ok(seq) = r {
-            *lock(&self.last_flush) = self.clock.now();
-            self.flushed.store(seq, Ordering::SeqCst);
+        let last = batch.last().map(|r| r.seq).unwrap_or(db.last_seq());
+        let checkpoint = checkpoint.map(|mut c| {
+            c.run.last_flushed_seq = last;
+            c
+        });
+        let res = db.commit(&Commit {
+            now: self.clock.wall(),
+            run_config,
+            records: &batch,
+            checkpoint: checkpoint.as_ref(),
+        });
+        match res {
+            Ok(rep) => {
+                *lock(&self.last_flush) = self.clock.now();
+                self.flushed.store(rep.last_seq, Ordering::SeqCst);
+                Ok(rep)
+            }
+            Err(e) => {
+                self.requeue(batch.into_iter());
+                Err(e)
+            }
         }
-        r
+    }
+
+    /// Size of the database's WAL (0 without a writer).
+    pub fn wal_bytes(&self) -> u64 {
+        lock(&self.writer).as_ref().map(|d| d.wal_bytes()).unwrap_or(0)
+    }
+
+    /// Makes the commits durable without the supervisor's tick
+    /// (`wal_checkpoint(PASSIVE)`; `None` without a writer).
+    pub fn checkpoint_wal(&self) -> Option<Result<TickReport, DbError>> {
+        lock(&self.writer).as_ref().map(|d| d.checkpoint_wal())
     }
 
     /// Test hook: appends a hand-made record (not in history or tail) that
@@ -461,7 +473,7 @@ impl DataSink {
 
     /// Flushes if records have waited for the flush interval since the last
     /// flush.
-    pub fn flush_if_due(&self) -> crate::storage::Result<()> {
+    pub fn flush_if_due(&self) -> Result<(), DbError> {
         let due = {
             let f = lock(&self.fast);
             !f.pending.is_empty()
@@ -494,7 +506,7 @@ impl DataSink {
     }
 
     /// Records with `seq > after` from the in-memory tail, if the tail covers
-    /// that range (`None`: read the packets).
+    /// that range (`None`: read the database).
     pub fn tail_after(&self, after: u64, limit: usize) -> Option<Vec<Record>> {
         let f = lock(&self.fast);
         let covered = match f.tail.front() {
@@ -511,7 +523,7 @@ impl DataSink {
         })
     }
 
-    /// All records in the tail newer than `after` (to merge with packet reads).
+    /// All records in the tail newer than `after` (to merge with database reads).
     pub fn tail_newer(&self, after: u64) -> Vec<Record> {
         lock(&self.fast)
             .tail

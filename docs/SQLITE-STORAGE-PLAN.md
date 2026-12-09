@@ -59,12 +59,17 @@ Writes: **one fsync per minute for the whole experiment** (user decision,
 commits durable once a minute (§4). No single-writer process: every reactor
 keeps writing its own rows directly.
 
-Ownership by rows, not files: a reactor writes only rows with its
-`device_id`; the supervisor writes the `experiment` and `devices` rows
-(join list, names, `ended`). The single-process-per-device rule is enforced
+Ownership by rows, not files: a reactor writes only rows with its `dev`
+(and inserts its own `devices` row at its first start, which is the join
+list); the supervisor writes the `experiment` row (`ended`) and the
+`devices.name` column. The single-process-per-device rule is enforced
 by the reactor pid lock (`chibio_rpc::reactor_lock`, b743b99).
 
 ## 3. Schema (version 1)
+Long format for sample values (user decision, 2026-12-09, after the size
+measurement below). Integer keys `dev` and `var` keep rows small; every
+readable name is stored once.
+
 ```sql
 PRAGMA application_id = 0x43484942;   -- 'CHIB'
 PRAGMA user_version = 1;
@@ -73,71 +78,158 @@ PRAGMA user_version = 1;
 CREATE TABLE experiment (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   folder TEXT NOT NULL, name TEXT NOT NULL,
-  created INTEGER NOT NULL, created_clock TEXT NOT NULL,
+  created INTEGER NOT NULL,           -- epoch ms
+  created_clock TEXT NOT NULL,        -- ClockTrust (serde name)
   ended INTEGER                       -- NULL while running
 ) STRICT;
-CREATE TABLE devices (                -- join list and readable names
-  device_id TEXT PRIMARY KEY,
-  name TEXT,                          -- supervisor-owned
-  joined_at INTEGER NOT NULL
+
+-- Devices of the experiment. The reactor inserts its own row at its first
+-- start (joined_at); the supervisor owns `name` and may insert a row to name
+-- a device that has not joined yet (joined_at NULL).
+CREATE TABLE devices (
+  dev INTEGER PRIMARY KEY,
+  device_id TEXT NOT NULL UNIQUE,
+  name TEXT,
+  joined_at INTEGER                   -- NULL = named, not (yet) started
 ) STRICT;
 
--- Run configuration per device, written once at its first start
--- (replaces reactor.json + scripts/); reactor-owned.
-CREATE TABLE run_config (device_id TEXT PRIMARY KEY REFERENCES devices,
-  first_start INTEGER NOT NULL, initial_values TEXT NOT NULL) STRICT;
-CREATE TABLE scripts (device_id TEXT NOT NULL REFERENCES devices,
-  name TEXT NOT NULL, origin TEXT NOT NULL, sha256 TEXT NOT NULL,
-  source TEXT NOT NULL, PRIMARY KEY (device_id, name)) STRICT;
+-- Run configuration per device, written once at its first start, in the
+-- same transaction as the first records (replaces reactor.json + scripts/).
+CREATE TABLE run_config (
+  dev INTEGER PRIMARY KEY REFERENCES devices,
+  first_start INTEGER NOT NULL,
+  initial_values TEXT NOT NULL        -- JSON {var: value}
+) STRICT;
+CREATE TABLE scripts (
+  dev INTEGER NOT NULL REFERENCES devices,
+  name TEXT NOT NULL, origin TEXT NOT NULL,
+  sha256 TEXT NOT NULL, source TEXT NOT NULL,
+  PRIMARY KEY (dev, name)
+) STRICT;
 
--- The data stream (STATE.md §6); `seq` stays per device.
+-- Segments (STATE.md §4, §6.3), derived by the writer from the records in
+-- the same transaction: a row per segment seen; clock_confirmed sets gap_s
+-- and true_resume_wall, clock_unresolved sets unresolved. Raw timestamps in
+-- `records` are never rewritten; readers apply gap_s.
+CREATE TABLE segments (
+  dev INTEGER NOT NULL REFERENCES devices,
+  segment INTEGER NOT NULL,
+  tentative INTEGER NOT NULL,         -- its records carry t_tentative
+  gap_s REAL,                         -- set by clock_confirmed
+  true_resume_wall INTEGER,
+  unresolved INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (dev, segment)
+) STRICT, WITHOUT ROWID;
+
+-- The data stream (STATE.md §6); `seq` per device, contiguous from 1.
 CREATE TABLE records (
-  device_id TEXT NOT NULL,
+  dev INTEGER NOT NULL REFERENCES devices,
   seq INTEGER NOT NULL,
-  kind TEXT NOT NULL,                 -- sample | event | clock_confirmed | clock_unresolved
-  t_wall INTEGER NOT NULL,            -- epoch ms
-  t_exp REAL NOT NULL,
+  kind INTEGER NOT NULL,              -- 0 sample, 1 event, 2 clock_confirmed, 3 clock_unresolved
+  t_wall INTEGER NOT NULL,            -- epoch ms, raw
+  t_exp REAL NOT NULL,                -- raw
   t_tentative INTEGER NOT NULL,
   segment INTEGER NOT NULL,
   slot TEXT, source TEXT NOT NULL,
-  event TEXT,                         -- event name for kind = event
-  body TEXT NOT NULL,                 -- JSON: values / data / gap_s … (the rest of Record)
-  PRIMARY KEY (device_id, seq)
+  event TEXT,                         -- event name (kind 1)
+  data TEXT,                          -- JSON: event data (kind 1), {gap_s, true_resume_wall} (kind 2)
+  PRIMARY KEY (dev, seq)
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX records_event ON records(device_id, event) WHERE event IS NOT NULL;
+CREATE INDEX records_event ON records(dev, event) WHERE event IS NOT NULL;
 
--- Controller checkpoints per device (replaces ckpt-*/); the last two kept.
+-- Sample values, one row per value (long format).
+CREATE TABLE variables (
+  var INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL CHECK (type IN ('bool','int','float','string')),
+  UNIQUE (name, type)                 -- a name recorded with two types = two vars
+) STRICT;
+CREATE TABLE sample_values (
+  dev INTEGER NOT NULL,
+  seq INTEGER NOT NULL,
+  var INTEGER NOT NULL REFERENCES variables,
+  value ANY NOT NULL,                 -- INTEGER (bool 0/1, int), REAL, TEXT
+  PRIMARY KEY (dev, seq, var),
+  FOREIGN KEY (dev, seq) REFERENCES records
+) STRICT, WITHOUT ROWID;
+
+-- Controller checkpoints per device (replaces ckpt-*/); newest two kept.
 CREATE TABLE checkpoints (
-  device_id TEXT NOT NULL,
+  dev INTEGER NOT NULL REFERENCES devices,
   seq INTEGER NOT NULL,
   written_at INTEGER NOT NULL,
   last_record_seq INTEGER NOT NULL,   -- records ≤ this were committed with it
   run TEXT NOT NULL,                  -- RunCheckpoint JSON
   vars TEXT NOT NULL,                 -- VarsFile JSON
-  history TEXT NOT NULL,              -- HistoryFile JSON
   script_state TEXT NOT NULL,         -- {script: ScriptStateFile} JSON
-  PRIMARY KEY (device_id, seq)
+  PRIMARY KEY (dev, seq)
 ) STRICT;
+
+-- Sample values with the clock corrections applied; unresolved segments
+-- are left out (as the CSV export does by default).
+CREATE VIEW samples AS
+SELECT d.device_id, coalesce(d.name, d.device_id) AS reactor, r.seq,
+       r.t_wall + CASE WHEN r.t_tentative AND s.gap_s IS NOT NULL
+                       THEN CAST(round(s.gap_s * 1000) AS INTEGER) ELSE 0 END AS t_wall,
+       r.t_exp + CASE WHEN r.t_tentative AND s.gap_s IS NOT NULL
+                      THEN s.gap_s ELSE 0 END AS t_exp,
+       (r.t_tentative AND s.gap_s IS NULL) AS tentative,
+       r.segment, r.slot, r.source, v.name AS variable, sv.value
+FROM sample_values sv
+JOIN records r ON r.dev = sv.dev AND r.seq = sv.seq
+JOIN devices d ON d.dev = r.dev
+JOIN variables v ON v.var = sv.var
+LEFT JOIN segments s ON s.dev = r.dev AND s.segment = r.segment
+WHERE coalesce(s.unresolved, 0) = 0;
 ```
+Example: `SELECT t_exp/3600, value FROM samples WHERE reactor = 'R1' AND
+variable = 'cycle.od' ORDER BY seq;`
 
 Design choices:
-* **Sample values as JSON in `body`**, not one row per value: ≈ 20 values
-  per sample would multiply rows, index entries and flash writes. SQLite's
-  JSON functions make them queryable
-  (`SELECT t_exp, body->>'$.values."cycle.od"' FROM records WHERE kind='sample'`).
-  A view `samples` (joined with `devices` for the readable name) is part of
-  the schema. If a hot query needs it later, a generated column + index is a
-  schema migration.
-* **Checkpoint as JSON blobs** of the existing `chibio_api::data` types:
-  keeps the coordinator code and the serde types unchanged; SHA-256
-  manifests go away (SQLite page integrity + the transaction replace them).
-  Two checkpoints per device are kept so that a checkpoint that deserialises
-  badly (a bug, not corruption) still has a fallback (`checkpoint_fallback`
-  event stays).
-* `STRICT` tables catch type mistakes at insert time.
+* **Long format for sample values.** Measured on the host (2 devices × 1440
+  samples, random floats, page_size 4096, after VACUUM), bytes per sample:
+
+  | values/sample | JSON object per record | long format |
+  |---|---|---|
+  | 10 | 414 | 232 |
+  | 25 | 1030 | 525 |
+  | 50 | 4612 (overflow pages) | 1014 |
+  | 100 | 4612 | 1988 |
+
+  ≈ 20 B per value, half of JSON (names repeated, floats as ≈ 17 characters
+  of text; records above ≈ 1 KB spill into overflow pages). Integers and
+  bools are varints (0 and 1 take no bytes). ≈ 0.75 MB/day/reactor at 25
+  values per minute. Flash *writes* are page-granular (WAL frames), so the
+  row size matters much less for wear than page size and sync frequency
+  (S0). Not done, kept as later migrations if size becomes a problem:
+  storing only changed values (readers would have to carry values
+  forward), packed value blobs (not readable with plain SQL), page
+  compression (extra C dependency).
+* **Variables keyed by (name, type)** so values read back with their type
+  (`Value::Bool` vs `Value::Int`); `Record` round-trips exactly. Non-finite
+  floats are rejected before buffering (SQLite turns NaN into NULL).
+* **Segments as a derived table** so the `samples` view can apply the
+  corrections in SQL; the `clock_confirmed` / `clock_unresolved` records stay
+  in `records` (the `Record` API and the Rust `ClockCorrections` are
+  unchanged).
+* **No stored UI history** (user decision, 2026-12-09). `history.json` was
+  ≈ 52 KB compact JSON per checkpoint in the soak (189 points × 8 values),
+  rewritten every minute: ≈ 150 MB/day/reactor on its own in SQLite. It is
+  derived from the sample records, so the reactor rebuilds it in memory at
+  resume by replaying the run's samples through the existing downsampler
+  (STATE.md §8 unchanged; S2 measures the replay time of a long run on the
+  device). Alternative for later, needs sign-off since it changes §8: compute
+  `ReactorControl::history` per request from the database (≈ 200 evenly
+  spaced samples).
+* **Checkpoint as JSON** of the existing `chibio_api::data` types: keeps the
+  coordinator code and the serde types unchanged; SHA-256 manifests go away
+  (SQLite page checksums in the WAL + the transaction replace them). Two
+  checkpoints per device are kept so that one that deserialises badly (a
+  bug, not corruption) still has a fallback (`checkpoint_fallback` stays).
+* `STRICT` tables catch type mistakes at insert time; `foreign_keys = ON`.
 * Schema creation and migrations run in the supervisor at
-  `create_experiment` / start-up; a reactor refuses a `user_version` it does
-  not know.
+  `create_experiment` / start-up; a reactor refuses an `application_id` or
+  `user_version` it does not know.
 
 ## 4. Write path
 * **Reactor connections:** `journal_mode=WAL`, `synchronous=NORMAL`,
@@ -175,7 +267,7 @@ Design choices:
   mount options (needs the user's permission, outside `/root/chibio`) or the
   single-writer design (reactors send their batches over RPC to the
   supervisor, which commits once per minute).
-* `seq` after resume = `MAX(seq) WHERE device_id = ?` + 1 — no reconciliation
+* `seq` after resume = `MAX(seq) WHERE dev = ?` + 1 — no reconciliation
   between `last_flushed_seq` and packets, no `data_fallback`, no B9-style
   gaps.
 * A failed commit (busy timeout, disk full, I/O error) is rolled back by
@@ -184,7 +276,9 @@ Design choices:
   today — check coordinator behaviour and keep it).
 
 ## 5. Read path
-* `ReactorControl::records` / `history`: indexed queries on the reactor's
+* `ReactorControl::history`: the in-memory history, rebuilt at resume from
+  the samples (§3).
+* `ReactorControl::records`: indexed queries on the reactor's
   read-only connection (today `records` re-reads every packet per call).
 * CSV export: one query per device, corrections applied in Rust as now
   (`ClockCorrections` is kept).
@@ -230,7 +324,8 @@ converter can be added later if wanted.
 * **Crash tests (host):** several child processes run the writer loop on one
   database (records + checkpoints at a high rate, plus a supervisor-style
   metadata writer); the parent SIGKILLs them at random times
-  (≥ 200 iterations); after each kill, open + `integrity_check` + invariants:
+  (50 by default; SQLite's own atomicity is not what is tested, but our
+  commit boundary, resume counters and multi-process pragma setup); after each kill, open + `integrity_check` + invariants:
   contiguous `seq`, newest checkpoint's `last_record_seq` ≤ `MAX(seq)`,
   every committed record present. Replaces the `Io` crash-injection tests.
 * **Power-loss behaviour** is SQLite's (WAL + FULL); not re-tested on host.
@@ -266,3 +361,147 @@ can run in parallel once the `storage::db` API is fixed; S2 depends on S1.
   no state outside an experiment; keep that).
 * Retention of the WAL after a clean shutdown (`PRAGMA wal_checkpoint(TRUNCATE)`
   at shutdown keeps the folder tidy; costs one extra write).
+
+## 12. S1: `storage::db` (implemented)
+Module `crates/chibio-control/src/storage/db/` (the old
+storage modules were removed in S2, §13):
+
+| Item | Content |
+|---|---|
+| `schema` | `SCHEMA_V1`, `APPLICATION_ID` ('CHIB'), `SCHEMA_VERSION` (1), `PAGE_SIZE` (4096), `MIGRATIONS` (empty) |
+| `SupervisorDb` | `create` (built as `.tmp` in rollback mode with `synchronous=FULL`, renamed into place, dir fsync, then WAL), `open` (migrations + `quick_check` → `DbError::Corrupt`), `experiment`, `devices`, `set_name`, `end` (+ tick), `tick` (`wal_checkpoint(PASSIVE)`), `shutdown_tick` (TRUNCATE, falls back to PASSIVE), `newest_commit_wall` |
+| `ReactorDb` | `open` (never creates; refuses unknown `application_id`/version), `load` (one snapshot: run config, newest deserialisable checkpoint + `CheckpointFallback`s or `NoValidCheckpoint`, `last_seq`, segments), `commit(&Commit { now, run_config, records, checkpoint })`, `records`, `segments`, `wal_bytes`, `checkpoint_wal` |
+| `DbReader` | read-only: `experiment`, `devices`, `records`, `tail`, `last_seq`, `segments`, `run_config`, `newest_commit_wall` |
+
+* **One commit = one `BEGIN IMMEDIATE` transaction:** device registration
+  (the join list: `INSERT … ON CONFLICT` keeps a name set earlier by the
+  supervisor), run config + scripts (once), records + sample values +
+  derived segment rows, checkpoint (+ deletion beyond the newest two).
+  Validation (contiguous `seq`, finite floats, script hashes) and JSON
+  serialisation happen before `BEGIN`. On any error the handle's in-memory
+  state (next `seq`, checkpoint number, variable-id cache) is unchanged and
+  the same `Commit` can be retried; `DbError::is_busy` tells a lock timeout.
+* The checkpoint's `last_record_seq` is the last `seq` of its commit, set
+  by the writer.
+* Connections: `busy_timeout` 5 s; read-write ones `journal_mode=WAL`,
+  `synchronous=NORMAL`, `wal_autocheckpoint=0`, `foreign_keys=ON`.
+* Tests (`cargo test -p chibio-control --lib storage::db`): 11 unit tests
+  (round trip of every record kind and value type, resume counters, invalid
+  input refused before writing, retention and checkpoint fallback, names and
+  join list, segments and the `samples` view, busy and in-transaction
+  failures, tick/end/truncate, readers during writes) and the crash test
+  `crash_tests::several_writers_killed_at_random`: three reactor writers and
+  a supervisor (ticks, names, truncating ticks) as separate processes on
+  one database, killed with SIGKILL at random (50 kills by default, ≈ 15 s;
+  `CHIBIO_DB_CRASH_ITERS` for longer runs); after every kill `integrity_check` and the
+  invariants (contiguous `seq`, every acknowledged commit present with
+  exactly its content, checkpoint consistent with its commit, ≤ 2
+  checkpoints, joined ⇔ run config); at the end a supervisor `open`.
+  Host run with 1000 kills (2026-12-09): 258 750 records, all invariants
+  held after every kill, 270 s. **On the device** (2026-12-09, armv7 debug
+  build, `deploy`-style test binary in the branch's dev folder, no
+  hardware): all 13 `storage::db` tests pass in 8.6 s (crash test with 20
+  kills), the crash test alone with the default 50 kills in 11.8 s.
+* **Found while testing: long read transactions grow the WAL.** A
+  checkpoint cannot reset the WAL while a reader still uses an older
+  snapshot; with a slow reader (a multi-second `integrity_check` on a large
+  file) and a high write rate the WAL grew to 73 MB. At the real rate (one
+  commit per minute and reactor) this is harmless, but readers (export, UI
+  `records`, a user's `sqlite3` session) must not keep transactions open;
+  S3's export reads per device in short transactions, and DEVELOPMENT.md
+  (S4) should tell users to open the file read-only and not leave a
+  transaction open.
+
+## 13. S2–S4: the switch (implemented)
+* **Removed:** `storage/checkpoint.rs`, `storage/packets.rs`, the reactor
+  snapshot functions of `ExperimentStore` (`reactor.json`, `scripts/`), the
+  device-folder layout; `experiment.json` is gone (metadata in the
+  database). `storage/io.rs` stays for the pointer and the CSV files.
+  `ExperimentStore::create_experiment` lost its `devices` argument (a device
+  joins by its own first commit).
+* **Coordinator:** a run holds the `ReactorDb` in the sink's writer slot.
+  `persist` builds the checkpoint and commits it with the pending records
+  (and, at the first start, the run configuration) through
+  `DataSink::commit`; the first start is rolled back (scripts stopped,
+  buffered records discarded) if that commit fails. Joining an existing run
+  loads the scripts from `scripts`, restores calibration from the
+  checkpoint, and rebuilds history and tail from the records in pages of
+  5000. A record the database refuses becomes `record_dropped`.
+* **Durability (deviation from §4):** no RPC to the supervisor for forced
+  commits. After a forced commit (start, stop, leave, shutdown, resume) the
+  reactor runs `wal_checkpoint(PASSIVE)` itself; it also does so every
+  5 min (`SELF_TICK`) as the fallback for a missing supervisor tick. A WAL
+  size threshold does not work as the signal: the WAL file never shrinks
+  after a reset (only TRUNCATE shrinks it), so its size says nothing about
+  unsynced frames. Cost: one fsync per reactor every 5 min plus one per
+  lifecycle change.
+* **Supervisor:** at start-up the current experiment's database is opened
+  (migrations, `quick_check`) and ticked; the durability tick runs in the
+  clock-trust loop every 60 s; the clock-trust check uses
+  `newest_commit_wall` from the databases; `ExperimentStore::close`
+  (TRUNCATE) at shutdown after the reactors stopped; the cached device list
+  is re-read from the database when a reactor reports `joined`.
+* **Tests:** the storage tests now cover experiments, the pointer (crash
+  injection), corrections (records and the `segments` table agree) and the
+  CSV export on the database; the coordinator tests read records and
+  checkpoints with SQL (`checkpoint_fallback_is_recorded` damages a
+  checkpoint row; the device-ID-mismatch test was dropped: rows are keyed
+  by device).
+* **Open:**
+  * A failed commit alerts and is retried at the next flush; the run is
+    not paused after repeated failures (§4 suggested it).
+  * A `quick_check` failure at supervisor start-up is logged; reactors still
+    try to open the database (and fail on real corruption).
+  * `chibio-api` still has the file-format types of the old layout
+    (`Packet`, `CheckpointManifest`, `HistoryFile`, `ReactorFile`,
+    `events::DATA_FALLBACK`, packet/checkpoint name helpers), unused now;
+    `record_dropped` has no constant there. Removing/adding them changes a
+    Phase 1 contract and needs sign-off.
+
+## 14. S0 result (device, 2026-12-09; stopped early by the user)
+`examples/sqlite_bench.rs` + `tools/validation/sqlite-s0.sh` on the device,
+eMMC writes from `/sys/block/mmcblk1/stat`, only `chibio-web` running
+besides. Two runs before the user stopped the series (the remaining
+variants would not change the decision enough to justify hours of device
+time):
+
+| Run | Duration | Written | Rate |
+|---|---|---|---|
+| idle (OS only) | 30 min | 0.94 MB | 44.7 MB/day device-wide |
+| tick design, page 4096, 4 writers (1 commit/min each, 4 samples × 12 values, checkpoint each commit) | 35 min | 19.1 MB, ≈ 37 write I/Os/min | steady 0.55 MB/min ≈ 795 MB/day ⇒ **≈ 190 MB/day per reactor** (idle subtracted) |
+
+* About 4× less than the packet storage (≈ 700 MB/day per reactor), but
+  above the 100 MB/day goal.
+* The data itself grows by a few KB per minute; the volume comes from page
+  granularity: each commit touches ≈ 8–10 pages (records, sample_values,
+  segments and checkpoints B-trees, freed checkpoint pages), each written
+  to the WAL and again to the database by the tick, 4 KiB each.
+* Not measured: `synchronous=FULL` per commit, page size 1024, 2 writers.
+* **Page size stays 4096** (user, 2026-12-09): the page cache, ext4 and
+  the block layer write in 4 KiB units, and the eMMC programs flash pages
+  of 4 KiB or more, so smaller SQLite pages would mostly still cost whole
+  4 KiB writes.
+* **Checkpoint interval 15 min** (user, 2026-12-09; was 60 s): a crash of
+  the whole controller is rare, and the records are still committed every
+  minute. Most commits then carry records only. The S5 soak measures the
+  real stack.
+* **`STRICT` tables stay** (user, 2026-12-09). Our binaries bundle SQLite
+  3.54 (`rusqlite` `bundled`); external readers need SQLite ≥ 3.37, which
+  rules out Debian 10's Python (3.27) on the device for now. An upgrade of
+  the device's SQLite (or OS) is possible later.
+
+## 15. S5 result (device, 2026-12-09; short soak, ended early by the user)
+Details in VALIDATION.md §6b. Both reactors, standard scripts at 35 °C,
+checkpoint every 15 min: **≈ 174 MB/day per reactor** (4× less than the
+packet storage, above the 100 MB/day goal); kill -9 resume, export while
+running, clean stop with an empty WAL all fine.
+
+The 15-min checkpoints changed little against S0 (≈ 190 with a checkpoint
+per commit): the volume is per commit, not per byte. Each reactor commit
+changes the WAL's size and mtime, so ext4 flushes it within its 5 s journal
+interval, with a journal commit, whether we fsync or not; the tick adds its
+own syncs. Levers, not decided (user: later): commit records less often
+(e.g. every 5 min; a crash loses up to that much), one writer per
+experiment (the supervisor commits all reactors' records together), or
+ext4 mount options (`commit=`, `lazytime`; outside `/root/chibio`, needs
+permission).

@@ -133,7 +133,6 @@ pub fn run(o: Options) -> Result<bool> {
         "script test",
         start_wall,
         ClockTrust::Synced,
-        vec![],
         BTreeMap::new(),
     )?;
     exps.set_current(&e.folder, start_wall)?;
