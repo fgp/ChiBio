@@ -239,6 +239,7 @@ dependencies = [
  "chibio-hal-core",
  "chibio-rpc",
  "chibio-sim",
+ "chibio-store-read",
  "clap",
  "hex",
  "rhai",
@@ -305,6 +306,21 @@ version = "0.1.0"
 dependencies = [
  "chibio-api",
  "chibio-clock",
+]
+
+[[package]]
+name = "chibio-store-read"
+version = "0.1.0"
+dependencies = [
+ "chibio-api",
+ "chibio-clock",
+ "hex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

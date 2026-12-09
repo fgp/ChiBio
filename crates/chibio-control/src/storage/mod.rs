@@ -17,7 +17,6 @@
 //! structs; the coordinator turns them into records, since it owns `seq`,
 //! time and segment.
 
-pub mod corrections;
 pub mod db;
 pub mod experiment;
 pub mod export;
@@ -31,7 +30,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-pub use corrections::{ClockCorrections, CorrectedTime, TimeState};
+// The clock corrections are applied by the readers (`chibio-store-read`).
+pub use chibio_store_read::corrections;
+pub use chibio_store_read::{ClockCorrections, CorrectedTime, TimeState};
 pub use db::DbError;
 pub use experiment::{CurrentExperiment, ExperimentStore};
 pub use export::export_csv;
@@ -108,8 +109,4 @@ pub(crate) fn io_err(path: &std::path::Path) -> impl FnOnce(std::io::Error) -> S
     move |source| StorageError::Io { path: path.to_path_buf(), source }
 }
 
-/// Lowercase hex SHA-256.
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::Digest;
-    hex::encode(sha2::Sha256::digest(bytes))
-}
+pub use chibio_store_read::sha256_hex;

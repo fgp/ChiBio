@@ -6,35 +6,17 @@ use std::path::{Path, PathBuf};
 use chibio_api::ids::DeviceId;
 use chibio_api::time::ClockTrust;
 use chibio_clock::EpochMs;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 
-use super::read::newest_commit_wall;
-use super::{DbError, Result, json_err, open_rw, schema, wal_bytes, wal_checkpoint};
+use chibio_store_read::{newest_commit_wall, read_devices, read_experiment};
 
-/// The `experiment` row (replaces `experiment.json`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct ExperimentMeta {
-    /// Folder name (`<created>_<sanitised name>[-n]`).
-    pub folder: String,
-    /// The name as the user typed it.
-    pub name: String,
-    pub created: EpochMs,
-    pub created_clock: ClockTrust,
-    pub ended: Option<EpochMs>,
-    /// Free-text notes (schema 2; empty for a schema-1 database that was
-    /// opened read-only).
-    pub notes: String,
-}
+use super::{DbError, DeviceInfo, ExperimentMeta, Result, json_err, open_rw, schema, wal_bytes, wal_checkpoint};
 
-/// A `devices` row.
-#[derive(Clone, Debug, PartialEq)]
-pub struct DeviceInfo {
-    pub device_id: DeviceId,
-    /// Readable name (UI and CSV only).
-    pub name: Option<String>,
-    /// First start in the experiment; `None` = named but never started.
-    pub joined_at: Option<EpochMs>,
-}
+/// Attempts of the truncating checkpoint at the end of an experiment and at
+/// shutdown before it settles for a passive one.
+pub const TRUNCATE_ATTEMPTS: u32 = 3;
+/// Pause between those attempts.
+pub const TRUNCATE_PAUSE: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Result of a WAL checkpoint (`PRAGMA wal_checkpoint`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,54 +30,20 @@ pub struct TickReport {
     pub checkpointed: i64,
 }
 
+impl TickReport {
+    /// Approximate size of the part of the WAL in use (frames x frame size,
+    /// at the page size of new databases). The WAL *file* never shrinks
+    /// after a reset, so this is the signal for a reader that holds it up.
+    pub fn wal_live_bytes(&self) -> u64 {
+        self.wal_frames.max(0) as u64 * (u64::from(super::schema::PAGE_SIZE) + 24)
+    }
+}
+
 fn clock_str(c: ClockTrust) -> Result<String> {
     match serde_json::to_value(c).map_err(json_err("created_clock"))? {
         serde_json::Value::String(s) => Ok(s),
         v => Err(DbError::Invalid(format!("created_clock serialises as {v}"))),
     }
-}
-
-/// Reads the `experiment` row; `version` is the database's `user_version`
-/// (the `notes` column exists from version 2).
-pub(crate) fn read_experiment(conn: &Connection, version: i32) -> Result<ExperimentMeta> {
-    let notes_col = if version >= 2 { "notes" } else { "''" };
-    let row = conn
-        .query_row(
-            &format!("SELECT folder, name, created, created_clock, ended, {notes_col} FROM experiment WHERE id = 1"),
-            [],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, Option<i64>>(4)?,
-                    r.get::<_, String>(5)?,
-                ))
-            },
-        )
-        .optional()?
-        .ok_or_else(|| DbError::Invalid("the experiment row is missing".into()))?;
-    let created_clock: ClockTrust =
-        serde_json::from_value(serde_json::Value::String(row.3)).map_err(json_err("created_clock"))?;
-    Ok(ExperimentMeta { folder: row.0, name: row.1, created: EpochMs(row.2), created_clock, ended: row.4.map(EpochMs), notes: row.5 })
-}
-
-pub(crate) fn read_devices(conn: &Connection) -> Result<Vec<DeviceInfo>> {
-    let mut st = conn.prepare_cached(
-        "SELECT device_id, name, joined_at FROM devices ORDER BY joined_at IS NULL, joined_at, dev",
-    )?;
-    let rows: Vec<(String, Option<String>, Option<i64>)> =
-        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<std::result::Result<_, _>>()?;
-    rows.into_iter()
-        .map(|(d, name, j)| {
-            Ok(DeviceInfo {
-                device_id: DeviceId::new(d).map_err(|e| DbError::Invalid(format!("device_id: {e}")))?,
-                name,
-                joined_at: j.map(EpochMs),
-            })
-        })
-        .collect()
 }
 
 fn fsync_dir(dir: &Path) -> Result<()> {
@@ -229,14 +177,35 @@ impl SupervisorDb {
         wal_checkpoint(&self.conn, "PASSIVE")
     }
 
-    /// At a clean shutdown: checkpoint and truncate the WAL to zero bytes
-    /// (waits up to the busy timeout for writers; falls back to PASSIVE's
-    /// result if they do not finish).
+    /// At the end of an experiment and at a clean shutdown: checkpoint and
+    /// truncate the WAL to zero bytes. A busy result (a writer or a reader is
+    /// still in the way; each attempt waits up to the busy timeout) is
+    /// tolerated and retried [`TRUNCATE_ATTEMPTS`] times; if it stays busy the
+    /// result is that of a PASSIVE checkpoint (everything committed is
+    /// durable, the WAL is just not emptied) with `busy` set, and the next
+    /// writer or tick can still reset it.
     pub fn shutdown_tick(&self) -> Result<TickReport> {
-        match wal_checkpoint(&self.conn, "TRUNCATE") {
-            Ok(r) if !r.busy => Ok(r),
-            _ => self.tick(),
+        self.truncate_wal(TRUNCATE_ATTEMPTS, TRUNCATE_PAUSE)
+    }
+
+    /// [`shutdown_tick`](Self::shutdown_tick) with explicit retry settings.
+    pub fn truncate_wal(&self, attempts: u32, pause: std::time::Duration) -> Result<TickReport> {
+        let attempts = attempts.max(1);
+        for i in 0..attempts {
+            match wal_checkpoint(&self.conn, "TRUNCATE") {
+                Ok(r) if !r.busy => return Ok(r),
+                Ok(_) => {}
+                Err(e) if e.is_busy() => {}
+                Err(e) => return Err(e),
+            }
+            if i + 1 < attempts {
+                std::thread::sleep(pause);
+            }
         }
+        tracing::warn!("{}: the WAL could not be truncated ({attempts} attempts): a reader or writer is still active", self.path.display());
+        let mut r = self.tick()?;
+        r.busy = true;
+        Ok(r)
     }
 
     pub fn wal_bytes(&self) -> u64 {

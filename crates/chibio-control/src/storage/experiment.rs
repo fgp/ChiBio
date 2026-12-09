@@ -252,8 +252,10 @@ impl ExperimentStore {
     pub fn close(&self) {
         let taken = self.sup.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some((folder, db)) = taken {
-            if let Err(e) = db.shutdown_tick() {
-                tracing::warn!("final checkpoint of {folder}: {e}");
+            match db.shutdown_tick() {
+                Ok(r) if r.busy => tracing::warn!("final checkpoint of {folder}: the WAL was not truncated (busy)"),
+                Ok(_) => {}
+                Err(e) => tracing::warn!("final checkpoint of {folder}: {e}"),
             }
         }
     }

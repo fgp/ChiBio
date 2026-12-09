@@ -236,6 +236,11 @@ the completions of timed actions to the reactor process.
     `limit` matches, so a rare match in a long run is a long scan. A client
     that wants that without the reactor process (the web service) reads the
     database itself with the shared read crate (docs/UI-BACKEND.md B4).
+* `ExperimentInfo.db_path` (default `""`): the absolute path of the experiment
+  database. **There is no RPC for long-range history** (B4): `chibio-web` opens
+  that database read-only with `chibio-store-read` (`history_range`, filtered
+  `query_records`), following the reader rules of STATE.md §14, so a long query
+  can never block a reactor process.
 
 ## 9. Fallback: hand-rolled JSON RPC
 

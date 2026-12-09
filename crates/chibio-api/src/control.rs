@@ -556,6 +556,12 @@ pub struct ExperimentInfo {
     pub file: ExperimentFile,
     /// Absolute folder path.
     pub path: String,
+    /// Absolute path of the experiment database (`<path>/experiment.sqlite`).
+    /// `chibio-web` opens it read-only for long-range history (docs/STATE.md
+    /// §14); there is no path building on its side. Empty from an older
+    /// supervisor.
+    #[serde(default)]
+    pub db_path: String,
     /// Whether this is the current experiment.
     pub current: bool,
 }

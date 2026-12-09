@@ -7,40 +7,12 @@ use std::path::{Path, PathBuf};
 
 use chibio_api::data::{Record, RecordBody, RunCheckpoint, SCHEMA_VERSION, ScriptStateFile, VarsFile};
 use chibio_api::ids::DeviceId;
-use chibio_api::vars::{Value, VarName};
 use chibio_clock::EpochMs;
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
-use super::convert::{VType, event_data, kind_code, validate_record, value_sql};
-use super::read::{SegmentInfo, dev_of, last_seq, read_records, read_segments};
-use super::{CHECKPOINTS_KEPT, DbError, Result, TickReport, json_err, open_rw, wal_bytes, wal_checkpoint};
-
-/// A script snapshot (replaces `scripts/<name>.rhai` + its `reactor.json` entry).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ScriptRow {
-    pub name: String,
-    /// Where it was copied from (information only).
-    pub origin: String,
-    /// Lowercase hex SHA-256 of `source`.
-    pub sha256: String,
-    pub source: String,
-}
-
-impl ScriptRow {
-    pub fn new(name: impl Into<String>, origin: impl Into<String>, source: impl Into<String>) -> ScriptRow {
-        let source = source.into();
-        ScriptRow { name: name.into(), origin: origin.into(), sha256: crate::storage::sha256_hex(source.as_bytes()), source }
-    }
-}
-
-/// The run configuration of a device in the experiment, written once at its
-/// first start (replaces `reactor.json` and `scripts/`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct RunConfig {
-    pub first_start: EpochMs,
-    pub initial_values: BTreeMap<VarName, Value>,
-    pub scripts: Vec<ScriptRow>,
-}
+use super::convert::{event_data, kind_code, validate_record, value_sql};
+use chibio_store_read::{RunConfig, SegmentInfo, dev_of, last_seq, load_run_config, read_records, read_segments};
+use super::{CHECKPOINTS_KEPT, DbError, Result, TickReport, VType, json_err, open_rw, wal_bytes, wal_checkpoint};
 
 /// What a checkpoint stores (the UI history is not stored: it is rebuilt
 /// from the sample records).
@@ -498,26 +470,4 @@ fn parse_checkpoint(run: &str, vars: &str, ss: &str) -> std::result::Result<Chec
         }
     }
     Ok(CheckpointData { run, vars, script_state })
-}
-
-pub(crate) fn load_run_config(conn: &Connection, dev: i64) -> Result<Option<RunConfig>> {
-    let Some((first_start, initial)): Option<(i64, String)> = conn
-        .query_row("SELECT first_start, initial_values FROM run_config WHERE dev = ?1", [dev], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
-        .optional()?
-    else {
-        return Ok(None);
-    };
-    let initial_values = serde_json::from_str(&initial).map_err(json_err("initial_values"))?;
-    let mut st = conn.prepare_cached("SELECT name, origin, sha256, source FROM scripts WHERE dev = ?1 ORDER BY name")?;
-    let scripts: Vec<ScriptRow> = st
-        .query_map([dev], |r| Ok(ScriptRow { name: r.get(0)?, origin: r.get(1)?, sha256: r.get(2)?, source: r.get(3)? }))?
-        .collect::<std::result::Result<_, _>>()?;
-    for s in &scripts {
-        if crate::storage::sha256_hex(s.source.as_bytes()) != s.sha256 {
-            return Err(DbError::Invalid(format!("script {}: stored source does not match its sha256", s.name)));
-        }
-    }
-    Ok(Some(RunConfig { first_start: EpochMs(first_start), initial_values, scripts }))
 }

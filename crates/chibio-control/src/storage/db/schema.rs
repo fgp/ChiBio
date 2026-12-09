@@ -9,11 +9,8 @@
 //! supervisor applies them when it opens an experiment. Reactors refuse a
 //! version they do not know (newer than [`SCHEMA_VERSION`]).
 
-/// `PRAGMA application_id` of an experiment database: `'CHIB'`.
-pub const APPLICATION_ID: i32 = 0x4348_4942;
-
-/// The schema version this build writes and reads.
-pub const SCHEMA_VERSION: i32 = 2;
+// Defined with the readers (`chibio-store-read`).
+pub use chibio_store_read::{APPLICATION_ID, SCHEMA_VERSION};
 
 /// Limit of `experiment.notes` in bytes (UTF-8).
 pub const MAX_NOTES_BYTES: usize = 64 * 1024;

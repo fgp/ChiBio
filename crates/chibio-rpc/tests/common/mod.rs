@@ -416,6 +416,7 @@ pub fn experiment_info(current: bool) -> ExperimentInfo {
             notes: "notes".into(),
         },
         path: "/data/experiments/2026-12-08T15-30-00_test".into(),
+        db_path: "/data/experiments/2026-12-08T15-30-00_test/experiment.sqlite".into(),
         current,
     }
 }

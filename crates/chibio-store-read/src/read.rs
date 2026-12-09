@@ -6,15 +6,67 @@ use std::path::{Path, PathBuf};
 use chibio_api::control::RecordFilter;
 use chibio_api::data::Record;
 use chibio_api::ids::DeviceId;
-use chibio_api::vars::Value;
+use chibio_api::time::ClockTrust;
+use chibio_api::vars::{Value, VarName};
 use chibio_clock::EpochMs;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::convert::{KIND_SAMPLE, RECORD_COLUMNS, RecordRow, VType, kind_of_name, value_from};
-use super::reactor::{RunConfig, load_run_config};
-use super::supervisor::{DeviceInfo, ExperimentMeta, read_devices, read_experiment};
-use super::{DbError, Result, open_ro};
+use super::{DbError, Result, json_err, open_ro};
+
+/// The `experiment` row (replaces `experiment.json`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExperimentMeta {
+    /// Folder name (`<created>_<sanitised name>[-n]`).
+    pub folder: String,
+    /// The name as the user typed it.
+    pub name: String,
+    pub created: EpochMs,
+    pub created_clock: ClockTrust,
+    pub ended: Option<EpochMs>,
+    /// Free-text notes (schema 2; empty for a schema-1 database that was
+    /// opened read-only).
+    pub notes: String,
+}
+
+/// A `devices` row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceInfo {
+    pub device_id: DeviceId,
+    /// Readable name (UI and CSV only).
+    pub name: Option<String>,
+    /// First start in the experiment; `None` = named but never started.
+    pub joined_at: Option<EpochMs>,
+}
+
+/// A script snapshot (replaces `scripts/<name>.rhai` + its `reactor.json` entry).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptRow {
+    pub name: String,
+    /// Where it was copied from (information only).
+    pub origin: String,
+    /// Lowercase hex SHA-256 of `source`.
+    pub sha256: String,
+    pub source: String,
+}
+
+impl ScriptRow {
+    pub fn new(name: impl Into<String>, origin: impl Into<String>, source: impl Into<String>) -> ScriptRow {
+        let source = source.into();
+        ScriptRow { name: name.into(), origin: origin.into(), sha256: crate::sha256_hex(source.as_bytes()), source }
+    }
+}
+
+/// The run configuration of a device in the experiment, written once at its
+/// first start (replaces `reactor.json` and `scripts/`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunConfig {
+    pub first_start: EpochMs,
+    pub initial_values: BTreeMap<VarName, Value>,
+    pub scripts: Vec<ScriptRow>,
+}
+
 
 /// A segment of a device's stream with its clock correction state
 /// (STATE.md §4, §6.3).
@@ -31,19 +83,19 @@ pub struct SegmentInfo {
 }
 
 /// `dev` of a device, if it has a row.
-pub(crate) fn dev_of(conn: &Connection, device: &DeviceId) -> Result<Option<i64>> {
+pub fn dev_of(conn: &Connection, device: &DeviceId) -> Result<Option<i64>> {
     Ok(conn
         .query_row("SELECT dev FROM devices WHERE device_id = ?1", [device.as_str()], |r| r.get(0))
         .optional()?)
 }
 
-pub(crate) fn last_seq(conn: &Connection, dev: i64) -> Result<u64> {
+pub fn last_seq(conn: &Connection, dev: i64) -> Result<u64> {
     let s: Option<i64> = conn.query_row("SELECT max(seq) FROM records WHERE dev = ?1", [dev], |r| r.get(0))?;
     Ok(s.unwrap_or(0) as u64)
 }
 
 /// Records of `dev` with `seq > after`, in `seq` order, at most `limit`.
-pub(crate) fn read_records(conn: &Connection, dev: i64, after: u64, limit: Option<usize>) -> Result<Vec<Record>> {
+pub fn read_records(conn: &Connection, dev: i64, after: u64, limit: Option<usize>) -> Result<Vec<Record>> {
     let limit = limit.map(|l| l as i64).unwrap_or(-1);
     let mut st = conn.prepare_cached(&format!(
         "SELECT {RECORD_COLUMNS} FROM records WHERE dev = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3"
@@ -66,7 +118,7 @@ pub(crate) fn read_records(conn: &Connection, dev: i64, after: u64, limit: Optio
 /// most `limit` either way. A scan with a filter walks the primary key (the
 /// `records_event` index serves `events` filters), stopping at `limit`
 /// matches.
-pub(crate) fn query_records(
+pub fn query_records(
     conn: &Connection,
     dev: i64,
     after: u64,
@@ -142,7 +194,7 @@ fn sample_values(conn: &Connection, dev: i64, from: i64, to: i64) -> Result<BTre
     Ok(out)
 }
 
-pub(crate) fn read_segments(conn: &Connection, dev: i64) -> Result<Vec<SegmentInfo>> {
+pub fn read_segments(conn: &Connection, dev: i64) -> Result<Vec<SegmentInfo>> {
     let mut st = conn.prepare_cached(
         "SELECT segment, tentative, gap_s, true_resume_wall, unresolved FROM segments WHERE dev = ?1 ORDER BY segment",
     )?;
@@ -161,7 +213,7 @@ pub(crate) fn read_segments(conn: &Connection, dev: i64) -> Result<Vec<SegmentIn
 }
 
 /// Newest `last_commit_wall` over all checkpoints (clock-trust check).
-pub(crate) fn newest_commit_wall(conn: &Connection) -> Result<Option<EpochMs>> {
+pub fn newest_commit_wall(conn: &Connection) -> Result<Option<EpochMs>> {
     let v: Option<i64> =
         conn.query_row("SELECT max(json_extract(run, '$.last_commit_wall')) FROM checkpoints", [], |r| r.get(0))?;
     Ok(v.map(EpochMs))
@@ -260,4 +312,69 @@ impl DbReader {
     pub fn connection(&self) -> &Connection {
         &self.conn
     }
+}
+
+/// Reads the `experiment` row; `version` is the database's `user_version`
+/// (the `notes` column exists from version 2).
+pub fn read_experiment(conn: &Connection, version: i32) -> Result<ExperimentMeta> {
+    let notes_col = if version >= 2 { "notes" } else { "''" };
+    let row = conn
+        .query_row(
+            &format!("SELECT folder, name, created, created_clock, ended, {notes_col} FROM experiment WHERE id = 1"),
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or_else(|| DbError::Invalid("the experiment row is missing".into()))?;
+    let created_clock: ClockTrust =
+        serde_json::from_value(serde_json::Value::String(row.3)).map_err(json_err("created_clock"))?;
+    Ok(ExperimentMeta { folder: row.0, name: row.1, created: EpochMs(row.2), created_clock, ended: row.4.map(EpochMs), notes: row.5 })
+}
+
+pub fn read_devices(conn: &Connection) -> Result<Vec<DeviceInfo>> {
+    let mut st = conn.prepare_cached(
+        "SELECT device_id, name, joined_at FROM devices ORDER BY joined_at IS NULL, joined_at, dev",
+    )?;
+    let rows: Vec<(String, Option<String>, Option<i64>)> =
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<std::result::Result<_, _>>()?;
+    rows.into_iter()
+        .map(|(d, name, j)| {
+            Ok(DeviceInfo {
+                device_id: DeviceId::new(d).map_err(|e| DbError::Invalid(format!("device_id: {e}")))?,
+                name,
+                joined_at: j.map(EpochMs),
+            })
+        })
+        .collect()
+}
+
+pub fn load_run_config(conn: &Connection, dev: i64) -> Result<Option<RunConfig>> {
+    let Some((first_start, initial)): Option<(i64, String)> = conn
+        .query_row("SELECT first_start, initial_values FROM run_config WHERE dev = ?1", [dev], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let initial_values = serde_json::from_str(&initial).map_err(json_err("initial_values"))?;
+    let mut st = conn.prepare_cached("SELECT name, origin, sha256, source FROM scripts WHERE dev = ?1 ORDER BY name")?;
+    let scripts: Vec<ScriptRow> = st
+        .query_map([dev], |r| Ok(ScriptRow { name: r.get(0)?, origin: r.get(1)?, sha256: r.get(2)?, source: r.get(3)? }))?
+        .collect::<std::result::Result<_, _>>()?;
+    for s in &scripts {
+        if crate::sha256_hex(s.source.as_bytes()) != s.sha256 {
+            return Err(DbError::Invalid(format!("script {}: stored source does not match its sha256", s.name)));
+        }
+    }
+    Ok(Some(RunConfig { first_start: EpochMs(first_start), initial_values, scripts }))
 }

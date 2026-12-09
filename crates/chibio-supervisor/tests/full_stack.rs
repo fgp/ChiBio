@@ -629,6 +629,10 @@ fn clock_trust_and_pointer_repair() {
         })
         .unwrap();
     assert_eq!(e.file.created_clock, ClockTrust::UserConfirmed);
+    // The database path for readers (chibio-web's history).
+    assert_eq!(e.db_path, format!("{}/experiment.sqlite", e.path));
+    assert!(std::path::Path::new(&e.db_path).is_file());
+    assert_eq!(sup.list_experiments().unwrap()[0].db_path, e.db_path);
     let t = sup.time_status().unwrap();
     assert_eq!(t.trust, ClockTrust::UserConfirmed);
     assert_eq!(t.last_confirmation.map(|c| c.0), Some(now));

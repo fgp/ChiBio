@@ -43,6 +43,7 @@ use chibio_api::hal::{Controller, HalAdmin, HalError, ReactorInfo, ReactorState,
 use chibio_api::ids::DeviceId;
 use chibio_api::time::TimeStatus;
 use chibio_clock::{Clock, EpochMs, MAX_PLAUSIBLE_WALL, MIN_PLAUSIBLE_WALL};
+use chibio_control::storage::db::WAL_ALERT_BYTES;
 use chibio_control::storage::{ExperimentStore, Io, Layout, StorageError};
 use chibio_rpc::client::{HalClient, ReactorClient};
 use tokio::runtime::Handle;
@@ -872,6 +873,7 @@ impl Supervisor {
                 .experiment_dir(&e.folder)
                 .display()
                 .to_string(),
+            db_path: self.store.db_path(&e.folder).display().to_string(),
             file: e,
             current,
         }
@@ -891,6 +893,7 @@ impl Supervisor {
 
     fn time_loop(self: Arc<Self>) {
         let mut last_commit_scan = Instant::now();
+        let mut wal_watch = WalWatch::new(WAL_ALERT_BYTES);
         while !self.stopping() {
             if last_commit_scan.elapsed() >= Duration::from_secs(60) {
                 last_commit_scan = Instant::now();
@@ -898,7 +901,21 @@ impl Supervisor {
                 if let Some(c) = lock(&self.current).clone() {
                     match self.store.tick(&c.folder) {
                         Ok(r) if r.busy => tracing::debug!("durability tick: busy ({} WAL frames)", r.wal_frames),
-                        Ok(_) => {}
+                        Ok(r) => {
+                            // A reader that never ends its transaction keeps the WAL from
+                            // being reset: it grows until the disk is full.
+                            match wal_watch.observe(r.wal_live_bytes()) {
+                                WalAlert::Raised(b) => tracing::error!(
+                                    "the WAL of {} is {} MB (limit {} MB) after the checkpoint: a reader holds \
+                                     it up (a hung history query or an external tool?)",
+                                    c.folder,
+                                    b >> 20,
+                                    wal_watch.limit >> 20
+                                ),
+                                WalAlert::Cleared => tracing::info!("the WAL of {} is back to normal", c.folder),
+                                WalAlert::None => {}
+                            }
+                        }
                         Err(e) => tracing::error!("durability tick: {e}"),
                     }
                     let n = self.store.newest_commit_wall(&c.folder);
@@ -1075,6 +1092,40 @@ fn spawn_thread(name: &str, f: impl FnOnce() + Send + 'static) {
         .name(name.to_string())
         .spawn(f)
         .expect("spawning a supervisor thread");
+}
+
+/// Raises the alert when the live WAL size crosses the limit (once, and
+/// again after it has been back below it), and reports the recovery.
+struct WalWatch {
+    limit: u64,
+    over: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WalAlert {
+    None,
+    Raised(u64),
+    Cleared,
+}
+
+impl WalWatch {
+    fn new(limit: u64) -> Self {
+        WalWatch { limit, over: false }
+    }
+
+    fn observe(&mut self, live_bytes: u64) -> WalAlert {
+        match (self.over, live_bytes > self.limit) {
+            (false, true) => {
+                self.over = true;
+                WalAlert::Raised(live_bytes)
+            }
+            (true, false) => {
+                self.over = false;
+                WalAlert::Cleared
+            }
+            _ => WalAlert::None,
+        }
+    }
 }
 
 fn validate_name(name: &str, max: usize, what: &str) -> ControlResult<()> {
@@ -1498,6 +1549,17 @@ mod tests {
         // Errors are not cached.
         assert!(c.run::<&str>(|| Err("x")).is_err());
         assert!(c.run::<&str>(|| Ok(7)).is_ok_and(|v| v == 7));
+    }
+
+    #[test]
+    fn the_wal_alert_is_raised_once_and_cleared() {
+        let mut w = WalWatch::new(100);
+        assert_eq!(w.observe(100), WalAlert::None);
+        assert_eq!(w.observe(101), WalAlert::Raised(101));
+        assert_eq!(w.observe(5000), WalAlert::None, "no repeat while it stays over");
+        assert_eq!(w.observe(10), WalAlert::Cleared);
+        assert_eq!(w.observe(10), WalAlert::None);
+        assert_eq!(w.observe(200), WalAlert::Raised(200), "and again after a recovery");
     }
 
     #[test]

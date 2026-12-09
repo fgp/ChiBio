@@ -257,6 +257,13 @@ day, zoom) need:
     so `chibio-web` does not link the control runtime.
   There is no RPC for B4.
 
+  *Implemented* as `chibio_store_read::history_range(db_path, device, names,
+  from_t_exp, to_t_exp, max_points)`: a `device` argument was added (each
+  device has its own `t_exp` axis), a point carries `tentative` and
+  `unresolved`, the result carries `db_last_seq` for the join with the live
+  stream, and `ExperimentInfo.db_path` is the supervisor's path of the
+  database. STATE.md §14 has the reader rules as implemented.
+
 ## B5. Script library and dry-run validation
 
 The setup of a reactor (which scripts to attach when it joins) offers the
