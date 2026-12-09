@@ -2,11 +2,11 @@
 // The calibration is the script `od_calibration` (UI-BACKEND.md B2): this tab
 // only sets its options, activates / deactivates it and shows its exports.
 
-import { html, useState, useEffect } from '../lib.js';
-import { get, post, put, describe } from '../api.js';
+import { html, useState } from '../lib.js';
+import { post, put, describe } from '../api.js';
 import { Action, Badge, Banner, Card, KV, Metric, openDialog, toast } from '../ui.js';
 import { val } from '../store.js';
-import { num, dateTime, words } from '../format.js';
+import { num, words } from '../format.js';
 import { script, isActive } from '../phase.js';
 import { href } from '../main.js';
 
@@ -45,30 +45,6 @@ async function ensureThermostat(r, what) {
     if (val(r, 'thermostat.enabled') === false) await setVar(r, 'thermostat.enabled', true);
   }
   return true;
-}
-
-// --- last calibration result ------------------------------------------------------
-
-/** The most recent `od_calibration` result record (a sample record with od_calibration.zero / raw / true_od): {zero, raw, true_od, t_wall}. */
-function resultOf(rec) {
-  if (!rec || rec.source !== 'od_calibration') return null;
-  const d = rec.values;
-  if (typeof d?.['od_calibration.zero'] !== 'number') return null;
-  return { zero: d['od_calibration.zero'], raw: d['od_calibration.raw'], true_od: d['od_calibration.true_od'], t_wall: rec.t_wall };
-}
-
-function useLastResult(r, calibrated) {
-  const [res, setRes] = useState(null);
-  const live = [...(r.records || [])].reverse().map(resultOf).find(Boolean);
-  useEffect(() => {
-    let dead = false;
-    if (!calibrated) { setRes(null); return; }
-    get(`/reactors/${rid(r)}/records?before_seq=0&limit=500&sources=od_calibration&kinds=sample`)
-      .then((d) => { if (!dead) setRes((d.records || []).map(resultOf).find(Boolean) || null); })
-      .catch(() => {});
-    return () => { dead = true; };
-  }, [r.id, calibrated, live?.t_wall]);
-  return live || res;
 }
 
 // --- options ----------------------------------------------------------------------
@@ -119,7 +95,8 @@ function Options({ r, locked }) {
 
 // --- state ------------------------------------------------------------------------
 
-function Result({ r, res }) {
+/** Shows only what the script exports (no records are read: the UI derives no state). */
+function Result({ r }) {
   const calibrated = val(r, 'od_calibration.calibrated') === true;
   if (!calibrated) {
     return html`<${Card} title="Calibration of this experiment">
@@ -129,12 +106,7 @@ function Result({ r, res }) {
   const zero = val(r, 'od_calibration.zero');
   return html`<${Card} title="Calibration of this experiment">
     <p><${Badge} tone="ok">Calibrated<//></p>
-    <${KV} rows=${[
-      ['Zero (raw reading of the blank)', num(zero, 1)],
-      res && ['Calibrated against', `OD ${num(res.true_od, 3)}`],
-      res && ['Raw reading then', num(res.raw, 1)],
-      res && ['When', dateTime(res.t_wall)],
-    ]} />
+    <${KV} rows=${[['Zero (raw reading of the blank)', num(zero, 1)]]} />
   <//>`;
 }
 
@@ -174,10 +146,7 @@ function Progress({ r }) {
 // --- actions ----------------------------------------------------------------------
 
 async function startCalibration(r) {
-  if (isActive(script(r, 'cycle'))) {
-    toast('The cycle is running; it owns the stirrer. Switch it off first (Controllers tab).', 'error');
-    return;
-  }
+  // A running cycle holds the stirrer: the backend refuses with resource_busy.
   if (!(await ensureThermostat(r, 'The calibration first waits until the temperature has settled.'))) return;
   await activate(r, 'od_calibration');
 }
@@ -225,7 +194,6 @@ function MeasureNow({ r, calibrated }) {
 export function Calibration({ r }) {
   const cal = script(r, 'od_calibration');
   const calibrated = val(r, 'od_calibration.calibrated') === true;
-  const res = useLastResult(r, calibrated);
   if (!r.status) return html`<${Banner} tone="bad">The reactor does not respond; nothing to calibrate.<//>`;
   if (!r.status.joined) {
     return html`<${Banner} tone="warn">This reactor is not in the experiment yet.
@@ -240,8 +208,8 @@ export function Calibration({ r }) {
   return html`<div class="cal stack">
     ${failed && html`<${Banner} tone="bad">The calibration script failed${cal.last_error?.message ? `: ${cal.last_error.message}` : ''}.
       Starting it again clears the failure.<//>`}
-    ${active ? html`<${Progress} r=${r} />` : html`<${Result} r=${r} res=${res} />`}
-    ${active && html`<${Result} r=${r} res=${res} />`}
+    ${active && html`<${Progress} r=${r} />`}
+    <${Result} r=${r} />
     ${!active && html`<${Card} title=${calibrated ? 'Recalibrate' : 'Calibrate'}>
       <p class="muted">Fill the vial with the medium of known OD, set up the thermostat, then start. The script waits for
         the temperature, measures until the readings have settled and switches itself off.</p>

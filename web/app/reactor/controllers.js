@@ -28,7 +28,7 @@ function Field({ r, name, label, choices, hint }) {
   const write = async (x) => {
     try { await put(`/reactors/${rid(r)}/variables/${name}`, { value: x }); }
     catch (e) {
-      toast(e.kind === 'out_of_range' ? `${label || name}: ${x} is out of range (${m.min} … ${m.max})` : `${label || name}: ${describe(e)}`, 'error');
+      toast(`${label || name}: ${describe(e)}`, 'error');
     }
     finally { setDraft(null); }
   };

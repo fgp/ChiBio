@@ -72,17 +72,10 @@ function buildRangeRows(hist, records, from, to) {
   return rows;
 }
 
-function latest(r, ...names) {
-  for (const n of names) {
-    const v = val(r, n);
-    if (typeof v === 'number') return v;
-  }
-  for (let i = r.records.length - 1; i >= 0; i--) {
-    const rec = r.records[i];
-    if (rec.kind !== 'sample') continue;
-    for (const n of names) if (typeof rec.values?.[n] === 'number') return rec.values[n];
-  }
-  return undefined;
+/** Current value of an exported variable (no fallback to records). */
+function latest(r, name) {
+  const v = val(r, name);
+  return typeof v === 'number' ? v : undefined;
 }
 
 export function Dashboard({ r }) {
@@ -140,7 +133,7 @@ export function Dashboard({ r }) {
   const tentative = rows.some((x) => x.tent);
   const onZoom = (a, b) => { if (b - a > 1 / 3600) setZoom([a * 3600, b * 3600]); };
 
-  const od = latest(r, 'cycle.od', 'od');
+  const od = latest(r, 'cycle.od');
   const odT = latest(r, 'cycle.od_target');
   const gr = latest(r, 'cycle.growth_rate');
   const ir = latest(r, 'temp.ir');
