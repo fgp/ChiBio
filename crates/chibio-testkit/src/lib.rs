@@ -23,6 +23,7 @@
 //! result.assert_ok();
 //! ```
 
+pub mod chaos;
 pub mod device;
 pub mod fault;
 pub mod guard;
@@ -36,7 +37,10 @@ pub mod runner;
 pub mod scenario;
 pub mod strace;
 
-pub use fault::{Fault, Scope};
+/// The fault engine's vocabulary (`FaultKind`, `Schedule`, `Burst`, `OpKind`,
+/// `FailKind`, `SensorFault`, `SpectrumFault`), for [`Fault::engine`].
+pub use chibio_api::fault as spec;
+pub use fault::{EngineFault, Fault, Scope};
 pub use inproc::{InProcRig, std_scripts};
 pub use invariants::{FaultLog, Inv, Invariant, Violation};
 pub use observe::{CondCtx, Observation, ReactorObs, Truth};
@@ -63,7 +67,11 @@ impl Scenario {
         if let Ok(dir) = std::env::var("CHIBIO_FAULT_REPORT_DIR") {
             use std::io::Write;
             let _ = std::fs::create_dir_all(&dir);
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(&dir).join("fault-report.jsonl")) {
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(std::path::Path::new(&dir).join("fault-report.jsonl"))
+            {
                 let _ = writeln!(f, "{}", serde_json::to_string(&result).unwrap_or_default());
             }
         }
