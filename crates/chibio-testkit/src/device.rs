@@ -328,11 +328,11 @@ fn h2_scenarios() -> Vec<DeviceScenario> {
             let mut steps = vec![hook("start-stack-direct-client"), hook("h2-ir-below-30")];
             // `do_strace` switches the heater on (hook [`H2_HEATER_ON`]) right before it attaches.
             steps.push(strace_on(Some(&[slot.as_str()]), Pattern::burst(Errno::Etimedout), 30));
-            steps.push(hook("h2-heater-off-confirmed"));
-            steps.push(check("h2-emergency-off-attempted"));
-            steps.push(check("h2-power-cycle-within-ttl-plus-2s"));
-            steps.push(check("boot-epoch-plus-1-everywhere"));
-            steps.push(check("slot-readmitted-after-strace"));
+            // Every select of the slot fails but the other slots work: the HAL retries until
+            // the injection ends (no jam, no bus fault, no power cut).
+            steps.push(check("slot-ready-after-strace"));
+            steps.push(check("h2-heater-off-confirmed"));
+            steps.push(check("other-slot-unaffected"));
             steps.push(check("h2-ir-rise-below-1c"));
             steps.push(Step::Wait(secs(120)));
             let mut s = sc(&format!("h2-jam-{slot}-{rep}"), Set::DeviceH2, &req, steps);

@@ -330,9 +330,7 @@ struct LedProbe {
 /// H2: what the checks compare with.
 struct H2 {
     reactor: usize,
-    epochs: Vec<Option<u64>>,
     ir_before: f64,
-    heater_on: Option<Instant>,
 }
 
 pub struct StackDeviceRig {
@@ -360,8 +358,6 @@ pub struct StackDeviceRig {
     /// Why all heating ended (for the rest of the campaign).
     tripped: Option<String>,
     h2: Option<H2>,
-    /// The pin during the latest attachment.
-    strace_gpio: Option<(Instant, GpioTrace)>,
     logs: Vec<(String, String)>,
 }
 
@@ -392,7 +388,6 @@ impl StackDeviceRig {
             warm_since: BTreeMap::new(),
             tripped: None,
             h2: None,
-            strace_gpio: None,
             logs: Vec::new(),
         }
     }
@@ -657,7 +652,7 @@ impl StackDeviceRig {
             return Err(format!("IR {ir:.2} degC is not plausible or not below 30"));
         }
         self.say(format!("IR {ir:.2} degC before"));
-        self.h2 = Some(H2 { reactor, epochs: self.epochs(), ir_before: ir, heater_on: None });
+        self.h2 = Some(H2 { reactor, ir_before: ir });
         Ok(())
     }
 
@@ -668,48 +663,26 @@ impl StackDeviceRig {
         let r = st.hal_quick().device(st.device(i));
         let g = r.acquire("ft9-h2", &[Resource::Output(Output::Heat)], Duration::from_secs(5)).map_err(|e| format!("acquire: {e}"))?;
         r.set_outputs(g.lease, &[OutputLevel::new(Output::Heat, 0.3)], Some(Duration::from_secs(1))).map_err(|e| format!("set: {e}"))?;
-        if let Some(h) = &mut self.h2 {
-            h.heater_on = Some(Instant::now());
-        }
         Ok(())
     }
 
-    /// The HAL says the heater is off.
+    /// The HAL says the heater is off, and can write it off.
     fn h2_heater_off(&mut self) -> Result<(), String> {
         let i = self.h2.as_ref().ok_or("no H2 set-up")?.reactor;
         let st = self.stack()?;
         let info = st.hal_quick().device(st.device(i)).info().map_err(|e| e.to_string())?;
-        match info.outputs.iter().find(|o| o.output == Output::Heat && o.level > 0.0) {
-            Some(o) => Err(format!("HEAT is still {}", o.level)),
-            None => Ok(()),
+        if let Some(o) = info.outputs.iter().find(|o| o.output == Output::Heat && o.level > 0.0) {
+            return Err(format!("HEAT is still {}", o.level));
         }
+        // `info` is the HAL's bookkeeping: prove that writes reach the reactor again.
+        let r = st.hal_quick().device(st.device(i));
+        let g = r.acquire("ft9-h2", &[Resource::Output(Output::Heat)], Duration::from_secs(5)).map_err(|e| format!("acquire: {e}"))?;
+        r.set_outputs(g.lease, &[OutputLevel::new(Output::Heat, 0.0)], None).map_err(|e| format!("switching the heater off: {e}"))
     }
 
-    /// The watchdog pin stood still for the power cut, soon enough after the heater went on.
-    fn h2_power_cycle(&mut self) -> Result<(), String> {
-        let on = self.h2.as_ref().and_then(|h| h.heater_on).ok_or("the heater was not switched on")?;
-        let (start, tr) = self.strace_gpio.as_ref().ok_or("no pin samples")?;
-        let ts: Vec<f64> = std::iter::once(0.0).chain(tr.edges.iter().map(|e| e.0)).chain([tr.len]).collect();
-        let gap = ts.windows(2).find(|w| w[1] - w[0] >= 1.5).ok_or("the watchdog pin never stood still for 1.5 s: no power cycle")?;
-        let after = start.saturating_duration_since(on).as_secs_f64() + gap[0];
-        let (from, len) = (gap[0], gap[1] - gap[0]);
-        self.say(format!("the watchdog stopped {after:.2} s after the heater went on (jam confirmed {:.2} s after), for {len:.2} s", after - from));
-        if after <= 3.0 { Ok(()) } else { Err(format!("the watchdog stopped only {after:.2} s after the heater went on (> TTL 1 s + 2 s)")) }
-    }
-
-    fn h2_epochs(&mut self) -> Result<(), String> {
-        let want = self.h2.as_ref().ok_or("no H2 set-up")?.epochs.clone();
-        self.wait_for("every other reactor re-initialised", RECOVERY, |s| {
-            let e = s.epochs();
-            !e.is_empty() && want.iter().zip(&e).all(|(b, a)| matches!((b, a), (Some(b), Some(a)) if a > b))
-        })
-        .map(|_| ())
-        .map_err(|e| format!("{e}: boot_epoch {want:?} -> {:?}", self.epochs()))
-    }
-
-    fn h2_readmitted(&mut self) -> Result<(), String> {
+    fn h2_ready(&mut self) -> Result<(), String> {
         let i = self.h2.as_ref().ok_or("no H2 set-up")?.reactor;
-        self.wait_for("the jammed reactor is Ready again", RECOVERY, |s| {
+        self.wait_for("the traced reactor is Ready", RECOVERY, |s| {
             s.stack().is_ok_and(|st| st.hal_quick().device(st.device(i)).info().is_ok_and(|x| x.state == ReactorState::Ready))
         })
         .map(|_| ())
@@ -849,14 +822,8 @@ impl StackDeviceRig {
             "other-slot-unaffected" if self.heating => {
                 HookOutcome::Skipped("with the heater on, a reactor that cannot be switched off may cost every reactor a power cycle".into())
             }
-            "h2-emergency-off-attempted" => ok_or_fail(match self.stack() {
-                Ok(st) if st.log_text().contains("may still be heating (HEAT/UV on): emergency off") => Ok(()),
-                Ok(_) => Err("the HAL's log has no emergency off".into()),
-                Err(e) => Err(e),
-            }),
-            "h2-power-cycle-within-ttl-plus-2s" => ok_or_fail(self.h2_power_cycle()),
-            "boot-epoch-plus-1-everywhere" => ok_or_fail(self.h2_epochs()),
-            "slot-readmitted-after-strace" => ok_or_fail(self.h2_readmitted()),
+            "slot-ready-after-strace" => ok_or_fail(self.h2_ready()),
+            "h2-heater-off-confirmed" => ok_or_fail(self.h2_heater_off()),
             "h2-ir-rise-below-1c" => ok_or_fail(self.h2_ir_rise()),
             "other-slot-unaffected" => ok_or_fail(self.check_other_slot()),
             "watchdog-jitter-p99-150-260ms" => ok_or_fail(self.check_jitter()),
@@ -1044,7 +1011,6 @@ impl StackDeviceRig {
             "start-stack-direct-client" => ok_or_fail(self.start_direct(sc)),
             "h2-ir-below-30" => ok_or_fail(self.h2_prepare(sc)),
             "h2-heater-on-duty-0.3-ttl-1s" => ok_or_fail(self.h2_heater_on()),
-            "h2-heater-off-confirmed" => ok_or_fail(self.h2_heater_off()),
             "strace-version-check" => match crate::strace::check_strace_installed("strace") {
                 Ok(v) => {
                     self.say(format!("strace {}.{}", v.0, v.1));
@@ -1121,9 +1087,10 @@ impl StackDeviceRig {
     fn all_off_and_verify(&mut self) -> Vec<String> {
         let mut problems = Vec::new();
         let Some(st) = &mut self.stack else { return problems };
-        // The scripts first (they would re-apply), then the HAL.
+        // The scripts first (they would re-apply; H2 runs none), then the HAL.
         for i in 0..st.reactors() {
-            if let Err(e) = st.reactor(i).deactivate_all() {
+            if self.h2.is_none()
+                && let Err(e) = st.reactor(i).deactivate_all() {
                 problems.push(format!("reactor {i}: deactivate_all: {e}"));
             }
         }
@@ -1167,6 +1134,10 @@ fn uses_web(sc: &DeviceScenario) -> bool {
 /// process is killed (its unflushed records are lost by design).
 fn waivers(sc: &DeviceScenario) -> Vec<Inv> {
     let mut w = Vec::new();
+    if sc.class == crate::strace::HeaterClass::H2 {
+        // No experiment, hence nothing that joins one again.
+        w.push(Inv::V10);
+    }
     for s in &sc.steps {
         if let crate::device::Step::Signal { process, sig, hold } = s {
             if *sig == Sig::Kill || *hold >= Duration::from_secs(30) {
@@ -1196,7 +1167,6 @@ impl DeviceRig for StackDeviceRig {
         self.heating = false;
         self.warm_since.clear();
         self.h2 = None;
-        self.strace_gpio = None;
         self.logs.clear();
     }
 
@@ -1314,12 +1284,10 @@ impl DeviceRig for StackDeviceRig {
                 s.1 = Some(t);
             }
             if let Some((g, read_ms)) = self.window.take() {
-                let started = g.started;
                 let tr = g.finish();
                 let o = Overhead { periods_ms: tr.periods_ms(), read_ms, sampler_max_gap_ms: tr.max_gap_ms };
                 self.say(o.describe(what));
                 self.traced = Some(o);
-                self.strace_gpio = Some((started, tr));
             }
         }
         if let Some(c) = &mut self.checker {
