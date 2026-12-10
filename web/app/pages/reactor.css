@@ -41,3 +41,6 @@ h4 { margin: 14px 0 6px; font-size: .95rem; }
 
 .rp-range { gap: 6px; margin-bottom: 10px; flex-wrap: wrap; align-items: center; }
 .rp-range .muted { margin-left: 8px; }
+/* The values at the pointer: fixed widths and reserved space, so nothing moves. */
+.rp-readout { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 8px; min-height: 1.5em; font-size: .85rem; }
+.rp-readout b { display: inline-block; min-width: 4em; text-align: left; font-variant-numeric: tabular-nums; }

@@ -23,15 +23,11 @@ function Hal({ h }) {
       <${KV} rows=${[['Process', procBadge(h.hal_process)]]} /><//>`;
   }
   const x = h.hal, s = x.safety || {}, bus = x.bus || {}, wd = x.watchdog || {};
-  const test = s.profile === 'test';
   const busTone = bus.state === 'ok' ? 'ok' : bus.state ? 'bad' : 'off';
   return html`<${Card} title="HAL" actions=${html`<${Badge} tone=${x.healthy ? 'ok' : 'bad'}>${x.healthy ? 'healthy' : 'unhealthy'}<//>`}>
     <${KV} rows=${[
       ['Backend', x.backend],
       ['Version', x.version],
-      ['Safety profile', test
-        ? html`<${Badge} tone="warn" title="Reduced limits for testing">TEST safety profile<//>`
-        : html`<${Badge} tone="ok">${s.profile || 'production'}<//>`],
       ['Setpoint limits', `${num(s.min_setpoint_c, 1)} … ${num(s.max_setpoint_c, 1)} °C`],
       ['Heater cut-off', `${num(s.heater_cutoff_c, 1)} °C`],
       ['Max heater duty / stir', `${num(s.max_heater_duty)} / ${num(s.max_stir)}`],
@@ -138,7 +134,6 @@ export function System() {
     <h1>System</h1>
     ${err && html`<${Banner} tone="bad">Supervisor unreachable: ${err.message || String(err)}<//>`}
     ${!h.hal && html`<${Banner} tone="bad">The HAL is down: no hardware access, no slot information.<//>`}
-    ${h.hal?.safety?.profile === 'test' && html`<${Banner} tone="warn">TEST safety profile active: reduced limits (not the production profile).<//>`}
     <div class="grid sys-grid">
       <${Hal} h=${h} />
       <${Clock} h=${h} />

@@ -5,7 +5,7 @@ import { get, describe } from '../api.js';
 import { Metric, Banner, useTicker } from '../ui.js';
 import { experiment, val, tExpNow } from '../store.js';
 import { num, duration } from '../format.js';
-import { Chart, resolveSeries } from './chart.js';
+import { Chart, noteSeen, resolveSeries } from './chart.js';
 
 const CHARTS = [
   { title: 'Optical density', unit: 'OD', series: [
@@ -101,21 +101,29 @@ export function Dashboard({ r }) {
     const w = windowRef.current;
     lastReq.current = reqKey;
     const id = ++pending.current;
+    // A little more than the window, so that the lines run to its edges.
+    const pad = Math.max(0.05 * (w.to - w.from), 120);
+    const lo = Math.max(0, w.from - pad), hi = w.to + pad;
     const pts = Math.min(1000, Math.max(100, Math.round(width.current)));
     // Following: no `to`, the backend answers up to its newest value.
-    const q = `/experiments/current/history?device=${encodeURIComponent(r.id)}&names=${NAMES.join(',')}&from=${w.from}${w.follow ? '' : `&to=${w.to}`}&points=${pts}`;
+    const q = `/experiments/current/history?device=${encodeURIComponent(r.id)}&names=${NAMES.join(',')}&from=${lo}${w.follow ? '' : `&to=${hi}`}&points=${pts}`;
     if (!exp) { setErr(null); setHist({ error: true, series: [], last_seq: 0 }); return; }
     get(q)
-      .then((h) => { if (id === pending.current) { setErr(null); setHist({ ...h, from: w.from, to: w.to, follow: w.follow, key: rangeKey }); } })
+      .then((h) => { if (id === pending.current) { setErr(null); setHist({ ...h, from: w.from, to: w.to, lo, hi, follow: w.follow, key: rangeKey }); } })
       .catch((e) => { if (id === pending.current) { setErr(describe(e)); setHist({ error: true, series: [], last_seq: 0 }); } });
   }, [needLoad, reqKey]);
 
   const rows = useMemo(() => {
     if (!hist || hist.error) return [];
-    return buildRows(hist, r.updates, hist.from, follow ? Infinity : hist.to);
+    return buildRows(hist, r.updates, hist.lo, follow ? Infinity : hist.hi);
   }, [hist, r.updates]);
   const xRange = useMemo(() => [from / 3600, to / 3600], [Math.round(from), Math.round(to)]);
-  const charts = CHARTS.map((c) => ({ ...c, resolved: resolveSeries(c.series, rows) })).filter((c) => c.resolved.length);
+  // A chart that had data stays when the window moves to where it has none.
+  const seen = useRef({});
+  const seenKey = `${r.id}|${expKey}`;
+  if (seen.current.key !== seenKey) seen.current = { key: seenKey, names: new Set() };
+  noteSeen(seen.current.names, rows);
+  const charts = CHARTS.map((c) => ({ ...c, resolved: resolveSeries(c.series, seen.current.names) })).filter((c) => c.resolved.length);
   const tentative = rows.some((x) => x.tent);
   const onZoom = (a, b) => { if (b - a > 1 / 3600) setZoom([a * 3600, b * 3600]); };
 

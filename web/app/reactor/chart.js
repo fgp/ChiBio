@@ -2,16 +2,24 @@
 // given as {names: [candidate variable names], label, color, dash}.
 // The first candidate that has data is plotted.
 
-import { html, useRef, useEffect, useMemo } from '../lib.js';
+import { html, useRef, useEffect, useMemo, useState } from '../lib.js';
+import { num } from '../format.js';
 import uPlot from 'uplot';
 
 export const COLORS = ['#2c6e8f', '#c2571a', '#2f8f46', '#8a4fb0', '#b3261e', '#6b7783'];
 
-/** Resolves each series spec to the first candidate with data. */
-export function resolveSeries(specs, rows) {
+/** Adds the names of the variables that have data in `rows` to `seen`. */
+export function noteSeen(seen, rows) {
+  for (const r of rows) {
+    for (const n in r.values) if (typeof r.values[n] === 'number') seen.add(n);
+  }
+}
+
+/** Resolves each series spec to the first candidate in `seen`. */
+export function resolveSeries(specs, seen) {
   const out = [];
   specs.forEach((s, i) => {
-    const name = s.names.find((n) => rows.some((r) => typeof r.values[n] === 'number'));
+    const name = s.names.find((n) => seen.has(n));
     if (name) out.push({ ...s, name, color: s.color || COLORS[i % COLORS.length] });
   });
   return out;
@@ -25,6 +33,18 @@ function toData(series, rows) {
   }))];
 }
 
+const short = (v) => num(v, Math.abs(v) >= 10 ? 2 : 3);
+
+/** The index nearest to `idx` (in x) at which series `si` has a value. */
+function nearestValue(u, si, idx) {
+  const xs = u.data[0], ys = u.data[si], x = xs[idx];
+  let a = idx, b = idx;
+  while (a >= 0 && ys[a] == null) a--;
+  while (b < xs.length && ys[b] == null) b++;
+  if (a < 0) return b < xs.length ? b : null;
+  return b < xs.length && xs[b] - x < x - xs[a] ? b : a;
+}
+
 export function Chart({ title, unit, series, rows, height = 220, xRange, onZoom }) {
   const el = useRef();
   const plot = useRef();
@@ -36,6 +56,7 @@ export function Chart({ title, unit, series, rows, height = 220, xRange, onZoom 
   xr.current = xRange;
   const zoomCb = useRef(onZoom);
   zoomCb.current = onZoom;
+  const [hover, setHover] = useState(null); // {t, values} at the pointer
 
   useEffect(() => {
     const box = el.current;
@@ -44,8 +65,12 @@ export function Chart({ title, unit, series, rows, height = 220, xRange, onZoom 
       width: Math.max(box.clientWidth, 200),
       height,
       scales: { x: { time: false, range: (u, mn, mx) => (xr.current ? xr.current : [mn, mx]) } },
-      legend: { live: true },
-      cursor: { drag: { x: true, y: false, setScale: false } },
+      // Titles only: live values would move them (they are shown below).
+      legend: { live: false },
+      cursor: {
+        drag: { x: true, y: false, setScale: false },
+        dataIdx: (u, si, idx) => (si === 0 || idx == null ? idx : nearestValue(u, si, idx)),
+      },
       axes: [
         { label: 'experiment time (h)', stroke: '#687684', grid: { stroke: '#eceff2' } },
         { label: unit, stroke: '#687684', grid: { stroke: '#eceff2' }, size: 56 },
@@ -58,6 +83,14 @@ export function Chart({ title, unit, series, rows, height = 220, xRange, onZoom 
         })),
       ],
       hooks: {
+        setCursor: [(u) => {
+          const { left, idx, idxs } = u.cursor;
+          if (left < 0 || idx == null) { setHover(null); return; }
+          setHover({
+            t: u.posToVal(left, 'x'),
+            values: u.data.slice(1).map((ys, i) => (idxs[i + 1] == null ? null : ys[idxs[i + 1]])),
+          });
+        }],
         setSelect: [(u) => {
           if (u.select.width < 5) return;
           const a = u.posToVal(u.select.left, 'x');
@@ -86,8 +119,15 @@ export function Chart({ title, unit, series, rows, height = 220, xRange, onZoom 
     if (lo != null) u.setScale('x', { min: lo, max: hi });
   }, [data, lo, hi, key]);
 
+  const empty = data.slice(1).every((ys) => ys.every((v) => v == null));
   return html`<section class="card rp-chart">
-    <header><h3>${title}</h3></header>
-    <div class="card-body"><div ref=${el} class="rp-chart-box"></div></div>
+    <header><h3>${title}</h3>${empty && html`<span class="muted">No data in this range</span>`}</header>
+    <div class="card-body">
+      <div ref=${el} class="rp-chart-box"></div>
+      <div class="rp-readout muted" style=${{ visibility: hover ? 'visible' : 'hidden' }}>
+        <span>at <b>${hover ? `${num(hover.t, 3)} h` : ''}</b></span>
+        ${series.map((s, i) => html`<span key=${s.name}>${s.label} <b style=${{ color: s.color }}>${hover ? short(hover.values[i]) : ''}</b></span>`)}
+      </div>
+    </div>
   </section>`;
 }
