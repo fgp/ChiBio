@@ -7,9 +7,9 @@ use chibio_api::ids::{ManualSession, Output};
 use chibio_api::vars::{Owner, VarName};
 
 const HEAT: &str = r#"
-own(["heater"]);
+own(["pump1"]);
 on(every(30.0), "c");
-fn c(ev) { heater.duty = 0.1; }
+fn c(ev) { pump1.rate = 0.1; }
 "#;
 
 fn name(s: &str) -> VarName {
@@ -101,16 +101,16 @@ fn scripts_and_sessions() {
     c.manual_set(&a, &name("led_a.level"), Value::Float(0.3)).unwrap();
     rig.start(&c, &[("heat", HEAT)]);
     // A script-owned resource: ResourceBusy naming the script.
-    match c.manual_set(&a, &name("heater.duty"), Value::Float(0.2)) {
+    match c.manual_set(&a, &name("pump1.rate"), Value::Float(0.2)) {
         Err(ControlError::ResourceBusy { resource, owner }) => {
-            assert_eq!(resource, "heater");
+            assert_eq!(resource, "pump1");
             assert_eq!(owner, "script:heat");
         }
         r => panic!("{r:?}"),
     }
     // `release_manual` does not touch a script's resource.
-    c.release_manual(&a, "heater").unwrap();
-    assert_eq!(c.store().owner_of("heater"), Some(Owner::Script("heat".into())));
+    c.release_manual(&a, "pump1").unwrap();
+    assert_eq!(c.store().owner_of("pump1"), Some(Owner::Script("heat".into())));
     // Sessions keep what they hold; keepalive lists exactly that.
     let mut held = c.manual_keepalive(&a).unwrap();
     held.sort();
@@ -123,14 +123,14 @@ fn a_script_taking_a_resource_over_ends_the_sessions_claim() {
     let c = rig.coordinator();
     let a = session("a");
     c.join(inline(&[("heat", HEAT)])).unwrap();
-    c.manual_set(&a, &name("heater.duty"), Value::Float(0.0)).unwrap();
-    assert_eq!(c.store().owner_of("heater"), Some(Owner::Manual(a.clone())));
+    c.manual_set(&a, &name("pump1.rate"), Value::Float(0.0)).unwrap();
+    assert_eq!(c.store().owner_of("pump1"), Some(Owner::Manual(a.clone())));
     c.activate_script("heat").unwrap();
-    assert_eq!(c.store().owner_of("heater"), Some(Owner::Script("heat".into())));
+    assert_eq!(c.store().owner_of("pump1"), Some(Owner::Script("heat".into())));
     assert!(c.manual_keepalive(&a).unwrap().is_empty());
     // Its expiry later does not release the script's resource.
     rig.run_for(15.0);
-    assert_eq!(c.store().owner_of("heater"), Some(Owner::Script("heat".into())));
+    assert_eq!(c.store().owner_of("pump1"), Some(Owner::Script("heat".into())));
 }
 
 #[test]
@@ -180,4 +180,16 @@ fn a_restart_ends_the_sessions() {
     // Nothing is restored, and the id can be used again.
     c.manual_set(&a, &name("stir.level"), Value::Float(0.2)).unwrap();
     assert_eq!(c.manual_keepalive(&a).unwrap(), vec!["stir".to_string()]);
+}
+
+#[test]
+fn the_heater_cannot_be_controlled_manually() {
+    let rig = Rig::new();
+    let c = rig.coordinator();
+    let a = session("a");
+    assert!(matches!(
+        c.manual_set(&a, &name("heater.duty"), Value::Float(0.0)),
+        Err(ControlError::InvalidArgument { .. })
+    ));
+    assert_eq!(c.store().owner_of("heater"), Some(Owner::None));
 }

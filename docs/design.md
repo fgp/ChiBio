@@ -935,7 +935,9 @@ functions are caught.
 ### 6.7 Manual control
 
 A person can drive every actuator that no active script owns: pumps for
-filling and cleaning, the stirrer, LEDs, the heater. Manual control must
+filling and cleaning, the stirrer, LEDs. The heater is the exception: only a
+script (the thermostat) drives it, and `manual_set` refuses `heater.*`, as
+legacy had no manual heater either. Manual control must
 not outlive the person watching it, so it belongs to a **manual session**
 with a dead-man switch:
 

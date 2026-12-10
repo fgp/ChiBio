@@ -612,6 +612,8 @@ pub trait ReactorControl: Send + Sync {
     /// * Owned by a script, or by another manual session: `ResourceBusy`
     ///   naming the holder (`script:<name>` / `manual:<session>`).
     /// * Not a raw variable: `InvalidArgument` (use `set_variable`).
+    /// * `heater.*`: `InvalidArgument`; the heater is driven only by a
+    ///   script (no manual heater, as in legacy).
     /// * Validates like `set_variable`. Renews the session.
     ///
     /// The session lives while it is renewed (this call, `manual_keepalive`);

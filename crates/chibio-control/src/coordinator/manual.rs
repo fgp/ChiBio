@@ -66,6 +66,13 @@ impl Inner {
         name: &VarName,
         value: Value,
     ) -> ControlResult<Value> {
+        // The heater is driven only by a script (the thermostat): a manual
+        // duty has no regulation behind it. Legacy has no manual heater either.
+        if name.as_str().starts_with("heater.") {
+            return Err(chibio_api::control::ControlError::InvalidArgument {
+                message: "the heater cannot be controlled manually; use a thermostat script".into(),
+            });
+        }
         // Renew first, so the session is not about to expire when it claims.
         self.manual_renew(session);
         let old = self.store.get(name.as_str()).ok();

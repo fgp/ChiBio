@@ -611,13 +611,6 @@ Without stirring it settles in 2–4 min. Settle time / default tolerance to
 be decided against legacy and a real medium vial
 (docs/measurements/device-test-2026-12-10.md problem 2).
 
-### The web API accepts manual heater writes
-`PUT /api/v2/reactors/{id}/manual/heater.duty` is accepted at any duty
-while the page is open (the UI has no heater control, `chibioctl` refuses
-it); only the HAL's over-temperature cut-off limits it. Refuse manual
-heater/UV writes or give them a short TTL
-(docs/measurements/device-test-2026-12-10.md problem 3).
-
 ### `cycle.stir_on` acts only with the next cycle
 Switching stirring off keeps it running until the next cycle start (up to
 ~55 s); switching it on waits for the next pump-out. Legacy acted at once. (Device test, 2026-12-10.)

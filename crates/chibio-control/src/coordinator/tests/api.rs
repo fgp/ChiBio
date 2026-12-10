@@ -70,10 +70,10 @@ fn manual_control_and_conflicts() {
         Some(Owner::Script("stirrer".into()))
     );
     // A script-owned resource: ResourceBusy naming the owner.
-    match c.manual_set(&sess(), &name("heater.duty"), Value::Float(0.2)) {
+    match c.manual_set(&sess(), &name("stir.level"), Value::Float(0.2)) {
         Err(ControlError::ResourceBusy { resource, owner }) => {
-            assert_eq!(resource, "heater");
-            assert_eq!(owner, "script:heat");
+            assert_eq!(resource, "stir");
+            assert_eq!(owner, "script:stirrer");
         }
         r => panic!("{r:?}"),
     }
