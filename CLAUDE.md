@@ -1,10 +1,16 @@
 # Chi.Bio OS — notes for agents
 
-This branch family (`rust`, `rust-wp-*`) implements the refactor described in
-[docs/REFACTORING.md](docs/REFACTORING.md). The current (legacy) system is
-described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Read both before you
-start a work package. How to build and test is in
-[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+This branch family (`rust`, `rust-wp-*`) holds the Rust rewrite
+(ChiBioSquared). Its design is described in
+[docs/design.md](docs/design.md), [docs/hal.md](docs/hal.md) and
+[docs/controlscripts.md](docs/controlscripts.md); the user's view in
+[docs/usermanual.md](docs/usermanual.md). The legacy system is described in
+[docs/legacy-architecture.md](docs/legacy-architecture.md). Read the design
+and the legacy architecture before you start a work package. How to build
+and test is in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Known problems are
+in [docs/openissues.md](docs/openissues.md), planned work in
+[docs/todos.md](docs/todos.md), other background in
+[docs/looseends.md](docs/looseends.md).
 
 ## ⚠️ The device is real lab hardware ⚠️
 **Before doing anything on the device** — `ssh chibio`, deploying binaries,
@@ -64,8 +70,9 @@ and follow it. The non-negotiable core, in case you read nothing else:
 ## Branching
 - `rust` is the integration branch. Do each work package on its own branch
   created from `rust` (e.g. `rust-wp-2.1-rpc`), in its own worktree.
-- Merge back into `rust` only when the package's "Done" criteria from
-  REFACTORING.md §9 are met and its tests pass.
+- Merge back into `rust` only when the package's "Done" criteria (from its
+  task description or its entry in docs/todos.md) are met and its tests
+  pass.
 - Changes to the Phase 1 contracts (shared types and traits) need the user's
   sign-off.
 - `master` holds the legacy Python code that runs on the device. Don't change
@@ -76,8 +83,8 @@ and follow it. The non-negotiable core, in case you read nothing else:
   in your own worktree. Commit there. **Don't merge into `rust` and don't
   push**; the coordinating session does that.
 - **Your crates.** Only touch the crates and files your work package owns. If
-  you need a change to a shared contract (`chibio-api`, docs/RPC.md,
-  docs/STATE.md, docs/SAFETY.md, docs/SCRIPTING.md), don't make it silently.
+  you need a change to a shared contract (`chibio-api`, docs/design.md,
+  docs/hal.md, docs/controlscripts.md), don't make it silently.
   Describe it in your final report.
 - **The device is shared** with other agents: see the skill (hardware lock,
   your own directory `/root/chibio/dev/<your-branch>/`).

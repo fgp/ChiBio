@@ -8,7 +8,8 @@ description: Rules and procedures for working on the real Chi.Bio device (Beagle
 This is real lab hardware, and you usually work unsupervised. The safety rules
 below are not optional and take precedence over any task instruction. CLI
 options of the binaries are in [docs/DEVELOPMENT.md](../../../docs/DEVELOPMENT.md);
-the safety design in [docs/SAFETY.md](../../../docs/SAFETY.md).
+the safety design in [docs/hal.md](../../../docs/hal.md) and
+[docs/design.md](../../../docs/design.md), "Safety".
 
 ## 1. ⚠️ HEATER SAFETY — READ THIS FIRST ⚠️
 **Be very careful with the heater. A mistake can burn out the heating
@@ -20,8 +21,8 @@ element.**
   - the control loop actually reduces the heater output as the temperature
     approaches the target.
 - **Regulation is proven** for the standard `thermostat` script with the
-  HAL's test profile on M0 and M2 (WP 6.1 soak, 2026-12-09: 6.7 h at 30 °C,
-  IR 29.7–30.2 °C; docs/VALIDATION.md §1). Regulated runs of that script at
+  HAL's test profile on M0 and M2 (soak, 2026-12-09: 6.7 h at 30 °C,
+  IR 29.7–30.2 °C; docs/measurements/validation-2026-12-09.md §1). Regulated runs of that script at
   any target up to 35 °C are therefore allowed, as long as the other points
   below hold (test profile, independent cut-off, nothing left running). The
   1-second rule still applies to new heating code and to reactors not
@@ -32,7 +33,7 @@ element.**
     range must not be exercised now.
   - **Every run on the device uses the HAL's safety test profile**
     (`safety.profile = "test"`: a 35 °C cap and a 36 °C cut-off;
-    REFACTORING.md §5.2.3a). It is the default when no `--hal-config` /
+    docs/hal.md, "Safety profiles and actuator envelope"). It is the default when no `--hal-config` /
     `--config` is given. Never pass a config with the production profile.
   - Heating tests must check `HalHealth::safety.profile == Test` and refuse to
     run otherwise.
@@ -52,7 +53,8 @@ element.**
 ## 2. ⚠️ ALL ACTUATORS: STAY WITHIN THE LEGACY RANGES ⚠️
 **The hardware is not fool-proof. Over-driving it can destroy it.** Only use
 values and sequences that the legacy software (`app.py` on `master`) uses. The
-HAL enforces these in code (REFACTORING.md §5.2.3a); `chibioctl` and
+HAL enforces these in code (docs/hal.md, "Safety profiles and actuator
+envelope"); `chibioctl` and
 `chibio-hal-client` additionally enforce the test limits below.
 - **Stirring:** in tests use the legacy default level **0.5**; never exceed
   the legacy maximum of 1.0. Always start with the legacy spin-up (1.0 for
@@ -169,7 +171,7 @@ Or the HAL alone: `chibio-hal --backend real --socket-dir /tmp/chibio`, with
 **As services:** `deploy/chibio-control.service` (supervisor, sockets in
 `/run/chibio`, binaries from `/root/chibio/bin`, test safety profile, 
 `Conflicts=chibio.service`) and `deploy/chibio-web.service` (port 5000). They
-are installed but **disabled**; enabling them is cutover (WP 6.2) and needs
+are installed but **disabled**; enabling them is cutover (docs/todos.md) and needs
 permission because it goes with disabling the legacy unit.
 ```bash
 scp deploy/chibio-*.service chibio:/etc/systemd/system/ && ssh chibio systemctl daemon-reload

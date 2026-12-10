@@ -2,7 +2,7 @@
 target/
 # Deployed / staged binaries (also on the device: /root/chibio/bin/)
 /bin/
-# Runtime data and state of the new stack (REFACTORING.md §5.4.8)
+# Runtime data and state of the new stack (docs/design.md, "Experiments and data")
 experiments/
 state/
 # Per-branch work directories on the device (/root/chibio/dev/<branch>/)

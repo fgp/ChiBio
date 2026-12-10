@@ -1,0 +1,2244 @@
+# ChiBioSquared — software design
+
+ChiBioSquared is the control software of the Chi.Bio bioreactor platform: a
+rewrite in Rust of the original Python program (`app.py`, described in
+[legacy-architecture.md](legacy-architecture.md)). This document explains
+how the software is built: the components, what each is responsible for, how
+they communicate, how they behave when something fails, and why it was
+designed this way.
+
+Related documents:
+
+| Document | Content |
+|---|---|
+| [hal.md](hal.md) | the hardware abstraction layer: interface, safety mechanisms, faults |
+| [controlscripts.md](controlscripts.md) | the scripting API and how to write a control script |
+| [usermanual.md](usermanual.md) | the web interface, `chibioctl`, setup notes |
+| [DEVELOPMENT.md](DEVELOPMENT.md) | building, testing, deploying |
+| [openissues.md](openissues.md), [todos.md](todos.md) | known problems, planned work |
+| [looseends.md](looseends.md) | background from the development that fits nowhere else |
+| [research/FORK-ROBUSTNESS.md](research/FORK-ROBUSTNESS.md) | how forks of the legacy software handled failing reactors |
+
+---
+
+## 1. Overview
+
+### 1.1 Purpose
+
+A Chi.Bio controller (a BeagleBone Black) drives up to eight reactors. Each
+reactor has a heater, a stirrer, four peristaltic pumps, LEDs, a UV LED, a
+650 nm laser, a spectrometer and three thermometers. The software
+
+* keeps cultures at a temperature and an optical density (turbidostat,
+  chemostat and other programs), for days without attendance;
+* records the measurements;
+* lets a user set up, watch and steer experiments from a browser or a
+  command line.
+
+### 1.2 The device and its constraints
+
+| Fact | Consequence for the design |
+|---|---|
+| One ARMv7 core (AM335x, 1 GHz), 483 MB RAM, no swap | Threads block, they do not poll. Processes are small (a few MB each). Timeouts are generous: a slow component is normal, see "Communication" |
+| Debian 10, glibc 2.28 | Binaries are static musl builds, cross-compiled; nothing is compiled on the device |
+| All reactors hang on **one** I2C bus (`/dev/i2c-2`) behind a multiplexer; a slot is a multiplexer channel `M0`…`M7` | Exactly one process (the HAL) may use the bus |
+| The reactors are powered only while a watchdog pin (GPIO P8_11) is toggled | The process that toggles it is the last line of defence: when it stops, every reactor loses power within about 2 s |
+| No usable real-time clock: after a boot the wall clock is wrong until NTP syncs | Wall time is untrusted until confirmed; nothing waits for it. See "Time" |
+| Storage is eMMC flash | Few, batched writes. See "Experiments and data" |
+| Real hardware with a heater and pumps, running unattended | Safety limits are enforced in the lowest layer, independent of the control code. See "Safety" |
+
+### 1.3 Goals
+
+| Goal | Mechanism |
+|---|---|
+| The web UI is separate from experiment control | The web service is a separate, stateless process. It holds no hardware and no experiment state, and can be restarted at any time |
+| Robust to failures | Every reactor and every control loop is its own fault domain. The HAL bounds every output in time (leases, TTLs). Experiment state is committed regularly and resumed after any restart |
+| No fragile locking around the hardware | One process owns the bus. Inside it, one serial executor per slot and a bus lock that covers one transfer burst |
+| Control loops are easy to change | Control loops are scripts (Rhai), attached per reactor. They own actuators, export variables and react to events. Rust provides the HAL, the runtime and the safety |
+| Testable without hardware | The hardware sits behind traits. A simulator with a physics model, a fake I2C bus and a deterministic virtual clock replace it in tests |
+
+Not goals: authentication (the device is assumed to be on a trusted
+network), several independent experiments at once, and compatibility with
+the data or the HTTP interface of the legacy software.
+
+### 1.4 The components at a glance
+
+```mermaid
+flowchart TB
+    browser["Browser: web app"]
+    ctl["chibioctl"]
+    subgraph bbb["Controller"]
+        web["chibio-web"]
+        sup["chibio-supervisor"]
+        ra["chibio-reactor, device A"]
+        rb["chibio-reactor, device B"]
+        hal["chibio-hal"]
+        db[("experiment.sqlite")]
+        st[("state: current experiment, time confirmation")]
+    end
+    hw["I2C multiplexer and reactors, watchdog pin"]
+
+    browser -- "HTTP and SSE, port 5000" --> web
+    web -- "control.sock" --> sup
+    web -- "reactor-ID.sock" --> ra
+    web -- "reactor-ID.sock" --> rb
+    ctl -- "control.sock, reactor-ID.sock, hal.sock" --> sup
+    sup -- "spawns, monitors" --> hal
+    sup -- "spawns, monitors" --> ra
+    sup -- "spawns, monitors" --> rb
+    sup -- "hal.sock" --> hal
+    ra -- "hal.sock" --> hal
+    rb -- "hal.sock" --> hal
+    ra -- "control.sock: clock trust" --> sup
+    hal -- "I2C, GPIO" --> hw
+    ra -- "own rows" --> db
+    rb -- "own rows" --> db
+    sup -- "experiment row, durability" --> db
+    sup --> st
+```
+
+All arrows between processes are RPC calls over Unix sockets, from the
+caller to the callee. There is no shared memory and no server push between
+processes. `chibioctl` talks to all three kinds of server; the diagram shows
+one arrow for it.
+
+---
+
+## 2. Components and responsibilities
+
+### 2.1 Processes
+
+| Process | Started by | Count | Responsibility |
+|---|---|---|---|
+| `chibio-supervisor` | systemd (`chibio-control.service`) | 1 | Starts, monitors and restarts the HAL and the reactor processes. Owns the experiment as a whole (create, end, names, notes, export) and the clock trust state. Serves `ControlService`. Does no hardware work |
+| `chibio-hal` | supervisor | 1 | The only process that touches I2C and GPIO. Offers coarse, atomic operations per reactor. Enforces leases, TTLs, the thermal interlock and the actuator envelope. Detects faults per reactor. Toggles the watchdog. Holds no control loops |
+| `chibio-reactor --device <id>` | supervisor | one per connected reactor | One reactor's control: the variable store, the adapters that keep the hardware at the desired values, the script runtime, recording and checkpoints. Serves `ReactorControl` |
+| `chibio-web` | systemd (`chibio-web.service`) | 1 | HTTP API and static files of the web app. Forwards requests as RPC calls, polls for the live stream, keeps manual-control sessions alive. No business logic, no data |
+| `chibioctl` | the user | on demand | Command-line client of all three services; runs scripts on the built-in simulator (`script test`); offline CSV export and checkpoint dump |
+| browser | the user | any number | The web app: displays what the backend exports, sends commands |
+
+### 2.2 Crates
+
+| Crate | Kind | Content | Uses |
+|---|---|---|---|
+| `chibio-clock` | lib | `Clock` trait, `SystemClock`, `VirtualClock`, `Signal`, `MonoTime`, `EpochMs` | — |
+| `chibio-api` | lib | The contracts: identifiers, HAL types and traits (`Controller`, `Reactor`, `HalAdmin`), `Backend`/`SlotBackend`, `SafetyConfig`, variable types, `ReactorControl`, `ControlService`, record and checkpoint types, `ClockTrust`. No implementations | clock |
+| `chibio-rpc` | lib | tarpc service definitions, socket paths and binding, servers, reconnecting clients, blocking facades, deadlines, error mapping, pid lock | api |
+| `chibio-hal-core` | lib | The HAL logic, generic over a backend: routing by device, executors, leases and TTLs, interlock, envelope, fault model, scan, watchdog gating | api, clock |
+| `chibio-sim` | lib | Simulator backend: physics (growth, dilution, optics, heat) and fault injection | api, clock |
+| `chibio-hal` | bin `chibio-hal` (+ `chibio-hal-client`, `chibio-hal-diag`) | Real backend: Linux I2C and GPIO, chip drivers, bus with retries, hardware lock; the HAL server; a fake bus for tests | hal-core, sim, rpc |
+| `chibio-store-read` | lib | Read-only access to experiment databases: records, clock corrections, checkpoints, downsampled history | api, clock |
+| `chibio-control` | lib + bin `chibio-reactor` | `store` (variables), `adapters`, `runtime` (scripts), `coordinator` (lifecycle, recording, `ReactorControl`), `storage` (database writer, CSV export) | api, clock, rpc, store-read |
+| `chibio-supervisor` | bin | Child processes, `ControlService`, clock trust | rpc, control (storage) |
+| `chibio-web` | bin | axum HTTP server, `/api/v2`, live stream, embedded frontend | api, rpc |
+| `chibioctl` | bin | CLI | rpc, control, hal-core, sim |
+
+Outside `crates/`: `scripts/std/` (the standard control scripts),
+`web/` (the browser app), `deploy/` (build and deploy scripts, systemd
+units), `tools/legacy_harness/` (records reference data from the legacy
+program), `tests/fixtures/` (that reference data).
+
+`chibio-api` is the contract between the components. The HAL traits have
+three implementations: `HalCore` (in process, over the real backend or the
+simulator), the RPC client (`chibio_rpc::client::HalClient`), and fakes in
+tests. Code above the HAL is written against the traits and does not know
+which one it has.
+
+### 2.3 Who owns what
+
+| Concern | Owner | Others |
+|---|---|---|
+| I2C bus, GPIO, watchdog pin | `chibio-hal` | nobody else opens the devices; a file lock (`/tmp/chibio-hw.lock`) and a check for a running legacy program guard against a second user |
+| Limits on outputs (heater cut-off, duty and level caps, longest pump run, TTLs), the safety profile | `chibio-hal` (`SafetyConfig`, from its configuration file) | the reactor process reads it from the HAL's `health` and derives the set-point cap and the ranges of the raw variables from it |
+| Which slot a device is in | `chibio-hal` (scan) | everybody else addresses reactors by device ID |
+| Who may drive an actuator now | the reactor's variable store (owner per resource) | mirrored into HAL leases by the adapters; the HAL enforces the lease |
+| Desired values of actuators, sensor values, script variables | the reactor's variable store | scripts and API calls read and write through it; the UI shows snapshots |
+| Control algorithms | the scripts of a reactor | the runtime only schedules them and applies their effects |
+| A reactor's records, segments, checkpoints, script snapshots | that reactor's process (its rows of the experiment database) | readers open the database read-only |
+| The experiment (name, creation, end, notes, reactor names), the pointer to the current experiment | supervisor | reactor processes read the pointer at start and are told of changes |
+| Durability of the database | supervisor (periodic WAL checkpoint) | a reactor does it itself after forced commits and if the supervisor's is missing |
+| Clock trust; setting the system clock | supervisor | reactor processes poll it and stamp their records accordingly |
+| Child processes | supervisor | systemd only supervises the supervisor and the web service |
+| Presentation, user interaction | the browser app | it holds no state the backend does not have, except what the user is typing |
+| Manual-control sessions | created by the client (web: one per open page), kept alive by `chibio-web`, enforced by the reactor process | — |
+
+---
+
+## 3. Communication
+
+### 3.1 Services and sockets
+
+| Service | Server | Socket | Trait(s) served |
+|---|---|---|---|
+| `HalService` | `chibio-hal` | `<dir>/hal.sock` | `Controller`, `Reactor` (per device ID), `HalAdmin` |
+| `ReactorService` | `chibio-reactor` | `<dir>/reactor-<device-id>.sock` | `ReactorControl` |
+| `SupervisorService` | `chibio-supervisor` | `<dir>/control.sock` | `ControlService` |
+
+The socket directory `<dir>` is the `--socket-dir` argument, else
+`$CHIBIO_SOCKET_DIR`, else `/tmp/chibio`. The systemd unit uses
+`/run/chibio`. The supervisor passes its directory to its children.
+
+A server creates the directory (mode 0700) if it is missing and binds the
+socket with mode 0600. If a socket file exists, the server first tries to
+connect to it: if that succeeds another instance is running and the server
+exits; otherwise the stale file is removed. A reactor process also holds an
+exclusive lock file (`reactor-<device-id>.lock`, with its pid inside) for
+its whole life, so that there is never more than one process per device.
+
+Who calls whom:
+
+| Caller | Callee | For |
+|---|---|---|
+| web, chibioctl | supervisor | reactor list (with socket paths), health, rescan, time, experiments, history, export, restart and reset actions |
+| web, chibioctl | reactor processes | status, variables, lifecycle, manual control, measurements, records |
+| chibioctl | HAL | diagnostics (`chibioctl hal …`, `sim …`) |
+| reactor process | HAL | `Reactor` operations for its own device; `health` for the safety configuration |
+| reactor process | supervisor | `time_status`, every 2 s (falls back to systemd-timesyncd's flag file when the supervisor does not answer) |
+| supervisor | HAL | `health` (liveness), `scan`, `devices`, `force_release`, `reset_fault`, `reset_heater_lock` |
+| supervisor | reactor processes | `ping` (liveness), `status`, `join_experiment`, `leave_experiment`, `history` |
+
+The operations of the HAL are described in [hal.md](hal.md), "Interface".
+The operations of `ReactorControl` and `ControlService` are documented on
+the traits in `crates/chibio-api/src/control.rs`; sections 5 and 6 below
+explain what they do.
+
+### 3.2 Transport
+
+* [tarpc](https://crates.io/crates/tarpc) (version pinned) over Unix domain
+  sockets, length-delimited frames, **JSON** codec. Messages are the serde
+  forms of the `chibio-api` types, so captured traffic is readable.
+  Durations inside data types are seconds as floats.
+* The services are only callable from Rust. Debugging and scripting from a
+  shell go through `chibioctl` (`--json` for machine-readable output).
+* Each process has one small tokio runtime for RPC (two worker threads).
+  Everything else (HAL executors, script threads, the supervisor's child
+  management) runs on plain threads.
+* **Server side.** Requests on a connection run concurrently, at most 32 in
+  flight per connection; a 33rd is rejected (not queued) and the client
+  sees `Unavailable` "server busy". Every handler runs its blocking work on
+  tokio's blocking pool, never on a runtime worker.
+* **Client side.** One connection per (process, server), shared by all
+  threads. Two layers: async clients (used by `chibio-web`), and blocking
+  facades that implement the `chibio-api` traits (used everywhere else).
+  A facade call made from inside a tokio context (an RPC handler calling
+  another service) runs on a separate helper runtime, so it never waits for
+  the thread it blocks.
+
+How a server treats a request whose deadline has already passed depends on
+the kind of operation (`Run` in `crates/chibio-rpc/src/server.rs`):
+
+| Class | Rule | Examples |
+|---|---|---|
+| Read | not started once its deadline has passed | `status`, `variables`, `info`, `health`, `history`, `measure_spectrum`, `wait_events` |
+| Mutate | not started once its deadline has passed; the deadline is passed down so the HAL also drops it from its executor queue. A request that timed out can therefore not act later | HAL `acquire`, `renew`, `set_outputs` with a non-zero level, `run_pump` with a duration, `pulse`, `scan`; reactor `manual_set` |
+| Always | always executed | lifecycle and supervisor operations, `set_variable`, `manual_keepalive`, `release_manual` |
+| Safety | always executed, on a thread of its own (not the shared blocking pool), so threads parked behind a stuck executor cannot delay it | HAL `release`, `stop_pumps`, `set_outputs` with all levels 0, `run_pump` with duration 0, `all_off`, `all_off_everywhere`, `force_release` |
+
+The rule behind it: **an operation that switches something on must not run
+after its caller gave up; an operation that switches something off must
+never be dropped.** The reactor process applies the same rule to calls that
+wait for its lifecycle lock: `join` and `join_experiment` do nothing if
+their deadline passed while they waited; deactivation and
+`leave_experiment` always run.
+
+### 3.3 Deadlines
+
+Every call carries a deadline: now plus the default of its group
+(`chibio_rpc::deadlines`), unless the caller overrides it.
+
+| Group | Default | Methods |
+|---|---|---|
+| `DEFAULT` | 30 s | everything not listed below |
+| `MEASURE` | 60 s | reactor `measure` |
+| `SCAN` | 60 s | HAL `scan`, `reset_fault`, `reprobe_slot`; supervisor `rescan`, `reset_fault` |
+| `STOP` | 120 s | reactor `deactivate_script`, `deactivate_all`, `join_experiment`, `leave_experiment` |
+| `LONG` | 120 s | supervisor `end_experiment`, `export_csv` |
+| long poll | `max_wait` + 10 s (`EVENT_WAIT_MARGIN`) | HAL `wait_events` |
+| `LIVENESS` | 10 s | the supervisor's polls of its children |
+
+**Deadlines are not a safety mechanism.** The HAL keeps outputs safe by
+itself, whatever a caller does. A deadline only frees a caller from a
+component that hangs. It is therefore chosen so that it never fires on a
+component that is merely slow (queueing behind other operations, CPU load
+on the single core, a slow flash write): a deadline that fires on a working
+component makes the outcome of the call unknown and causes repeated work.
+A user interface that wants to stay responsive shows a call as pending
+instead of shortening its deadline.
+
+Calls that make a nested call use a shorter inner deadline, so that the
+outer call reports the inner failure instead of timing out itself:
+
+| Outer call | Inner call | Inner deadline |
+|---|---|---|
+| supervisor `health` | HAL `health` | 5 s |
+| supervisor `create_experiment` | reactor `join_experiment` | 10 s (a slower reactor is told again by the reconciliation poll) |
+| reactor's poll of the HAL | `info`, `health` | 3 s (`HAL_POLL_DEADLINE`) |
+
+### 3.4 Errors
+
+Every service method returns `Result<T, E>` with a domain error:
+`HalError` for the HAL, `ControlError` for the other two (serialised as
+`{"kind": "...", ...}`). A HAL error passes through a reactor process or
+the supervisor unchanged as `ControlError::Hal`. The client maps transport
+failures into the same enums:
+
+| Condition | Error |
+|---|---|
+| deadline exceeded | `Timeout` |
+| cannot connect; connection broke or closed during the call | `Unavailable` |
+| server has 32 requests in flight on the connection (not executed) | `Unavailable` ("server busy") |
+| the handler panicked (caught on the server), or the server rejected the request | `Internal` |
+
+`Timeout` and `Unavailable` mean **the outcome is unknown**: the operation
+may or may not have happened. Error messages of `ControlError` are written
+to be shown to the user as they are ("`thermostat.target` must be between 0
+and 35 °C", "`pump1` is controlled by script:cycle").
+
+### 3.5 Reconnect and retries
+
+* A client connects lazily at the first call and again after any transport
+  failure. A connection that the peer closed while the client was idle is
+  detected before the next call and replaced, so a restarted server costs
+  no failed call. Connecting may take at most 1 s and counts against the
+  call's deadline.
+* **The RPC layer never retries a call**: operations are not idempotent in
+  general. Callers that get `Timeout` or `Unavailable` read the state
+  again (`info`, `status`) and decide. The adapters of the reactor process
+  do exactly that (section 6.5).
+
+### 3.6 Versioning
+
+All binaries are built from one commit and deployed together. There is no
+version negotiation on the wire. `HalHealth`, `PingInfo` and `SystemHealth`
+carry the build version; the supervisor logs a warning when a child
+reports a different one.
+
+### 3.7 Events
+
+There is no push between processes. State is polled:
+
+* the supervisor polls its children (`ping`, `status`, `health`);
+* a reactor process polls the HAL's `info` and `health` and the
+  supervisor's `time_status` every 2 s;
+* `chibio-web` polls the supervisor and the reactor processes once per
+  second and turns the differences into a stream for the browsers
+  (section 9).
+
+Two calls are shaped for polling without loss:
+
+* `Reactor::wait_events(after_seq, max_wait)` is a **long poll** on the
+  HAL: it returns as soon as the device has completions of timed actions
+  (a pump run or light pulse that ended) with a sequence number above
+  `after_seq`, or after `max_wait` (at most 30 s) with nothing. The HAL
+  keeps the last 1024 completions per device, so a poller that failed just
+  polls again with the same `after_seq`. A changed `instance_id` in the
+  reply means the HAL restarted and everything was switched off. One
+  thread per reactor process uses it (section 6.6).
+* `ReactorControl::variable_updates(after_seq, names, limit)` returns the
+  values recorded after a record sequence number, from memory. Together
+  with `history` (whose reply carries the `last_seq` it includes) a client
+  gets every recorded value exactly once.
+
+### 3.8 An interaction end to end
+
+A user changes the temperature set-point in the browser:
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant W as chibio-web
+    participant R as reactor: API and store
+    participant S as script thread: thermostat
+    participant A as adapter thread
+    participant H as chibio-hal
+
+    B->>W: PUT /api/v2/reactors/ID/variables/thermostat.target
+    W->>R: set_variable(thermostat.target, 30)
+    Note over R: the store checks kind, type, range and set-point cap
+    R-->>W: the stored value
+    W-->>B: 200, name and value
+    Note over S: next run of the control handler
+    S->>R: reads thermostat.target and temp.ir
+    S->>R: on return: writes heater.duty, a sample is recorded
+    R->>A: change hook wakes the adapter thread
+    A->>H: set_outputs(lease, HEAT, TTL)
+    loop every 10 s while the script is healthy
+        A->>H: renew the lease, refresh the heater TTL
+    end
+    loop every second
+        W->>R: status, variables, variable_updates(after_seq)
+        W-->>B: SSE: values, updates
+    end
+```
+
+The write returns as soon as the store has the value. Nothing in this chain
+waits for a script: the script sees the new value when it next reads it,
+and the hardware follows through the adapter thread.
+
+---
+
+## 4. Reactor identity
+
+A reactor is identified by its **device ID**: the unique ID of its IR
+thermometer (read from four registers of the MLX90614, as the legacy
+`GetID()` does), a decimal string such as `49163623021729157794`. The
+**slot** (`M0`…`M7`) is only where the reactor is plugged in at the moment.
+
+* The HAL finds the device ID in each slot when it scans, and routes every
+  operation by device ID to the slot the device is in now. No layer above
+  the HAL addresses slots. `ReactorInfo` reports the current slot for
+  display and recording.
+* Reactor processes, their sockets and their rows in the experiment
+  database are keyed by device ID.
+* A **readable name** can be given to a reactor per experiment
+  (`set_reactor_name`, 1–40 characters). It is used for display and in the
+  CSV export; nothing depends on it. Commands of `chibioctl` accept a slot,
+  a device ID or a name.
+* The current slot is not part of any persistent state. Every record
+  carries the slot it was produced on, so the connection history is part of
+  the data.
+* **Moving a reactor to another slot**, even during an experiment, is not
+  an error. The HAL sees it at the next scan, re-initialises the chips
+  there and increases the reactor's `boot_epoch`. The reactor process
+  records `slot_changed`, re-applies its outputs and carries on.
+
+The reason: experiments last days, and cables get replugged. Data and
+control state must follow the vessel, not the socket it happens to be in.
+
+Error cases: the same ID in two slots means a bad ID read; the HAL marks
+both `Faulted` until a rescan resolves it. A slot that answers but whose ID
+cannot be read is reported as `Unidentified` and gets no reactor process.
+A reactor with a replaced IR thermometer is a new device.
+
+---
+
+## 5. Supervisor
+
+The supervisor is the main process of the control stack. It does no
+hardware work and holds no control state; it can be restarted while an
+experiment runs without disturbing it.
+
+### 5.1 Start-up
+
+1. Delete leftover temporary files in `state/`. Read the pointer to the
+   current experiment (`state/current_experiment.json`); if it is missing
+   or corrupt, rebuild it by scanning the experiment folders. This happens
+   before any reactor process starts, because they read the pointer too.
+2. Open and check the current experiment's database and make durable what
+   the last run left in its write-ahead log.
+3. Determine the clock trust state (see "Time").
+4. Serve `ControlService` on `control.sock`.
+5. Start the worker threads: they spawn `chibio-hal`, wait until its
+   `health` answers, run a `scan`, and spawn one `chibio-reactor` per
+   device found.
+
+### 5.2 Child processes
+
+Children run in their own process group, so a Ctrl-C in a terminal reaches
+only the supervisor, which then stops them in order.
+
+| Event | Reaction |
+|---|---|
+| a child exits | respawn after a back-off of 1, 2, 4, … s, at most 60 s (`--max-backoff`); the back-off starts over once a child ran for 60 s |
+| before a reactor process is (re)spawned | `force_release` of the device's leases at the HAL, so the outputs of the dead process go off at once instead of at lease expiry |
+| a new child does not answer | given up after 120 s (HAL) or 600 s (reactor process: opening a long experiment takes time); then treated as unresponsive |
+| a running child fails 6 liveness polls in a row (every 5 s, 10 s deadline each) | SIGTERM, so that a merely slow process can run its shutdown (the HAL switches everything off); SIGKILL if it is still there 30 s later; then respawn |
+| the HAL restarted | nothing for the reactor processes: they pause and recover by themselves (section 6.2) |
+| `restart_reactor` (user) | SIGTERM, wait up to 30 s, SIGKILL; a new process only once the old one is gone and its lock file is free |
+
+Liveness of a reactor process is decided by `ping`, which is answered from
+memory without any lock that a HAL call could hold. `status` is polled too,
+but only to learn the run state; its failure does not count.
+
+**Adoption.** If the supervisor dies, its children keep running. A new
+supervisor finds them (the HAL by the peer pid of its socket, a reactor
+process by the pid in its lock file) and adopts them instead of spawning
+new ones. It cannot `wait` for an adopted process, so it watches
+`/proc/<pid>/stat`. The systemd unit uses `KillMode=process` and keeps the
+socket directory across restarts for this.
+
+### 5.3 Scanning
+
+The supervisor asks the HAL to scan the slots when the HAL becomes ready,
+every 60 s (`--rescan-interval`) and on request (`rescan`; concurrent
+requests share one scan). A device seen for the first time gets a reactor
+process. A process whose device has disappeared stays alive in
+`WaitingForReactor`; a device that moved to another slot keeps its process.
+
+### 5.4 Experiments
+
+An experiment is device-wide: it has a name and a creation time and holds
+the data of every reactor that joins it. There is at most one current
+experiment.
+
+* **`create_experiment(name, confirm_time)`** fails with
+  `ExperimentActive` if one is current and with `ClockUnconfirmed` if the
+  clock is not trusted and no time is given (a given time confirms the
+  clock). It creates the folder and the database, writes the pointer, and
+  tells every running reactor process (`join_experiment`). The reactors
+  are *not* part of the experiment yet: each is added by the user
+  (section 6.3).
+* **`end_experiment`** calls `leave_experiment` on every reactor process
+  (each switches its scripts off, writes its final checkpoint and
+  releases its outputs). If a reachable reactor fails to leave, the call
+  fails and the experiment stays current; an unreachable process is
+  skipped. Then the experiment is marked ended, the pointer is removed and
+  the write-ahead log is truncated.
+* **Reconciliation.** With every status poll the supervisor compares the
+  experiment a reactor process reports with the current one and sends
+  `join_experiment` or `leave_experiment` if they differ. This covers
+  reactor processes that started late, were unreachable during create or
+  end, or read the pointer just before it changed. Create and end exclude
+  reconciliation while they run.
+* `set_reactor_name`, `set_experiment_notes` (at most 64 KiB; also for
+  ended experiments), `export_csv` and `experiment_history` complete the
+  experiment part of the service. `experiment_history` forwards to the
+  reactor process for the current experiment (it also knows the values not
+  yet committed) and reads the database itself otherwise, so a caller need
+  not know which applies.
+
+### 5.5 Other duties
+
+* **Clock trust**: see "Time". The supervisor is the only process that
+  sets the system clock (`confirm_time`).
+* **Durability tick**: every 15 min (`--wal-checkpoint-interval`) the
+  supervisor checkpoints the database's write-ahead log, which is the one
+  fsync that makes the commits of all processes durable. It logs an error
+  when the log stays above 64 MB after that (a reader is holding it up).
+  See "Experiments and data".
+* **Pass-through** of `reset_fault` and `reset_heater_lock` to the HAL.
+* **`health`** assembles the HAL's health, the process states, the
+  reactor list, the time status and the current experiment in one reply;
+  it is what the web service polls.
+
+### 5.6 Shutdown
+
+On SIGTERM or SIGINT: send SIGTERM to all reactor processes in parallel
+and wait up to 45 s for each (they write their final checkpoints; then
+SIGKILL); then stop the HAL (up to 30 s: it switches every output off and
+stops the watchdog, so the reactors lose power); then make the database
+durable and stop serving. systemd allows 120 s for all of it.
+
+---
+
+## 6. Reactor process
+
+A reactor process controls one reactor. It is built around a **variable
+store**: scripts and users state what they want by writing variables;
+adapters make the hardware follow; sensors and scripts publish what they
+measured and computed as variables; the recorder writes the variables
+flagged for recording.
+
+```mermaid
+flowchart LR
+    subgraph api["RPC side"]
+        rpc["blocking pool: one thread per request"]
+        apihal["api-hal: lifecycle and measurement calls"]
+    end
+    subgraph ctl["control threads"]
+        coord["coordinator: maintenance"]
+        adapt["adapters"]
+        mon["script-monitor"]
+        compl["script-completions"]
+        s1["script:thermostat"]
+        s2["script:cycle"]
+    end
+    store[("variable store")]
+    sink[("data sink: records in memory")]
+    db[("experiment.sqlite")]
+    hal["chibio-hal"]
+
+    rpc --> store
+    rpc --> sink
+    apihal --> hal
+    s1 -- "read, write on return" --> store
+    s2 -- "read, write on return" --> store
+    s1 -- "measurements" --> hal
+    s2 -- "measurements" --> hal
+    s1 -- "samples, events" --> sink
+    s2 -- "samples, events" --> sink
+    store -- "change hook: wake" --> adapt
+    adapt -- "leases, outputs, pumps, temperatures" --> hal
+    adapt -- "sensor values" --> store
+    compl -- "wait_events" --> hal
+    mon -. "fails overdue scripts" .-> s1
+    coord -- "info, health" --> hal
+    coord -- "commit records and checkpoint" --> db
+    sink --> coord
+```
+
+### 6.1 The coordinator
+
+`Coordinator` (`chibio-control/src/coordinator/`) owns the pieces of one
+reactor (store, adapters, script host, data sink) and implements
+`ReactorControl`. Its **maintenance thread** does everything periodic:
+
+* polls the HAL's `info` and `health` every 2 s and drives the run state
+  from the result (section 6.2);
+* polls the clock trust state and applies a clock confirmation;
+* expires manual sessions;
+* commits the pending records every 60 s, together with a checkpoint when
+  the control state changed;
+* re-reads the reactor's readable name every 30 s.
+
+API calls are answered by RPC threads:
+
+* **Reads** (`status`, `variables`, `variable_updates`, the recent part of
+  `records`) are served from memory under short locks.
+* **Writes** to variables go straight to the store and return.
+* **Lifecycle calls** (`join`, `activate_script`, `deactivate_script`,
+  `deactivate_all`, `join_experiment`, `leave_experiment`) are serialised
+  by one lifecycle lock. The maintenance thread only *tries* that lock and
+  comes back 50 ms later if it is busy, so it never stalls behind a long
+  lifecycle call.
+* **No API call waits for a script thread.** Deactivating a script raises
+  its stop flag and releases its resources at once; the thread unwinds on
+  its own.
+
+### 6.2 Run states
+
+The run state (`RunState` in `chibio-api`) says where the reactor stands
+with respect to the current experiment:
+
+```mermaid
+stateDiagram-v2
+    [*] --> WaitingForReactor
+    WaitingForReactor --> Idle: device Ready, not joined
+    WaitingForReactor --> Joined: device Ready, resume pending
+    Idle --> WaitingForReactor: device not Ready
+    Idle --> Joined: join
+    Joined --> Paused: device Faulted or Absent, or HAL unreachable
+    Paused --> Joined: device Ready again
+    Joined --> Idle: experiment ends
+    Paused --> WaitingForReactor: experiment ends
+```
+
+| State | Meaning |
+|---|---|
+| `WaitingForReactor {resume_pending}` | The device is not Ready (or the HAL was not reached yet). With `resume_pending`, the reactor had joined the experiment in an earlier process and resumes as soon as the device is Ready |
+| `Idle {error}` | Not part of the experiment (or there is none). Manual control and manual measurements only; nothing is recorded. `error` explains a refused resume |
+| `Joined` | Part of the experiment: scripts can be switched on and off, handler runs are recorded |
+| `Paused {reason}` | Joined, but the device is Faulted or Absent or the HAL is unreachable. Active scripts start no new handler runs; their state and timers are kept. Deactivation still works |
+
+**Pause and resume within a process.** A failed poll of the HAL pauses the
+run at once if the connection is refused (the HAL process is gone), and
+after three failed polls in a row otherwise (a timeout does not mean the
+HAL is gone). While paused, handler deadlines are suspended, and a handler
+run that fails does not count towards the script's failure limit. When the
+device is Ready again the run continues: due handlers run once and see the
+gap in `ev.dt` and `ev.missed`. Experiment time runs through a pause. The
+events `device_unavailable` and `device_ready` mark it in the data.
+
+**Re-applying outputs.** Every reactor has a `boot_epoch` at the HAL that
+increases whenever its chips were re-initialised (power loss, replug,
+fault recovery): all its outputs are then off. The reactor process
+compares the epoch at every poll, lease grant and measurement. On a change
+the adapters forget what they believe is applied and apply every desired
+output again (`outputs_reapplied`). A restarted HAL is detected by its
+start time, because its epochs start over.
+
+**Resume after a process restart.** A new reactor process reads the
+pointer to the current experiment and opens its rows in the database. If
+they hold a run configuration, the reactor had joined: the process loads
+the script snapshots and the last checkpoint and waits in
+`WaitingForReactor {resume_pending}`. As soon as the device is Ready it
+starts the scripts that were active (without their activation checks),
+restores their memory, timers and variables, and records `resume`. A
+resume never waits for the clock; how the gap is accounted for is
+described in "Time". If the checkpoint cannot be used, the reactor goes to
+`Idle {error}` and raises an alert.
+
+### 6.3 Lifecycle of experiments and scripts
+
+There is no "run start" and "run stop". A reactor **joins** the experiment
+once, and from then on its scripts are switched on and off one by one.
+
+**Join** (`join(RunConfig)`; a `RunConfig` is the list of scripts, each
+from the script library or given as source text):
+
+1. Preconditions: a current experiment (`NoExperiment`), the device Ready
+   (`InvalidState`), a trusted clock (`ClockUnconfirmed`: the first
+   timestamp of a run must be right, and a user is present to confirm the
+   time), not joined already.
+2. The scripts are checked as `validate_config` does: each must load, the
+   scripts named in their `needs([...])` must be in the set, names must be
+   valid. Two scripts that own the same resource give a warning only: they
+   cannot be active at the same time, which is checked at activation.
+3. The sources are **snapshotted** into the database. From now on the
+   reactor runs these copies; later edits of the library do not affect a
+   running experiment.
+4. Experiment time starts at 0 for this reactor. A `joined` event, the run
+   configuration and the first checkpoint are committed in one
+   transaction. A join that fails leaves nothing behind.
+
+After the join every script is **inactive**. There is no leaving before
+the experiment ends. `library()` lists the scripts on offer with their
+declarations (title, description, options, exports, owned resources) and
+`validate_config` is the dry run of step 2, so a setup page can be built
+without attaching anything.
+
+**Scripts** have these states (`ScriptState`):
+
+```mermaid
+stateDiagram-v2
+    [*] --> Loaded
+    Loaded --> Inactive: reactor joins
+    Inactive --> Idle: activate
+    Idle --> InHandler: a timer or event is due
+    InHandler --> Idle: handler returns
+    Idle --> Inactive: deactivate
+    InHandler --> Inactive: deactivate, or the script deactivates itself
+    InHandler --> Failed: deadline missed, or 3 failed runs in a row
+    Idle --> Failed: script thread stalled
+    Failed --> Idle: activate again
+```
+
+| | Inactive | Active (`Idle`, `InHandler`) |
+|---|---|---|
+| Thread | none | one |
+| Resources (`own([...])`) | not held | held: leases at the HAL |
+| Handlers, timers, events | none; events for it are dropped | running |
+| Options and writable exports | writable through the API | writable through the API |
+| `persist` memory, exports with `persist: true` | kept | kept |
+| `state` memory, exports with `persist: false` | at their defaults | live |
+
+* **Activation** (`activate_script`; only in `Joined`): first the script's
+  activation check runs, if it declares one (`on(activate, ...)`): a
+  read-only handler that may refuse by throwing; the caller gets the
+  script's message (`ControlError::Script`). Then the script takes its
+  resources: `ResourceBusy` if another active script holds one; a manual
+  session yields. Then its timers start, with every `every` handler due at
+  once. Activating a failed script clears the failure.
+* **Deactivation** (`deactivate_script`, `deactivate_all`, or the script's
+  own `deactivate()`): the stop flag ends a running handler at its next
+  runtime call, pending one-shots and queued events are dropped, the
+  resources are released (outputs go to their safe values), `state` is
+  reset. It is accepted in every state of a joined reactor, also while
+  paused or waiting for the device, where it changes the set of scripts
+  that will resume.
+* **Failure** is a deactivation by the runtime; the script is marked
+  `Failed` with the error (section 6.6).
+* The set of active scripts is part of the checkpoint and is restored on
+  resume. Activation and deactivation write `script_activated` /
+  `script_deactivated {by: user | self | failure | experiment_end}`
+  records.
+* **Leaving** (`leave_experiment`, sent by the supervisor when the
+  experiment ends): every script is deactivated, the final checkpoint is
+  written, the database is made durable and the scripts are unloaded.
+
+Why activation instead of run start/stop: the phases of an experiment need
+different controllers at different times (thermostat first, then the OD
+calibration, then the growth control; light programs later), while
+experiment time and recording should run through. Manual control stays
+possible for every actuator that no active script owns, which is what
+filling and cleaning need.
+
+### 6.4 The variable store
+
+One `Store` per reactor process (`chibio-control/src/store/`), shared by
+script threads, API threads, the adapters and the recorder.
+
+**Variables.** A variable is named `<namespace>.<name>` and has metadata
+(`VarMeta`) and a value (float, int, bool or string):
+
+| Metadata | Meaning |
+|---|---|
+| `kind` | who may write it, see below |
+| `type`, `min`, `max`, `choices` | enforced on every write |
+| `default` | initial value, and the value a raw variable returns to when its owner changes |
+| `writable` | may be written through the API |
+| `record` | included in the sample written after each handler run |
+| `persist` | saved in checkpoints and restored on resume |
+| `role` | `temperature_setpoint` triggers the set-point cap |
+| `owner` | who may write it now: `runtime`, `none`, `script:<name>`, `manual:<session>` |
+| `unit`, `label`, `group`, `description`, `advanced`, `step`, `precision` | presentation: the UI generates its controls from these |
+
+| Kind | Examples | Written by |
+|---|---|---|
+| `raw` | `heater.duty`, `stir.level`, `pump1.rate`, `led_a.level`, `uv.level`, `laser.level` | the owner of the resource namespace |
+| `raw_config` | `pump1.period`, `led_v.scale` | the owner of the resource namespace |
+| `sensor` | `temp.ir`, `temp.internal`, `temp.external`, `temp.age` | the runtime |
+| `info` | `device.id`, `device.slot`, `device.boot_epoch` | the runtime |
+| `calibration` | `od.cal_a`, `od.cal_b` | the API |
+| `exported` | `thermostat.target`, `cycle.od` | the declaring script; the API if `writable` |
+| `option` | `cycle.mode` | the API only; read-only for the script |
+
+The namespaces of the raw resources, sensors and device information are
+fixed (`RAW_RESOURCES`, `RESERVED_NAMESPACES` in `chibio-api`); every
+script adds a namespace of its own name. The full list of variables a
+script sees is in [controlscripts.md](controlscripts.md), "Device
+variables".
+
+**Reads** are snapshots under one short read lock: anyone may read
+anything.
+
+**Writes** name the writer (a script, the API, a manual session, or the
+runtime) and are checked in this order: the variable exists; the writer is
+allowed (kind and ownership); type (an int is accepted for a float and an
+integral float for an int; non-finite numbers are rejected); `choices`;
+range. A refused write is an error of the contract (`ReadOnly`,
+`ResourceBusy`, `TypeMismatch`, `OutOfRange`, …) and changes nothing. The
+check and the write happen under one lock, so a script that lost a
+resource cannot write to it a moment later.
+
+**Ownership** is per resource namespace (`heater`, `pump1`, …) and
+exclusive:
+
+* an active script owns the namespaces it declared with `own([...])`;
+* a manual session takes an unowned namespace with its first write to it,
+  and yields to a script that is activated; sessions do not take
+  namespaces from each other;
+* `led_v` (the virtual white LED) mixes into `led_b` and `led_i`, so it
+  can only be owned together with them;
+* when the owner of a namespace changes, its `raw` variables are reset to
+  their defaults (so the hardware goes safe and the next owner starts from
+  zero); `raw_config` values stay.
+
+**Set-point cap.** Every variable with the role `temperature_setpoint` has
+its range clamped into `[min_setpoint_c, max_setpoint_c]` of the HAL's
+safety configuration, whatever the declaring script says, for scripts and
+the API alike. The reactor process reads the configuration from the HAL's
+`health`; until it has reached the HAL it assumes the test profile (35 °C).
+The ranges of the raw variables are derived from the same configuration.
+
+**Change hooks.** A subscriber is called after every change of a value or
+an owner, on the writing thread, after the store lock is released. Hooks
+must be quick: the adapters only raise a wake-up signal; the coordinator
+records `ownership_changed`.
+
+### 6.5 Adapters
+
+The adapters (`chibio-control/src/adapters/`) connect the store to the
+HAL. One adapter thread loops: do what is due, then wait until the next
+due time or until a store change wakes it.
+
+**Leases follow ownership.** For every owner that holds raw resources the
+adapters hold a lease at the HAL (holder `<device-id>/<owner>`, 30 s,
+renewed every 10 s). When ownership changes, the lease is released (the
+HAL switches those outputs off) and the new owner's resources are leased
+afresh.
+
+**Outputs follow the desired values:**
+
+| Variables | HAL calls |
+|---|---|
+| `heater.duty` | `set_outputs(HEAT)` with a TTL of min(`max_heat_ttl`, 30 s), refreshed every 10 s |
+| `uv.level` | `set_outputs(UV)` with a TTL, refreshed likewise |
+| `stir.level`, `laser.level`, `led_a.level` … `led_i.level` | `set_outputs` (the HAL does the stirrer's spin-up) |
+| `led_v.level`, `led_v.scale` | mixed into LED B (`led_b + led_v × scale`) and LED I (`led_i + led_v`), each limited to 1, as in the legacy program |
+| `pump{1..4}.rate` in [−1, 1], `pump{1..4}.period` (default 63 s) | slow PWM: once per period `run_pump(direction, |rate| × period)`; rate 0 stops the pump; a changed rate or period restarts the cycle |
+
+Scripts can also start a HAL-timed action directly (`pump_run`, `pulse`);
+the adapters issue it under the script's lease.
+
+**Liveness.** The adapters renew leases and TTLs, repeat pump runs and
+apply non-zero outputs **only for a healthy owner**. A script is healthy
+while the runtime says so (section 6.6); a manual session is healthy until
+its own deadline. For an unhealthy owner the adapters do nothing, and the
+HAL's expiry switches the outputs off. Writing a zero is always applied.
+
+**Errors** are never fatal. A failed call is noted in the adapter status
+and retried after 2 s. A call whose outcome is unknown (`Timeout`,
+`Unavailable`, a bus error) is treated as "state unknown" and sent again.
+A lost lease is taken again and the outputs re-applied. A release that
+failed with an unknown outcome is retried a few times, so a deactivated
+script's outputs do not stay on until the lease expires.
+
+**Sensors.** Every 10 s the adapter thread reads the three thermometers
+into `temp.*` (a sensor that failed keeps its last value; `temp.age` is
+the age of the last good IR value) and refreshes `device.*` from the HAL's
+`info`.
+
+**Measurements are functions, not variables**, because each is one atomic
+HAL operation: `measure_spectrum`, the raw laser reading for the optical
+density, the fluorescence measurement. They run on the calling thread (a
+script thread, or the thread of a manual `measure` call) directly against
+the HAL, need no lease, and never see another owner's light: the HAL
+switches the requested illumination on, takes the reading and restores
+the previous levels in one operation ([hal.md](hal.md), "Atomic
+measurements"). A manual measurement of a joined reactor is recorded as a
+sample with the source `manual`.
+
+### 6.6 The script runtime
+
+The script author's view (the API, the rules, examples) is in
+[controlscripts.md](controlscripts.md). This section describes the design.
+
+* **Language.** Scripts are written in [Rhai](https://rhai.rs), an
+  embedded scripting language without access to files, network or
+  processes. Each script has its own engine.
+* **Load phase.** The top level of a script only declares: exports and
+  options, owned resources, event handlers, the defaults of its private
+  memory. Hardware functions are not available there. Loading a script is
+  therefore free of side effects, which is what makes `library()` and
+  `validate_config` possible.
+* **Device variables** are read and written as `heater.duty`,
+  `thermostat.target`: the engine resolves a namespace name to a handle
+  whose property access goes to the store.
+* **One thread per active script** runs its handlers in the order they
+  fall due. Handlers of one script never overlap, so a script's private
+  memory needs no locking. Different scripts run in parallel and exchange
+  data only through exported variables and events.
+* **Events.** A handler runs because a timer fired (`every(period)`,
+  `after(delay)`), because a named event of this reactor occurred (emitted
+  by a script, or the completion of a HAL-timed action), or as the
+  activation check. Timers run on experiment time. Missed runs execute
+  once, not once per missed tick; the handler sees the elapsed time and
+  the number of skipped runs.
+* **There is no `sleep`.** A script that must wait (for the culture to
+  settle, for a pump to finish) ends its handler and continues in another
+  one, triggered by a one-shot timer or a completion event. Physical
+  on/off durations that matter (a dose, a light pulse) are timed by the
+  HAL, not by the script.
+* **Effects apply when the handler returns.** During a run, writes to
+  device variables, changes of private memory, new one-shots, `record()`
+  rows, emitted events and timed actions are collected. If the run
+  succeeds they are applied together; if it fails or is stopped, none of
+  them is. A handler is thus a transaction: there is no half-finished
+  control step to recover from, and a handler interrupted by a crash
+  simply runs again at its next event.
+* **Recording.** After every successful run the runtime writes one sample
+  with all variables flagged `record`, and marks the checkpoint dirty.
+* **Private memory.** `persist.*` keeps its values for the whole
+  experiment; `state.*` is reset at every deactivation. Both are declared
+  by their defaults, type-checked, checkpointed and restored on resume.
+* **Completions of timed actions.** One thread (`script-completions`)
+  long-polls the HAL's `wait_events` and delivers the end of each pump run
+  or pulse as an event to the script that started it. If the HAL
+  restarted, everything in flight has ended and is delivered as such.
+  Actions in flight are not checkpointed: after a restart of the reactor
+  process their completions are not delivered (the HAL still stops them on
+  time). Scripts are therefore written so that every chain of events
+  starts at a periodic timer.
+
+**Limits and failure handling** (`Limits` in `runtime/mod.rs`; the full
+list is in [controlscripts.md](controlscripts.md), "Limits, deadlines and
+failures"):
+
+| Guard | Value | Effect |
+|---|---|---|
+| operations between two blocking runtime calls | 1 000 000 | the run fails |
+| call depth, string, array and map sizes, size of the private memory | 32; 64 KiB; 10 000; 256 KiB | the run fails |
+| handler deadline | its period for `every`; 600 s otherwise | the script becomes `Failed` |
+| consecutive failed runs | 3 | the script becomes `Failed` |
+| script thread makes no progress outside a handler | 30 s (`STALL`) | the script becomes `Failed` |
+
+A **monitor thread** enforces the deadline and the stall rule from
+outside, so they hold even when the script's thread is stuck in native
+code. `Failed` means: the script is marked unhealthy (the adapters stop
+renewing for it), its resources are released (the outputs go safe), a
+`script_failed` event and an alert are written, and the thread is told to
+stop. Other scripts are not affected. A script error never takes the
+process down: Rhai returns errors as values, and panics in native
+functions are caught.
+
+### 6.7 Manual control
+
+A person can drive every actuator that no active script owns: pumps for
+filling and cleaning, the stirrer, LEDs, the heater. Manual control must
+not outlive the person watching it, so it belongs to a **manual session**
+with a dead-man switch:
+
+* The session ID is chosen by the client (1–64 characters of
+  `[0-9A-Za-z_-]`). The first `manual_set(session, name, value)` creates
+  the session and takes the resource namespace if nobody owns it.
+  `set_variable` refuses raw variables and points to `manual_set`.
+* A session lives while it is renewed, by `manual_set` or
+  `manual_keepalive(session)`. After `manual_session_ttl` (10 s) without
+  renewal the reactor releases everything the session holds: the values
+  return to their defaults and the outputs go safe
+  (`manual_released {by: expired}`).
+* `manual_keepalive` returns the namespaces the session holds now. For an
+  unknown or expired session that is an empty list, not an error: this is
+  how a client notices that it lost its outputs (expiry, a script took
+  them, the reactor process restarted).
+* `release_manual(session, resource)` gives one namespace back at once.
+* There are no timed manual runs: outputs are plain on/off/value.
+* Sessions are not checkpointed. A restart of the reactor process ends
+  them all.
+
+The adapters do not depend on the maintenance thread for this: the session
+table is shared with them, and they stop renewing for a session the moment
+its deadline has passed. The maintenance thread only does the bookkeeping
+(the release in the store, the record). Who creates and renews sessions:
+`chibio-web` one per open page (section 9.3); `chibioctl reactor <dev> set
+<raw variable> <value>` one per command, kept alive with `--hold` until
+Ctrl-C.
+
+### 6.8 Alerts
+
+The reactor keeps its last 20 alerts in memory and reports them in
+`status` for the user interface. An alert is raised when the heater
+becomes locked by the interlock, when the run is paused, when a script run
+fails or a script becomes `Failed`, when a run cannot be resumed, and when
+writing data fails. Alerts are a convenience for display; the authoritative
+trace of the same events is in the records (`script_error`,
+`script_failed`, `device_unavailable`, `heater_locked`, …).
+
+### 6.9 Shutdown
+
+On SIGTERM or SIGINT the process stops serving, then, on a separate
+thread: refuses further lifecycle calls, notes the desired outputs, stops
+the scripts, commits a final checkpoint that still lists the active
+scripts (so they resume after the restart, with the outputs they had), and
+stops its threads, which releases the leases: the outputs go off. This is
+bounded to 25 s (`SHUTDOWN_BOUND`, below the supervisor's 30 s grace). On
+a second signal or when the bound is reached, the process releases the
+leases and exits without the final checkpoint; the run then resumes from
+the last periodic one.
+
+A panic of the maintenance or the adapter thread aborts the process: it
+would otherwise keep serving RPCs while no longer expiring sessions,
+committing data or driving outputs. The supervisor restarts it.
+
+---
+
+## 7. Experiments and data
+
+All data of an experiment lives in one SQLite database that the supervisor
+and every reactor process of the experiment write to. The storage code is a
+library without threads (`chibio-control::storage`); the coordinator of the
+reactor process decides what is stored and when (see "6. Reactor process").
+The read side is a crate of its own, `chibio-store-read`.
+
+Units: wall times are milliseconds since the Unix epoch (`EpochMs`, SQL
+`INTEGER`), experiment times are seconds (`f64`, SQL `REAL`).
+
+### 7.1 Storage layout on disk
+
+The data root is `/root/chibio` in production (`DEFAULT_DATA_DIR`); the
+supervisor and the reactor processes take `--data-dir`, `chibioctl` also
+reads `CHIBIO_DATA_DIR`.
+
+```
+<root>/
+  state/
+    current_experiment.json      # pointer; absent = no current experiment
+    time_confirmation.json       # a user's time confirmation in this boot (8.3)
+  experiments/
+    2026-12-08T15-30-00_glucose-pulse/   # <created UTC>_<sanitised name>[-n]
+      experiment.sqlite          # the experiment database
+      experiment.sqlite-wal      # SQLite write-ahead log (while in use)
+      experiment.sqlite-shm      # SQLite shared memory (while in use)
+      export/                    # CSV exports and notes.txt, on request
+```
+
+* **Folder name** (`experiment_folder_name`): the creation time as
+  `YYYY-MM-DDTHH-MM-SS` (UTC), `_`, and the name with every run of
+  characters outside `[A-Za-z0-9._-]` replaced by one `-`, leading and
+  trailing `-`/`.` trimmed, at most 64 characters, `experiment` if nothing
+  is left. On a collision `-2`, `-3`, ... is appended. The name as typed is
+  kept in the database.
+* A folder without `experiment.sqlite` (an interrupted creation) is not an
+  experiment: it is skipped when listing and never deleted.
+* Devices are identified by their device ID everywhere. Readable reactor
+  names are used for display and for CSV file names only. The slot is not
+  state; it appears only in records.
+
+### 7.2 The experiment database
+
+`experiment.sqlite` is created by the supervisor (`SupervisorDb::create`)
+with the schema below (`storage::db::schema::SCHEMA`). `PRAGMA
+application_id` is `0x43484942` ("CHIB") and `PRAGMA user_version` is `1`
+(`chibio_store_read::SCHEMA_VERSION`). Every open checks both and refuses
+any other version: there are no migrations, because the software is only
+updated between experiments and old data need not stay readable. All tables
+are `STRICT` (external tools need SQLite 3.37 or newer); the page size is
+4096 bytes, the unit in which the page cache, ext4 and the eMMC write anyway.
+
+```mermaid
+erDiagram
+    experiment
+    devices ||--o| run_config : "dev"
+    devices ||--o{ scripts : "dev"
+    devices ||--o{ segments : "dev"
+    devices ||--o{ records : "dev"
+    devices ||--o| checkpoints : "dev"
+    records ||--o{ sample_values : "dev, seq"
+    variables ||--o{ sample_values : "var"
+```
+
+| Table | Columns | Written by |
+|---|---|---|
+| `experiment` | `id` (always 1), `folder`, `name` (as typed), `created`, `created_clock` (`synced` / `user_confirmed`), `ended` (NULL while current), `notes` (free text, at most 64 KiB) | supervisor |
+| `devices` | `dev` (integer key), `device_id` (unique), `name` (readable name, may be NULL), `joined_at` (NULL: named but never joined) | reactor (its row, at the join); supervisor (`name`) |
+| `run_config` | `dev`, `first_start` | reactor, once |
+| `scripts` | `dev`, `name`, `origin` (`inline` or `library:<path>`), `sha256`, `source`; key (`dev`, `name`) | reactor, once |
+| `segments` | `dev`, `segment`, `tentative`, `gap_s`, `true_resume_wall`, `unresolved`; key (`dev`, `segment`) | reactor |
+| `records` | `dev`, `seq`, `kind` (0 sample, 1 event, 2 clock_confirmed, 3 clock_unresolved), `t_wall`, `t_exp`, `t_tentative`, `segment`, `slot`, `source`, `event`, `data` (JSON text); key (`dev`, `seq`) | reactor |
+| `variables` | `var` (integer key), `name`, `type` (`bool`, `int`, `float`, `string`); unique (`name`, `type`) | any reactor, insert only |
+| `sample_values` | `dev`, `seq`, `var`, `value`; key (`dev`, `seq`, `var`) | reactor |
+| `checkpoints` | `dev` (key: one row per device), `written_at`, `last_record_seq`, `data` (BLOB) | reactor |
+
+Indexes: `records_event (dev, event)` for event records (event filters) and
+`records_t_exp (dev, t_exp)` (history ranges). `records`, `sample_values`
+and `segments` are `WITHOUT ROWID`.
+
+The view `samples` is meant for analysis with external tools: one row per
+sample value with `device_id`, `reactor` (name or ID), `seq`, corrected
+`t_wall` and `t_exp`, `tentative`, `segment`, `slot`, `source`, `variable`
+and `value`. It applies the clock corrections of section 8.4 and leaves out
+segments that are unresolved and were never confirmed.
+
+* **Ownership is by rows.** A reactor process writes only rows of its own
+  device; the supervisor writes the `experiment` row and `devices.name`.
+  That there is one process per device is ensured by the reactor's lock
+  file (`chibio_rpc::reactor_lock`), not by the database.
+* **The join list is the `devices` table.** A device has joined when its
+  row has a `joined_at`, written by the reactor's first commit. The
+  supervisor may insert a row earlier to name a device.
+* **Values keep their type.** A variable is keyed by name and type; bools
+  are stored as 0/1. `sample_values.value` is the one `ANY` column.
+* **`segments` is derived**: the writer maintains it from the records in
+  the same transaction, so readers get the clock corrections (8.4) without
+  scanning the stream.
+
+**Connections.** Read-write connections (`open_rw`) never create the file
+and set:
+
+| Setting | Value | Why |
+|---|---|---|
+| `journal_mode` | `WAL` | readers never block writers; a commit is one append |
+| `synchronous` | `NORMAL` | no fsync per commit (7.3) |
+| `wal_autocheckpoint` | `0` | the WAL is checkpointed only on purpose (7.3) |
+| `foreign_keys` | `ON` | |
+| busy timeout | 5 s (`BUSY_TIMEOUT`) | a writer that cannot get the lock fails and retries at its next commit |
+
+Read-only connections (`open_ro`) set the busy timeout and check the header.
+The supervisor additionally runs `PRAGMA quick_check` when it opens a
+database for writing (`DbError::Corrupt` if it fails; the file is left as
+it is).
+
+### 7.3 Writes and durability
+
+```mermaid
+flowchart TD
+    S["script threads, API calls, maintenance thread"] -->|"record: seq and times assigned"| P["pending buffer and tail (memory)"]
+    P -->|"commit every 60 s and at lifecycle changes: records and checkpoint in one transaction"| W["experiment.sqlite-wal (page cache, no fsync)"]
+    W -->|"wal_checkpoint PASSIVE every 15 min and after forced commits: fsync"| D["experiment.sqlite (durable)"]
+    P -->|"records above the database's highest seq"| R["history, records, variable_updates"]
+    D -->|"read-only connections"| R
+    D --> X["CSV export, chibioctl checkpoint, external tools"]
+```
+
+**Transactions.** A writer validates and serialises everything before
+`BEGIN IMMEDIATE`, so the write lock is held only for the inserts
+(milliseconds). A failed commit is rolled back and leaves the writer's
+in-memory state unchanged; the caller keeps its buffer and retries the same
+commit later. A process killed inside a transaction leaves nothing of it.
+
+**Cadence.**
+
+| What | When | Constant |
+|---|---|---|
+| Reactor commit (pending records, plus the checkpoint if the state is dirty) | every 60 s | `StorageConfig.flush_interval_s` |
+| Forced reactor commit with checkpoint, followed by a WAL checkpoint | join, resume, leaving the experiment, clean shutdown | |
+| WAL checkpoint (`PASSIVE`) by the supervisor: the durability tick | every 15 min (checked once a minute), at supervisor start, when an experiment is created or ended | supervisor `--wal-checkpoint-interval` (900 s) |
+| WAL checkpoint (`PASSIVE`) by each reactor, in case the supervisor's is missing | every 15 min | `StorageConfig.wal_checkpoint_interval_s` |
+| WAL checkpoint (`TRUNCATE`): empties the WAL file | end of an experiment, clean supervisor shutdown, after editing the notes of an ended experiment | 3 attempts, 500 ms apart |
+| WAL alert (error in the supervisor's log, once until it clears) | more than 64 MiB still in use after a tick | `WAL_ALERT_BYTES` |
+
+A commit appends the transaction to the WAL without an fsync.
+`wal_checkpoint(PASSIVE)` fsyncs the WAL, copies the committed pages into
+the database file and fsyncs it; it never waits for readers or writers. A
+`TRUNCATE` that stays busy (a reader or writer in the way) falls back to
+`PASSIVE`: everything is durable, the WAL is just not emptied until the
+next opportunity. The size of the WAL *file* is no signal for unsynced
+data, because the file does not shrink when the WAL is reset; the reactors'
+fallback is therefore timed, and the alert counts the frames in use.
+
+**What can be lost.**
+
+| Event | Lost | State afterwards |
+|---|---|---|
+| Clean shutdown or restart | nothing | forced commit and checkpoint |
+| Crash or kill of a reactor process | the records still in memory: at most one flush interval (60 s) | the run resumes from the last commit; the `seq` numbers of the lost records are used again |
+| Crash of the supervisor or the HAL | nothing in the database | commits are in the WAL and in the page cache |
+| Power cut or kernel crash | at most the commits since the last WAL checkpoint (15 min), for all reactors | the database is consistent: only whole transactions are replayed from the WAL |
+
+In every case the records and the controller checkpoint of a device agree,
+because they are written in the same transaction. After a rollback, script
+state, timers and desired outputs are those of the surviving checkpoint, so
+a script may repeat what it did in the lost minutes (for example a dilution
+step). In practice less is lost at a power cut than the table says, because
+the kernel writes the WAL back on its own within seconds.
+
+**Flash writes.** The device stores everything on a small eMMC. The write
+volume is dominated by the number of commits and syncs and by page
+granularity, not by the amount of data (a reactor produces a few KB per
+minute); this is the reason for the cadence above.
+
+| Design | Measured |
+|---|---|
+| Several small files per minute, each fsynced | about 0.7 GB/day per reactor (device) |
+| Database, one commit per reactor and one WAL checkpoint per minute | about 174 MB/day per reactor (device, 37 min, two reactors, idle baseline of 45 MB/day subtracted); 8 MB resident memory and 0.6 % CPU per reactor process |
+| The same, replayed on the development host: four reactors at the standard scripts' rate (20 records, 165 values per minute) | 1417 pages per reactor-hour |
+| Checkpoint row overwritten in place in every commit, WAL checkpoint every 15 min (the current cadence), same replay | 915 pages per reactor-hour (35 % less); about 13 pages per commit, one of them the checkpoint; 3.3 MB of WAL per 15 min for four reactors |
+
+The current cadence has not been measured on the device's eMMC. The device
+measurements are in docs/measurements/validation-2026-12-09.md; the page
+counts come from a replay benchmark that is no longer in the tree. A
+further reduction is
+possible outside the software, by raising the ext4 commit interval and the
+dirty page expiry (docs/usermanual.md, "System setup notes").
+
+A commit that keeps failing (disk full, lock timeout) is reported as an
+alert and retried at every flush; the run is not paused.
+
+### 7.4 Run configuration
+
+The run configuration of a device is written once, by the commit of its
+join: `run_config.first_start` (the join time) and one `scripts` row per
+script with its source text. The same transaction holds the `joined` record
+and the first checkpoint, so a device with a run configuration always has a
+checkpoint, and a join that fails leaves nothing behind.
+
+The scripts are snapshots: for the rest of the experiment the reactor runs
+the stored sources, and later edits of library files have no effect. The
+database refuses a second run configuration for a device and, on write and
+on read, a script whose `sha256` does not match its source.
+
+### 7.5 Checkpoints
+
+A checkpoint is what a reactor process needs to continue a run after a
+restart. There is one row per device, overwritten in place (`INSERT ... ON
+CONFLICT (dev) DO UPDATE`).
+
+| Column | Content |
+|---|---|
+| `written_at` | wall time of the commit |
+| `last_record_seq` | the last record of the same commit: every record up to it is in the database |
+| `data` | zlib-compressed JSON of `CheckpointData` |
+
+| Part of `CheckpointData` | Content |
+|---|---|
+| `run` (`RunCheckpoint`) | `active` (names of the active scripts), `elapsed_s` and `last_commit_wall` (experiment time and wall time, taken at the same instant), `segment`, `segment_tentative`, `unresolved_segments`, `last_flushed_seq` (equal to `last_record_seq`), `timers` per script (due times in experiment time, including queued named events), `last_runs` per script and handler, `scripts` (health: a failed script stays failed) |
+| `vars` (`VarsFile`) | every `persist`-flagged variable: desired raw outputs, calibration, exported and option values |
+| `script_state` | the committed `state` map of each script |
+
+Each part carries `"schema": 1` and is checked when decoded. The checkpoint
+of the standard scripts is about 3 KB of JSON and 1.3 KB compressed.
+Because the database shows only a blob, `chibioctl checkpoint <device>`
+prints the decoded JSON.
+
+**When.** The checkpoint is *dirty* after every handler run, every variable
+write through the API, every ownership change, manual-control action, script
+activation or deactivation, and after a clock confirmation. While dirty, it
+rides in the periodic commit of the records, so it adds no commit of its
+own. The first checkpoint after a join or resume is written at once, and
+the forced points of 7.3 write one regardless. The values are taken from
+the scripts' committed state, never from a handler that is still running.
+At a clean shutdown the desired outputs are captured *before* the scripts
+are stopped and the active set is kept, so that the resume re-applies the
+outputs and starts the same scripts.
+
+**Load.** `ReactorDb::load` reads, in one snapshot: the device's row, the
+run configuration, the checkpoint, the highest record `seq` and the
+segments. A checkpoint row that does not decompress, parse or validate is
+`DbError::BadCheckpoint`: the reactor does not resume and reports the error
+in its state (`Idle` with an error). There is no older checkpoint to fall
+back to and none is needed, since the row is written atomically with its
+records.
+
+### 7.6 Records
+
+The record stream of a device is the experiment's data: measurements and
+everything that happened. The API type is `chibio_api::data::Record`:
+
+| Field | Content |
+|---|---|
+| `seq` | per device and experiment, from 1, contiguous (the database refuses a gap) |
+| `kind` | `sample`, `event`, `clock_confirmed` or `clock_unresolved`, with the payload below |
+| `source` | a script name, `runtime`, `manual`, `hal`; for `clock_confirmed`: `ntp` or `user` |
+| `slot` | the slot the reactor was plugged into (null if absent) |
+| `t_wall`, `t_exp` | wall time and experiment time when produced |
+| `t_tentative` | the clock was not trusted: the times need the correction of 8.4 |
+| `segment` | the segment of 8.1 (for the two clock kinds: the segment they refer to) |
+
+| Kind | Payload | Storage |
+|---|---|---|
+| `sample` | `values`: variable name to value | one `sample_values` row per value |
+| `event` | `event` (name), `data` (JSON) | columns `event`, `data` |
+| `clock_confirmed` | `gap_s`, `true_resume_wall` | `data`, and the `segments` row |
+| `clock_unresolved` | none | the `segments` row |
+
+**Samples** are written
+
+* after every successful handler run of a script: one sample with `source`
+  = the script and every `record`-flagged variable (exported, raw and
+  sensor variables);
+* by a script's own `record(#{..})`, with the keys prefixed by the script's
+  name (docs/controlscripts.md, "Native functions");
+* by a manual measurement, with `source` = `manual`.
+
+Samples are recorded only while the device has joined and is live (between
+join or resume and leaving); non-finite floats are dropped from a sample.
+
+**Events:**
+
+| `event` | `source` | Meaning |
+|---|---|---|
+| `joined` | runtime | the reactor joined; `data`: script names with hashes |
+| `resume` | runtime | resumed after a restart; `data`: `checkpoint_seq`, `data_seq`, `gap_s` (null if unknown) |
+| `script_activated`, `script_deactivated` | runtime | `data`: script, by whom |
+| `script_error` | the script | a handler run failed |
+| `script_failed` | runtime | a script was switched off after repeated failures |
+| `script_log` | the script | `log()` at level warn or error |
+| `state_field_dropped` | runtime | a restored `state` field is no longer declared |
+| `ownership_changed` | runtime | a raw resource changed owner |
+| `variable_set` | manual | a variable was written through the API |
+| `manual_released` | manual | a manual session gave resources back or expired |
+| `device_unavailable`, `device_ready` | runtime | the run paused or continued (8.2) |
+| `slot_changed`, `outputs_reapplied` | runtime | the device moved, or its outputs were re-applied after a HAL or device restart |
+| `heater_locked`, `heater_unlocked` | hal | the thermal interlock (docs/hal.md, "Thermal interlock") |
+| `record_dropped` | runtime | stands in for a record the database cannot store (non-finite number), with the same `seq` |
+
+### 7.7 The in-memory tail and flush
+
+`DataSink` (in the coordinator) keeps the stream's state behind two locks,
+so that script and API threads never wait for the disk:
+
+* **`fast`**: the time context (8.1), `next_seq`, the `pending` buffer
+  (records not yet committed), the tail (the newest `TAIL_LEN` = 1000
+  records, committed or not) and the clock corrections seen so far. Held
+  for in-memory work only.
+* **`writer`**: the `ReactorDb`. Held while a commit runs; only the
+  coordinator's lifecycle calls and maintenance thread take it.
+
+A record gets its `seq` and its times when it is produced. A commit takes
+the whole pending buffer, writes it in order (with the checkpoint, if one is
+given, whose `last_flushed_seq` becomes the last record of this commit) and,
+if the commit fails, puts the batch back in front of what was produced
+meanwhile. Records that the database would refuse are replaced by
+`record_dropped` first, so one bad record cannot block the stream. Records
+exist only while a writer is attached and a stream is live; a join that
+fails discards what it buffered.
+
+When a process opens an existing run, `seq` continues from the database's
+highest and the tail is rebuilt from the stored records.
+
+### 7.8 Variable history and live updates
+
+Clients plot recorded variables without knowing what is committed. Three
+calls of the reactor's API serve the stream (shapes: "3. Communication"):
+
+| Call | Returns | Limits |
+|---|---|---|
+| `history(HistoryQuery)` | per variable, min, max, mean, sample count and mean time per bucket over a range of corrected `t_exp`; `last_seq` | at most 64 names; 1 to 10 000 buckets (default 500); range default: 0 to the newest sample |
+| `variable_updates(after_seq, names, limit)` | the values of sample records with `seq > after_seq` from the tail; `last_seq`; `truncated` | `limit` 1 to 1000 records examined |
+| `records(RecordQuery)` | raw records, forward or backward, filtered by kind, event name and source | `limit` 1 to 1000 |
+
+**`history`** reads the committed samples from the database and adds the
+sample records of the tail whose `seq` is above the database's highest
+into the same buckets. The tail is copied *before* the database is read, and
+the split is by `seq`, so a flush in between neither loses nor doubles a
+value. Clock corrections still in memory are applied to committed samples
+too. Only numeric values are returned (bools as 0/1); a bucket is flagged
+`tentative` or `unresolved` if one of its samples is (8.4). An unknown
+variable gives an empty series.
+
+`ControlService::experiment_history` is the call clients use: for the
+current experiment and a running reactor process the supervisor forwards
+it to that reactor; otherwise (an ended experiment, a reactor that is
+restarting) it answers from the database alone. The result has the same
+shape either way.
+
+**The seq-join protocol.** A client that shows a live chart
+
+1. calls `history` and keeps `last_seq`;
+2. polls `variable_updates(after_seq = last_seq)` and appends the returned
+   values, continuing with the returned `last_seq`: the first batch starts
+   exactly where the history ended;
+3. reloads the history and starts again when `truncated` is set (records
+   after `after_seq` have already left the tail) or when the reactor is in
+   a different experiment (the `seq` numbering starts again).
+
+Update times are as recorded (not clock-corrected). The web service does
+step 2 for all browsers: it polls every reactor once per second and
+publishes the batches as `updates` events of its stream, with `reset` for
+step 3 (see "9. Web service and UI").
+
+**`records`** serves from the tail when it covers the request and reads
+older records through a read-only connection; `last_seq` in its answer is
+the highest `seq` that exists, committed or not.
+
+### 7.9 CSV export
+
+`ControlService::export_csv` (run by the supervisor; `chibioctl export`,
+and the web service's download routes) writes, into the experiment's
+`export/` folder:
+
+* one file per joined device, `<label>.csv`, where the label is the
+  sanitised readable name or the device ID (`-<device id>` is appended if
+  two labels collide);
+* `notes.txt` with the experiment's notes.
+
+Files are written atomically and overwritten by the next export. The
+export only reads the database, so it runs while the reactors write; it
+contains what is committed (up to one flush interval behind).
+
+Rows are the `sample` records in `seq` order with the clock corrections of
+8.4 applied. Columns: `reactor`, `device_id`, `seq`, `time_utc` (ISO 8601
+with milliseconds), `t_wall_ms`, `t_exp_s`, `t_exp_h`, `segment`,
+`tentative` (1 if the time is still uncorrected), `slot`, `source`, then
+one column per variable found, sorted by name; missing values are empty
+cells. Rows of unresolved segments are left out unless `include_unresolved`
+is set. Separator `,`, decimal point `.`, line end `\n`, RFC 4180 quoting.
+A device without data gives a header-only file.
+
+`chibioctl export --data-dir <root>` runs the same code without a
+supervisor, on a copy of the data for example.
+
+### 7.10 Resume at process start
+
+1. The reactor process reads the current-experiment pointer
+   (`peek_current_experiment`, never writing) and joins that experiment; a
+   later `join_experiment` from the supervisor for the same folder is a
+   no-op.
+2. If the device has a run configuration, the process loads the stored
+   scripts, the checkpoint (7.5), the segments and the tail, attaches the
+   writer and restores calibration and raw configuration values. Without a
+   run configuration the device has not joined and stays idle.
+3. It waits in `WaitingForReactor {resume_pending}` until the HAL reports
+   the device ready. It never waits for the clock.
+4. It opens a new segment (8.1), writes a `resume` record, restores the
+   persisted variables, script state and timers, and starts the scripts of
+   the checkpoint's active set without running their activation checks.
+   The restored variables include the desired outputs. Then it writes a
+   forced checkpoint.
+
+A checkpoint that cannot be decoded, or a run configuration without a
+checkpoint, stops at step 2 with an error in the reactor's state; the
+database is left for inspection.
+
+### 7.11 Readers
+
+| Reader | Access |
+|---|---|
+| reactor process (`history`, `records`) | read-only connection per call, plus its own memory |
+| supervisor (`experiment_history` of ended experiments, CSV export, experiment list, clock check) | read-only connections |
+| `chibioctl checkpoint`, `chibioctl export --data-dir` | read-only, without the supervisor |
+| external tools (`sqlite3`, Python) | must open read-only (docs/DEVELOPMENT.md) |
+
+The web service does not open the database; it calls the supervisor.
+
+`chibio-store-read` holds the read code (`DbReader`, the checkpoint codec,
+`ClockCorrections`, the bucketed history read) and does not depend on the
+control runtime.
+
+**Reader rules.** Writers never wait for a reader, but a read transaction
+that stays open keeps the WAL from being reset, and the WAL then grows
+until the disk is full. Every reader therefore follows these rules:
+
+* Every statement is run to completion and its rows are collected before
+  the next starts. No transaction stays open between statements, and
+  nothing is streamed from an open cursor (no HTTP response, for example).
+* A long read runs in bounded chunks: the history read pages through
+  `records_t_exp` in chunks of 2000 records.
+* The history read limits each statement to 5 s (a watchdog thread
+  interrupts it: `DbError::Timeout`) and waits at most 2 s for a lock
+  (`ReadLimits`).
+* The header is checked at open; an unknown version is refused cleanly.
+* A read-only connection still needs write access to the experiment
+  folder, for the `-shm` file of a WAL database.
+* The database is up to one flush interval behind the reactor. Whoever
+  needs current data asks the reactor (7.8).
+
+The supervisor's WAL alert (7.3) is the sign that some reader breaks these
+rules.
+
+### 7.12 Crash-injection `Io` layer and the current-experiment pointer
+
+Files outside the database (the two files in `state/`, the CSV exports,
+the experiment folders) are written through `storage::Io`. `write_atomic`
+is the one protocol: write `<name>.tmp`, fsync it, rename it over `<name>`,
+fsync the directory. The supervisor deletes leftover `*.tmp` files in
+`state/` and in the experiment folders at start.
+
+Every mutating primitive of `Io` (create a directory, write, fsync, rename,
+delete) counts as one step. A test runs a protocol once to count its
+steps and then once per step with `Io::crash_after(k)`: step `k` and all
+later ones fail, and files that were written but not yet fsynced are cut
+to half their length, as a power loss would leave them. This finds
+protocols that rename before they sync. In production the layer costs one
+atomic increment per step.
+
+The database cannot be tested this way. Its crash test runs three reactor
+writers and a supervisor as separate processes on one database, kills them
+at random with SIGKILL and checks the file's integrity and the invariants
+after every kill (contiguous `seq`, every acknowledged commit present with
+its exact content, the checkpoint consistent with its commit). The database
+file is created atomically too: built as `experiment.sqlite.tmp` with a
+rollback journal and `synchronous=FULL`, renamed into place, the folder
+fsynced, then switched to WAL.
+
+**The pointer.** `state/current_experiment.json` is `{"schema": 1,
+"folder": ..., "set_at": ...}`. It belongs to the supervisor, which writes
+it after creating an experiment and deletes it after marking one ended.
+
+| Pointer state at supervisor start | Result |
+|---|---|
+| names an experiment that has not ended | that experiment is current |
+| names an ended experiment (an interrupted end) | the pointer is deleted; no current experiment |
+| missing, unreadable, or names a missing experiment | the newest experiment without `ended` becomes current and the pointer is rewritten; none: no current experiment |
+
+The supervisor resolves the pointer before it starts any reactor process.
+Reactor processes only read it and never repair it, so they cannot race the
+supervisor on `state/`.
+
+---
+
+## 8. Time
+
+Two clocks are used, both through the `Clock` trait of `chibio-clock`
+(`SystemClock` in production, `VirtualClock` in tests and the simulator):
+
+* **Monotonic time** (`MonoTime`, `CLOCK_MONOTONIC`) for everything that is
+  scheduled or measured: deadlines, leases, timers, `dt`, and the progress
+  of experiment time. It never jumps.
+* **Wall time** (`EpochMs`, `CLOCK_REALTIME`) only for timestamps in data
+  and metadata. It may jump (NTP, a user's confirmation), and after a power
+  cut it may be wrong: the board has no battery-backed clock, so without a
+  network it starts at an old time.
+
+The principle that follows: **operations never wait for the clock.** After
+a restart everything resumes at once. Only the *data* treats its timestamps
+as provisional until the clock is known to be right, and corrects them
+afterwards without rewriting anything.
+
+### 8.1 Experiment time and segments
+
+Experiment time `t_exp` is the time in seconds since a device joined the
+experiment, including downtime where it is known. Each device has its own.
+In a running process
+
+```
+t_exp = base_exp + (mono_now - mono_base)
+```
+
+so it advances with the monotonic clock and is not affected by wall-clock
+steps. Script timers and `ev.dt` are kept in experiment time
+(docs/controlscripts.md, "Events and handlers"), and every record carries
+it.
+
+A **segment** is a stretch of the stream recorded by one process without a
+restart. The join opens segment 0 at `t_exp = 0`; every resume after a
+process restart opens the next one. Nothing else does: activating and
+deactivating scripts, a pause, and a restart of the HAL or of the device
+leave the segment as it is. Segments exist for the clock corrections only.
+
+The join requires a trusted clock (`ClockUnconfirmed` otherwise), as does
+creating an experiment: a user is present then and can confirm the time,
+and a first segment with a wrong wall time could not be corrected by the
+rules below.
+
+At a resume, the checkpoint gives `elapsed_s` and `last_commit_wall`:
+
+| Condition | New segment |
+|---|---|
+| The clock is trusted, the checkpoint's segment was not tentative, and the wall clock is not before `last_commit_wall` | `gap = wall_now - last_commit_wall`; `base_exp = elapsed_s + gap`; times are final |
+| Otherwise | the gap is assumed to be 0: `base_exp = elapsed_s`; the segment is **tentative**, anchored at `last_commit_wall` |
+
+The `resume` record carries the gap (null if unknown). With a known gap,
+the downtime is part of experiment time, so the first run of a handler
+sees it in `ev.dt`. With an assumed gap, scripts are started with
+`ev.dt_reliable = false` and `ev.missed = 0` for the first run of every
+handler, the only run whose interval spans the unknown gap.
+
+### 8.2 Pause, resume and `shift_exp_time`
+
+When the device becomes unavailable (faulted, absent, or the HAL does not
+answer), the coordinator pauses the run: no new handler runs start, a run
+in progress finishes, and handler deadlines are suspended. State and timers
+are kept. Experiment time keeps running, because time is continuous within
+the process; no segment is opened. A `device_unavailable` record marks the
+pause and a `device_ready` record its end, after which each due handler
+runs once and `ev.missed` counts the periods that passed.
+
+Experiment time is held in two places that must agree: the data sink
+(which stamps records) and the script runtime's timeline (which schedules
+timers). A clock confirmation (8.4) shifts both by the same gap: the sink
+adds it to `base_exp`, and `ScriptHost::shift_exp_time(gap)` moves the
+timeline, every timer's due time and the stored last-run times together,
+under the timer locks, so that a script thread sees either all of them
+shifted or none. Scheduling is therefore unaffected by the shift: a timer
+due in 20 s is still due in 20 s.
+
+### 8.3 Clock trust
+
+The supervisor owns the trust state (`ClockTrust`, reported by
+`time_status`):
+
+```mermaid
+stateDiagram-v2
+    [*] --> Unconfirmed
+    Unconfirmed --> Synced : NTP synchronised, clock not before newest checkpoint
+    Unconfirmed --> UserConfirmed : confirm_time sets the system clock
+    UserConfirmed --> Synced : NTP synchronised
+```
+
+| State | Meaning |
+|---|---|
+| `Synced` | systemd-timesyncd reports synchronisation |
+| `UserConfirmed` | a user confirmed the time; the supervisor set the system clock |
+| `Unconfirmed` | neither; timestamps of resumed runs are provisional |
+
+**How the supervisor establishes it** (`TrustTracker`, re-evaluated every
+2 s):
+
+* **NTP.** `NtpProbe` reads systemd-timesyncd's flag file
+  `/run/systemd/timesync/synchronized`; if it is absent it asks
+  `timedatectl show -p NTPSynchronized` (at most every 30 s). Both are
+  read-only.
+* **Sanity check.** NTP synchronisation is not accepted while the wall
+  clock is earlier than the newest `last_commit_wall` of any stored
+  checkpoint, because the clock is then certainly wrong. The supervisor
+  reads the checkpoints of all experiments at start and those of the
+  current experiment every 60 s. The check only blocks the step to
+  `Synced` (a warning is logged once).
+* **Sticky.** Once trusted, the state stays trusted for the life of the
+  supervisor process. A later NTP correction is a clock step, not a loss
+  of trust.
+* **Across a supervisor restart.** A user confirmation is stored in
+  `state/time_confirmation.json` with the kernel's boot ID; a supervisor
+  restarted within the same boot starts `UserConfirmed` again, since the
+  system clock it set is still valid. After a reboot the file is ignored.
+* **Steps.** A wall-clock step of more than 2 s against the monotonic
+  clock is logged. A step after a user confirmation while NTP is
+  synchronised is logged as `clock_discrepancy` (NTP corrected the
+  confirmed time). No data is rewritten and no record is written for it.
+
+**How a reactor process learns it.** The coordinator's maintenance thread
+asks the supervisor (`time_status`) at every poll (2 s) and caches the
+answer; script and API threads read the cache. If the supervisor cannot be
+reached (a reactor process started by hand, for example), the reactor
+reads the timesyncd flag file itself (`TimesyncFile`). The reactor applies
+its own check at a resume: a wall clock before the checkpoint's
+`last_commit_wall` gives a tentative segment whatever the trust state.
+Scripts can read the cached state with the native function
+`clock_confirmed()`.
+
+### 8.4 Provisional timestamps and clock corrections
+
+While a segment is tentative, its records carry `t_tentative = true` and
+times computed on the zero-gap assumption:
+
+```
+t_wall = last_commit_wall + (mono_now - mono_at_resume)
+t_exp  = elapsed_s        + (mono_now - mono_at_resume)
+```
+
+Both are wrong by the same unknown amount, the length of the downtime.
+**Stored timestamps are never rewritten.** Instead:
+
+* **Confirmation.** When the maintenance thread sees a trusted clock while
+  the current segment is tentative, it computes
+
+  ```
+  true_resume_wall = wall_now - (mono_now - mono_at_resume)
+  gap_s            = true_resume_wall - last_commit_wall
+  ```
+
+  adds `gap_s` to experiment time (8.2), marks the stream non-tentative and
+  appends a `clock_confirmed {gap_s, true_resume_wall}` record for the
+  segment, with `source` `ntp` or `user`. The gap may be negative. Records
+  written afterwards are final.
+* **Unresolved segments.** If the process restarts again before the clock
+  is confirmed, the gap of the earlier tentative segment can never be
+  computed, because no trusted time existed while it ran. When the next
+  segment opens, the earlier one gets a `clock_unresolved` record (and is
+  listed in the checkpoint's `unresolved_segments`).
+* **The `segments` table** is updated in the same transaction as these
+  records: `tentative`, `gap_s` and `true_resume_wall`, `unresolved`.
+
+Readers apply the corrections (`ClockCorrections`, built from the
+`segments` table or from the records):
+
+| Record | Time state | Reader does |
+|---|---|---|
+| `t_tentative = false` | final | uses the times as stored |
+| tentative, segment confirmed | corrected | adds `gap_s` to `t_exp` and `gap_s * 1000` to `t_wall` |
+| tentative, segment not confirmed yet | tentative | uses the stored times and flags them |
+| tentative, segment unresolved | unresolved | uses the stored times and flags them; the CSV export and the `samples` view leave these rows out by default |
+
+The history call returns corrected times and flags per bucket; the range
+it scans in the database is widened by the largest gap and then filtered
+exactly. Live `variable_updates` carry the times as recorded, with
+`t_tentative`.
+
+### 8.5 The "confirm time" flow
+
+The API offers three ways in (`ControlService`; HTTP: `GET /time`, `POST
+/time/confirm {"now": <epoch ms>}`; `chibioctl time status`, `chibioctl
+time confirm <TIME>`):
+
+* `time_status()` returns the `TimeStatus`: `trust`, `now`,
+  `unconfirmed_since`, `newest_commit_wall`, `ntp_synchronized` and
+  `last_confirmation` (time and source). A client shows a notice while
+  the state is `Unconfirmed` and offers to confirm the time, with its own
+  clock as the default.
+* `confirm_time(now)`:
+  1. If the clock is already trusted, nothing changes and the status is
+     returned.
+  2. A time before 2020-01-01 or after 2100-01-01 is refused
+     (`InvalidArgument`).
+  3. The supervisor sets the system clock with
+     `clock_settime(CLOCK_REALTIME)`. It does not use `timedatectl
+     set-time`, which refuses while time synchronisation is enabled;
+     systemd-timesyncd stays active and takes over when it gets a sync.
+     The monotonic clock is not affected, so nothing that is scheduled
+     jumps.
+  4. The state becomes `UserConfirmed`, and the confirmation is stored for
+     this boot (8.3).
+* `create_experiment {name, confirm_time}` applies `confirm_time` first if
+  it is given, and fails with `ClockUnconfirmed` if the clock is then still
+  not trusted. An experiment therefore always has a trusted creation time,
+  which also names its folder; `experiment.created_clock` records how it
+  was trusted.
+
+Within one or two polls (2 s each) every reactor process with a tentative
+segment sees the trusted state and writes its correction (8.4). If NTP
+synchronises before anyone confirms, the same happens with `source =
+ntp`.
+
+This flow was exercised on the device with the clock set back two hours:
+creation refused, confirmation (a step of 7204 s), then NTP correcting the
+confirmed time by 3.9 s (docs/measurements/validation-2026-12-09.md).
+
+---
+
+## 9. Web service and UI
+
+### 9.1 Principle
+
+**The web UI holds no business logic.** It shows exported variables
+(current values, and their history for plotting) and acts only through the
+same control API that scripts and `chibioctl` use. It does not read event
+logs or records to derive state. Anything it wants to show must be
+exported by a script or the backend; a feature that needs more is added to
+the backend, not worked around in the UI.
+
+The consequences in the design: the web service keeps no experiment data
+and does not open the database; controls for scripts are generated from
+the variable metadata and the script library; refusals show the backend's
+own messages; and the web service can be restarted during an experiment.
+
+A few places in the browser app still know the standard scripts by name
+(the dashboard charts, the overview tiles, the calibration tab). They are
+listed in [todos.md](todos.md) with the backend extensions that would
+remove them.
+
+### 9.2 `chibio-web`
+
+An [axum](https://crates.io/crates/axum) server (default
+`0.0.0.0:5000`), with three parts.
+
+**The HTTP API** (`/api/v2`, `crates/chibio-web/src/api.rs`) is a thin
+layer: each route makes one or a few RPC calls and returns the result as
+JSON.
+
+| Method and path | RPC |
+|---|---|
+| `GET /health` | supervisor `health` |
+| `POST /rescan` | supervisor `rescan` |
+| `GET /time`, `POST /time/confirm` | `time_status`, `confirm_time` |
+| `GET /experiments`, `GET /experiments/current` | `list_experiments`, `current_experiment` |
+| `POST /experiments`, `POST /experiments/current/end` | `create_experiment`, `end_experiment` |
+| `PUT /experiments/{folder}/notes` | `set_experiment_notes` |
+| `GET /experiments/{folder}/history?device=&names=&from=&to=&points=` | `experiment_history` |
+| `POST /experiments/export`, `GET /experiments/{folder}/export.csv`, `GET /experiments/{folder}/export/{file}` | `export_csv`; the `GET` forms then send the file the supervisor named |
+| `GET /reactors`, `GET /reactors/{id}` | `list_reactors` plus each reactor's `status` (and `variables`) |
+| `GET /reactors/{id}/variables`, `PUT /reactors/{id}/variables/{name}` | `variables`, `set_variable` |
+| `PUT /reactors/{id}/manual/{name}`, `POST /reactors/{id}/release/{resource}` | `manual_set`, `release_manual` |
+| `GET /reactors/{id}/library`, `POST /reactors/{id}/validate`, `POST /reactors/{id}/join` | `library`, `validate_config`, `join` (an empty body means the standard set of scripts) |
+| `GET /reactors/{id}/scripts`, `GET /reactors/{id}/scripts/{name}/state` | `status().scripts`, `script_state` |
+| `POST /reactors/{id}/scripts/{name}/activate`, `…/deactivate`, `POST /reactors/{id}/all_off` | `activate_script`, `deactivate_script`, `deactivate_all` |
+| `PUT /reactors/{id}/name` | supervisor `set_reactor_name` |
+| `POST /reactors/{id}/measure` | `measure` |
+| `POST /reactors/{id}/restart`, `…/reset_fault`, `…/reset_heater_lock` | supervisor |
+| `GET /stream`, `GET /state` | the live stream and its snapshot, see below |
+
+`{folder}` may be `current`; `{id}` is a device ID. Errors are JSON,
+`{"error": {"kind", "message", ...}}`, with the fields of the
+`ControlError` and its display text as `message`. HTTP status: 400 for
+invalid values, 403 read-only, 404 unknown, 409 for conflicts with the
+current state (`ResourceBusy`, `InvalidState`, `NoExperiment`,
+`ExperimentActive`, `ClockUnconfirmed`), 422 for a script refusal, 503
+`Unavailable`, 504 `Timeout`, 500 otherwise.
+
+The web service learns the reactors and their sockets from the supervisor
+and keeps one reconnecting client per socket. It limits itself to stay
+below the 32 requests a server accepts per connection: at most 10 request
+handlers hold a connection at a time, each making at most 3 concurrent
+calls; a handler that cannot get its turn within 5 s fails with
+`Unavailable`. Switch-off actions (`deactivate`, `all_off`,
+`release_manual`, the session keep-alive) use a separate **urgent lane**
+with its own slot per connection, so they never wait behind ordinary
+requests.
+
+**The live stream** (`GET /api/v2/stream`, Server-Sent Events,
+`stream.rs`). One poller task serves all browsers: once per second it
+calls the supervisor's `health` and, for every reactor process, `status`,
+`variables` and `variable_updates`, keeps the resulting state, and
+broadcasts what changed. It starts with the first subscriber and stops
+with the last. `GET /state` returns the same state once.
+
+| Event | Data |
+|---|---|
+| `session` | `{session}`: the manual-control session of this connection; first message |
+| `snapshot` | the whole state: supervisor health and, per reactor, list entry, status, variables with metadata, recent updates. Sent first, and again when a client fell behind |
+| `system` | `{health, error}`: when the supervisor's health changed |
+| `reactor` | `{device, entry, status, status_error}`: when it changed |
+| `vars` | `{device, vars}`: the full variable snapshot, when the set of variables or their metadata changed |
+| `values` | `{device, version, values: {name: {value, updated}}}`: changed values only |
+| `updates` | `{device, updates: [{seq, t_exp, t_tentative, name, value}], last_seq, reset}`: newly recorded values, in `seq` order. They continue a history whose `last_seq` is lower. `reset` means: drop what you have and load the history again (new experiment, or the poller fell behind) |
+| `gone` | `{device}`: the reactor left the supervisor's list |
+| `clock` | `{now, t_exp: {device: seconds}}`: every tick |
+| `manual` | `{device, held: [namespace]}` or `{device, error}`: what this connection's session holds, every 3 s per reactor it was used on |
+
+Every message carries a `tick`. `system` and `reactor` are compared
+without their fast-moving fields (uptimes, counters, experiment time) and
+are sent at least every 10 s anyway. A client that falls behind the
+broadcast buffer gets a new `snapshot` and skips messages up to its tick.
+
+**History for charts.** A chart loads `…/history` (downsampled min, max
+and mean per bucket, for everything up to now, committed or not) and then
+appends the `updates` of the stream with a `seq` above the history's
+`last_seq`. The UI needs no knowledge of where the values are stored.
+
+**Static files.** Everything outside `/api/` is a file of the browser
+app, embedded into the binary at build time, or served from a directory
+with `--web-root` (for development: edit and reload).
+
+### 9.3 Manual sessions and the stream connection
+
+Every open stream connection has its own manual session, announced in the
+`session` event. The manual routes require the session of an open
+connection (409 `no_session` otherwise). While the connection is open,
+`chibio-web` calls `manual_keepalive` every 3 s on every reactor the
+session was used on, and reports what it holds in a `manual` event. When
+the page is closed or reloaded, or the network drops, the connection ends,
+the renewals stop, and each reactor releases the session's outputs after
+its 10 s TTL. The keep-alive runs on the server, so a browser that
+throttles timers in a background tab does not lose its outputs.
+
+### 9.4 The browser app
+
+`web/` is a single-page app without a build step: ES modules loaded
+directly by the browser, with Preact, Preact signals, htm (templates) and
+uPlot (charts) vendored as unmodified module builds and mapped by an
+import map in `index.html`.
+
+| File | Role |
+|---|---|
+| `app/store.js` | the live state as signals, fed by one `EventSource` on `/api/v2/stream`: connection state, health, reactors (status, variables, recent updates), device clock, manual session |
+| `app/api.js` | `fetch` wrappers for `/api/v2`; errors carry the server's `kind` and `message` |
+| `app/main.js` | router (`#/…`), top bar (experiment, clock state, problems) |
+| `app/pages/overview.js` | all reactors at a glance |
+| `app/pages/reactor.js` | one reactor, with the tabs below |
+| `app/reactor/dashboard.js`, `chart.js` | charts of recorded variables |
+| `app/reactor/controllers.js` | the attached scripts: switch on and off, options and exports as generated controls |
+| `app/reactor/calibration.js` | the OD calibration workflow |
+| `app/reactor/manual.js` | manual outputs and measurements |
+| `app/reactor/setup.js` | choosing scripts from the library and joining the experiment |
+| `app/pages/experiments.js` | create, end, notes, export, past experiments |
+| `app/pages/system.js` | HAL and process health, clock, faults, heater lock |
+| `app/ui.js`, `format.js`, `states.js`, `lib.js` | shared widgets, formatting, state names, re-exports of the libraries |
+
+Pages read signals and call `api.js`; there is no other state. The user's
+view of the pages is in [usermanual.md](usermanual.md), "The web
+interface".
+
+---
+
+## 10. Safety
+
+### 10.1 Layers
+
+Safety is layered so that each layer bounds the damage a failure of the
+layers above it can do. The lower a layer, the simpler it is and the less
+it knows about the experiment.
+
+| # | Layer | Where | What it guarantees |
+|---|---|---|---|
+| 1 | Hardware watchdog | the reactors' power supply | Reactors are powered only while the HAL toggles the watchdog pin. A dead or stuck HAL means all outputs off within about 2 s |
+| 2 | HAL: watchdog gating | `chibio-hal` | The HAL stops toggling when it cannot do its job: an executor stuck in a bus call, or an unusable bus. A panic in a HAL thread aborts the process |
+| 3 | HAL: interlock and envelope | `chibio-hal` | Heater off and locked when the vial is too hot or its temperature cannot be read; hard caps on duty, levels and the length of pump runs and pulses; the legacy sequences (stirrer spin-up, PWM frequencies) |
+| 4 | HAL: leases and TTLs | `chibio-hal` | Every output belongs to a lease that must be renewed (30 s); heater and UV additionally carry a TTL (at most 120 s; 30 s in the test profile); pump runs and pulses are timed by the HAL. An output whose client disappears switches off by itself |
+| 5 | HAL: fault isolation | `chibio-hal` | A reactor that misbehaves on the bus becomes `Faulted` and is switched off; the others continue |
+| 6 | Supervisor | `chibio-supervisor` | Restarts dead and hung processes; force-releases the leases of a dead reactor process |
+| 7 | Reactor process: store and adapters | `chibio-reactor` | Set-point cap; exclusive ownership; type and range checks on every write; outputs renewed only for healthy owners; dead-man switch for manual control |
+| 8 | Reactor process: script runtime | `chibio-reactor` | Limits, deadlines and failure counting per script; a handler's effects apply only if it succeeds |
+| 9 | Scripts | `scripts/` | The control algorithms, with the legacy program's own guards (for example the thermostat's handling of implausible readings) |
+
+Layers 1 to 5 are described in [hal.md](hal.md): "Watchdog", "Thermal
+interlock", "Safety profiles and actuator envelope", "Leases and TTLs",
+"Faults and recovery". Their key property is that they hold **whatever the
+software above does**: a wrong script, a crashed reactor process, a hung
+RPC or a closed browser cannot keep an output on.
+
+### 10.2 Safety profiles
+
+The HAL's `SafetyConfig` has two profiles. **`test` is the default** and
+is what runs unless a HAL configuration file selects `production`.
+
+| | `test` | `production` |
+|---|---|---|
+| highest temperature set-point | 35 °C | 50 °C |
+| heater cut-off (IR temperature) | 36 °C | 52 °C |
+| longest heater TTL | 30 s | 120 s |
+
+A configuration file can only tighten the limits; the HAL refuses to start
+with an invalid one. The active profile is logged at start and reported in
+`health`, from where the reactor process takes the set-point cap.
+
+### 10.3 Above the HAL
+
+**Set-point cap** (section 6.4). No script and no API call can store a
+temperature set-point outside the range of the safety configuration. This
+is the first line; the interlock's cut-off, 1 to 2 °C above the cap, is
+the backstop.
+
+**Ownership** (section 6.4). One writer per actuator at any time. The HAL
+enforces the same through leases, so even a bug in the store cannot make
+two clients drive one output.
+
+**Liveness of scripts** (sections 6.5, 6.6). The adapters keep a script's
+outputs alive only while the script is healthy. A script that misses a
+deadline, fails three runs in a row or whose thread stalls is failed: its
+ownership is released and its outputs switched off at once. If the
+release itself cannot reach the HAL, the lease and TTL expire.
+
+**Heater TTL renewal.** The heater is never switched on "until further
+notice". The adapters apply `heater.duty` with a TTL of at most 30 s and
+refresh it every 10 s. Whatever stops the refreshing (script failed,
+adapter thread dead, process killed, HAL unreachable) ends the heating
+within the TTL.
+
+**Manual control** (section 6.7). An output set by hand stays on for at
+most the session TTL (10 s) after the client is gone, plus what the HAL
+still allows: a pump its current run, the heater its TTL, other outputs
+the remaining lease.
+
+**Commands that arrive late** (section 3.2). A request that switches
+something on is not started after its deadline; a request that switches
+something off is never dropped.
+
+**Clock trust** (see "Time"). A wrong clock cannot corrupt control:
+intervals, timers, deadlines, TTLs and leases use monotonic time only.
+Wall time appears only in timestamps of the data, and those are marked
+tentative while the clock is not trusted and corrected afterwards. The
+two operations that fix a time origin for good (creating an experiment,
+joining it) require a trusted clock.
+
+### 10.4 Hazards and what bounds them
+
+| Hazard | Bounded by |
+|---|---|
+| Culture overheated by a wrong set-point or a control bug | set-point cap in the store (7); HAL interlock cut-off (3); duty cap (3) |
+| Heater on while its script hangs or failed | handler deadline, stall rule, failure count (8); adapters stop renewing (7); heater TTL and lease (4) |
+| Heater on while the reactor process is dead | heater TTL ≤ 30 s, lease 30 s (4); `force_release` before the respawn (6) |
+| Heater on while the HAL is dead or stuck | watchdog (1, 2) |
+| Heater on in a reactor whose bus is jammed | HAL emergency-off and controlled power cycle (5; [hal.md](hal.md), "Faults and recovery") |
+| IR thermometer fails while heating | HAL interlock (3) |
+| Pump runs on (overflow, medium wasted) | every pump run has a duration and is stopped by the HAL (4), capped at `max_pump_run` (3); the slow PWM is repeated only for healthy owners (7) |
+| A pump dose is given twice because a call timed out | timed-out requests are not started later (section 3.2); the adapters re-send only when the outcome is unknown |
+| UV left on | UV TTL and lease (4) |
+| Stirrer or LED left on by a dead client | lease (4) |
+| Output left on after a browser closed or a `chibioctl` command ended | manual session TTL 10 s (7), then lease and TTL (4) |
+| Two controllers drive the same actuator | ownership in the store (7); lease conflict at the HAL (4) |
+| A measurement is disturbed by another script's light or by a half-finished sequence | atomic measurements with exclusive optics in the HAL |
+| A script loops for ever or grows without bound | operation and size limits (8) |
+| A script fails halfway through a control step | effects apply only on success (8) |
+| One faulty reactor stops the others | per-slot executors and `Faulted` state (5); one process per reactor (6) |
+| Two programs drive the I2C bus | hardware lock file and the check for the legacy program in the HAL; `Conflicts=chibio.service` in the systemd units |
+| Two processes control one reactor | lock file per device; the supervisor never spawns while the old process may live |
+| Wrong timestamps after a boot without network | clock trust (see "Time") |
+| Data lost or corrupted by a crash | transactions and the durability tick (see "Experiments and data") |
+
+---
+
+## 11. Concurrency and failure model
+
+### 11.1 Threads
+
+| Process | Threads |
+|---|---|
+| `chibio-hal` | `hal-exec-Mx` (one per slot: runs that slot's jobs in order); `hal-safety` (expiry of leases and TTLs, ends of pump runs and pulses, spin-up steps; never touches the bus); `hal-maint` (bus recovery, re-probes, re-initialisation); `hal-watchdog`; RPC runtime and blocking pool; `chibio-rpc-safety` (one per switch-off request). Details: [hal.md](hal.md), "Threads, executor and locking" |
+| `chibio-reactor` | `coordinator` (maintenance); `adapters`; `script:<name>` (one per active script); `script-monitor`; `script-completions`; RPC runtime (2 workers) and blocking pool (one thread per request in progress); `api-hal` (a short-lived plain thread per lifecycle or measurement call, because those make blocking calls to the HAL); `shutdown` |
+| `chibio-supervisor` | `sup-hal` (spawns, polls and respawns the HAL); `sup-scan` (scans, device list, new reactor processes); `sup-time` (clock trust every 2 s, newest commit time every 60 s, durability tick); `sup-r-<id>` (one per reactor process: spawn, ping, status, reconciliation); RPC runtime and blocking pool; short-lived scoped threads that call all reactors in parallel at create and end |
+| `chibio-web` | one tokio runtime: request handlers, the poller task, per stream connection a forwarding task and a keep-alive task |
+
+All waits in the HAL core and in the control threads of the reactor
+process go through the `Clock` trait, and these threads register with the
+clock as *participants*. On the system clock that is a plain wait. On the
+virtual clock of the tests, time advances only when every participant is
+blocked in a clock wait, which makes simulated runs deterministic and lets
+a simulated day take seconds.
+
+### 11.2 Lock order
+
+"A < B" means: B may be taken while A is held, never the reverse. Locks
+not listed are leaves (nothing is taken while they are held).
+
+**Reactor process**
+
+```
+life  <  everything below               (maintenance thread: try_lock only)
+host.op < host.inner < Slot.status < Slot.timers < { ctx.state, Timeline.base }
+sink.writer < sink.fast
+adapters.st (the step lock)  <  { Store, view, sampler, known_epoch }
+status (RwLock), Store.inner, Store.hooks, sink.alerts, manual table: leaves
+```
+
+| Lock | Protects | May be held across |
+|---|---|---|
+| `Inner.life` | lifecycle: experiment, run, checkpoint writing | file and database I/O, compiling scripts, joining script threads |
+| `Inner.status` | what `status()` reports, HAL reachability | nothing: `status()` collects adapter, script and sink values first, then reads the cell |
+| `ScriptHost.op`, `.inner` | start, stop, activate, deactivate; the loaded scripts | loading scripts, spawning threads. Script and monitor threads never take them |
+| `Slot.status`, `Slot.timers` | a script's state, its timers and queued events | a handler's commit (state, timers, events) is one critical section under `timers`, so a checkpoint or a time shift sees it whole |
+| `RawAdapters.st` | leases and applied outputs as the adapters believe them | the adapter thread's HAL calls. Only the adapter thread and shutdown take it; API and script paths use the leaf locks next to it |
+| `Store.inner` | variables | nothing; hooks run after it is released |
+| `DataSink.fast` | time context, pending records, the in-memory tail | in-memory work only |
+| `DataSink.writer` | the database connection | a commit (disk I/O); taken only by lifecycle calls and the maintenance thread |
+
+**Supervisor**
+
+```
+exp_op (RwLock)  <  current  <  trust
+r.op (per reactor)  <  r.inner          hal_op  <  hal_child
+scan (one scan at a time)  <  { reactors, hal_devices }
+```
+
+`exp_op` is held (write) across a whole `create_experiment` or
+`end_experiment`, including their RPCs to the reactors; reconciliation
+takes it with `try_read` and skips a round if it is busy. `current` guards
+the cached experiment and every write of experiment metadata. `r.op`
+serialises spawn, kill and restart of one reactor process and is held
+across the termination wait of a restart. `r.inner` and `hal_child` are
+held only briefly, never across an RPC.
+
+**HAL**: state < executor queue; the bus lock covers one
+select-and-transfer burst and is never held across a sleep
+([hal.md](hal.md), "Threads, executor and locking").
+
+**Web**: std mutexes are held only in synchronous sections, never across
+an `await`; the semaphores of the two lanes are never nested.
+
+### 11.3 Invariants and conventions
+
+1. **One owner per thing.** Only the HAL touches the bus. Only the
+   supervisor writes the experiment row and the pointer. A reactor process
+   writes only its own device's rows. Only the adapter thread drives
+   outputs.
+2. **One live process per device.** A reactor process holds its lock file
+   for life; the supervisor adopts the holder or waits for it to be gone.
+3. **Time through the clock.** Waits go through `Clock::wait_until` with a
+   `Signal`. Intervals, deadlines and experiment time use monotonic time;
+   wall time is only for timestamps.
+4. **No lost wake-up.** The setter sets its flag, then raises the signal;
+   the waiter clears the signal, then checks the flag, then waits. Used by
+   script threads (stop), the monitor, the adapters and the maintenance
+   thread.
+5. **`Timeout` and `Unavailable` mean "unknown".** Never retry blindly;
+   read the state again.
+6. **On goes stale, off never does** (section 3.2).
+7. **No API call waits for a script.** The longest wait is an activation
+   that gives a just-deactivated script's thread up to 2 s to unwind, and
+   otherwise asks the caller to try again.
+8. **Script and adapter threads never wait for the disk.** Records get
+   their sequence number, times and segment in one short critical section
+   in memory; the maintenance thread writes them later.
+9. **A checkpoint is committed with the records it covers**, in one
+   transaction, so the control state on disk never claims more or less
+   than the data next to it.
+10. **Effects of a handler apply on success, together** (section 6.6).
+11. **The status lock is a leaf**, so `status` and `ping` answer while
+    other threads sit in HAL calls. The supervisor's liveness decision
+    uses `ping`.
+12. **Store hooks run without the store lock** and must not block.
+13. **A poisoned mutex is not fatal**: guards are recovered. Panics are
+    handled where they matter: caught in RPC handlers and in native script
+    functions; a panic of the coordinator or adapter thread, or of any HAL
+    thread, aborts the process so that it is restarted clean.
+14. **Virtual clock**: a participant never blocks on something that only
+    the passing of virtual time can release, except through the clock.
+
+### 11.4 Timing constants
+
+The constants that matter across components. Values in the safety
+configuration are the defaults of both profiles unless noted.
+
+| Constant | Value | Where | Purpose |
+|---|---|---|---|
+| RPC deadlines `DEFAULT` / `MEASURE` / `SCAN` / `STOP` / `LONG` | 30 / 60 / 60 / 120 / 120 s | `chibio-rpc/src/lib.rs` `deadlines` | free a caller from a hung peer |
+| `LIVENESS` | 10 s | same | deadline of the supervisor's polls |
+| `EVENT_WAIT_MARGIN` | 10 s | same | added to `max_wait` of `wait_events` |
+| `MAX_EVENT_WAIT` | 30 s | `chibio-api/src/hal.rs` | longest long poll |
+| connect timeout | 1 s | `chibio-rpc/src/client.rs` `ClientOptions` | |
+| `MAX_IN_FLIGHT_PER_CHANNEL` | 32 | `chibio-rpc/src/server.rs` | requests per connection |
+| watchdog toggle | 50 ms high, 150 ms low | `chibio-api/src/safety.rs` | legacy timing |
+| watchdog boot wait | 2 s | same | reactors need power before the first bus access |
+| `safety_tick` | 250 ms | `chibio-api/src/hal.rs` `HalConfig` | backstop period of the HAL's safety thread |
+| `executor_stuck_after` / `bus_fault_after` | 5 s / 10 s | same | when the HAL stops the watchdog |
+| `default_lease` (`min` / `max`) | 30 s (1 / 120 s) | `SafetyConfig` | lease duration; the adapters renew at a third |
+| `max_heat_ttl` | 120 s (test: 30 s) | `SafetyConfig` | the adapters use min(this, 30 s), refreshed every 10 s |
+| `max_uv_ttl` | 120 s | `SafetyConfig` | likewise |
+| `max_pump_run` / `max_pulse` | 300 s / 3600 s | `SafetyConfig` | longest HAL-timed action |
+| `interlock_read_interval` | 2 s | `SafetyConfig` | IR reads while heating |
+| adapter `sample_interval` / `retry_interval` | 10 s / 2 s | `chibio-control/src/adapters/mod.rs` `AdapterConfig` | temperatures; retry after a failed HAL call |
+| pump period | 63 s | `adapters/vars.rs` `DEFAULT_PUMP_PERIOD_S` | slow PWM (legacy: 60 s × 1.05) |
+| `poll_interval` | 2 s | `coordinator/mod.rs` `CoordinatorConfig` | HAL and clock-trust poll of a reactor process |
+| `HAL_POLL_DEADLINE` | 3 s | `chibio-control/src/main.rs` | deadline of those HAL polls |
+| `HAL_POLL_FAILURES` | 3 | `coordinator/mod.rs` | failed polls before a pause (a refused connection pauses at once) |
+| `manual_session_ttl` | 10 s | `CoordinatorConfig` | dead-man switch |
+| handler deadline | period, or 600 s (`after_deadline`) | `runtime/mod.rs` `Limits` | |
+| `max_failures` | 3 | same | failed runs in a row |
+| `STALL` | 30 s | `runtime/host.rs` | script thread without progress |
+| `POLL_WAIT` | 2 s | same | `max_wait` of the completion poller |
+| `flush_interval_s` | 60 s | `storage/mod.rs` `StorageConfig` | commit of records and checkpoint |
+| `wal_checkpoint_interval_s` | 900 s | same, and `--wal-checkpoint-interval` | durability tick |
+| `SHUTDOWN_LIFE_WAIT` / `SHUTDOWN_BOUND` / `RELEASE_BOUND` | 10 / 25 / 5 s | `coordinator/mod.rs`, `chibio-control/src/main.rs` | bounded shutdown of a reactor process |
+| `--ping-interval` / `--max-poll-failures` | 5 s / 6 | `chibio-supervisor/src/main.rs` | liveness of children |
+| `stop_grace` | 30 s | same | SIGTERM to SIGKILL for an unresponsive or restarted child |
+| shutdown waits | 45 s reactors, 30 s HAL | `supervisor.rs` `shutdown` | |
+| `--hal-ready-timeout` / `--reactor-ready-timeout` | 120 s / 600 s | `main.rs` | a new child must answer |
+| respawn back-off | 1 s doubling to `--max-backoff` 60 s; reset after 60 s uptime | `children.rs` `Backoff` | |
+| `--rescan-interval` | 60 s | `main.rs` | periodic scan |
+| clock trust loop / commit-time scan | 2 s / 60 s | `supervisor.rs` `time_loop` | |
+| `TimeoutStopSec` / `RestartSec` | 120 s / 2 s | `deploy/chibio-control.service` | systemd |
+| `POLL_INTERVAL` / `REFRESH` | 1 s / 10 s | `chibio-web/src/stream.rs` | poller; forced re-send |
+| `KEEPALIVE_INTERVAL` | 3 s | `chibio-web/src/manual.rs` | manual session renewal |
+| `GUARDS` / `MAX_FAN_OUT` / `URGENT_GUARDS` / `ACQUIRE_TIMEOUT` | 10 / 3 / 1 / 5 s | `chibio-web/src/backend.rs` | in-flight limit per connection |
+
+How they fit together:
+
+* Renewal periods are a third of what they renew (lease 30 s / 10 s,
+  manual session 10 s / 3 s), so two renewals may fail before anything
+  expires.
+* A reactor process notices a dead HAL at its next poll (≤ 2 s) and a hung
+  one after three polls (about 15 s). The supervisor decides that a child
+  hangs after six failed polls, which takes 30 s or more, and then allows
+  30 s for a clean exit. The slower, coarser mechanism never fires before
+  the finer one has had its chance.
+* The chain of shutdown bounds is nested: reactor process 25 s <
+  supervisor's grace 30 s (restart) and 45 s (shutdown) < systemd 120 s.
+* RPC deadlines (30 s and more) are an order of magnitude above normal
+  call durations (milliseconds; a measurement a few seconds), so they fire
+  only on a real hang.
+
+### 11.5 What happens when something dies or hangs
+
+| Event | Effect on hardware | Effect on the experiment | Recovery |
+|---|---|---|---|
+| A script throws, or exceeds a limit | none while it stays healthy; after the third failed run in a row its outputs go off | the run's effects are discarded; other scripts continue | `script_error` record and alert; after three: `Failed`, the user activates it again |
+| A script hangs | its outputs go off when the monitor fails it (handler deadline, or 30 s stall) | other scripts continue | as above |
+| A reactor process crashes | its outputs go off: at the latest by lease (30 s) and heater TTL, in practice at the respawn about 1 s later (`force_release`); HAL-timed pump runs end on time | records and control state since the last commit (≤ 60 s) are lost; other reactors are not affected; manual sessions end | the supervisor respawns it; it resumes from the checkpoint with a new time segment and re-applies the outputs |
+| A reactor process hangs | outputs stay as long as its adapter thread still renews them; otherwise off by lease and TTL | — | the supervisor's ping fails 6 times: SIGTERM, then SIGKILL, then as above |
+| `chibio-hal` crashes or is killed | the watchdog stops: every reactor loses power | every reactor process pauses at its next poll; scripts keep their state | the supervisor respawns the HAL (back-off 1 s to 60 s); it boots, scans and initialises the chips; the reactor processes see a new HAL instance, take new leases, re-apply all outputs and continue |
+| `chibio-hal` hangs | the HAL stops its own watchdog when an executor is stuck for 5 s or the bus is unusable for 10 s; if the whole process is stuck the watchdog thread stops with it | reactor processes pause after three failed polls | the supervisor's `health` poll fails 6 times: SIGTERM, then SIGKILL, then as above |
+| One reactor faults on the bus, or is unplugged | the HAL switches it off (`Faulted` / `Absent`); the others continue | that reactor's run pauses | resumes by itself when the device is Ready again, in any slot |
+| `chibio-web` dies | none, except that manual outputs go off after 10 s | none | systemd restarts it; browsers reconnect by themselves and get a new manual session |
+| A browser closes or loses the network | its manual outputs go off after 10 s | none | — |
+| `chibio-supervisor` dies | none | control continues: HAL and reactor processes keep running. Meanwhile no child is restarted, nothing is scanned, no experiment can be created or ended; reactor processes take the clock trust from the NTP flag file and make their commits durable themselves | systemd restarts it; it adopts the running children |
+| The database cannot be written | none | records stay in memory and the commit is retried; an alert is raised | — |
+| Power loss, or the controller reboots | everything off | commits since the last durability tick can be lost (see "Experiments and data"); the wall clock is untrusted until NTP or a user confirms it | systemd starts the stack; reactors that had joined resume from their last durable checkpoint, with timestamps marked tentative until the clock is confirmed (see "Time") |
+
+No path was found on which a timeout or a crash leaves an output *on*:
+every failure ends in the safe direction for the hardware. The cost of a
+failure is paid by the experiment (a pause, a gap), which is why the
+timeouts above are chosen not to fire on components that are merely slow.
+
+---
+
+## 12. Testing
+
+The design goal "testable without hardware" shapes the code: hardware
+behind `Backend`/`SlotBackend`, the HAL behind `Controller`/`Reactor`, time
+behind `Clock`, the clock trust behind a trait, storage behind a path.
+How to run everything is in [DEVELOPMENT.md](DEVELOPMENT.md).
+
+Results of runs on the device are kept in [measurements/](measurements/):
+the on-device validation (soak, flash writes, kill tests, watchdog timing,
+load; the scripts are in `tools/validation/`) and the thermostat's
+convergence. What is not tested yet is listed in [todos.md](todos.md),
+"Tests and tooling" and "Before production use".
+
+| Level | What is tested | With | Where |
+|---|---|---|---|
+| Unit | types and their JSON forms, the store, the adapters, timers, the database writer and readers (including crashes in the middle of commits), clock corrections, CSV export | plain `cargo test` | `#[cfg(test)]` modules and `tests/` of each crate |
+| Golden traces | the chip drivers produce the same I2C register sequences and decoded values as the legacy program | a fake bus (`chibio-hal/src/fake.rs`) replaying traces recorded from the unmodified legacy `app.py` | `crates/chibio-hal/tests/golden.rs`, `tests/fixtures/golden/` |
+| Characterisation | the control math of the standard scripts (thermostat, OD regulation, zigzag) gives the same outputs as the legacy functions | vectors exported from the legacy program | `chibio-control/src/runtime/tests/std_scripts.rs`, `tests/fixtures/vectors/` |
+| HAL core | leases, TTLs, interlock, envelope, fault model, scan, power-cycle escalation, timing of pump stops, concurrency | the simulator backend on a virtual clock, with fault injection | `crates/chibio-hal-core/tests/`, `crates/chibio-hal/tests/` |
+| Reactor runtime | scripts → store → adapters → HAL core → simulator: lifecycle, activation, failures, resume after a crash with and without a trusted clock, manual sessions, history | in-process, virtual clock; a dropped `Coordinator` behaves like a crash | `chibio-control/src/coordinator/tests/`, `runtime/tests/` |
+| RPC | round trips, deadlines, error mapping, reconnects, the in-flight limit, latency | fake implementations of the traits over real sockets | `crates/chibio-rpc/tests/` |
+| Web | every route, the stream protocol, manual sessions, the lanes | a fake supervisor and fake reactors served over real RPC sockets | `crates/chibio-web/tests/` |
+| Full stack | the real binaries as processes on the simulator: kill −9 of a reactor process, the HAL and the supervisor; adoption; clean restart; end and export; clock trust; pointer repair | `chibio-supervisor --backend sim` | `crates/chibio-supervisor/tests/full_stack.rs` |
+| Script tests | a user's script before it is used | `chibioctl script test <file> --sim <duration>`: the whole reactor runtime on an in-process simulator and virtual clock; hours run in seconds. See [controlscripts.md](controlscripts.md), "Testing a script" | `crates/chibioctl/src/scripttest.rs` |
+| On the device | the cross-compiled test binaries; hardware tests against real reactors, under the device rules | `deploy/device-test.sh`; hardware tests are `#[ignore]`d by default and hold the hardware lock | device |
+
+**The legacy harness** (`tools/legacy_harness/`) imports the unmodified
+legacy `app.py` on a development machine with fake hardware modules and
+exports two kinds of reference data: register-level I2C traces of its
+hardware functions, and input/output vectors of its control functions.
+The export is deterministic; `export.py --check` verifies that the
+committed fixtures match a fresh run. This is what "close to legacy" is
+checked against: given similar culture behaviour, the legacy program and
+this one produce identical or very similar control output.
+
+**The simulator** (`chibio-sim`) models what the control loops react to:
+logistic growth depending on temperature, dilution by pump run time,
+optical density through the legacy calibration curve (so a controller
+using the legacy formulas recovers the true density), LED light and
+fluorescence in the spectrometer bands, and a first-order thermal model
+with the three thermometers. It can inject faults: unplug and replug,
+NACKs, bus jams, power loss. Because it sits *below* the HAL core,
+simulated runs exercise the real leases, TTLs, interlock and envelope.
+
+**Rules for tests that heat** on real hardware are part of the device
+rules: the test profile only (the test checks `health().safety.profile`
+and refuses otherwise), targets at most 35 °C, an own hard cut-off.
+
+---
+
+## 13. Design decisions and their reasons
+
+| Decision | Reason |
+|---|---|
+| The web UI and experiment control are separate processes | In the legacy program the web server's worker timeout could kill running experiments, and hardware was initialised when the web module was imported. A stateless web service can be restarted freely |
+| One process (the HAL) owns the bus | All reactors share one multiplexed bus; two processes switching the multiplexer corrupt each other's transfers. A single owner serialises access without locks between processes and is the natural owner of the watchdog |
+| The HAL offers coarse, atomic operations, not register access | Multi-step protocols (select, configure, integrate, read, restore lights) must not interleave with other clients. Atomic operations per reactor remove the need for a client-side lock that could leak |
+| The HAL is a safety layer, not a control layer; the thermostat is a script | Control policy in the single point of failure would be untestable without hardware. The HAL only guarantees that the heater goes off if its controller stops |
+| Leases per resource, not per reactor | A control loop leases exactly what it drives. If it dies, only its outputs go safe; the other loops on the same reactor continue |
+| Every output is bounded in time (lease, TTL, timed runs) | A crashed or hung client must not leave an actuator on. In the legacy program a silently dead thread did |
+| One process per reactor | Fault isolation: a wedged or crashed reactor process is restarted without touching the others. Memory is not a constraint |
+| A supervisor binary instead of one systemd unit per process | Fewer units to install; one place for restart policy, scanning, the experiment and the clock trust. Children survive a supervisor crash and are adopted |
+| On a normal stop, everything is switched off | The watchdog cuts the power anyway when the HAL exits; an explicit all-off makes the state unambiguous |
+| A reactor is identified by its device ID, not its slot | Data and control state follow the vessel when cables are replugged during a days-long experiment |
+| Rust for the system | No garbage-collection pauses near the watchdog, small static binaries, strong typing where safety lives. Cross-compiling for the device is routine |
+| Static musl binaries | Independent of the old glibc on the device |
+| Rhai for the control loops | Embedded and sandboxed (no files, no network, cannot crash the host), with operation and size limits; scripts can be edited and tested without rebuilding. All control loops, including the standard ones, use the same mechanism users have |
+| Scripts access device variables directly (`heater.duty = u`) | Reads like the control law it implements; every write is still checked against ownership, type and range |
+| One standard `cycle` script for measuring and regulating the density | The steps of a cycle (stop stirring, settle, measure, dose, mix) are one sequence; splitting it needs more coordination than it saves |
+| Event-driven scripts without `sleep`; effects apply on return | A sleeping handler cannot be interrupted, checkpointed or deadline-checked cleanly, and it guesses when a pump has finished. Handlers as short transactions make failure and resume simple |
+| Missed timer runs execute once | After downtime a loop should act on the current state once, knowing how much time passed, not replay every missed tick |
+| Script sources are snapshotted when a reactor joins | An experiment must not change behaviour because somebody edited the library; the data stays attributable to the code that produced it |
+| Reactors join an experiment once; scripts are switched individually | Experiments have phases that need different controllers while time and recording run through; manual control must stay possible for unowned actuators |
+| A manual command for an actuator that a script owns is refused, naming the owner | Two writers on one actuator produce behaviour nobody intended; the user gets a clear reason |
+| Manual control lives only while a client is connected | A browser that crashes during a manual pump run must not leave the pump running |
+| tarpc over Unix sockets, JSON codec | Typed services generated from traits, deadlines on every call, readable traffic; no hand-written framing. Pinned, because the library is pre-1.0 |
+| No automatic retries in the RPC layer; generous deadlines | Operations are not idempotent. Deadlines that fire on a slow but working component caused repeated doses and failed scripts; safety does not depend on deadlines |
+| No server push between processes; polling and one long poll | Simple to reason about on restart and reconnect; the load is a handful of calls per second |
+| One SQLite database per experiment, in WAL mode, with one durability sync every 15 min | Records and control checkpoint commit atomically in one transaction; far fewer flash writes than files synced every minute; data readable with standard tools during a run. A crash of any process loses nothing committed; only a power loss can cost the minutes since the last sync, which is acceptable for a controller that falls back to a slightly older state |
+| Checkpoints ride in the regular commit (every 60 s), forced only at join, leave, resume and shutdown | The time scale of the experiments is minutes; extra commits cost flash writes without changing what a resume can do |
+| CSV only as an export | The stored form keeps types, events and time corrections; CSV is derived on demand |
+| After a restart with an untrusted clock: resume at once, assume a zero gap, mark timestamps tentative, correct them later | A culture must not wait for a network time server. Control uses monotonic time; only the timestamps need the wall clock, and they can be corrected when it is known |
+| A confirmed time sets the system clock | One notion of wall time on the device, for logs and data alike, instead of an application-level offset |
+| The hardware watchdog timing is the legacy one | Its trip time is a property of the hardware; the legacy values are known to work |
+| A thermal interlock and an actuator envelope in the HAL, with a mandatory test profile by default | Protection of the hardware and the cultures must not depend on any script being right. The test profile keeps development and testing well below damaging temperatures |
+| Control loops and device handling stay close to the legacy program, including its quirks | The quirks very often fix a real hardware issue. Suspected improvements are collected ([todos.md](todos.md)) rather than applied silently |
+| The UI holds no business logic | One place for every rule (the backend), usable alike from the browser, `chibioctl` and scripts; the UI cannot disagree with the controller about the state |
+| The browser app has no build step | The device and its users have no JavaScript toolchain; a file can be edited and reloaded |
+| No compatibility, for now | The software has no installed base: database schemas, checkpoints, RPC and HTTP interfaces and scripts may change freely between versions. This will change once it is in production use |
+| No software upgrades during an experiment | In-flight state (checkpoints, timers, script memory) never has to survive a version change |
+| No authentication | The device is operated on a trusted laboratory network |
