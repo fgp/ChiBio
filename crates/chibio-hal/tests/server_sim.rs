@@ -253,6 +253,58 @@ fn a_jammed_slot_is_quarantined_and_reprobed() {
 }
 
 #[test]
+fn fault_injection_and_snapshot_over_rpc() {
+    use chibio_api::backend::TempSensor;
+    use chibio_api::fault::{FailKind, FaultKind, FaultSpec, FaultTarget, Schedule, SensorFault};
+    let dir = tempfile::tempdir().unwrap();
+    let hal = server::start_sim(Default::default(), &SimOptions::default(), dir.path()).unwrap();
+    let client = HalClient::new(hal.socket().to_path_buf());
+    let m0 = ready(&client, Slot::M0).device_id;
+    let m2 = ready(&client, Slot::M2).device_id;
+
+    // Ground truth.
+    let snap = client.sim_snapshot(&m0).unwrap();
+    assert_eq!((snap.device.clone(), snap.slot, snap.powered), (m0.clone(), Slot::M0, true));
+    assert_eq!(snap.outputs.len(), 13);
+    assert_eq!(snap.pumps.len(), 4);
+    client.sim_set_od(&m0, 0.7).unwrap();
+    assert!((client.sim_snapshot(&m0).unwrap().od - 0.7).abs() < 0.01);
+
+    // A fixed IR reading, by device: the HAL flags 1000 as a glitch.
+    let spec = FaultSpec::new(
+        FaultTarget::Device { device: m2.clone() },
+        FaultKind::Sensor { sensor: TempSensor::Ir, fault: SensorFault::Fixed { value: 1000.0 } },
+    );
+    let id = client.fault_inject(spec.clone()).unwrap();
+    let list = client.fault_list().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!((list[0].id, &list[0].spec), (id, &spec));
+    assert!(client.device(&m2).read_temperatures().unwrap().ir_glitch);
+    assert!(!client.device(&m0).read_temperatures().unwrap().ir_glitch);
+
+    // Slot jam by slot, count-limited failure on the bus, bad spec refused.
+    let jam = client.fault_inject(FaultSpec::new(FaultTarget::Slot { slot: Slot::M0 }, FaultKind::Jam)).unwrap();
+    assert!(jam > id);
+    let bad = FaultSpec::new(FaultTarget::Bus, FaultKind::Jam).with_schedule(Schedule::with_probability(2.0));
+    assert!(matches!(client.fault_inject(bad), Err(HalError::InvalidArgument { .. })));
+    let unsupported = FaultSpec::new(FaultTarget::Bus, FaultKind::Jam).with_schedule(Schedule::for_duration(Duration::from_secs(1)));
+    assert!(matches!(client.fault_inject(unsupported), Err(HalError::InvalidArgument { .. })));
+    let unknown = FaultSpec::new(
+        FaultTarget::Device { device: chibio_api::DeviceId::new("999").unwrap() },
+        FaultKind::Fail { failure: FailKind::Bus, only: None },
+    );
+    assert!(matches!(client.fault_inject(unknown), Err(HalError::InvalidArgument { .. })));
+    assert_eq!(client.fault_list().unwrap().len(), 2);
+
+    // Clear one, then the rest.
+    assert_eq!(client.fault_clear(Some(jam)).unwrap(), 1);
+    assert_eq!(client.fault_clear(Some(jam)).unwrap(), 0);
+    assert_eq!(client.fault_clear(None).unwrap(), 1);
+    assert!(client.fault_list().unwrap().is_empty());
+    assert!(!client.device(&m2).read_temperatures().unwrap().ir_glitch);
+}
+
+#[test]
 fn invalid_configs_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let write = |name: &str, text: &str| {

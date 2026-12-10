@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use chibio_api::clock::EpochMs;
 use chibio_api::control::*;
+use chibio_api::fault::FaultId;
 use chibio_api::hal::*;
 use chibio_api::ids::*;
 use chibio_api::vars::Value;
@@ -56,6 +57,13 @@ fn hal_every_method() {
     let st = client.reprobe_slot(Slot::M5).unwrap();
     assert_eq!(st, SlotStatus { slot: Slot::M5, content: SlotContent::Jammed { device_id: Some(m2()), retry_in_s: u64::MAX } });
 
+    // Simulator-only admin calls
+    assert_eq!(client.fault_inject(fault_spec()).unwrap(), FaultId(7));
+    assert_eq!(client.fault_clear(Some(FaultId(7))).unwrap(), 2);
+    assert_eq!(client.fault_clear(None).unwrap(), 2);
+    assert_eq!(client.fault_list().unwrap(), vec![active_fault()]);
+    assert_eq!(client.sim_snapshot(&id).unwrap(), sim_snapshot(&id));
+
     let id = id.to_string();
     let expect = vec![
         "devices".to_string(),
@@ -82,6 +90,11 @@ fn hal_every_method() {
         format!("reset_fault {}", m2()),
         format!("reset_heater_lock {id}"),
         "reprobe_slot M5".into(),
+        format!("fault_inject {:?}", fault_spec()),
+        "fault_clear Some(FaultId(7))".into(),
+        "fault_clear None".into(),
+        "fault_list".into(),
+        format!("sim_snapshot {id}"),
     ];
     assert_eq!(hal.beh.calls(), expect);
 }
@@ -291,4 +304,33 @@ fn dto_json_roundtrip() {
     rt(&Some(experiment_info(false)));
     // the Duration *arguments* use serde's default form
     assert_eq!(serde_json::to_string(&Duration::from_millis(1500)).unwrap(), r#"{"secs":1,"nanos":500000000}"#);
+}
+
+#[test]
+fn fault_dtos_json_shape() {
+    use chibio_api::fault::{FaultKind, FaultSpec, FaultTarget, Schedule};
+    // Minimal JSON: the schedule defaults to "always".
+    let spec: FaultSpec = serde_json::from_str(r#"{"target":{"kind":"slot","slot":"M3"},"fault":{"kind":"jam"}}"#).unwrap();
+    assert_eq!(spec, FaultSpec::new(FaultTarget::Slot { slot: Slot::M3 }, FaultKind::Jam));
+    assert!(spec.schedule.is_always() && spec.validate().is_ok());
+    let spec: FaultSpec = serde_json::from_str(
+        r#"{"target":{"kind":"bus"},"fault":{"kind":"fail","failure":"nack","only":"set_output"},"schedule":{"probability":0.5,"duration":2.5}}"#,
+    )
+    .unwrap();
+    assert_eq!(spec.schedule, Schedule { probability: 0.5, duration: Some(Duration::from_millis(2500)), ..Schedule::always() });
+    // Full spec round-trips through JSON.
+    let s = fault_spec();
+    assert_eq!(serde_json::from_str::<FaultSpec>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
+}
+
+#[test]
+fn fault_spec_validation() {
+    use chibio_api::fault::{FaultKind, FaultSpec, FaultTarget, Schedule};
+    let bus = FaultTarget::Bus;
+    assert!(FaultSpec::new(bus.clone(), FaultKind::BusUnusable).validate().is_ok());
+    assert!(FaultSpec::new(FaultTarget::Slot { slot: Slot::M0 }, FaultKind::BusUnusable).validate().is_err());
+    assert!(FaultSpec::new(bus.clone(), FaultKind::Unpowered).validate().is_err());
+    assert!(FaultSpec::new(bus.clone(), FaultKind::Jam).validate().is_ok());
+    assert!(FaultSpec::new(bus.clone(), FaultKind::Jam).with_schedule(Schedule::with_probability(1.5)).validate().is_err());
+    assert!(FaultSpec::new(bus, FaultKind::Jam).with_schedule(Schedule::next(0)).validate().is_err());
 }

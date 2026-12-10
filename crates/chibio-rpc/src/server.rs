@@ -31,6 +31,7 @@ use std::time::Instant;
 
 use chibio_api::clock::EpochMs;
 use chibio_api::control::*;
+use chibio_api::fault::{ActiveFault, FaultId, FaultSpec, SimSnapshot};
 use chibio_api::hal::*;
 use chibio_api::ids::*;
 use chibio_api::time::TimeStatus;
@@ -271,6 +272,18 @@ impl HalService for HalServer {
     }
     async fn sim_set_od(self, ctx: Context, device: DeviceId, od: f64) -> HalResult<()> {
         blocking(&ctx, Run::Mutate, move || self.admin.sim_set_od(&device, od)).await
+    }
+    async fn fault_inject(self, ctx: Context, spec: FaultSpec) -> HalResult<FaultId> {
+        blocking(&ctx, Run::Mutate, move || self.admin.fault_inject(spec)).await
+    }
+    async fn fault_clear(self, ctx: Context, id: Option<FaultId>) -> HalResult<u32> {
+        blocking(&ctx, Run::Mutate, move || self.admin.fault_clear(id)).await
+    }
+    async fn fault_list(self, ctx: Context) -> HalResult<Vec<ActiveFault>> {
+        blocking(&ctx, Run::Read, move || self.admin.fault_list()).await
+    }
+    async fn sim_snapshot(self, ctx: Context, device: DeviceId) -> HalResult<SimSnapshot> {
+        blocking(&ctx, Run::Read, move || self.admin.sim_snapshot(&device)).await
     }
 }
 

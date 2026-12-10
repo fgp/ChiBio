@@ -377,3 +377,20 @@ fn spectrum_rejects_bad_requests() {
     ));
     assert!(shots(&r).is_empty());
 }
+
+/// The fault-injection admin calls are simulator-only: a backend that keeps
+/// the `Backend` defaults (as the real one does) is refused with
+/// `InvalidArgument` and nothing changes.
+#[test]
+fn fault_injection_is_refused_without_a_simulator() {
+    use chibio_api::fault::{FaultKind, FaultSpec, FaultTarget};
+    let r = rig(vec![(Slot::M0, MockReactor::new(ID0))]);
+    let spec = FaultSpec::new(FaultTarget::Slot { slot: Slot::M0 }, FaultKind::Jam);
+    assert!(matches!(r.hal.fault_inject(spec), Err(HalError::InvalidArgument { .. })));
+    assert!(matches!(r.hal.fault_clear(None), Err(HalError::InvalidArgument { .. })));
+    assert!(matches!(r.hal.fault_list(), Err(HalError::InvalidArgument { .. })));
+    assert!(matches!(r.hal.sim_snapshot(&id(ID0)), Err(HalError::InvalidArgument { .. })));
+    // A malformed spec is refused whatever the backend.
+    let bad = FaultSpec::new(FaultTarget::Bus, FaultKind::Unpowered);
+    assert!(matches!(r.hal.fault_inject(bad), Err(HalError::InvalidArgument { .. })));
+}

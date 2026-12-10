@@ -926,6 +926,34 @@ impl<B: Backend> HalAdmin for HalCore<B> {
         })
     }
 
+    fn fault_inject(&self, spec: chibio_api::fault::FaultSpec) -> HalResult<chibio_api::fault::FaultId> {
+        self.inner.check_running()?;
+        spec.validate().map_err(HalError::invalid)?;
+        self.inner.backend.fault_inject(spec).map_err(sim_admin_error)
+    }
+
+    fn fault_clear(&self, id: Option<chibio_api::fault::FaultId>) -> HalResult<u32> {
+        self.inner.check_running()?;
+        self.inner.backend.fault_clear(id).map_err(sim_admin_error)
+    }
+
+    fn fault_list(&self) -> HalResult<Vec<chibio_api::fault::ActiveFault>> {
+        self.inner.check_running()?;
+        self.inner.backend.fault_list().map_err(sim_admin_error)
+    }
+
+    fn sim_snapshot(&self, device: &DeviceId) -> HalResult<chibio_api::fault::SimSnapshot> {
+        self.inner.check_running()?;
+        let slot = {
+            let st = self.inner.lock();
+            st.device(device)?.slot.ok_or_else(|| HalError::Absent { device_id: device.clone() })?
+        };
+        self.inner.backend.sim_snapshot(slot).map_err(|e| match e {
+            BackendError::NoDevice { .. } => HalError::Absent { device_id: device.clone() },
+            e => sim_admin_error(e),
+        })
+    }
+
     /// "Re-probe now" (research/FORK-ROBUSTNESS.md §6.5): runs the scan steps for `slot`
     /// even if it is quarantined and its back-off has not elapsed (or it is
     /// manual-re-admission only).
@@ -949,5 +977,15 @@ impl<B: Backend> HalAdmin for HalCore<B> {
             .into_iter()
             .find(|s| s.slot == slot)
             .ok_or_else(|| HalError::invalid(format!("slot {slot} not served by this backend")))
+    }
+}
+
+/// Maps the error of a simulator-only backend call (fault injection,
+/// snapshot) to the HAL error: refusals are `InvalidArgument`.
+fn sim_admin_error(e: BackendError) -> HalError {
+    match e {
+        BackendError::Unsupported { detail } | BackendError::InvalidArgument { detail } => HalError::invalid(detail),
+        BackendError::NoDevice { detail } => HalError::invalid(detail),
+        e => HalError::Internal { message: e.to_string() },
     }
 }

@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use chibio_api::clock::EpochMs;
 use chibio_api::control::*;
+use chibio_api::fault::{ActiveFault, FaultId, FaultSpec, SimSnapshot};
 use chibio_api::hal::*;
 use chibio_api::ids::*;
 use chibio_api::time::TimeStatus;
@@ -295,6 +296,10 @@ async_client! {
     reset_heater_lock(device: DeviceId) -> () = DEFAULT;
     reprobe_slot(slot: Slot) -> SlotStatus = SCAN;
     sim_set_od(device: DeviceId, od: f64) -> () = DEFAULT;
+    fault_inject(spec: FaultSpec) -> FaultId = DEFAULT;
+    fault_clear(id: Option<FaultId>) -> u32 = DEFAULT;
+    fault_list() -> Vec<ActiveFault> = DEFAULT;
+    sim_snapshot(device: DeviceId) -> SimSnapshot = DEFAULT;
 }
 
 impl AsyncHalClient {
@@ -497,6 +502,19 @@ impl HalAdmin for HalClient {
     fn sim_set_od(&self, device: &DeviceId, od: f64) -> HalResult<()> {
         let device = device.clone();
         self.run(|c| async move { c.sim_set_od(device, od).await })
+    }
+    fn fault_inject(&self, spec: FaultSpec) -> HalResult<FaultId> {
+        self.run(|c| async move { c.fault_inject(spec).await })
+    }
+    fn fault_clear(&self, id: Option<FaultId>) -> HalResult<u32> {
+        self.run(|c| async move { c.fault_clear(id).await })
+    }
+    fn fault_list(&self) -> HalResult<Vec<ActiveFault>> {
+        self.run(|c| async move { c.fault_list().await })
+    }
+    fn sim_snapshot(&self, device: &DeviceId) -> HalResult<SimSnapshot> {
+        let device = device.clone();
+        self.run(|c| async move { c.sim_snapshot(device).await })
     }
 }
 

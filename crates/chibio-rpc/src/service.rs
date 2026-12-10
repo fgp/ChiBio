@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use chibio_api::clock::EpochMs;
 use chibio_api::control::*;
+use chibio_api::fault::{ActiveFault, FaultId, FaultSpec, SimSnapshot};
 use chibio_api::hal::*;
 use chibio_api::ids::*;
 use chibio_api::time::TimeStatus;
@@ -45,6 +46,10 @@ pub trait HalService {
     async fn reset_heater_lock(device: DeviceId) -> HalResult<()>;
     async fn reprobe_slot(slot: Slot) -> HalResult<SlotStatus>;
     async fn sim_set_od(device: DeviceId, od: f64) -> HalResult<()>;
+    async fn fault_inject(spec: FaultSpec) -> HalResult<FaultId>;
+    async fn fault_clear(id: Option<FaultId>) -> HalResult<u32>;
+    async fn fault_list() -> HalResult<Vec<ActiveFault>>;
+    async fn sim_snapshot(device: DeviceId) -> HalResult<SimSnapshot>;
 }
 
 /// One reactor process (`reactor-<id>.sock`): `ReactorControl`.

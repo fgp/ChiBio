@@ -175,7 +175,7 @@ impl SimBuilder {
             assert!(world.slot_of[slot.index()].is_none(), "two reactors in slot {slot}");
             world.add_reactor(slot, cfg, now);
         }
-        SimBackend { world: Arc::new(Mutex::new(world)), clock: self.clock }
+        SimBackend { world: Arc::new(Mutex::new(world)), clock: self.clock, injected: Default::default() }
     }
 }
 
@@ -363,6 +363,8 @@ impl World {
 pub struct SimBackend {
     world: Arc<Mutex<World>>,
     clock: Arc<dyn Clock>,
+    /// Faults installed through `Backend::fault_inject` (see `inject.rs`).
+    pub(crate) injected: Arc<Mutex<crate::inject::Registry>>,
 }
 
 impl std::fmt::Debug for SimBackend {
@@ -661,6 +663,22 @@ impl Backend for SimBackend {
             return Err(BackendError::InvalidArgument { detail: format!("OD {od} out of range 0..=10") });
         }
         self.with_reactor(slot, |r| r.state.od = od).ok_or_else(|| BackendError::NoDevice { detail: format!("no simulated reactor in slot {slot}") })
+    }
+
+    fn fault_inject(&self, spec: chibio_api::fault::FaultSpec) -> Result<chibio_api::fault::FaultId, BackendError> {
+        self.inject_stub(spec)
+    }
+
+    fn fault_clear(&self, id: Option<chibio_api::fault::FaultId>) -> Result<u32, BackendError> {
+        self.clear_stub(id)
+    }
+
+    fn fault_list(&self) -> Result<Vec<chibio_api::fault::ActiveFault>, BackendError> {
+        self.list_stub()
+    }
+
+    fn sim_snapshot(&self, slot: Slot) -> Result<chibio_api::fault::SimSnapshot, BackendError> {
+        self.snapshot_stub(slot)
     }
 
     fn set_watchdog_pin(&self, high: bool) -> Result<(), BackendError> {
