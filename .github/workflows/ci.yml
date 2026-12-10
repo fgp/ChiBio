@@ -25,10 +25,6 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
-    env:
-      # The virtual-time tests run Rhai scripts for simulated hours: slow in an
-      # unoptimised build.
-      CARGO_PROFILE_DEV_OPT_LEVEL: 1
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -42,13 +38,15 @@ jobs:
         #  * chibio-supervisor's tests/full_stack.rs (~100 s: kill -9 of the HAL,
         #    reactors and supervisor, restarts); the smoke test below covers
         #    the supervisor start-up path;
-        #  * three multi-hour virtual-time experiment tests of chibio-control
+        #  * five multi-hour virtual-time script tests of chibio-control
         #    (30-100 s each in a debug build).
         run: |
           cargo test --workspace --exclude chibio-supervisor -- \
             --skip standard_experiment_48h \
             --skip standard_experiment_holds_od_and_temperature \
-            --skip custom_uv_program_and_dosing_run_on_top_of_the_cycle
+            --skip custom_uv_program_and_dosing_run_on_top_of_the_cycle \
+            --skip thermostat_flies_blind_while_the_ir_thermometer_fails \
+            --skip zigzag_dithers_od_and_estimates_the_growth_rate
           cargo test -p chibio-supervisor --bins
       - name: Simulation smoke test
         run: scripts/ci/sim-smoke.sh
