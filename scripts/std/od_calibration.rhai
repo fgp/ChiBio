@@ -225,7 +225,10 @@ fn handle_tick(ev) {
         od_calibration.status = "measuring";
         od_calibration.message = "collecting readings: 0 of " + od_calibration.n_min;
     }
-    if now() < state.next_t { return; }
+    // Half a tick of slack (as in `cycle`): a tick that runs a few ms earlier
+    // on the 5 s grid than the one that started the previous measurement
+    // would otherwise wait a whole extra tick (interval 30 s -> 35 s).
+    if now() < state.next_t - TICK_S / 2.0 { return; }
     state.busy = true;
     state.sample_start = now();
     stir.level = 0.0;
