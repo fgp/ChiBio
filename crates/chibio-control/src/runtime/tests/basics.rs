@@ -5,9 +5,9 @@ use super::*;
 
 const COUNTER: &str = r#"
 export("n", #{ default: 0, record: true });
-export("target", #{ default: 30.0, min: 0.0, max: 50.0, writable: true,
+export("target", #{ default: 30.0, min: 0.0, max: 50.0, direction: "bidirectional",
                     role: "temperature_setpoint" });
-option("mode", #{ default: "on" });
+export("mode", #{ direction: "input", default: "on" });
 own(["heater"]);
 on(every(10.0), "tick");
 state.count = 0;
@@ -118,7 +118,7 @@ fn write_checks_become_script_errors() {
             "hw.stir.level = 0.2;",
             "'hw.stir.level' is not owned by this script (owner: manual:t1)",
         ),
-        ("w.mode = \"x\";", "'w.mode' is an option and read-only for the script"),
+        ("w.mode = \"x\";", "'w.mode' is an input and read-only for scripts"),
         ("hw.temp.ir = 3.0;", "'hw.temp.ir' is a sensor"),
         ("hw.heater.duty = \"a\";", "hw.heater.duty must be a number, not text"),
         ("hw.heater.duty = 1; hw.heater.duty = 0.0/0.0;", "non-finite"),
@@ -132,7 +132,7 @@ fn write_checks_become_script_errors() {
         .map(|(i, (code, _))| format!("fn h{i}(info) {{ {code} }}\non(after({i}.0), \"h{i}\");\n"))
         .collect();
     let src = format!(
-        "own([\"heater\"]);\noption(\"mode\", #{{ default: \"a\" }});\nstate.n = 0;\nstate.f = 0;\n{src}"
+        "own([\"heater\"]);\nexport(\"mode\", #{{ direction: \"input\", default: \"a\" }});\nstate.n = 0;\nstate.f = 0;\n{src}"
     );
     let h2 = harness();
     h2.set_api("hw.stir.level", 0.5);
@@ -201,7 +201,7 @@ fn top_level_rules() {
         ("own([\"led_v\"]);", "owning 'led_v' requires owning 'led_b'"),
         ("export(\"a\", #{ min: 0.0 });", "'default' is required"),
         ("export(\"a\", #{ default: 1, colour: 2 });", "unknown key 'colour'"),
-        ("export(\"a\", #{ default: 1 }); option(\"a\", #{ default: 2 });", "declared twice"),
+        ("export(\"a\", #{ default: 1 }); export(\"a\", #{ direction: \"input\", default: 2 });", "declared twice"),
         ("state.f = Fn(\"x\");", "not plain data"),
         ("fn f( {", "syntax error"),
     ];
@@ -435,9 +435,9 @@ describe(#{ title: "W", description: "does w", standard: true });
 needs(["other"]);
 needs(["other", "third"]);
 own(["stir"]);
-option("mode", #{ default: "a", choices: ["a", "b"], label: "Mode", group: "Main" });
-option("gain", #{ default: 3, choices: [1, 3, 5], advanced: true });
-option("x", #{ default: 0.5, min: 0.0, max: 1.0, step: 0.05, precision: 2, unit: "OD", plot: "OD", overview: true });
+export("mode", #{ direction: "input", default: "a", choices: ["a", "b"], label: "Mode", group: "Main" });
+export("gain", #{ direction: "input", default: 3, choices: [1, 3, 5], advanced: true });
+export("x", #{ direction: "input", default: 0.5, min: 0.0, max: 1.0, step: 0.05, precision: 2, unit: "OD", plot: "OD", overview: true });
 export("n", #{ default: 0, label: "Count", group: "Status", advanced: true });
 "##,
         )])
@@ -466,28 +466,50 @@ export("n", #{ default: 0, label: "Count", group: "Status", advanced: true });
     assert!(w("w.gain", Value::Int(5)).is_ok());
 }
 
+/// `direction` decides who sets a variable.
+#[test]
+fn the_direction_of_a_variable_decides_who_sets_it() {
+    let h = harness();
+    h.run(&[(
+        "a",
+        r#"export("inp", #{ direction: "input", default: 1.0 });
+           export("outp", #{ default: 1.0 });
+           export("both", #{ type: "variable", direction: "bidirectional", default: 1.0 });"#,
+    )]);
+    let ok = |n: &str, w: Writer| h.store.write(n, Value::Float(2.0), w).is_ok();
+    for (name, user, owner, other) in
+        [("a.inp", true, false, false), ("a.outp", false, true, false), ("a.both", true, true, true)]
+    {
+        assert_eq!(h.store.meta(name).unwrap().writable, user, "{name}");
+        assert_eq!(ok(name, Writer::Api), user, "{name}: the user");
+        assert_eq!(ok(name, Writer::Script("a")), owner, "{name}: its script");
+        assert_eq!(ok(name, Writer::Script("b")), other, "{name}: another script");
+    }
+}
+
 #[test]
 fn bad_presentation_metadata_is_a_load_error() {
     let h = harness();
     for (decl, want) in [
-        (r#"option("a", #{ default: "x", choices: [] });"#, "must not be empty"),
-        (r#"option("a", #{ default: "x", choices: ["y"] });"#, "invalid default"),
-        (r#"option("a", #{ default: "x", choices: [1] });"#, "variable's type"),
-        (r#"option("a", #{ default: true, choices: [true] });"#, "variable's type"),
-        (r#"option("a", #{ default: "x", choices: "x" });"#, "must be an array"),
-        (r#"option("a", #{ default: "x", step: 1.0 });"#, "only allowed for numbers"),
-        (r#"option("a", #{ default: 1.0, step: 0.0 });"#, "must be positive"),
-        (r#"option("a", #{ default: 1.0, precision: 12 });"#, "0..9"),
-        (r#"option("a", #{ default: "x", plot: "OD" });"#, "only allowed for numbers"),
+        (r#"export("a", #{ direction: "input", default: "x", choices: [] });"#, "must not be empty"),
+        (r#"export("a", #{ direction: "input", default: "x", choices: ["y"] });"#, "invalid default"),
+        (r#"export("a", #{ direction: "input", default: "x", choices: [1] });"#, "variable's type"),
+        (r#"export("a", #{ direction: "input", default: true, choices: [true] });"#, "variable's type"),
+        (r#"export("a", #{ direction: "input", default: "x", choices: "x" });"#, "must be an array"),
+        (r#"export("a", #{ direction: "input", default: "x", step: 1.0 });"#, "only allowed for numbers"),
+        (r#"export("a", #{ direction: "input", default: 1.0, step: 0.0 });"#, "must be positive"),
+        (r#"export("a", #{ direction: "input", default: 1.0, precision: 12 });"#, "0..9"),
+        (r#"export("a", #{ direction: "input", default: "x", plot: "OD" });"#, "only allowed for numbers"),
         (r#"export("a", #{ type: "button" });"#, "'type' must be"),
         (r#"export("a", #{ type: "event", default: 1.0 });"#, "does not go with an event"),
-        (r#"option("a", #{ type: "event" });"#, "for exports only"),
+        (r#"export("a", #{ default: 1.0, direction: "in" });"#, "'direction' must be"),
+        (r#"export("a", #{ type: "event", direction: "input" });"#, "does not go with an event"),
         (r#"export("stopped", #{ type: "event" });"#, "reserved"),
         (r#"export("a", #{ type: "event" }); condition("a"); on(released("a"), "h"); fn h(i) {}"#, "exported event already"),
         (r#"condition("a"); export("a", #{ type: "event" }); on(released("a"), "h"); fn h(i) {}"#, "condition already"),
-        (r#"option("a", #{ default: 1.0, overview: 1 });"#, "must be a bool"),
-        (r#"option("a", #{ default: 1.0, label: 3 });"#, "must be a string"),
-        (r#"option("a", #{ default: 1.0, advanced: 1 });"#, "must be a bool"),
+        (r#"export("a", #{ direction: "input", default: 1.0, overview: 1 });"#, "must be a bool"),
+        (r#"export("a", #{ direction: "input", default: 1.0, label: 3 });"#, "must be a string"),
+        (r#"export("a", #{ direction: "input", default: 1.0, advanced: 1 });"#, "must be a bool"),
         (r#"needs(["w"]);"#, "cannot need itself"),
         (r#"needs(["Bad"]);"#, "not a script name"),
         (r#"describe(#{ colour: "x" });"#, "unknown key"),

@@ -6,7 +6,7 @@
 
 describe(#{ title: "Stirring", description: "Mixes the culture, with a pause every minute for measuring and draining." });
 own(["stir"]);
-option("level", #{ default: 0.5, min: 0.0, max: 1.0, label: "Stirring level", step: 0.1, precision: 2 });
+export("level", #{ direction: "input", default: 0.5, min: 0.0, max: 1.0, label: "Stirring level", step: 0.1, precision: 2 });
 condition("settled");                    // still: measure now
 condition("drain");                      // measured: remove waste now
 

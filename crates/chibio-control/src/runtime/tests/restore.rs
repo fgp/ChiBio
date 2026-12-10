@@ -144,7 +144,7 @@ fn options_set_while_inactive_are_seen_by_the_first_run() {
     let h = harness();
     h.load(&[(
         "t",
-        r#"export("target", #{ default: 30.0, writable: true }); on(every(10.0), "run");
+        r#"export("target", #{ default: 30.0, direction: "bidirectional" }); on(every(10.0), "run");
            state.seen = 0.0; fn run(info) { state.seen = t.target; }"#,
     )])
     .unwrap();

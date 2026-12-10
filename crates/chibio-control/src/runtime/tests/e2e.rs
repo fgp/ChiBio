@@ -9,7 +9,7 @@ use chibio_hal_core::{HalCore, HalCoreOptions};
 use chibio_sim::{SimBackend, SimBuilder};
 
 const THERMOSTAT: &str = r#"
-export("target", #{ unit: "°C", min: 0.0, max: 50.0, default: 33.0, writable: true,
+export("target", #{ unit: "°C", min: 0.0, max: 50.0, default: 33.0, direction: "bidirectional",
                     record: true, role: "temperature_setpoint" });
 own(["heater"]);
 on(every(30.0), "control");
@@ -29,7 +29,7 @@ fn measured(info, result) {
 const CYCLE: &str = r#"
 own(["stir", "pump1", "pump2"]);
 export("od", #{ default: 0.0, record: true });
-option("fail", #{ default: false });
+export("fail", #{ direction: "input", default: false });
 on(every(60.0), "cycle");
 state.cycles = 0;
 fn cycle(info) {

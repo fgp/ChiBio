@@ -377,7 +377,7 @@ fn generate(cfg: &ChaosConfig) -> Vec<(f64, usize, Action, String)> {
                     }
                 }
             }
-            // an option change
+            // a change of an input
             72..=83 => {
                 let (name, action): (String, Action) = match rng.below(4) {
                     0 => {

@@ -675,7 +675,7 @@ from the script library or given as source text):
 
 After the join every script is **inactive**. There is no leaving before
 the experiment ends. `library()` lists the scripts on offer with their
-declarations (title, description, options, exports, owned resources) and
+declarations (title, description, exports, owned resources) and
 `validate_config` is the dry run of step 2, so a setup page can be built
 without attaching anything.
 
@@ -701,9 +701,9 @@ run failed" (`ScriptStatus::last_error`) until its next successful run.
 | Thread | none | one |
 | Resources (`own([...])`) | not held | held: leases at the HAL |
 | Handlers, timers, events | none; events for it are dropped | running |
-| Options and writable exports | writable through the API | writable through the API |
+| Inputs and bidirectional variables | writable through the API | writable through the API |
 | `persist` memory, exports with `persist: true` | kept | kept |
-| `state` memory, exports with `persist: false` | at their defaults | live |
+| `state` memory, outputs with `persist: false` | at their defaults | live |
 
 * **Activation** (`activate_script`; only in `Joined`): first the script's
   activation check runs, if it declares one (`on(activate, ...)`): a
@@ -762,8 +762,9 @@ script threads, API threads, the adapters and the recorder.
 | `raw_config` | `hw.led_v.scale` | the owner of the resource namespace |
 | `sensor` | `hw.temp.ir`, `hw.temp.internal`, `hw.temp.external` | the runtime |
 | `info` | `hw.id`, `hw.slot`, `hw.boot_epoch` | the runtime |
-| `exported` | `thermostat.target`, `od.value` | the declaring script; the API if `writable` |
-| `option` | `turbidostat.target` | the API only; read-only for the script |
+| `input` | `turbidostat.target` | the API only; read-only for scripts |
+| `output` | `od.value` | the declaring script |
+| `bidirectional` | `thermostat.target` | the API and every script |
 | `event` | `od.calibrate` | the API: writing `true` publishes the event, nothing is stored |
 
 The raw resources, the sensors and the device information are all in the
@@ -869,8 +870,8 @@ The script author's view (the API, the rules, examples) is in
 * **Language.** Scripts are written in [Rhai](https://rhai.rs), an
   embedded scripting language without access to files, network or
   processes. Each script has its own engine.
-* **Load phase.** The top level of a script only declares: exports and
-  options, owned resources, event handlers, the defaults of its private
+* **Load phase.** The top level of a script only declares: exports,
+  owned resources, event handlers, the defaults of its private
   memory. Hardware functions are not available there. Loading a script is
   therefore free of side effects, which is what makes `library()` and
   `validate_config` possible.
@@ -1235,7 +1236,7 @@ CONFLICT (dev) DO UPDATE`).
 | Part of `CheckpointData` | Content |
 |---|---|
 | `run` (`RunCheckpoint`) | `active` (names of the active scripts), `elapsed_s` and `last_commit_wall` (experiment time and wall time, taken at the same instant), `segment`, `segment_tentative`, `unresolved_segments`, `last_flushed_seq` (equal to `last_record_seq`), `timers` per script (due times in experiment time, including queued named events), `last_runs` per script and handler |
-| `vars` (`VarsFile`) | every `persist`-flagged variable: desired raw outputs, calibration, exported and option values |
+| `vars` (`VarsFile`) | every `persist`-flagged variable: desired raw outputs, calibration, the scripts' variables |
 | `script_state` | the committed `state` map of each script |
 
 Each part carries `"schema": 1` and is checked when decoded. The checkpoint
@@ -1852,7 +1853,7 @@ import map in `index.html`.
 | `app/pages/overview.js` | all reactors at a glance |
 | `app/pages/reactor.js` | one reactor, with the tabs below |
 | `app/reactor/dashboard.js`, `chart.js` | charts of recorded variables |
-| `app/reactor/controllers.js` | the attached scripts: switch on and off, options and exports as generated controls |
+| `app/reactor/controllers.js` | the attached scripts: switch on and off, their exports as generated controls |
 | `app/reactor/calibration.js` | the OD calibration workflow |
 | `app/reactor/manual.js` | manual outputs and measurements |
 | `app/reactor/setup.js` | choosing scripts from the library and joining the experiment |

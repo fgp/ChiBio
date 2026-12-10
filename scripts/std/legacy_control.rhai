@@ -5,7 +5,7 @@
 // Activating the script is the legacy "Experiment start"; deactivating it is
 // "Experiment stop". It is an ALTERNATIVE to `thermostat`, `chemostat`, `od` and
 // `turbidostat` (same resources: they cannot be active together) and needs no other script. The legacy
-// switches are options: thermostat_on, od_on, chemostat_on (works only with od_on, as in
+// switches are inputs: thermostat_on, od_on, chemostat_on (works only with od_on, as in
 // legacy), zigzag_on, light_on.
 //
 // What triggers what, as in legacy. Legacy runs threads that sleep and then start
@@ -68,7 +68,7 @@
 //   * Thermostat switched off during its temperature reading: the heater stays off (legacy:
 //     on until the next step, by a race).
 //   * "Experiment stop" does not switch OD regulation off, and the pump directions are kept:
-//     a script cannot write its options.
+//     a script cannot write its inputs.
 //   * No usable IR reading: heater off (legacy: 10 retries, then it ended the program, which
 //     powers every reactor off).
 //   * Legacy crashes do not: volume >= 1, od_target >= 0, `od_zero` = 0 reads as OD 0,
@@ -103,75 +103,75 @@ for name in ["thermostat_on", "od_on", "zigzag_on", "light_on", "calibrate_od"] 
 on(updated("legacy_control.stir_level"), "handle_stir_level");
 on(updated("legacy_control.light_level"), "handle_light_level");
 
-// ---- options and set-points (the controls of the legacy UI) ----
+// ---- settings and set-points (the controls of the legacy UI) ----
 
-// DEVIATION: legacy's "Experiment start" switches the thermostat on; here this option decides.
-option("thermostat_on", #{ default: true, label: "Thermostat", group: "Temperature" });
-export("thermostat_target", #{ unit: "°C", min: 0.0, max: 50.0, default: 37.0, writable: true, record: true,
+// DEVIATION: legacy's "Experiment start" switches the thermostat on; here this input decides.
+export("thermostat_on", #{ direction: "input", default: true, label: "Thermostat", group: "Temperature" });
+export("thermostat_target", #{ unit: "°C", min: 0.0, max: 50.0, default: 37.0, direction: "bidirectional", record: true,
                                role: "temperature_setpoint", label: "Target temperature", group: "Temperature", plot: "Temperature", overview: true,
                                step: 0.5, precision: 1 });
 
-// DEVIATION: legacy's "Experiment stop" also switches this off; a script cannot write its options.
-option("od_on", #{ default: false, label: "OD regulation", group: "Regulation",
+// DEVIATION: legacy's "Experiment stop" also switches this off; a script cannot write its inputs.
+export("od_on", #{ direction: "input", default: false, label: "OD regulation", group: "Regulation",
                    description: "turbidostat, or chemostat if that is on too; off: pumps off" });
-export("od_target", #{ unit: "OD", min: 0.0, max: 10.0, default: 0.5, writable: true, label: "OD target", plot: "OD", overview: true,
+export("od_target", #{ unit: "OD", min: 0.0, max: 10.0, default: 0.5, direction: "bidirectional", label: "OD target", plot: "OD", overview: true,
                        group: "Regulation", step: 0.05, precision: 3 });
 // DEVIATION: at least 1 ml; legacy accepted 0 and crashed (division by zero).
-option("volume", #{ unit: "ml", min: 1.0, max: 50.0, default: 20.0, label: "Culture volume", group: "Regulation", step: 1.0 });
-option("chemostat_on", #{ default: false, label: "Chemostat", group: "Regulation",
+export("volume", #{ direction: "input", unit: "ml", min: 1.0, max: 50.0, default: 20.0, label: "Culture volume", group: "Regulation", step: 1.0 });
+export("chemostat_on", #{ direction: "input", default: false, label: "Chemostat", group: "Regulation",
                           description: "pump 1 at a fixed rate; needs OD regulation on" });
-option("chemostat_p1", #{ min: 0.0, max: 1.0, default: 0.0, label: "Chemostat pump 1 rate", group: "Regulation",
+export("chemostat_p1", #{ direction: "input", min: 0.0, max: 1.0, default: 0.0, label: "Chemostat pump 1 rate", group: "Regulation",
                           step: 0.01, precision: 3 });
-// DEVIATION: legacy's "Experiment start" resets both to 1; a script cannot write its options.
-option("pump1_direction", #{ default: 1, choices: [1, -1], label: "Pump 1 direction", group: "Regulation", advanced: true });
-option("pump2_direction", #{ default: 1, choices: [1, -1], label: "Pump 2 direction", group: "Regulation", advanced: true });
+// DEVIATION: legacy's "Experiment start" resets both to 1; a script cannot write its inputs.
+export("pump1_direction", #{ direction: "input", default: 1, choices: [1, -1], label: "Pump 1 direction", group: "Regulation", advanced: true });
+export("pump2_direction", #{ direction: "input", default: 1, choices: [1, -1], label: "Pump 2 direction", group: "Regulation", advanced: true });
 
-option("zigzag_on", #{ default: false, label: "Zigzag", group: "Zigzag",
+export("zigzag_on", #{ direction: "input", default: false, label: "Zigzag", group: "Zigzag",
                        description: "dither the OD and estimate the growth rate" });
-option("zigzag_width", #{ min: 0.0, max: 1.0, default: 0.04, label: "Zigzag width", group: "Zigzag", step: 0.01, precision: 3 });
+export("zigzag_width", #{ direction: "input", min: 0.0, max: 1.0, default: 0.04, label: "Zigzag width", group: "Zigzag", step: 0.01, precision: 3 });
 
 // legacy: "Stirring is initiated at a high speed for a couple of seconds to prevent the stir
 // motor from stalling (e.g. if it is started at an initial power of 0.3)". The HAL does this.
-option("stir_level", #{ min: 0.0, max: 1.0, default: 0.5, label: "Stirring level", group: "Stirring", step: 0.1, precision: 2 });
+export("stir_level", #{ direction: "input", min: 0.0, max: 1.0, default: 0.5, label: "Stirring level", group: "Stirring", step: 0.1, precision: 2 });
 
-export("od_zero", #{ min: 0.0, max: 100000.0, default: 65000.0, writable: true, label: "OD zero (raw)", group: "OD calibration",
+export("od_zero", #{ min: 0.0, max: 100000.0, default: 65000.0, direction: "bidirectional", label: "OD zero (raw)", group: "OD calibration",
                      precision: 0, description: "raw reading at OD 0" });
-export("calibrate_od", #{ unit: "OD", min: -1.0, max: 100.0, default: -1.0, writable: true, persist: false,
+export("calibrate_od", #{ unit: "OD", min: -1.0, max: 100.0, default: -1.0, direction: "bidirectional", persist: false,
                           label: "Calibrate: OD now in the vial", group: "OD calibration", precision: 3,
                           description: "write the OD of the vial's content: od_zero is set from the last reading (then back to -1)" });
 
-option("light_on", #{ default: false, label: "Light", group: "Light",
+export("light_on", #{ direction: "input", default: false, label: "Light", group: "Light",
                       description: "on from the measurement to the end of the cycle" });
-option("light_led", #{ default: "LEDD", label: "LED", group: "Light",
+export("light_led", #{ direction: "input", default: "LEDD", label: "LED", group: "Light",
                        choices: ["LEDA", "LEDB", "LEDC", "LEDD", "LEDE", "LEDF", "LEDG", "LEDH", "LEDI", "LEDV", "LASER650"] });
-option("light_level", #{ min: 0.0, max: 1.0, default: 0.1, label: "Intensity", group: "Light", step: 0.05, precision: 2 });
+export("light_level", #{ direction: "input", min: 0.0, max: 1.0, default: 0.1, label: "Intensity", group: "Light", step: 0.05, precision: 2 });
 
-option("fp1_on", #{ default: false, label: "FP 1", group: "FP 1" });
-option("fp1_led", #{ default: "LEDB", label: "Excitation", group: "FP 1", choices: ["LEDA", "LEDB", "LEDC", "LEDD", "LEDE", "LEDF", "LEDG", "LEDH", "LEDI", "LASER650"] });
-option("fp1_level", #{ min: 0.0, max: 1.0, default: 0.1, label: "Excitation intensity", group: "FP 1", advanced: true,
+export("fp1_on", #{ direction: "input", default: false, label: "FP 1", group: "FP 1" });
+export("fp1_led", #{ direction: "input", default: "LEDB", label: "Excitation", group: "FP 1", choices: ["LEDA", "LEDB", "LEDC", "LEDD", "LEDE", "LEDF", "LEDG", "LEDH", "LEDI", "LASER650"] });
+export("fp1_level", #{ direction: "input", min: 0.0, max: 1.0, default: 0.1, label: "Excitation intensity", group: "FP 1", advanced: true,
                        description: "legacy: the LED's own level, 0.1 (laser: 0.5)" });
-option("fp1_base_band", #{ default: "CLEAR", label: "Base band", group: "FP 1", choices: ["CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
-option("fp1_emit1_band", #{ default: "nm510", label: "Emission band 1", group: "FP 1", choices: ["CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
-option("fp1_emit2_band", #{ default: "nm550", label: "Emission band 2", group: "FP 1", choices: ["OFF", "CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
-option("fp1_gain", #{ min: 0, max: 10, default: 10, label: "Gain", group: "FP 1" });
+export("fp1_base_band", #{ direction: "input", default: "CLEAR", label: "Base band", group: "FP 1", choices: ["CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
+export("fp1_emit1_band", #{ direction: "input", default: "nm510", label: "Emission band 1", group: "FP 1", choices: ["CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
+export("fp1_emit2_band", #{ direction: "input", default: "nm550", label: "Emission band 2", group: "FP 1", choices: ["OFF", "CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
+export("fp1_gain", #{ direction: "input", min: 0, max: 10, default: 10, label: "Gain", group: "FP 1" });
 
-option("fp2_on", #{ default: false, label: "FP 2", group: "FP 2" });
-option("fp2_led", #{ default: "LEDD", label: "Excitation", group: "FP 2", choices: ["LEDA", "LEDB", "LEDC", "LEDD", "LEDE", "LEDF", "LEDG", "LEDH", "LEDI", "LASER650"] });
-option("fp2_level", #{ min: 0.0, max: 1.0, default: 0.1, label: "Excitation intensity", group: "FP 2", advanced: true,
+export("fp2_on", #{ direction: "input", default: false, label: "FP 2", group: "FP 2" });
+export("fp2_led", #{ direction: "input", default: "LEDD", label: "Excitation", group: "FP 2", choices: ["LEDA", "LEDB", "LEDC", "LEDD", "LEDE", "LEDF", "LEDG", "LEDH", "LEDI", "LASER650"] });
+export("fp2_level", #{ direction: "input", min: 0.0, max: 1.0, default: 0.1, label: "Excitation intensity", group: "FP 2", advanced: true,
                        description: "legacy: the LED's own level, 0.1 (laser: 0.5)" });
-option("fp2_base_band", #{ default: "CLEAR", label: "Base band", group: "FP 2", choices: ["CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
-option("fp2_emit1_band", #{ default: "nm583", label: "Emission band 1", group: "FP 2", choices: ["CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
-option("fp2_emit2_band", #{ default: "nm620", label: "Emission band 2", group: "FP 2", choices: ["OFF", "CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
-option("fp2_gain", #{ min: 0, max: 10, default: 10, label: "Gain", group: "FP 2" });
+export("fp2_base_band", #{ direction: "input", default: "CLEAR", label: "Base band", group: "FP 2", choices: ["CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
+export("fp2_emit1_band", #{ direction: "input", default: "nm583", label: "Emission band 1", group: "FP 2", choices: ["CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
+export("fp2_emit2_band", #{ direction: "input", default: "nm620", label: "Emission band 2", group: "FP 2", choices: ["OFF", "CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
+export("fp2_gain", #{ direction: "input", min: 0, max: 10, default: 10, label: "Gain", group: "FP 2" });
 
-option("fp3_on", #{ default: false, label: "FP 3", group: "FP 3" });
-option("fp3_led", #{ default: "LEDE", label: "Excitation", group: "FP 3", choices: ["LEDA", "LEDB", "LEDC", "LEDD", "LEDE", "LEDF", "LEDG", "LEDH", "LEDI", "LASER650"] });
-option("fp3_level", #{ min: 0.0, max: 1.0, default: 0.1, label: "Excitation intensity", group: "FP 3", advanced: true,
+export("fp3_on", #{ direction: "input", default: false, label: "FP 3", group: "FP 3" });
+export("fp3_led", #{ direction: "input", default: "LEDE", label: "Excitation", group: "FP 3", choices: ["LEDA", "LEDB", "LEDC", "LEDD", "LEDE", "LEDF", "LEDG", "LEDH", "LEDI", "LASER650"] });
+export("fp3_level", #{ direction: "input", min: 0.0, max: 1.0, default: 0.1, label: "Excitation intensity", group: "FP 3", advanced: true,
                        description: "legacy: the LED's own level, 0.1 (laser: 0.5)" });
-option("fp3_base_band", #{ default: "CLEAR", label: "Base band", group: "FP 3", choices: ["CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
-option("fp3_emit1_band", #{ default: "nm620", label: "Emission band 1", group: "FP 3", choices: ["CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
-option("fp3_emit2_band", #{ default: "nm670", label: "Emission band 2", group: "FP 3", choices: ["OFF", "CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
-option("fp3_gain", #{ min: 0, max: 10, default: 10, label: "Gain", group: "FP 3" });
+export("fp3_base_band", #{ direction: "input", default: "CLEAR", label: "Base band", group: "FP 3", choices: ["CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
+export("fp3_emit1_band", #{ direction: "input", default: "nm620", label: "Emission band 1", group: "FP 3", choices: ["CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
+export("fp3_emit2_band", #{ direction: "input", default: "nm670", label: "Emission band 2", group: "FP 3", choices: ["OFF", "CLEAR", "nm410", "nm440", "nm470", "nm510", "nm550", "nm583", "nm620", "nm670", "NIR"] });
+export("fp3_gain", #{ direction: "input", min: 0, max: 10, default: 10, label: "Gain", group: "FP 3" });
 
 // ---- results ----
 

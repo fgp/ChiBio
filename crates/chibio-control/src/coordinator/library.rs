@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use chibio_api::control::{
     ConfigCheck, ConfigIssue, ControlError, ControlResult, LibraryScript, RunConfig,
 };
-use chibio_api::vars::{VarKind, VarMeta, is_identifier};
+use chibio_api::vars::is_identifier;
 
 use super::Inner;
 use crate::runtime::ScriptInfo;
@@ -81,10 +81,6 @@ fn walk(dir: &Path, rel: &Path, depth: usize, out: &mut Vec<(PathBuf, PathBuf)>)
     }
 }
 
-fn vars_of(info: &ScriptInfo, options: bool) -> Vec<VarMeta> {
-    info.decl.vars.iter().filter(|m| (m.kind == VarKind::Option) == options).cloned().collect()
-}
-
 impl Inner {
     /// `ReactorControl::library`.
     pub(crate) fn library_scripts(&self) -> ControlResult<Vec<LibraryScript>> {
@@ -109,7 +105,6 @@ impl Inner {
                 standard: false,
                 needs: Vec::new(),
                 owns: Vec::new(),
-                options: Vec::new(),
                 exports: Vec::new(),
                 error: None,
             };
@@ -127,8 +122,7 @@ impl Inner {
                     entry.standard = d.standard;
                     entry.needs = d.needs.clone();
                     entry.owns = d.owns.clone();
-                    entry.options = vars_of(&info, true);
-                    entry.exports = vars_of(&info, false);
+                    entry.exports = info.decl.vars.clone();
                 }
                 Err(e) => entry.error = Some(e),
             }

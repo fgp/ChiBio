@@ -51,15 +51,13 @@ fn the_library_lists_every_script_with_its_declarations() {
 
     // Every declared variable carries the presentation the UI needs.
     for s in &lib {
-        for m in s.options.iter().chain(&s.exports) {
+        for m in &s.exports {
             assert!(m.label.is_some() && m.group.is_some(), "{}: label/group missing", m.name);
         }
-        assert!(s.options.iter().all(|m| m.writable && m.kind == chibio_api::vars::VarKind::Option));
-        assert!(s.exports.iter().all(|m| m.kind != chibio_api::vars::VarKind::Option));
     }
     let var = |s: &str, v: &str| {
         let n = format!("{s}.{v}");
-        get(s).options.iter().chain(&get(s).exports).find(|m| m.name.as_str() == n).unwrap().clone()
+        get(s).exports.iter().find(|m| m.name.as_str() == n).unwrap().clone()
     };
     let led = var("legacy_control", "light_led");
     assert_eq!(led.ty, VarType::String);
@@ -68,9 +66,9 @@ fn the_library_lists_every_script_with_its_declarations() {
     assert!(!var("od", "true_od").advanced);
     assert_eq!(var("thermostat", "target").unit.as_deref(), Some("°C"));
     assert!(var("chemostat", "pump1_rate").writable);
-    // Every string option of the standard scripts with a fixed vocabulary has choices.
+    // Every string setting of the standard scripts with a fixed vocabulary has choices.
     for s in &lib {
-        for m in s.options.iter().filter(|m| m.ty == VarType::String) {
+        for m in s.exports.iter().filter(|m| m.writable && m.ty == VarType::String) {
             assert!(!m.choices.is_empty(), "{} has no choices", m.name);
         }
     }

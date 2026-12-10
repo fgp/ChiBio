@@ -9,10 +9,10 @@
 describe(#{ title: "Chemostat", standard: true,
             description: "Stirs, and exchanges medium at the given pump rates." });
 own(["stir", "pump1", "pump2"]);
-option("stir_level", #{ default: 0.5, min: 0.0, max: 1.0, label: "Stirring level", group: "Stirring", step: 0.1, precision: 2 });
-export("pump1_rate", #{ default: 0.0, min: 0.0, max: 1.0, writable: true, record: true,
+export("stir_level", #{ direction: "input", default: 0.5, min: 0.0, max: 1.0, label: "Stirring level", group: "Stirring", step: 0.1, precision: 2 });
+export("pump1_rate", #{ default: 0.0, min: 0.0, max: 1.0, direction: "bidirectional", record: true,
                         label: "Medium pump rate", group: "Pumps", plot: "Pumps", precision: 4, description: "share of the time that pump 1 runs" });
-export("pump2_rate", #{ default: 0.0, min: 0.0, max: 1.0, writable: true, record: true,
+export("pump2_rate", #{ default: 0.0, min: 0.0, max: 1.0, direction: "bidirectional", record: true,
                         label: "Waste pump rate", group: "Pumps", plot: "Pumps", precision: 4, description: "share of the time that pump 2 runs" });
 condition("settled");                    // still: measure now
 

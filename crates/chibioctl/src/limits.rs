@@ -11,7 +11,7 @@
 //!   temperature set-point ≤ 35 (the std script's default
 //!   is the legacy 37 °C, which the store clamps to the cap, but the limit is
 //!   checked here too). A run configuration has no initial values any more:
-//!   set the options first (`reactor set`), then activate.
+//!   set the inputs first (`reactor set`), then activate.
 //!
 //! The limits are lifted with `--no-test-limits`.
 
@@ -151,14 +151,14 @@ mod tests {
         );
         let sp = entry(
             "thermostat.target",
-            VarKind::Exported,
+            VarKind::Bidirectional,
             Some(VarRole::TemperatureSetpoint),
         );
         assert!(check_set(&sp, &Value::Float(30.0)).is_ok());
         assert!(check_set(&sp, &Value::Float(36.0)).is_err());
         assert!(
             check_set(
-                &entry("cycle.mode", VarKind::Option, None),
+                &entry("cycle.mode", VarKind::Input, None),
                 &Value::from("off")
             )
             .is_ok()
@@ -169,7 +169,7 @@ mod tests {
     fn activation() {
         let mut sp = entry(
             "thermostat.target",
-            VarKind::Exported,
+            VarKind::Bidirectional,
             Some(VarRole::TemperatureSetpoint),
         );
         sp.value = Value::Float(30.0);

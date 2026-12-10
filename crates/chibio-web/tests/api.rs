@@ -68,7 +68,7 @@ async fn variables_with_metadata_and_owners() {
     let t = find("thermostat.target");
     assert_eq!(t["value"], 37.0);
     assert_eq!(t["meta"]["owner"], "script:thermostat");
-    assert_eq!(t["meta"]["kind"], "exported");
+    assert_eq!(t["meta"]["kind"], "bidirectional");
     assert_eq!(t["meta"]["type"], "float");
     assert_eq!(find("hw.led_a.level")["meta"]["owner"], "none");
     assert_eq!(find("hw.temp.ir")["meta"]["owner"], "runtime");
@@ -444,7 +444,7 @@ async fn library_and_validation() {
     assert_eq!(od["path"], "std/od.rhai");
     assert_eq!(od["needs"], json!(["chemostat", "thermostat"]));
     let declared = |k: &str| od[k].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-    assert!(declared("options").contains(&"od.true_od".to_string()), "{:?}", declared("options"));
+    assert!(declared("exports").contains(&"od.true_od".to_string()), "{:?}", declared("exports"));
     assert!(declared("exports").contains(&"od.value".to_string()), "{:?}", declared("exports"));
 
     let v = format!("/api/v2/reactors/{A}/validate");

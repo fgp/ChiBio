@@ -5,7 +5,7 @@ use super::*;
 
 const SRC: &str = r#"
 on(every(60.0), "handle_tick");
-option("fail", #{ default: false });
+export("fail", #{ direction: "input", default: false });
 state.n = 0;
 fn handle_tick(info) {
     state.n += 1;
@@ -257,9 +257,9 @@ fn a_write_of_a_variable_is_an_event() {
         (
             "src",
             r#"own(["stir"]);
-               export("x", #{ default: 0.0, writable: true });
+               export("x", #{ default: 0.0, direction: "bidirectional" });
                export("y", #{ default: 0.0 });
-               option("o", #{ default: "a" });
+               export("o", #{ direction: "input", default: "a" });
                on(after(1.0), "handle_one");
                on(after(2.0), "handle_fail");
                fn handle_one(info)  { src.x = 2; src.y = 1.0; hw.stir.level = 0.5; }

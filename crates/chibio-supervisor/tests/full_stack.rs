@@ -45,7 +45,7 @@ fn tick(info) { state.n += 1; probe.n = state.n; }
 /// it owns the heater (like the real one) but never heats.
 const THERMOSTAT_STUB: &str = r#"
 own(["heater"]);
-export("target", #{ default: 30.0, min: 0.0, max: 50.0, writable: true, record: true,
+export("target", #{ default: 30.0, min: 0.0, max: 50.0, direction: "bidirectional", record: true,
                     role: "temperature_setpoint" });
 export("thermalized", #{ default: true, persist: false });
 "#;

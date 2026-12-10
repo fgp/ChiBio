@@ -224,12 +224,14 @@ pub enum VarKind {
     Sensor,
     /// Device information (`hw.id`, `hw.slot`, …). Read-only.
     Info,
-    /// Declared by a script with `export`: written by that script, and by the
-    /// API if `writable`.
-    Exported,
-    /// Declared by a script with `option`: written only by the API (always
-    /// writable there); read-only for the script.
-    Option,
+    /// A script's variable (`export`) with `direction: "input"`: set by the
+    /// user, through the API; read-only for scripts.
+    Input,
+    /// A script's variable with `direction: "output"`: set by that script.
+    Output,
+    /// A script's variable with `direction: "bidirectional"`: set by the user
+    /// and by every script of the reactor.
+    Bidirectional,
     /// Declared by a script with `export(.., #{ type: "event" })`: no variable,
     /// but a button. Writing `true` through the API publishes the event of
     /// this name, if the script is active; nothing is stored.

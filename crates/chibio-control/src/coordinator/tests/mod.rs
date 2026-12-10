@@ -60,7 +60,7 @@ fn tick(info) {
 /// Thermostat (target ≤ 35 °C) with a 1 s heater TTL-safe
 /// output written every 30 s.
 pub(super) const THERMOSTAT: &str = r#"
-export("target", #{ unit: "°C", min: 0.0, max: 50.0, default: 33.0, writable: true,
+export("target", #{ unit: "°C", min: 0.0, max: 50.0, default: 33.0, direction: "bidirectional",
                     record: true, role: "temperature_setpoint" });
 export("temp", #{ unit: "°C", default: 0.0, record: true });
 own(["heater"]);
@@ -83,7 +83,7 @@ fn measured(info, result) {
 pub(super) const CYCLE: &str = r#"
 own(["stir", "pump1", "pump2"]);
 export("od", #{ default: 0.0, record: true });
-export("od_target", #{ default: 0.5, min: 0.0, max: 10.0, writable: true, record: true });
+export("od_target", #{ default: 0.5, min: 0.0, max: 10.0, direction: "bidirectional", record: true });
 on(every(60.0), "cycle");
 state.cycles = 0;
 fn cycle(info) {

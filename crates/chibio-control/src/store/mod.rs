@@ -568,9 +568,9 @@ impl Store {
         match writer {
             Writer::Runtime => {}
             Writer::Script(s) => match meta.kind {
-                VarKind::Raw | VarKind::RawConfig | VarKind::Exported => {
-                    // (Any script may write a writable export, like the API.)
-                    let open = meta.kind == VarKind::Exported && meta.writable;
+                VarKind::Raw | VarKind::RawConfig | VarKind::Output | VarKind::Bidirectional => {
+                    // (Any script may write a bidirectional variable, like the API.)
+                    let open = meta.kind == VarKind::Bidirectional;
                     if !open && meta.owner != Owner::Script(s.to_string()) {
                         return Err(ro(format!(
                             "not owned by this script (owner: {})",
@@ -578,8 +578,8 @@ impl Store {
                         )));
                     }
                 }
-                VarKind::Option => {
-                    return Err(ro("an option and read-only for the script".into()));
+                VarKind::Input => {
+                    return Err(ro("an input and read-only for scripts".into()));
                 }
                 VarKind::Event => return Err(ro("an event".into())),
                 VarKind::Sensor => return Err(ro("a sensor".into())),
@@ -624,12 +624,8 @@ impl Store {
                             .into(),
                     ));
                 }
-                VarKind::Exported => {
-                    if !meta.writable {
-                        return Err(ro("an export that is not writable".into()));
-                    }
-                }
-                VarKind::Option => {}
+                VarKind::Output => return Err(ro("an output of its script".into())),
+                VarKind::Input | VarKind::Bidirectional => {}
             },
         }
         Ok((validate(meta, value)?, claim_ns))

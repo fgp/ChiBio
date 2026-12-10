@@ -28,11 +28,11 @@ Rhai itself is documented at <https://rhai.rs/book/>.
 * A reactor **joins** an experiment with a set of scripts. At the join the
   sources are copied into the experiment's database; later edits to the
   library have no effect on that experiment.
-* After the join every script is **inactive**: its variables exist (options
-  and writable exports can be set), but it runs nothing and owns nothing.
+* After the join every script is **inactive**: its variables exist (the
+  inputs can be set), but it runs nothing and owns nothing.
   The user **activates** and deactivates scripts one by one. Switching a
   controller on or off *is* the activation; the standard scripts have no
-  `enabled` option for that.
+  `enabled` input for that.
 * A script has two parts:
   * the **top level**: declarations only, run when the script is loaded;
   * **functions**: handlers, which run on events, and helpers.
@@ -49,7 +49,7 @@ Rhai itself is documented at <https://rhai.rs/book/>.
 // A minimal script, attached as `blink`: LED D on for 10 s every minute.
 describe(#{ title: "Blink", description: "LED D for 10 s every minute." });
 own(["led_d"]);
-option("level", #{ default: 0.1, min: 0.0, max: 1.0, label: "Intensity" });
+export("level", #{ direction: "input", default: 0.1, min: 0.0, max: 1.0, label: "Intensity" });
 export("pulses", #{ default: 0, record: true, label: "Pulses given" });
 persist.pulses = 0;
 on(every(60.0), "handle_tick");
@@ -63,7 +63,7 @@ fn handle_tick(info) {
 
 ---
 
-## 2. Declarations (export, option, describe, needs)
+## 2. Declarations (export, describe, needs)
 
 The top level of a script may contain only the following. It runs when the
 script is loaded: for the library listing, for the validation of a
@@ -75,8 +75,7 @@ process.
 | `describe(#{ title, description, standard })` | what the script is, for the script library (2.2) |
 | `needs(["name", ...])` | scripts that must be attached together with this one (2.2) |
 | `own(["ns", ...])` | the raw resource namespaces the script controls while it is active (section 4) |
-| `export("name", meta)` | declares the exported variable `<script>.<name>` (2.1) |
-| `option("name", meta)` | declares the user option `<script>.<name>` (2.1) |
+| `export("name", meta)` | declares the variable or event `<script>.<name>` (2.1) |
 | `condition("name")` | an event of this script that other scripts can hold (section 3.6) |
 | `on(event, "handler")` | registers a handler for a timer or an event (section 3) |
 | `on(activate, "handler")` | declares the activation check (section 8); at most once |
@@ -104,19 +103,17 @@ Rules; a violation is a load error, reported with line and column:
 * `needs` takes script names; a script cannot need itself.
 * `import` resolves nothing and `eval` is disabled: a script is one file.
 
-### 2.1 `export(name, meta)` and `option(name, meta)`
+### 2.1 `export(name, meta)`
 
-Both declare a variable `<script>.<name>` in the reactor's variable store,
-visible to the web UI, `chibioctl` and all scripts of the reactor.
+Declares a variable `<script>.<name>` in the reactor's variable store,
+visible to the web UI, `chibioctl` and all scripts of the reactor, or an
+event. A variable has a `direction`:
 
-* An **export** is an output of the script (`od.value`,
-  `thermostat.thermalized`). The script writes it. The API (web UI,
-  `chibioctl reactor <dev> set`) and the other scripts of the reactor can
-  write it only if it is declared `writable: true`; such an export is a
-  set-point that the user and any script may change (`thermostat.target`,
-  `chemostat.pump1_rate`).
-* An **option** is a user parameter (`turbidostat.target`, `chemostat.stir_level`). The API
-  can always write it; **the script cannot** (an attempt is an error).
+| `direction` | Set by | Typical use | Examples |
+|---|---|---|---|
+| `"output"` (the default) | the script that declares it | results, status | `od.value`, `thermostat.thermalized` |
+| `"input"` | the user (web UI, `chibioctl reactor <dev> set`); for every script it is read-only | settings | `turbidostat.target`, `chemostat.stir_level` |
+| `"bidirectional"` | the user and every script of the reactor | set-points that scripts may change too | `thermostat.target`, `chemostat.pump1_rate` |
 
 * An export with `type: "event"` is not a variable but an **event** of the
   script that the user triggers: the web UI shows a button,
@@ -131,7 +128,7 @@ visible to the web UI, `chibioctl` and all scripts of the reactor.
   ```
 
 There are no per-run initial values. A variable starts at its `default`
-(or, after a restart, at its saved value); the user sets options while the
+(or, after a restart, at its saved value); the user sets inputs while the
 script is inactive or active, and the script reads the current value each
 time it needs it.
 
@@ -139,13 +136,13 @@ time it needs it.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `type` | `"variable"` or `"event"` | `"variable"` | exports only: a variable, or an event that the user triggers (see above) |
+| `type` | `"variable"` or `"event"` | `"variable"` | a variable, or an event that the user triggers (see above) |
 | `default` | float, int, bool or string | **required** (except for an event) | the initial value; it also fixes the variable's type |
 | `unit` | string | none | display unit (`"°C"`, `"s"`, `"OD"`); also used in range error messages |
 | `min`, `max` | number | none | inclusive range, numbers only; enforced on every write |
-| `writable` | bool | export: `false`; option: always `true` | the API may write it, and for an export every script |
+| `direction` | `"input"`, `"output"` or `"bidirectional"` | `"output"` | who sets the variable, see above |
 | `record` | bool | `false` | the value is part of the sample records (section 5, "Recording") |
-| `persist` | bool | `true` | the value is saved in checkpoints and restored after a restart; with `false` an export also goes back to its default at every deactivation (section 6) |
+| `persist` | bool | `true` | the value is saved in checkpoints and restored after a restart; with `false` an output or bidirectional variable also goes back to its default at every deactivation (section 6) |
 | `role` | string | none | only `"temperature_setpoint"`: the variable must be a float, and its range and default are clamped into the HAL's set-point cap (0 to 50 °C by default). A write above the cap is rejected, from scripts and from the API alike |
 | `description` | string | none | a sentence for the UI |
 | `label` | string | none | short display name ("OD target"); the UI falls back to the variable's name |
@@ -160,7 +157,7 @@ time it needs it.
 `label`, `group`, `advanced`, `step`, `precision`, `plot` and `overview` do
 not affect the runtime; they exist so that the web UI can build a script's controls from
 its declarations alone. The UI holds no knowledge of a particular script.
-The standard scripts give every option and export a `label` and a `group`.
+The standard scripts give every export a `label` and a `group`.
 
 ### 2.2 `describe`, `needs` and the script library
 
@@ -176,7 +173,7 @@ The standard scripts give every option and export a `label` and a `group`.
 **The library** is every `*.rhai` file under the reactor's script directory
 (up to three directory levels, hidden files skipped), each loaded alone
 and without side effects. An entry carries the path, title, description,
-`standard`, `needs`, the owned resources, and the options and exports with
+`standard`, `needs`, the owned resources, and the exports with
 their full metadata. A file that does not load is listed with its error.
 The standard scripts come first, the rest by path.
 
@@ -462,7 +459,7 @@ before the local is declared.
 | `hw.heater`, `hw.stir`, `hw.uv`, `hw.laser`, `hw.led_a` … `hw.led_i`, `hw.led_v`, `hw.pump1` … `hw.pump4` | raw actuator resources | the owning script, or a manual-control session, or nobody |
 | `hw.temp` | temperature sensors | the runtime |
 | `hw.id`, `hw.slot`, … | device information | the runtime |
-| `<script>` | the exports and options of each attached script | that script (exports), the other scripts (writable exports), the API (options, writable exports) |
+| `<script>` | the exports of each attached script | depends on the `direction` (section 2.1) |
 | `persist`, `state` | the running script's private memory (section 6) | the script |
 
 Reserved names, not usable as script names: `hw`, `persist`, `state`, `info`,
@@ -470,7 +467,7 @@ Reserved names, not usable as script names: `hw`, `persist`, `state`, `info`,
 
 Every script can **read** every variable of the reactor: the sensors, the
 raw outputs of other scripts (a script can see that the stirrer is on from `hw.stir.level`), and the
-exports and options of the other attached scripts.
+exports of the other attached scripts.
 
 ### 4.2 Raw variables
 
@@ -550,7 +547,7 @@ error that names the variable:
 | Check | Example message |
 |---|---|
 | the variable exists | `unknown variable 'hw.temp.irr'` |
-| the script may write it | `'hw.heater.duty' is not owned by this script (owner: none)`; `'turbidostat.target' is an option and read-only for the script`; `'hw.temp.ir' is a sensor` |
+| the script may write it | `'hw.heater.duty' is not owned by this script (owner: none)`; `'turbidostat.target' is an input and read-only for scripts`; `'hw.temp.ir' is a sensor` |
 | type | a float variable takes floats and ints, an int variable ints and integral floats; anything else is a type error |
 | range and `choices` | `'hw.heater.duty' = 3: must be between 0 and 1` |
 | finite | NaN and infinities are rejected |
@@ -701,7 +698,7 @@ ways:
 * **Variables with `record: true`.** After every successful handler run of
   any script the runtime writes one sample with the current values of
   *all* recorded variables of the reactor (the temperatures, the recorded
-  raw outputs, recorded exports and options). Use it for values that have
+  raw outputs, recorded exports). Use it for values that have
   a meaning at any time: a set-point, a status, a controller output.
 * **`record(#{..})` rows.** One row per call, with exactly the keys given.
   Use it for the results of one step that belong together.
@@ -716,20 +713,20 @@ the CSV export ([design.md](design.md), "Experiments and data").
 A script has three kinds of data. Choosing the right one for each value is
 most of the design of a script.
 
-| | Exports and options | `persist.x` | `state.x` |
+| | Exports | `persist.x` | `state.x` |
 |---|---|---|---|
 | Visible to | everyone: UI, `chibioctl`, other scripts | the script only (readable through the API for debugging) | the script only (likewise) |
-| Declared by | `export(..)`, `option(..)` with metadata | `persist.x = default;` at the top level | `state.x = default;` at the top level |
+| Declared by | `export(..)` with metadata | `persist.x = default;` at the top level | `state.x = default;` at the top level |
 | Types | float, int, bool, string | those, plus arrays and maps of plain data | the same |
-| Written by | the script (exports), the API (options, writable exports) | the script | the script |
+| Written by | the script or the user, by `direction` | the script | the script |
 | Recorded | if `record: true` | no | no |
-| At a deactivation (user, self, end of the experiment) | kept; exports with `persist: false` go back to their default | **kept** | **reset to the defaults** |
+| At a deactivation (user, self, end of the experiment) | kept; outputs with `persist: false` go back to their default | **kept** | **reset to the defaults** |
 | After a restart of the reactor process | restored from the checkpoint; variables with `persist: false` start at their default | restored | restored if the script was active, otherwise at the defaults |
 | In a new experiment | defaults | defaults | defaults |
 | Typical use | set-points, user parameters, results, status | controller integrals, histories, counters, anything that must survive switching the controller off and on | bookkeeping of the current activation: the step of a sequence, the start time of a sequence, "warning already given" |
 
-In short: what others should see is an export; what the user sets is an
-option; what the controller must remember for the whole experiment is
+In short: what others should see is an output; what the user sets is an
+input; what the controller must remember for the whole experiment is
 `persist`; what describes "where am I right now" is `state`. A value that
 the script computes and that should also be shown or plotted is kept in
 `persist` or `state` *and* copied to an export when it changes.
@@ -770,7 +767,7 @@ The runtime saves, per reactor, in one checkpoint:
 * each script's committed `persist` and `state`;
 * the timers, pending one-shots and queued events of the active scripts,
   and when each handler last ran (for `info.dt` and `info.first`);
-* the values of all variables with `persist: true`: options, exports, the
+* the values of all variables with `persist: true`: exports, the
   raw outputs and their configuration, the OD curve constants.
 
 Every completed handler run marks the checkpoint as changed. A changed
@@ -833,7 +830,7 @@ events, even if every run fails, and its ownership, outputs, `state`,
 count and do not survive a restart. Other scripts are not affected, and
 a script that depends on one whose last run failed (`needs`) is not
 affected either: a script is a dependency as long as it is active. A script
-that wants a permanent failed state implements it itself (an option or an
+that wants a permanent failed state implements it itself (an
 export it checks, and `deactivate()`); the runtime may later give scripts
 more power over their own activation.
 
@@ -916,11 +913,11 @@ cleared by the next successful one or by an activation).
 
 1. **Join.** Once per experiment and reactor: the configuration is
    validated, the sources are stored with the experiment, each top level
-   runs, the exports and options are declared in the store. Every script
+   runs, the exports are declared in the store. Every script
    is inactive. Experiment time runs from here.
-2. **Setting options.** Options and writable exports can be written at any
+2. **Settings.** Inputs and bidirectional variables can be written at any
    time from the join on, also while the script is inactive. A script
-   reads its options when it uses them, so a change takes effect at the
+   reads its inputs when it uses them, so a change takes effect at the
    next handler run.
 3. **Activation.**
    * If the script declares `on(activate, "handler")`, that handler runs
@@ -975,13 +972,13 @@ waits. The rules below are the ones they follow.
 
 1. A header comment: what the script does and which legacy function it
    ports (with the `app.py` line range), what it owns and needs, its
-   options, exports, events and private memory, the legacy quirks it
+   exports, events and private memory, the legacy quirks it
    keeps, and its **intended deviations from legacy**, each with its
    reason.
 2. `describe`, `needs`, `own`.
-3. The options and exports, each with `label` and `group`, a `unit` where
+3. The exports, each with `label` and `group`, a `unit` where
    there is one, `min` / `max` for every number the user can set, and
-   `choices` for every string option.
+   `choices` for every string input.
 4. Constants, then the `on(..)` registrations.
 5. The `persist` and `state` declarations, each with a comment saying what
    the field means and what its default stands for.
@@ -997,7 +994,7 @@ record of twenty fields contains at each point.
 * Use a helper function only where one is needed: for code that is called
   from several places (`refill()` in the chemostat), or to keep a loop body shallow.
 * Give helpers **plain parameters** (`fn od_of(readings, zero)`), not a map that bundles the inputs, and
-  let them read options and memory directly where that is clearer than
+  let them read inputs and memory directly where that is clearer than
   passing them.
 * Do not split a controller into "collect inputs into a map", "pure step",
   "write outputs from a map". The indirection hides which legacy line a
@@ -1198,7 +1195,7 @@ of the hardware or the biology that is not written down anywhere.
 * Two scripts that own the same resource cannot be active together.
   Decide which scripts are alternatives (`legacy_control` and the
   others). Better: one script owns the resource and lets the others
-  control it through writable exports (`chemostat.pump1_rate`).
+  control it through bidirectional variables (`chemostat.pump1_rate`).
 * A precondition for running belongs in an activation check with a
   message the user can act on, not in a handler that fails later.
 
@@ -1217,22 +1214,22 @@ of the hardware or the biology that is not written down anywhere.
   flag in `state` (`state.faults == 1` in the thermostat). The flag resets with the
   activation.
 * A condition the user must see continuously is an export (`od.status`), since the UI shows variables, not logs.
-* Unknown option values cannot occur when `choices` is declared; do not
+* Unknown input values cannot occur when `choices` is declared; do not
   re-validate what the store enforces.
 
 **Units and names**
 
 * Times are seconds, experiment time (`now()`); put `_s` in the
-  name of a duration option (`interval_s`) and declare
+  name of a duration input (`interval_s`) and declare
   `unit: "s"`. Temperatures are °C. Levels and duties are 0 to 1. A pump
   rate is the fraction of its period, signed.
-* Options and exports are named for what they are, in snake case, without
+* Exports are named for what they are, in snake case, without
   the script's name (`turbidostat.target`, not `turbidostat.turbidostat_target`).
   Groups of related variables share a prefix (`pump1_rate`, `pump2_rate`).
 * An export that only reports status or progress gets `persist: false`,
   so that it does not show an old value while the script is off.
 * Constants that legacy hard-codes stay constants (`const PERIOD = 30.0`),
-  with the legacy name in a comment. Make an option only of what legacy
+  with the legacy name in a comment. Make an input only of what legacy
   let the user set, or of what a decision asked for.
 
 **Recording**
@@ -1245,7 +1242,7 @@ of the hardware or the biology that is not written down anywhere.
 
 **Robustness**
 
-* Read options when they are used, never cache them in memory: the user
+* Read inputs when they are used, never cache them in memory: the user
   may change them at any time.
 * Keep handlers short: they compute, and start what takes time.
 * Bound every array in `persist` / `state`.
@@ -1302,8 +1299,8 @@ Keeps the culture at `thermostat.target` with the heater. Port of legacy
 
 | Variable | Kind | Default | Meaning |
 |---|---|---|---|
-| `target` | export, writable, recorded, role `temperature_setpoint` | 37 °C (clamped to the HAL's cap) | the set-point, 0 to 50 °C |
-| `thermalized` | export, `persist: false` | false | the temperature has been at the target for the hold time |
+| `target` | bidirectional, recorded, role `temperature_setpoint` | 37 °C (clamped to the HAL's cap) | the set-point, 0 to 50 °C |
+| `thermalized` | output, `persist: false` | false | the temperature has been at the target for the hold time |
 
 Each run reads the temperatures (`measure`), and when the reading arrives: P gain 0.25 within ±2 °C
 of the target and 0.5 outside; I gain 0.0005 per second, accumulated only
@@ -1340,8 +1337,8 @@ runs for `pump2_rate` × 60 s; then the stirrer starts and pump 1 runs for
 
 | Variable | Kind | Default | Meaning |
 |---|---|---|---|
-| `stir_level` | option | 0.5 | the stirrer's level |
-| `pump1_rate`, `pump2_rate` | export, writable, recorded | 0 | the share of the time that the pump runs, 0 to 1 |
+| `stir_level` | input | 0.5 | the stirrer's level |
+| `pump1_rate`, `pump2_rate` | bidirectional, recorded | 0 | the share of the time that the pump runs, 0 to 1 |
 
 The rates keep their values until somebody changes them, also while the
 script is off.
@@ -1371,13 +1368,13 @@ one, then stays. A calibration can be repeated at any time.
 
 | Variable | Kind | Default | Meaning |
 |---|---|---|---|
-| `true_od` | option | 0 | the OD of what is in the vial; used by the calibration only |
+| `true_od` | input | 0 | the OD of what is in the vial; used by the calibration only |
 | `calibrate` | event | | starts the calibration |
-| `tolerance` | option | 0.01 OD | how well the readings must agree |
-| `window` | option | 20 | how many readings must agree |
-| `value` | export, recorded | 0 | the OD |
+| `tolerance` | input | 0.01 OD | how well the readings must agree |
+| `window` | input | 20 | how many readings must agree |
+| `value` | output, recorded | 0 | the OD |
 | `calibrated`, `zero` | exports | false, 0 | the result of the calibration |
-| `status` | export | | what it is doing, in words |
+| `status` | output | | what it is doing, in words |
 | `readings`, `error`, `drift` | exports | | the progress of the calibration |
 
 Each measurement adds a row with `od.raw`, the mean raw reading; the end of
@@ -1398,9 +1395,9 @@ without an OD there is no pumping.
 
 | Variable | Kind | Default | Meaning |
 |---|---|---|---|
-| `target` | option, recorded | 0.5 | the OD set-point |
-| `volume` | option | 20 ml | the culture volume |
-| `flow` | option | 4 ml/s | the flow of pump 1, as legacy assumes it |
+| `target` | input, recorded | 0.5 | the OD set-point |
+| `volume` | input | 20 ml | the culture volume |
+| `flow` | input | 4 ml/s | the flow of pump 1, as legacy assumes it |
 
 | Deviation from legacy | Reason |
 |---|---|
@@ -1423,7 +1420,7 @@ stirrer, pumps 1 and 2, the LEDs and the laser.
 
 Activation is legacy's "Experiment start" (which also starts the
 thermostat), deactivation "Experiment stop". The switches of the legacy UI
-are options: `thermostat_on` (default on), `od_on`, `chemostat_on` (has an
+are inputs: `thermostat_on` (default on), `od_on`, `chemostat_on` (has an
 effect only with `od_on`), `zigzag_on`, `light_on`, `fpN_on` (default
 off). To calibrate, put a medium of known OD into the vial, wait for a
 cycle, and write its OD to `calibrate_od`; until then `od_zero` is
@@ -1464,7 +1461,7 @@ chibioctl script test my_ctrl.rhai --sim 6h --lib std/thermostat.rhai \
 | `--lib <path>` | attach a library script as well (repeatable), e.g. `std/thermostat.rhai` |
 | `--with-std` | attach the standard scripts as well |
 | `--script-dir <dir>` | the library (default `$CHIBIO_SCRIPT_DIR`, else `./scripts`) |
-| `--init VAR=VALUE` | set an option or writable export before the scripts are activated (repeatable) |
+| `--init VAR=VALUE` | set an input or bidirectional variable before the scripts are activated (repeatable) |
 | `--temp <°C>` | initial temperature of the simulated culture (default 25) |
 | `--seed <n>` | seed of the simulator's noise |
 | `--records <n>` | print only the last `n` records (default 40; 0 = all) |
@@ -1487,7 +1484,7 @@ standard scripts add `--init od.calibrate=true`; the calibration takes about
 system against the simulator on any computer
 ([DEVELOPMENT.md](DEVELOPMENT.md), "Running the full stack"). Scripts are
 then driven exactly as on the device: create an experiment, join with
-`--script NAME=file.rhai` or library scripts, set options, run the
+`--script NAME=file.rhai` or library scripts, set inputs, run the
 calibration, activate, and watch with `chibioctl reactor <dev> status`,
 `records --follow`, `vars` and `script-state <script>` (the committed
 `persist` and `state`) or in the web UI. `chibioctl sim inoculate` sets

@@ -240,14 +240,6 @@ serve them (measurement options, session TTL) from the backend.
 each interpret HAL, run and script states. A `problems` list in
 `SystemHealth` would replace all three. (Post-merge review, 2026-12-10.)
 
-### Variable metadata: declaration order
-The `variables` snapshot is sorted by name, so the UI takes the field order
-from the library listing, which lists options before exports; groups then
-come out in the wrong order (e.g. thermostat's "At target" before
-"Temperature"). Add an `order` to `VarMeta`
-(`crates/chibio-api/src/vars.rs`), or order groups by first declaration
-across options and exports. (Web session, 2026-12-10.)
-
 ### Readable owner in `ResourceBusy` for manual sessions
 The message reads "pump2 is controlled by manual:web-14eeb8-…"
 (`crates/chibio-api/src/control.rs:46`). A wording for people ("another

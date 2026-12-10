@@ -36,7 +36,7 @@ fn script(s: &str) -> Owner {
 fn export(name: &str, ty: VarType, default: Value, owner: &str) -> VarMeta {
     VarMeta {
         name: VarName::new(name).unwrap(),
-        kind: VarKind::Exported,
+        kind: VarKind::Bidirectional,
         ty,
         unit: None,
         min: None,
@@ -142,17 +142,18 @@ fn writer_permissions() {
     ))
     .unwrap();
     s.declare(VarMeta {
-        kind: VarKind::Option,
+        kind: VarKind::Input,
         ..export("cycle.opt", VarType::Float, Value::Float(1.0), "cycle")
     })
     .unwrap();
     s.declare(VarMeta {
+        kind: VarKind::Output,
         writable: false,
         ..export("cycle.hidden", VarType::Float, Value::Float(1.0), "cycle")
     })
     .unwrap();
     s.write("cycle.x", Value::Float(2.0), Writer::Script("other")).unwrap();
-    // Scripts: own exports, and writable ones of others; options and sensors are read-only.
+    // Scripts: own outputs, and bidirectional variables of others; inputs and sensors are read-only.
     s.write("cycle.x", Value::Float(2.0), Writer::Script("cycle"))
         .unwrap();
     assert!(matches!(
@@ -167,7 +168,7 @@ fn writer_permissions() {
         s.write("hw.temp.ir", Value::Float(2.0), Writer::Script("cycle")),
         Err(ControlError::ReadOnly { .. })
     ));
-    // API: writable exports and options; not sensors / info / non-writable.
+    // API: inputs and bidirectional variables; not sensors / info / outputs.
     s.write("cycle.x", Value::Float(3.0), Writer::Api).unwrap();
     s.write("cycle.opt", Value::Float(3.0), Writer::Api)
         .unwrap();

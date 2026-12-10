@@ -116,8 +116,8 @@ fn set_in(vars: &mut [VarEntry], name: &VarName, value: Value, manual: Option<&M
         _ if manual.is_some() => {
             return Err(ControlError::InvalidArgument { message: format!("{name} is not raw: use set_variable") });
         }
-        Exported if !e.meta.writable => {
-            return Err(ControlError::ReadOnly { name: name.to_string(), reason: "export".into() });
+        Output => {
+            return Err(ControlError::ReadOnly { name: name.to_string(), reason: "output".into() });
         }
         _ => {}
     }
@@ -148,20 +148,12 @@ fn script_statuses(config: &RunConfig, decls: &std::collections::BTreeMap<String
         .iter()
         .map(|s| {
             let d = &decls[&s.name];
-            let names = |opt: bool| {
-                d.vars
-                    .iter()
-                    .filter(|m| (m.kind == VarKind::Option) == opt)
-                    .map(|m| m.name.clone())
-                    .collect::<Vec<_>>()
-            };
             ScriptStatus {
                 name: s.name.clone(),
                 state: ScriptState::Idle,
                 sha256: "00".into(),
                 owns: d.owns.clone(),
-                exports: names(false),
-                options: names(true),
+                exports: d.vars.iter().map(|m| m.name.clone()).collect(),
                 timers: vec![],
                 last_run: None,
                 last_error: None,
@@ -356,7 +348,6 @@ impl ReactorControl for FakeReactor {
             .iter()
             .map(|(name, path)| {
                 let d = &stdvars::all_decls()[*name];
-                let part = |opt: bool| d.vars.iter().filter(|m| (m.kind == VarKind::Option) == opt).cloned().collect::<Vec<_>>();
                 LibraryScript {
                     name: name.to_string(),
                     path: path.to_string(),
@@ -365,8 +356,7 @@ impl ReactorControl for FakeReactor {
                     standard: true,
                     needs: if *name == "od" { vec!["chemostat".into(), "thermostat".into()] } else { vec![] },
                     owns: d.owns.clone(),
-                    options: part(true),
-                    exports: part(false),
+                    exports: d.vars.clone(),
                     error: None,
                 }
             })

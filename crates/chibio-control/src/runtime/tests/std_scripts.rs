@@ -87,7 +87,7 @@ impl Rig {
         r
     }
 
-    /// Writes an option / export through the API; false if it is rejected.
+    /// Writes a variable through the API; false if it is rejected.
     fn api(&self, name: &str, v: f64) -> bool {
         crate::adapters::testutil::api_write(&self.h.store, name, Value::Float(v)).is_ok()
     }

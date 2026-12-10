@@ -88,7 +88,7 @@ const RESERVED_EVENTS: [&str; 2] = ["failed", "stopped"];
 /// What a script's top level declared.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Declarations {
-    /// Exports and options (`<script>.<name>`), in declaration order.
+    /// Exports (`<script>.<name>`), in declaration order.
     pub vars: Vec<VarMeta>,
     /// Owned raw namespaces.
     pub owns: Vec<String>,
@@ -546,8 +546,8 @@ fn state_set(h: &mut StateHandle, key: &str, value: Dynamic) -> RResult<()> {
 // Declarations
 // ---------------------------------------------------------------------------
 
-fn meta_from_map(script: &str, name: &str, m: &Map, option: bool) -> Result<VarMeta, String> {
-    let what = if option { "option" } else { "export" };
+fn meta_from_map(script: &str, name: &str, m: &Map) -> Result<VarMeta, String> {
+    let what = "export";
     if !is_identifier(name) {
         return Err(format!(
             "{what}(\"{name}\"): names must match [a-z][a-z0-9_]{{0,31}}"
@@ -557,7 +557,6 @@ fn meta_from_map(script: &str, name: &str, m: &Map, option: bool) -> Result<VarM
     let bad = |m: String| format!("{what} '{full}': {m}");
     let event = match m.get("type") {
         None => false,
-        Some(_) if option => return Err(bad("'type' is for exports only".into())),
         Some(t) => match t.clone().into_string().as_deref() {
             Ok("variable") => false,
             Ok("event") => true,
@@ -581,7 +580,7 @@ fn meta_from_map(script: &str, name: &str, m: &Map, option: bool) -> Result<VarM
             "unit",
             "min",
             "max",
-            "writable",
+            "direction",
             "record",
             "persist",
             "role",
@@ -690,23 +689,29 @@ fn meta_from_map(script: &str, name: &str, m: &Map, option: bool) -> Result<VarM
     if plot.is_some() && !matches!(ty, VarType::Float | VarType::Int) {
         return Err(bad("'plot' is only allowed for numbers".into()));
     }
-    let writable = get_bool("writable", option || event)?;
-    if option && !writable {
-        return Err(bad("options are always writable".into()));
-    }
+    let kind = if event {
+        VarKind::Event
+    } else {
+        match get_str("direction")?.as_deref() {
+            None | Some("output") => VarKind::Output,
+            Some("input") => VarKind::Input,
+            Some("bidirectional") => VarKind::Bidirectional,
+            _ => {
+                return Err(bad(
+                    "'direction' must be \"input\", \"output\" or \"bidirectional\"".into(),
+                ));
+            }
+        }
+    };
     Ok(VarMeta {
         name: VarName::from_parts(script, name).map_err(|e| bad(e.to_string()))?,
-        kind: match (option, event) {
-            (true, _) => VarKind::Option,
-            (_, true) => VarKind::Event,
-            _ => VarKind::Exported,
-        },
+        kind,
         ty,
         unit: get_str("unit")?,
         min,
         max,
         default,
-        writable,
+        writable: kind != VarKind::Output,
         record: get_bool("record", false)?,
         persist: get_bool("persist", !event)?,
         role,
@@ -723,13 +728,12 @@ fn meta_from_map(script: &str, name: &str, m: &Map, option: bool) -> Result<VarM
     })
 }
 
-fn declare_var(ctx: &ScriptCtx, name: &str, meta: &Map, option: bool) -> RResult<()> {
+fn declare_var(ctx: &ScriptCtx, name: &str, meta: &Map) -> RResult<()> {
     ctx.check_stop()?;
-    let what = if option { "option" } else { "export" };
     if !ctx.is_loading() {
-        return Err(rt(format!("{what}() is only allowed at the top level")));
+        return Err(rt("export() is only allowed at the top level"));
     }
-    let m = meta_from_map(&ctx.name, name, meta, option).map_err(rt)?;
+    let m = meta_from_map(&ctx.name, name, meta).map_err(rt)?;
     let mut d = lock(&ctx.decl);
     if d.vars.iter().any(|v| v.name == m.name) {
         return Err(rt(format!("'{}' is declared twice", m.name)));
@@ -863,11 +867,7 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
     // ---- declarations ----
     let c = ctx.clone();
     engine.register_fn("export", move |name: &str, meta: Map| {
-        declare_var(&c, name, &meta, false)
-    });
-    let c = ctx.clone();
-    engine.register_fn("option", move |name: &str, meta: Map| {
-        declare_var(&c, name, &meta, true)
+        declare_var(&c, name, &meta)
     });
     let c = ctx.clone();
     engine.register_fn("own", move |list: Array| -> RResult<()> {

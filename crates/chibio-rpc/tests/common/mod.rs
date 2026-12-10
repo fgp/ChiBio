@@ -238,12 +238,12 @@ pub fn var_snapshot() -> VarSnapshot {
         taken_at: EpochMs(1_796_743_800_999),
         vars: vec![
             VarEntry {
-                meta: meta("thermostat.target", VarKind::Option, VarType::Float, Value::Float(30.0), Owner::Script("thermostat".into())),
+                meta: meta("thermostat.target", VarKind::Input, VarType::Float, Value::Float(30.0), Owner::Script("thermostat".into())),
                 value: Value::Float(0.1 + 0.2),
                 updated: Some(EpochMs(9)),
             },
             VarEntry {
-                meta: VarMeta { unit: None, min: None, max: None, role: None, description: None, label: None, group: None, advanced: false, step: None, precision: None, plot: None, overview: false, choices: vec![Value::Int(0), Value::Int(1)], ..meta("cycle.count", VarKind::Exported, VarType::Int, Value::Int(0), Owner::Runtime) },
+                meta: VarMeta { unit: None, min: None, max: None, role: None, description: None, label: None, group: None, advanced: false, step: None, precision: None, plot: None, overview: false, choices: vec![Value::Int(0), Value::Int(1)], ..meta("cycle.count", VarKind::Output, VarType::Int, Value::Int(0), Owner::Runtime) },
                 value: Value::Int(-5),
                 updated: None,
             },
@@ -265,7 +265,7 @@ pub fn run_config() -> RunConfig {
 pub fn library_script() -> LibraryScript {
     let opt = VarMeta {
         name: vn("cycle.mode"),
-        kind: VarKind::Option,
+        kind: VarKind::Input,
         ty: VarType::String,
         unit: None,
         min: None,
@@ -294,8 +294,7 @@ pub fn library_script() -> LibraryScript {
         standard: true,
         needs: vec!["od_calibration".into()],
         owns: vec!["stir".into(), "pump1".into()],
-        options: vec![opt.clone()],
-        exports: vec![VarMeta { kind: VarKind::Exported, name: vn("cycle.od"), choices: Vec::new(), ..opt }],
+        exports: vec![opt.clone(), VarMeta { kind: VarKind::Output, name: vn("cycle.od"), choices: Vec::new(), ..opt }],
         error: None,
     }
 }
@@ -317,8 +316,7 @@ pub fn script_statuses() -> Vec<ScriptStatus> {
         state,
         sha256: "ab".repeat(32),
         owns: vec!["heater".into()],
-        exports: vec![vn("thermostat.error")],
-        options: vec![vn("thermostat.target")],
+        exports: vec![vn("thermostat.error"), vn("thermostat.target")],
         timers: vec![
             TimerStatus { handler: "on_timer".into(), period_s: Some(2.5), next_due_exp_s: 10.0 },
             TimerStatus { handler: "once".into(), period_s: None, next_due_exp_s: 11.5 },

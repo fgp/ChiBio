@@ -71,7 +71,7 @@ pub struct RestoreData {
     /// Per script and handler: experiment time of its last run (of inactive
     /// scripts too: `info.first` / `info.dt` survive a re-activation).
     pub last_runs: BTreeMap<String, BTreeMap<String, f64>>,
-    /// Variable values to restore (persisted exports, options, desired
+    /// Variable values to restore (persisted exports, desired
     /// outputs), written after ownership is taken. Unknown / invalid ones are
     /// skipped with a warning.
     pub values: BTreeMap<VarName, Value>,
@@ -351,7 +351,7 @@ impl ScriptHost {
     }
 
     /// Starts the host: the reactor has joined the experiment. The top levels
-    /// run again; exports and options are declared in the store; `state` and
+    /// run again; exports are declared in the store; `state` and
     /// last-run history are restored; every script is **inactive** (no
     /// thread, no ownership) except those in `restore.active`, which are
     /// re-activated at once, without the activation check (a resume): they
@@ -895,8 +895,7 @@ impl ScriptHost {
                     state: ScriptState::Loaded,
                     sha256: i.sha256.clone(),
                     owns: i.decl.owns.clone(),
-                    exports: exports_of(&i.decl, false),
-                    options: exports_of(&i.decl, true),
+                    exports: exports_of(&i.decl),
                     timers: Vec::new(),
                     last_run: None,
                     last_error: None,
@@ -913,8 +912,7 @@ impl ScriptHost {
                     state: st.state.clone(),
                     sha256: s.info.sha256.clone(),
                     owns: s.info.decl.owns.clone(),
-                    exports: exports_of(&s.info.decl, false),
-                    options: exports_of(&s.info.decl, true),
+                    exports: exports_of(&s.info.decl),
                     timers,
                     last_run: st.last_run.clone(),
                     last_error: st.last_error.clone(),
@@ -975,12 +973,8 @@ impl Drop for ScriptHost {
     }
 }
 
-fn exports_of(d: &Declarations, options: bool) -> Vec<VarName> {
-    d.vars
-        .iter()
-        .filter(|m| (m.kind == chibio_api::vars::VarKind::Option) == options)
-        .map(|m| m.name.clone())
-        .collect()
+fn exports_of(d: &Declarations) -> Vec<VarName> {
+    d.vars.iter().map(|m| m.name.clone()).collect()
 }
 
 fn build_timers(
@@ -1096,12 +1090,12 @@ fn deactivate_slot(env: &Env, slot: &Slot, all: &[Arc<Slot>], by: &str) -> bool 
 }
 
 /// At every deactivation (whatever the cause): the `state` map goes back to
-/// its defaults, and so do the exports with `persist: false`. The writes are
+/// its defaults, and so do the outputs (and bidirectional variables) with `persist: false`. The writes are
 /// recorded like any other.
 fn reset_memory(env: &Env, slot: &Slot) {
     lock(&slot.ctx.state).reset_session();
     for m in &slot.info.decl.vars {
-        if m.kind == VarKind::Exported && !m.persist {
+        if matches!(m.kind, VarKind::Output | VarKind::Bidirectional) && !m.persist {
             let _ = env
                 .store
                 .write(m.name.as_str(), m.default.clone(), Writer::Runtime);

@@ -5,7 +5,7 @@ use super::*;
 use chibio_api::control::ControlError;
 
 const CHECKED: &str = r#"
-option("ok", #{ default: false });
+export("ok", #{ direction: "input", default: false });
 own(["stir"]);
 on(activate, "check");
 on(every(10.0), "tick");

@@ -74,11 +74,11 @@ function readout(m, v) {
 function groupsOf(r, s, advanced, lib) {
   const out = [];
   // Declaration order comes from the library listing; the variable snapshot is sorted by name.
-  const order = [...(lib?.options || []), ...(lib?.exports || [])].map((m) => m.name);
+  const order = (lib?.exports || []).map((m) => m.name);
   const at = (n) => (order.includes(n) ? order.indexOf(n) : order.length);
   const metas = Object.values(r.vars || {}).map((x) => x.meta).sort((a, b) => at(a.name) - at(b.name));
   for (const m of metas) {
-    // The script's own options and exports; raw outputs it owns (hw.heater.duty,
+    // The script's own variables; raw outputs it owns (hw.heater.duty,
     // pumps, ...) are written by the script, never here (Manual shows them).
     if (m.owner !== `script:${s}` || m.kind === 'raw' || !!m.advanced !== advanced) continue;
     if (!m.writable && !m.label) continue;

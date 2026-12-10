@@ -21,7 +21,7 @@ fn c(info) { hw.stir.level = 0.5; }
 "#;
 
 const SLEEPER: &str = r#"
-export("knob", #{ default: 1.0, min: 0.0, max: 10.0, writable: true, record: true });
+export("knob", #{ default: 1.0, min: 0.0, max: 10.0, direction: "bidirectional", record: true });
 on(every(120.0), "s");
 fn s(info) { sleeper.knob; test_block(100.0); }
 "#;

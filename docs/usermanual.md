@@ -451,7 +451,7 @@ Values are parsed as `true`/`false`, integer, number or text.
 | `status` | Run state, whether joined, experiment time, last checkpoint, heater lock, scripts with state and last error, alerts | `chibioctl reactor M0 status` |
 | `vars [--all] [--prefix P]` | Variables with value, unit, kind and owner | `chibioctl reactor M0 vars --prefix od` |
 | `join [--std] [--script NAME=lib:PATH] [--script NAME=FILE] [--config FILE]` | Add the reactor to the experiment. Without options: the standard set (thermostat, chemostat, od, turbidostat). `lib:PATH` takes a script from the library, `FILE` a file | `chibioctl reactor M0 join --std` |
-| `set NAME VALUE` | Write an option or a controller's writable value | `chibioctl reactor M0 set turbidostat.target 0.6` |
+| `set NAME VALUE` | Change one of a controller's options | `chibioctl reactor M0 set turbidostat.target 0.6` |
 | `activate SCRIPT` / `deactivate SCRIPT` | Switch a controller on or off | `chibioctl reactor M0 activate thermostat` |
 | `all-off` | Switch every controller off | `chibioctl reactor M0 all-off` |
 | `measure temps` / `measure od [N]` | One measurement (N laser readings, 1 to 16) | `chibioctl reactor M0 measure od` |

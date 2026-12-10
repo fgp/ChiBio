@@ -190,8 +190,8 @@ pub struct ScriptStatus {
     pub sha256: String,
     /// Raw resource namespaces it owns (`own([...])`).
     pub owns: Vec<String>,
+    /// Its variables and events, in declaration order.
     pub exports: Vec<VarName>,
-    pub options: Vec<VarName>,
     pub timers: Vec<TimerStatus>,
     pub last_run: Option<HandlerRun>,
     /// Diagnostic only: set while the script's last run failed (also a run
@@ -220,7 +220,7 @@ pub struct ScriptSpec {
 }
 
 /// The scripts of a reactor in the experiment. Fixed at the join (snapshotted). There are no
-/// initial values: options and writable exports are set while the script is inactive, before switching it on.
+/// initial values: inputs are set while the script is inactive, before switching it on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunConfig {
     pub scripts: Vec<ScriptSpec>,
@@ -258,10 +258,8 @@ pub struct LibraryScript {
     pub needs: Vec<String>,
     /// Raw resource namespaces it owns (`own([...])`).
     pub owns: Vec<String>,
-    /// Options, in declaration order, with full metadata (`owner` is
-    /// `script:<name>`; `writable` is true).
-    pub options: Vec<VarMeta>,
-    /// Exports, in declaration order, with full metadata.
+    /// Its variables and events, in declaration order, with full metadata
+    /// (`owner` is `script:<name>`).
     pub exports: Vec<VarMeta>,
     /// Set if the file could not be loaded (the other fields besides `name`,
     /// `path` and `title` are then empty); the message names the problem.

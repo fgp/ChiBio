@@ -8,12 +8,12 @@
 describe(#{ title: "OD", standard: true,
             description: "Measures the OD whenever the culture has settled. Calibrate it first." });
 needs(["chemostat", "thermostat"]);
-option("true_od",   #{ default: 0.0, min: 0.0, max: 10.0, unit: "OD", label: "True OD in the vial", group: "Calibration", precision: 3,
+export("true_od",   #{ direction: "input", default: 0.0, min: 0.0, max: 10.0, unit: "OD", label: "True OD in the vial", group: "Calibration", precision: 3,
                        description: "used by the calibration only" });
 export("calibrate",  #{ type: "event", label: "Calibrate", group: "Calibration",
                         description: "takes 20 minutes or more; set the true OD first" });
-option("tolerance", #{ default: 0.01, min: 0.0001, max: 1.0, unit: "OD", label: "Settling tolerance", group: "Calibration", precision: 4, advanced: true });
-option("window",    #{ default: 20, min: 3, max: 200, label: "Readings that must agree", group: "Calibration", advanced: true });
+export("tolerance", #{ direction: "input", default: 0.01, min: 0.0001, max: 1.0, unit: "OD", label: "Settling tolerance", group: "Calibration", precision: 4, advanced: true });
+export("window",    #{ direction: "input", default: 20, min: 3, max: 200, label: "Readings that must agree", group: "Calibration", advanced: true });
 export("value",      #{ default: 0.0, unit: "OD", record: true, label: "OD", group: "OD", plot: "OD", overview: true, precision: 3 });
 export("calibrated", #{ default: false, label: "Calibrated", group: "Calibration" });
 export("zero",       #{ default: 0.0, label: "Zero (raw reading at OD 0)", group: "Calibration", precision: 0 });
