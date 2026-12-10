@@ -11,6 +11,10 @@ chibio-api = { workspace = true }
 chibio-clock = { workspace = true }
 chibio-control = { workspace = true }
 chibio-hal-core = { workspace = true }
+chibio-rpc = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+libc = { workspace = true }
 chibio-sim = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

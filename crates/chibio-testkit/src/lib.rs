@@ -23,7 +23,9 @@
 //! result.assert_ok();
 //! ```
 
+pub mod device;
 pub mod fault;
+pub mod guard;
 pub mod inproc;
 pub mod invariants;
 pub mod observe;
@@ -32,6 +34,7 @@ pub mod report;
 pub mod rig;
 pub mod runner;
 pub mod scenario;
+pub mod strace;
 
 pub use fault::{Fault, Scope};
 pub use inproc::{InProcRig, std_scripts};

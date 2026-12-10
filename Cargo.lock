@@ -352,11 +352,15 @@ dependencies = [
 name = "chibio-testkit"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "chibio-api",
  "chibio-clock",
  "chibio-control",
  "chibio-hal-core",
+ "chibio-rpc",
  "chibio-sim",
+ "clap",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
