@@ -455,3 +455,16 @@ fn emergency_off_is_one_burst_without_readback() {
     fake.set_jam(Slot::M0, true);
     assert!(matches!(m0.emergency_off(), Err(BackendError::BusJam { .. })));
 }
+
+#[test]
+fn an_all_ones_device_id_word_is_a_faulty_read() {
+    let (fake, be) = two_reactors();
+    let mut m2 = be.open_slot(Slot::M2).unwrap();
+    for reg in 0x3C..=0x3F {
+        fake.inject(Match::addr(0x5a).reg(reg), 1, FaultAction::ReadValue(0xFFFF));
+        assert_eq!(m2.read_device_id().unwrap().as_str(), "1234", "register {reg:#x}");
+    }
+    // It never becomes an ID, even if it persists.
+    fake.inject(Match::addr(0x5a).reg(0x3F), 100, FaultAction::ReadValue(0xFFFF));
+    assert!(m2.read_device_id().is_err());
+}

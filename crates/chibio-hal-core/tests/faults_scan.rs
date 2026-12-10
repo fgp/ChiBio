@@ -589,3 +589,23 @@ fn admin_all_off_and_shutdown() {
     ));
     assert!(matches!(r.hal.scan(), Err(HalError::Unavailable { .. })));
 }
+
+#[test]
+fn a_misread_device_id_does_not_replace_the_reactor() {
+    let r = rig(vec![(Slot::M0, MockReactor::new(ID0))]);
+    let boot_epoch = || r.hal.reactor(&id(ID0)).info().unwrap().boot_epoch;
+    // One or two misreads: still the same reactor, not re-initialised.
+    for n in 1..=2 {
+        r.w().r(Slot::M0).id_script = vec![id("999"); n].into();
+        let s = r.hal.scan().unwrap();
+        assert_eq!(s.devices.len(), 1, "{n} misread(s): {s:?}");
+        assert_eq!(r.hal.reactor(&id(ID0)).info().unwrap().state, ReactorState::Ready);
+        assert_eq!(boot_epoch(), 1);
+        assert!(r.w().r(Slot::M0).id_script.is_empty());
+    }
+    // Three times the same: it is another reactor.
+    r.w().r(Slot::M0).id = Some(id("999"));
+    r.hal.scan().unwrap();
+    assert_eq!(r.hal.reactor(&id(ID0)).info().unwrap().state, ReactorState::Absent);
+    assert_eq!(r.hal.reactor(&id("999")).info().unwrap().state, ReactorState::Ready);
+}

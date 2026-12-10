@@ -145,6 +145,32 @@ impl<B: Backend> Inner<B> {
         };
         // 1. Probe in parallel on the executors.
         let mut results = self.probe_slots(&targets)?;
+        // 1a. Another ID than the slot's device had may be a misread: read it
+        // two more times (the last answer counts, the old ID at once).
+        for _ in 0..2 {
+            let changed: Vec<(Slot, DeviceId, DeviceId)> = {
+                let st = self.lock();
+                results
+                    .iter()
+                    .filter_map(|(s, p)| match (p, st.slots.get(s)) {
+                        (Probe::Id(new), Some(SlotKind::Device(old))) if new != old => Some((*s, old.clone(), new.clone())),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            if changed.is_empty() {
+                break;
+            }
+            for (slot, old, new) in &changed {
+                tracing::warn!(%slot, %old, %new, "the device ID changed: reading it again");
+            }
+            let slots: Vec<Slot> = changed.iter().map(|c| c.0).collect();
+            for (s, p) in self.probe_slots(&slots)? {
+                if let Some(r) = results.iter_mut().find(|(x, _)| *x == s) {
+                    r.1 = p;
+                }
+            }
+        }
         // 1b. A Ready reactor that did not answer is probed again after a
         // short delay before it is declared gone.
         // Whatever answers later replaces the first result; only silence on

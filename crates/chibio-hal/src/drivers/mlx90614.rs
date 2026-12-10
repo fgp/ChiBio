@@ -26,11 +26,16 @@ pub fn read_temperature_raw(dev: &mut Dev<'_>) -> Result<u16, OpError> {
     Ok(dev.read_word(ADDR, REG_TOBJ1)?)
 }
 
-/// Reads the four ID words (one burst) and builds the [`DeviceId`].
+/// Reads the four ID words (one burst) and builds the [`DeviceId`]. A word
+/// of `0xFFFF` is a faulty read (an error: the burst is retried).
 pub fn read_id(dev: &mut Dev<'_>) -> Result<DeviceId, OpError> {
     let mut words = [0u16; 4];
     for (w, reg) in words.iter_mut().zip(ID_REGS) {
         *w = dev.read_word(ADDR, reg)?;
+        // The sensor sometimes returns all ones instead of the word.
+        if *w == 0xFFFF {
+            return Err(OpError::Verify(format!("device ID: register 0x{reg:02x} read 0xffff")));
+        }
     }
     let s = id_string(words);
     DeviceId::new(s.clone()).map_err(|e| OpError::Verify(format!("device ID {s:?}: {e}")))

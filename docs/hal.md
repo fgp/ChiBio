@@ -87,7 +87,7 @@ with a pump board.
 * **Reactor identity.** A reactor is identified by its `DeviceId`: the four
   ID words of its IR thermometer (SMBus `0x3C`–`0x3F`), concatenated as
   unpadded decimal strings exactly like the legacy `GetID()`, for example
-  `49163623021729157794`. The slot is only where the reactor is plugged in
+  `49163623021729157794`. A word of `0xFFFF` is a faulty read, which is retried. The slot is only where the reactor is plugged in
   now. The HAL routes every operation by device ID to the device's current
   slot; no layer above addresses slots.
 
@@ -1008,6 +1008,8 @@ A scan finds out what is plugged in where.
    was found in another slot. The periodic scan probes every running
    reactor once a minute; without this, one bad millisecond would pause a
    running experiment. `reprobe_slot` trusts the first probe.
+   Likewise, an ID that differs from that of the device in the slot is read
+   up to two more times before the HAL takes it for another device.
 3. **Update the routing table.** Duplicated IDs fault the device and mark
    every slot involved. A device that is no longer found becomes `Absent`
    (its leases are kept until they expire). A probe that fails without a

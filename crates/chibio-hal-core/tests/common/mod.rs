@@ -33,6 +33,8 @@ pub struct MockReactor {
     pub present: bool,
     /// `None`: the ID cannot be read (unidentified).
     pub id: Option<DeviceId>,
+    /// Consumed before `id`.
+    pub id_script: VecDeque<DeviceId>,
     pub internal: Result<f64, BackendError>,
     pub external: Result<f64, BackendError>,
     pub ir: Result<f64, BackendError>,
@@ -67,6 +69,7 @@ impl MockReactor {
         MockReactor {
             present: true,
             id: Some(DeviceId::new(id).unwrap()),
+            id_script: VecDeque::new(),
             internal: Ok(22.0),
             external: Ok(21.0),
             ir: Ok(25.0),
@@ -303,7 +306,7 @@ impl SlotBackend for MockSlot {
     }
     fn read_device_id(&mut self) -> Result<DeviceId, BackendError> {
         self.enter(Call::ReadId, Kind::Probe)?;
-        self.with(|r| r.id.clone()).ok_or(BackendError::Bus {
+        self.with(|r| r.id_script.pop_front().or_else(|| r.id.clone())).ok_or(BackendError::Bus {
             detail: "IR thermometer NACK".into(),
         })
     }
