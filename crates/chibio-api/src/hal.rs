@@ -129,9 +129,10 @@ pub enum SlotContent {
     /// Selecting this slot jams the bus; quarantined (see
     /// [`FaultReason::BusJam`]). `device_id` is the device last seen here, if
     /// any (that device is then `Faulted (bus jam)`).
-    /// `retry_in_s == u64::MAX`: no automatic re-probe any more (the slot
-    /// needed two controlled power cycles within 30 min, docs/hal.md,
-    /// "Jammed slot"); only [`HalAdmin::reprobe_slot`] / `reset_fault` re-admit it.
+    /// `retry_in_s`: seconds until the next automatic re-probe (back-off
+    /// 30, 60, 300 s; docs/hal.md, "Jammed slot"). A slot is never
+    /// quarantined for good; [`HalAdmin::reprobe_slot`] / `reset_fault` probe
+    /// it at once.
     Jammed { device_id: Option<DeviceId>, retry_in_s: u64 },
 }
 

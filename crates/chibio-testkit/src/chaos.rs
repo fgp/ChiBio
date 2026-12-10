@@ -327,9 +327,9 @@ fn generate(cfg: &ChaosConfig) -> Vec<(f64, usize, Action, String)> {
     // user actions keep clear of faults, and faults of pending re-activations.
     let mut blocked_until = 0.0f64;
     let mut no_fault_until = 0.0f64;
-    // A second controlled power cycle within 30 minutes means "re-admit only
-    // manually" (docs/SAFETY.md), and the 10-minute no-reprobe rule follows
-    // each one: keep the faults that can end in a power cycle 40 minutes apart.
+    // Faults that can end in a power cycle are kept 40 minutes apart. (The HAL
+    // no longer limits power cycles or makes slots manual-only, 2026-12-10;
+    // the spacing is kept so that the seeds keep their meaning.)
     let mut power_free_at = 0.0f64;
     while t < last_start {
         let r = rng.below(cfg.reactors);

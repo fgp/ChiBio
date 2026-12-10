@@ -888,7 +888,7 @@ Each slot has a content as well, reported in `ScanResult` and `HalHealth`:
 | `device {device_id}` | a reactor with a readable, unique ID |
 | `unidentified {detail}` | the internal thermometer answers but the ID cannot be read. The slot has no device ID, so nothing above the HAL can address it |
 | `duplicate {device_id}` | this slot reported an ID that another slot also reported |
-| `jammed {device_id, retry_in_s}` | quarantined; `retry_in_s = u64::MAX` means manual re-admission only |
+| `jammed {device_id, retry_in_s}` | quarantined; re-probed after `retry_in_s` seconds, then with the back-off of 7.5 |
 
 ### 7.3 Scan
 
@@ -984,20 +984,38 @@ write pending):
    then resumes toggling, waits `boot_wait` and rescans with forced
    re-initialisation of every reactor. `HalHealth::healthy` is false
    meanwhile and `watchdog.stopped_reason` says why.
-3. **Rate limit.** After a power cycle the jammed slot is not re-probed for
-   10 minutes. After the second power cycle for the same device within 30
-   minutes the slot is re-admitted only manually (`reprobe_slot`,
-   `reset_fault`). That is safe: after a power cycle its heater is off, and
-   the slot is only ever selected again by a probe whose success
-   re-initialises it with all outputs off.
+3. **No rate limit, no manual-only state.** The re-initialisation scan
+   after the power cycle probes the quarantined slots too (like every
+   re-initialisation after a watchdog stop, 7.7); a slot that still jams
+   goes back into quarantine with the normal back-off (30 s, 60 s, 300 s,
+   repeated). No slot is ever quarantined for good: a reactor that comes
+   back is re-admitted by itself. (Earlier versions waited 10 minutes after
+   a power cycle and made a slot manual-re-admission only after two power
+   cycles in 30 minutes; user decision 2026-12-10: a reactor that never
+   comes back after a power loss is worse than another power cycle.) This is
+   safe: after a power cycle its heater is off, and the slot is only ever
+   selected again by a probe whose success re-initialises it with all
+   outputs off. The controlled power cycle itself needs no rate limit, as
+   it only happens while the output may be on and the TTL has run out.
+
+**A jam while the HAL's own watchdog has cut the power is not a slot
+fault.** An unpowered reactor holds the bus, so a job that was still
+running when the watchdog stopped (or a call that arrives within the
+drop-out time after the last toggle) reports `BusJam` for every reactor. If
+the core is paused, the watchdog is stopped, a controlled power cycle is
+running, or the last watchdog toggle is more than 1.5 s ago (the measured
+drop-out time), the jam is only logged: no quarantine, no fault, no
+emergency off. If the pause has not begun yet, it begins (7.7), and the
+normal re-initialisation follows. A write that fails while the core is
+paused is not queued again (the pause dropped the bookkeeping).
 
 The trade-off is deliberate: a brief pause of all reactors (3 s off, 2 s
 boot wait, re-initialisation; every experiment continues after re-applying
 its outputs) is preferred to one uncontrolled heater. A running pump makes
 a jammed slot hazardous too, because the emergency off does not write to
 the pump board (7.8). If the watchdog is disabled in the configuration, no
-power cycle is possible: the HAL logs an error and makes the slot
-manual-re-admission only.
+power cycle is possible: the HAL logs an error and the slot stays
+quarantined with the normal back-off.
 
 ### 7.6 Global bus fault
 
@@ -1032,8 +1050,22 @@ jams the bus. So the core **pauses** all bus traffic:
 
 When the HAL is healthy again, the watchdog resumes, the maintenance thread
 waits `boot_wait` and runs a scan with forced re-initialisation of every
-reactor (`boot_epoch` + 1 everywhere). The pause ends after that scan. If
-the watchdog stops again before the boot wait is over, the scan is put off.
+reactor (`boot_epoch` + 1 everywhere); quarantined slots are probed by that
+scan whatever their back-off says (every reactor was off, so a jam they
+reported before says nothing now). The pause ends after that scan. If the
+watchdog stops again before the boot wait is over, the scan is put off.
+
+**A gap between watchdog toggles of more than 1.5 s** (the process was
+stopped with SIGSTOP, or the watchdog thread was starved) is handled like a
+stop: the reactors lost power in the gap, so the core pauses and
+re-initialises after `boot_wait`, as above. The same holds when a jam
+reports it first (7.5).
+
+**The power was off long enough.** If the watchdog has been stopped for at
+least `powercycle_off_s` (stop, gap or controlled power cycle), that was a
+power cycle: the unconfirmed-off slots and the quarantined slots that may
+be hot are cleared, and a scheduled controlled power cycle does not follow
+(it would only extend the off time). Nothing is recorded.
 
 ### 7.8 Dropped output bookkeeping needs a confirmed off
 

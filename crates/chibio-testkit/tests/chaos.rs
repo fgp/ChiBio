@@ -59,16 +59,13 @@ macro_rules! seeds {
 }
 
 seeds! {
-    #[ignore = "finding F-UNPOWERED (intermittent for this seed): slot stays unpowered / run paused after the faults ended; see report"]
     chaos_seed_01 => 1;
     chaos_seed_02 => 2;
     chaos_seed_03 => 3;
     chaos_seed_04 => 4;
     chaos_seed_05 => 5;
-    #[ignore = "finding F-UNPOWERED: slot stays unpowered / run paused after the faults ended (no recovery, even 35+ min later); see report"]
     chaos_seed_06 => 6;
     chaos_seed_07 => 7;
-    #[ignore = "finding F-UNPOWERED: slot stays unpowered / run paused after the faults ended (no recovery, even 35+ min later); see report"]
     chaos_seed_08 => 8;
     chaos_seed_09 => 9;
     chaos_seed_10 => 10;

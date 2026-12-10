@@ -47,10 +47,11 @@
 //!   [`Backend::recover_bus`] whatever the outcome. If that fails, a
 //!   **controlled power cycle** of all reactors follows once the hot
 //!   output's remaining TTL has run out (watchdog off for
-//!   `safety.powercycle_off_s`, then boot wait and a forced re-init scan).
-//!   The power-cycled slot is not re-probed for `powercycle_min_interval`
-//!   (10 min); after `powercycle_max_in_window` (2) power cycles within
-//!   `powercycle_window` (30 min) it is re-admitted only manually.
+//!   `safety.powercycle_off_s`, then boot wait and a forced re-init scan,
+//!   which also probes the quarantined slots). A slot is never quarantined
+//!   for good: the 30/60/300 s back-off repeats. A jam that appears while the
+//!   HAL's own watchdog has cut (or may have cut) the power is not a slot
+//!   fault (`on_jam`).
 //! * **Pause while unpowered.** Whenever the watchdog stops toggling, the
 //!   core pauses all bus traffic (device operations fail with `Unavailable`,
 //!   output bookkeeping is reset — the chips lose power) until the
@@ -88,6 +89,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+/// The reactors drop out about 1.5–1.9 s after the last watchdog toggle
+/// (measured, docs/hal.md "Watchdog"): a longer gap between toggles, or a
+/// jam later than this after the last toggle, may mean they lost power.
+pub(crate) const POWER_DROP_AFTER: Duration = Duration::from_millis(1500);
+
 use chibio_api::backend::{Backend, BackendError, SlotBackend};
 use chibio_api::hal::{
     Controller, FaultReason, HalAdmin, HalConfig, HalError, HalHealth, HalResult, Reactor,
@@ -121,15 +127,6 @@ pub struct HalCoreOptions {
     pub bus_recover_interval: Duration,
     /// Run a scan at the end of [`HalCore::start`]. Default `true`.
     pub initial_scan: bool,
-    /// After a controlled power cycle, the jammed slot is not re-probed for
-    /// this long (so a reactor that re-jams while heating cannot trigger
-    /// power cycles in quick succession). Default 10 min.
-    pub powercycle_min_interval: Duration,
-    /// Window for counting power cycles per device. Default 30 min.
-    pub powercycle_window: Duration,
-    /// This many power cycles for one device within the window make its slot
-    /// manual-re-admission only. Default 2.
-    pub powercycle_max_in_window: usize,
     /// A scan that finds a Ready reactor silent probes it this many more
     /// times, `scan_confirm_delay` apart, before declaring it gone (all must
     /// be silent). 0 = trust the first probe. Default 2. Not used by
@@ -155,9 +152,6 @@ impl Default for HalCoreOptions {
             initial_scan: true,
             scan_confirm_probes: 2,
             scan_confirm_delay: Duration::from_millis(300),
-            powercycle_min_interval: Duration::from_secs(600),
-            powercycle_window: Duration::from_secs(1800),
-            powercycle_max_in_window: 2,
             version: env!("CARGO_PKG_VERSION").to_string(),
         }
     }
@@ -501,6 +495,28 @@ impl<B: Backend> Inner<B> {
     /// cycle if the off could not be confirmed (docs/hal.md, "Jammed slot").
     pub fn on_jam(self: &Arc<Self>, slot: Slot, detail: &str, sb: &mut Beat<B::Slot>) {
         let now = self.now();
+        // While the HAL's own watchdog keeps (or may have kept) the reactors
+        // unpowered, a jam says nothing about this slot: an unpowered reactor
+        // holds the bus. Not a slot fault; if the pause is not entered yet,
+        // enter it so the normal re-initialisation follows.
+        {
+            let mut st = self.lock();
+            let gap = self.cfg.watchdog.enabled
+                && st.last_toggle.is_some_and(|t| now - t > POWER_DROP_AFTER);
+            if st.paused || st.watchdog_stopped || st.powercycle_until.is_some() || gap {
+                tracing::warn!(%slot, detail, paused = st.paused, gap,
+                    "bus jam while the reactors may be unpowered by the watchdog: not a slot fault");
+                if !st.paused {
+                    st.watchdog_stopped = true;
+                    st.pause(
+                        now,
+                        &self.cfg.safety,
+                        self.cfg.watchdog.boot_wait + Duration::from_secs(10),
+                    );
+                }
+                return;
+            }
+        }
         let info =
             self.lock()
                 .jam_slot(slot, detail, now, &self.opts.jam_backoff, &self.cfg.safety);

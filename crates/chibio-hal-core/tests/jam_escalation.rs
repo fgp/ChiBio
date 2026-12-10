@@ -162,24 +162,10 @@ fn jam_with_heater_on_and_failed_emergency_off_power_cycles_all_reactors() {
     );
     assert_eq!(rx1.info().unwrap().state, ReactorState::Ready);
     rx1.read_temperatures().unwrap();
-    // The jammed slot is not re-probed for powercycle_min_interval (1 s).
+    // The re-init scan after the watchdog resumed probed the jammed slot
+    // too: it is still quarantined, with the normal back-off.
     assert!(
         matches!(content(&r, Slot::M0), SlotContent::Jammed { retry_in_s, .. } if (1..100).contains(&retry_in_s))
-    );
-    let probes0 = r
-        .w()
-        .calls(Slot::M0)
-        .iter()
-        .filter(|c| **c == Call::Probe)
-        .count();
-    std::thread::sleep(ms(500));
-    assert_eq!(
-        r.w()
-            .calls(Slot::M0)
-            .iter()
-            .filter(|c| **c == Call::Probe)
-            .count(),
-        probes0
     );
 
     // Jam clears: re-admitted by the back-off re-probe (outputs off).
@@ -187,43 +173,19 @@ fn jam_with_heater_on_and_failed_emergency_off_power_cycles_all_reactors() {
     assert!(eventually(ms(2000), || state(&r, ID0) == ReactorState::Ready));
     assert!(r.hal.reactor(&id(ID0)).info().unwrap().outputs.is_empty());
 
-    // It re-jams while heating: second power cycle within the window → the
-    // slot becomes manual-re-admission only.
+    // It re-jams while heating: a second power cycle; the slot is never
+    // quarantined for good, the back-off re-probe re-admits it.
     heat_on(&r, Output::Heat, ms(300));
     r.w().r(Slot::M0).jam = true;
     let _ = r.hal.reactor(&id(ID0)).read_temperatures();
     assert!(eventually(ms(3000), || r.w().wd_power_losses == 2));
     assert!(eventually(ms(2000), || rx1.info().unwrap().boot_epoch == 3));
-    assert_eq!(
+    assert!(matches!(
         content(&r, Slot::M0),
-        SlotContent::Jammed {
-            device_id: Some(id(ID0)),
-            retry_in_s: u64::MAX
-        }
-    );
+        SlotContent::Jammed { retry_in_s, .. } if retry_in_s < 100
+    ));
     r.w().r(Slot::M0).jam = false;
-    let probes1 = r
-        .w()
-        .calls(Slot::M0)
-        .iter()
-        .filter(|c| **c == Call::Probe)
-        .count();
-    std::thread::sleep(ms(1500));
-    assert_eq!(
-        r.w()
-            .calls(Slot::M0)
-            .iter()
-            .filter(|c| **c == Call::Probe)
-            .count(),
-        probes1,
-        "no automatic re-probe"
-    );
-    // Only a user action re-admits it.
-    assert_eq!(
-        r.hal.reprobe_slot(Slot::M0).unwrap().content,
-        SlotContent::Device { device_id: id(ID0) }
-    );
-    assert_eq!(state(&r, ID0), ReactorState::Ready);
+    assert!(eventually(ms(5000), || state(&r, ID0) == ReactorState::Ready));
     assert!(r.hal.reprobe_slot(Slot::M0).is_ok());
 }
 

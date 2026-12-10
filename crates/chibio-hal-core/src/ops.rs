@@ -882,8 +882,14 @@ impl<B: Backend> Inner<B> {
                     _ => unreachable!("value kind matches resource kind"),
                 };
                 if let Err(e) = res {
-                    if let Some(d) = self.lock().devices.get_mut(id) {
-                        d.dirty.insert(next.0);
+                    // Not while paused: the pause dropped the bookkeeping
+                    // (the chips lose power), a re-queued write would make
+                    // the jam path think HEAT is on.
+                    let mut st = self.lock();
+                    if !st.paused {
+                        if let Some(d) = st.devices.get_mut(id) {
+                            d.dirty.insert(next.0);
+                        }
                     }
                     return Err(e.into());
                 }

@@ -135,11 +135,9 @@ impl<B: Backend> Inner<B> {
                 .iter()
                 .filter(|(s, _)| req.only.as_ref().is_none_or(|o| o.contains(s)))
                 .filter(|(s, k)| match k {
-                    SlotKind::Jammed {
-                        next_probe,
-                        manual_only,
-                        ..
-                    } => req.force_probe.contains(s) || (!manual_only && *next_probe <= now),
+                    SlotKind::Jammed { next_probe, .. } => {
+                        req.force_probe.contains(s) || *next_probe <= now
+                    }
                     _ => true,
                 })
                 .map(|(s, _)| *s)

@@ -537,9 +537,6 @@ pub(crate) enum SlotKind {
         /// HEAT or UV may still be on in this (unreachable) reactor: the
         /// emergency off failed; a controlled power cycle is scheduled.
         hot: bool,
-        /// No automatic re-probes (too many power cycles); only an explicit
-        /// re-probe / `reset_fault` re-admits it.
-        manual_only: bool,
     },
 }
 
@@ -567,17 +564,12 @@ impl SlotKind {
             SlotKind::Jammed {
                 device,
                 next_probe,
-                manual_only,
                 ..
             } => {
                 let left = *next_probe - now;
                 SlotContent::Jammed {
                     device_id: device.clone(),
-                    retry_in_s: if *manual_only {
-                        u64::MAX
-                    } else {
-                        left.as_secs() + u64::from(left.subsec_nanos() > 0)
-                    },
+                    retry_in_s: left.as_secs() + u64::from(left.subsec_nanos() > 0),
                 }
             }
         };
@@ -610,8 +602,12 @@ pub(crate) struct State {
     /// A controlled power cycle is running: the watchdog is held off until
     /// this time.
     pub powercycle_until: Option<MonoTime>,
-    /// Controlled power cycles done for each device (for rate limiting).
-    pub powercycle_history: BTreeMap<DeviceId, Vec<MonoTime>>,
+    /// When the watchdog toggled last (`None` while it is stopped or before
+    /// the first toggle). A gap beyond [`POWER_DROP_AFTER`](crate::POWER_DROP_AFTER)
+    /// means the reactors lost power.
+    pub last_toggle: Option<MonoTime>,
+    /// Since when the watchdog has been stopped (`None` while it toggles).
+    pub wd_stopped_at: Option<MonoTime>,
     /// Slots where HEAT, UV or a pump may be on although the core no longer
     /// tracks them (the bookkeeping was dropped without a confirmed off).
     /// A successful all-off or init of the slot removes it; otherwise the
@@ -643,7 +639,8 @@ impl State {
             paused: false,
             powercycle_at: None,
             powercycle_until: None,
-            powercycle_history: BTreeMap::new(),
+            last_toggle: None,
+            wd_stopped_at: None,
             unconfirmed_off: BTreeSet::new(),
             shutting_down: false,
         }
@@ -709,16 +706,15 @@ impl State {
         backoff: &[Duration],
         cfg: &chibio_api::safety::SafetyConfig,
     ) -> JamInfo {
-        let (device, attempts, mut hot, manual_only) = match self.slots.get(&slot) {
+        let (device, attempts, mut hot) = match self.slots.get(&slot) {
             Some(SlotKind::Jammed {
                 device,
                 attempts,
                 hot,
-                manual_only,
                 ..
-            }) => (device.clone(), attempts + 1, *hot, *manual_only),
-            Some(k) => (k.device().cloned(), 0, false, false),
-            None => (None, 0, false, false),
+            }) => (device.clone(), attempts + 1, *hot),
+            Some(k) => (k.device().cloned(), 0, false),
+            None => (None, 0, false),
         };
         let mut grace: Option<Duration> = None;
         let mut pumps = None;
@@ -775,10 +771,22 @@ impl State {
                 next_probe: now + delay,
                 attempts,
                 hot,
-                manual_only,
             },
         );
         JamInfo { hot, grace }
+    }
+
+    /// The reactors were unpowered for at least the power-cycle off time
+    /// (watchdog stopped, process stopped): that was the controlled power
+    /// cycle. Every output is off, nothing is left to cover.
+    pub fn power_was_cycled(&mut self) {
+        self.unconfirmed_off.clear();
+        self.powercycle_at = None;
+        for k in self.slots.values_mut() {
+            if let SlotKind::Jammed { hot, .. } = k {
+                *hot = false;
+            }
+        }
     }
 
     /// Enters the pause (the watchdog stopped: the reactors lose power).

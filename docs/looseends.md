@@ -195,7 +195,7 @@ the ones that exist today:
 | Stuck executor | 5 s without a heartbeat | hung I2C call: TTLs cannot be enforced on that slot | all reactors power-cycled |
 | Bus fault / recover | 10 s / 1 s | arbitrary | all reactors power-cycled |
 | Jam back-off | 30, 60, 300 s | arbitrary | none |
-| Power cycle | 3 s off; >= 10 min apart; 2 in 30 min -> manual | 3 s against the measured 1.5-1.9 s drop-out (1.1 s margin; depends on that one measurement) | ~6 s global outage |
+| Power cycle | 3 s off; no rate limit (re-probe back-off 30/60/300 s) | 3 s against the measured 1.5-1.9 s drop-out (1.1 s margin; depends on that one measurement) | ~6 s global outage |
 | Liveness poll | every 5 s, 6 failures, `ping` with 10 s | patience for a hung child | SIGTERM, then SIGKILL after 30 s |
 | Ready timeouts | HAL 120 s, reactor 600 s | joining a long experiment reads its records first | kill + respawn |
 | Respawn back-off | 1 s ... 60 s, reset after 60 s uptime | crash loops; all reactors are unpowered while the HAL is down | up to 60 s without the HAL |
@@ -250,14 +250,6 @@ blocked the pipe for more than a second, the watchdog would stall and the
 reactors would lose power (the safe direction). Inferred, never observed;
 the soak shows no sign of it.
 (Timing review T1, 2026-12-09.)
-
-### A controlled power cycle can be logged although the power is already off
-The pause grace (`boot_wait` + 10 s) is armed once, at the first failed
-gate. If the watchdog stays off longer (a bus fault that takes > 12 s to
-clear), the scheduled power cycle fires while the power is already off. It
-only extends the off time by <= 3 s; the log shows a "CONTROLLED POWER
-CYCLE" that did nothing.
-(Timing review T12-T15, 2026-12-09.)
 
 ### A hung HAL lives about a minute before it is replaced
 Six failed `health` polls (30-90 s) plus the 30 s SIGTERM grace pass before

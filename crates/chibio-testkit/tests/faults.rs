@@ -319,7 +319,6 @@ scenarios! {
 
     // F-DUP: after the slot is re-admitted the cycle measures twice in a row
     // (5 s apart) under one cycle number; V9 and V10 say so.
-    #[ignore = "finding F-DUP: after a power-cycle recovery the cycle measures twice, 5 s apart, under one cycle number (V9, V10 period)"]
     dup_measured_after_resume => recovers_within(
         outage_noise(faulty_long("dup-after-resume", Fault::BusJam, 20.0 / 60.0).waive(Inv::V2)),
         20.0 / 60.0, 12.0);
@@ -357,7 +356,6 @@ scenarios! {
         outage_noise(faulty_long("b7-hang-4s", Fault::Hang { timeout: Some(secs(4.0)) }, 1.0)).waive(Inv::V2),
         1.0, 12.0);
 
-    #[ignore = "finding F-HANG: a transfer hanging for 30 s (> the 5 s stuck limit) ends in a second controlled power cycle; the slot is then re-admitted only manually and the run stays paused"]
     b8_hang_until_cleared_30_s => recovers_within(
         outage_noise(faulty_long("b8-hang-30s", Fault::Hang { timeout: None }, 0.5)).waive(Inv::V2),
         0.5, 12.0);

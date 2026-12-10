@@ -8,7 +8,7 @@ use chibio_api::hal::{BusState, CompletionReason};
 use chibio_api::{DeviceId, Output, PumpId, Resource, Slot};
 use chibio_clock::{MonoTime, WaitOutcome};
 
-use crate::Inner;
+use crate::{Inner, POWER_DROP_AFTER};
 use crate::scan::ScanReq;
 use crate::state::SlotKind;
 
@@ -211,9 +211,20 @@ impl<B: Backend> Inner<B> {
             if reinit_at.is_some_and(|t| t <= now) {
                 reinit_at = None;
                 tracing::info!("watchdog resumed: re-initialising all reactors");
+                // Every reactor was unpowered, so the quarantined slots get
+                // their probe now too (a still-jammed slot costs one select
+                // and goes back into quarantine).
+                let force_probe: Vec<Slot> = self
+                    .lock()
+                    .slots
+                    .iter()
+                    .filter(|(_, k)| matches!(k, SlotKind::Jammed { .. }))
+                    .map(|(s, _)| *s)
+                    .collect();
                 let req = ScanReq {
                     force_reinit: true,
                     ignore_pause: true,
+                    force_probe,
                     ..ScanReq::all()
                 };
                 if let Err(e) = self.run_scan(req, false) {
@@ -236,7 +247,7 @@ impl<B: Backend> Inner<B> {
                 .slots
                 .iter()
                 .filter(|(_, k)| {
-                    matches!(k, SlotKind::Jammed { next_probe, manual_only: false, .. } if *next_probe <= now)
+                    matches!(k, SlotKind::Jammed { next_probe, .. } if *next_probe <= now)
                 })
                 .map(|(s, _)| *s)
                 .collect();
@@ -289,17 +300,23 @@ impl<B: Backend> Inner<B> {
             tracing::info!("controlled power cycle no longer needed (jam cleared)");
             return;
         }
+        // The watchdog has been stopped for the off time already (the reactors
+        // are unpowered since): that is the power cycle.
+        if st
+            .wd_stopped_at
+            .is_some_and(|t| now - t >= self.cfg.safety.powercycle_off_s)
+        {
+            tracing::warn!(?hot, "controlled power cycle not needed: the watchdog has been stopped long enough (power is off)");
+            st.power_was_cycled();
+            return;
+        }
         if !self.cfg.watchdog.enabled {
             tracing::error!(
                 ?hot,
-                "a jammed reactor may still be heating, but the watchdog is disabled:                 cannot power-cycle; the slot stays quarantined (manual re-admission only)"
+                "a jammed reactor may still be heating, but the watchdog is disabled: cannot power-cycle"
             );
             for (s, _) in &hot {
-                if let Some(SlotKind::Jammed {
-                    manual_only, hot, ..
-                }) = st.slots.get_mut(s)
-                {
-                    *manual_only = true;
+                if let Some(SlotKind::Jammed { hot, .. }) = st.slots.get_mut(s) {
                     *hot = false;
                 }
             }
@@ -314,30 +331,9 @@ impl<B: Backend> Inner<B> {
             off_s = off.as_secs_f64(),
             "CONTROLLED POWER CYCLE of all reactors: a jammed reactor may still be heating and could not be switched off"
         );
-        for (s, dev) in hot {
-            let n = match &dev {
-                Some(id) => {
-                    let h = st.powercycle_history.entry(id.clone()).or_default();
-                    h.retain(|t| now - *t < self.opts.powercycle_window);
-                    h.push(now);
-                    h.len()
-                }
-                None => 1,
-            };
-            if let Some(SlotKind::Jammed {
-                hot,
-                next_probe,
-                manual_only,
-                ..
-            }) = st.slots.get_mut(&s)
-            {
+        for (s, _) in hot {
+            if let Some(SlotKind::Jammed { hot, .. }) = st.slots.get_mut(&s) {
                 *hot = false; // off after the power loss
-                *next_probe = now + off + self.opts.powercycle_min_interval;
-                if n >= self.opts.powercycle_max_in_window {
-                    *manual_only = true;
-                    tracing::error!(slot = %s, device = ?dev, power_cycles = n,
-                        "slot re-admitted only manually from now on (repeated power cycles)");
-                }
             }
         }
     }
@@ -362,6 +358,28 @@ impl<B: Backend> Inner<B> {
             let now = self.now();
             match self.gate(now) {
                 Ok(()) => {
+                    {
+                        let mut st = self.lock();
+                        // A gap beyond the drop-out time (process stopped,
+                        // thread starved) cut the reactors' power: handled
+                        // like a watchdog stop.
+                        let gap = st.last_toggle.map(|t| now - t).filter(|g| *g > POWER_DROP_AFTER);
+                        if let Some(g) = gap {
+                            if !st.paused {
+                                tracing::error!(gap_s = g.as_secs_f64(),
+                                    "watchdog was not toggled for longer than the drop-out time: reactors lost power");
+                                st.watchdog_stopped = true;
+                                st.pause(now, &self.cfg.safety, wd.boot_wait + Duration::from_secs(10));
+                            }
+                        }
+                        // The power was off for the off time: that is a power cycle.
+                        let off_for = gap.or_else(|| st.wd_stopped_at.map(|t| now - t));
+                        if off_for.is_some_and(|d| d >= self.cfg.safety.powercycle_off_s) {
+                            st.power_was_cycled();
+                        }
+                        st.wd_stopped_at = None;
+                        st.last_toggle = Some(now);
+                    }
                     {
                         let mut w = self.watchdog.lock().unwrap_or_else(|e| e.into_inner());
                         if !w.kicking {
@@ -395,6 +413,8 @@ impl<B: Backend> Inner<B> {
                     {
                         let mut st = self.lock();
                         st.watchdog_stopped = true;
+                        st.last_toggle = None;
+                        st.wd_stopped_at.get_or_insert(now);
                         // Re-initialisation follows `boot_wait` after the
                         // watchdog resumes; give it time before escalating.
                         st.pause(now, &self.cfg.safety, wd.boot_wait + Duration::from_secs(10));

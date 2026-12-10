@@ -81,7 +81,7 @@ fn isolated_write_failures_are_invisible() {
 /// returns, the chips are re-initialised (`boot_epoch` + 1), the outputs
 /// re-applied, the run continues.
 #[test]
-#[ignore = "finding W9: a powered-off slot is diagnosed as a bus jam, reactor Faulted/paused, never re-initialised"]
+#[ignore = "T2: real-time stack scenario (minutes); run with --ignored"]
 fn reactor_loses_power_for_20s() {
     let sc = fault_scenario("sf-unpowered-20s", Fault::Unpowered, 100.0, 20.0, 200.0);
     let (r, rig) = sc.run_on_stack();
@@ -151,7 +151,7 @@ fn multiplexer_unusable_15s() {
 /// B6: the slot jams the bus for 5 s (a timeout after the select): the mux is
 /// reset, the slot quarantined and re-probed; the run recovers.
 #[test]
-#[ignore = "finding: a 5 s bus jam leaves the reactor Faulted/paused for good; V2 heat without lease at t=101"]
+#[ignore = "T2: real-time stack scenario (minutes); run with --ignored"]
 fn slot_jams_the_bus_5s() {
     let sc = fault_scenario("sf-bus-jam-5s", Fault::BusJam, 100.0, 5.0, 240.0);
     let (r, rig) = sc.run_on_stack();
@@ -204,7 +204,7 @@ fn executor_hangs_8s() {
 /// V13 over RPC: reactor 1 of two loses power for 30 s; reactor 0 keeps its
 /// cycle period, state and `boot_epoch`.
 #[test]
-#[ignore = "finding: an unpowered reactor ends bus-jam Faulted for good, and reactor 0 got a boot_epoch bump (V13)"]
+#[ignore = "T2: real-time stack scenario (minutes); run with --ignored"]
 fn one_reactor_loses_power_the_other_is_unaffected() {
     let sc = base("sf-unpowered-reactor1-isolation")
         .reactors(2)
