@@ -19,13 +19,14 @@ use chibio_api::control::{
 };
 use chibio_api::data::{TimerState, events};
 use chibio_api::vars::{DEVICE_NAMESPACE, Owner, Value, VarKind, VarMeta, VarName};
-use crate::store::Writer;
+use crate::store::{StoreEvent, Writer};
 use chibio_clock::Signal;
 use rhai::{Dynamic, Map};
 use sha2::{Digest, Sha256};
 
 use super::engine::{
-    Compiled, Declarations, EventSpec, ScriptCtx, ScriptError, load, panic_message, var_error,
+    Compiled, Declarations, EventSpec, ScriptCtx, ScriptError, load, panic_message, updated_event,
+    var_error,
 };
 use super::convert::json_to_dynamic;
 use super::conditions;
@@ -185,6 +186,9 @@ pub struct ScriptHost {
     /// (owner key = script name).
     op: Mutex<()>,
     inner: Mutex<Inner>,
+    /// The slots of the current run, for the store's hook (which must not
+    /// take `inner`: variables are written with it held).
+    live: Arc<Mutex<Arc<Vec<Arc<Slot>>>>>,
     /// Tests: fail the n-th (0-based) thread spawn of the next `start`.
     #[cfg(test)]
     pub(super) fail_spawn: Mutex<Option<usize>>,
@@ -208,10 +212,25 @@ fn namespaces(names: &[String]) -> Arc<HashSet<String>> {
 
 impl ScriptHost {
     pub fn new(env: RuntimeEnv) -> ScriptHost {
+        let env = Env::new(env);
+        let live: Arc<Mutex<Arc<Vec<Arc<Slot>>>>> = Arc::default();
+        // Every write of a variable is an event (`on(updated(..))`). The
+        // hook lives as long as the store: weak references.
+        let (e, l) = (Arc::downgrade(&env), Arc::downgrade(&live));
+        env.store.subscribe(Arc::new(move |ev: &StoreEvent| {
+            let StoreEvent::Value { name, new, .. } = ev else { return };
+            let (Some(env), Some(live)) = (e.upgrade(), l.upgrade()) else { return };
+            let all = lock(&live).clone();
+            if all.iter().any(|s| s.is_active()) {
+                let value = serde_json::to_value(new).unwrap_or_default();
+                publish(&all, &updated_event(name.as_str()), env.timeline.exp_now(), &[value]);
+            }
+        }));
         ScriptHost {
-            env: Env::new(env),
+            env,
             op: Mutex::new(()),
             inner: Mutex::new(Inner::default()),
+            live,
             #[cfg(test)]
             fail_spawn: Mutex::new(None),
         }
@@ -255,6 +274,24 @@ impl ScriptHost {
                 decl: c.decl.clone(),
             };
             out.push((info, c));
+        }
+        // The variables of `on(updated(..))` must exist.
+        for (info, _) in &out {
+            for (spec, _) in &info.decl.events {
+                let EventSpec::Event(e) = spec else { continue };
+                let Some(var) = e.strip_suffix(":updated") else { continue };
+                let declared = out
+                    .iter()
+                    .any(|(i, _)| i.decl.vars.iter().any(|v| v.name.as_str() == var));
+                let script = names.iter().any(|n| var.split_once('.').is_some_and(|(ns, _)| ns == n));
+                let unknown = || matches!(self.env.store.get(var), Err(ControlError::UnknownVariable { .. }));
+                if !declared && (script || unknown()) {
+                    return Err(script_err(
+                        &info.name,
+                        format!("on(updated(\"{var}\"), ..): unknown variable '{var}'"),
+                    ));
+                }
+            }
         }
         Ok(out)
     }
@@ -425,6 +462,7 @@ impl ScriptHost {
             })?;
         let _ = reg_rx.recv();
         g.slots = slots.clone();
+        *lock(&self.live) = slots.clone();
         g.monitor = Some((monitor, mh));
         if self.env.hardware.is_some() {
             // Detached: it ends after its current long poll once stopped.

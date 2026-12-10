@@ -73,6 +73,11 @@ pub enum EventSpec {
     Activate,
 }
 
+/// The internal name of the event "variable `full` has been written".
+pub(super) fn updated_event(full: &str) -> String {
+    format!("{full}:updated")
+}
+
 /// Most `emit` / `emit_after` calls in one run (docs/controlscripts.md, "Limits, deadlines and failures").
 pub(crate) const MAX_EMITS_PER_RUN: usize = 100;
 /// Longest `emit_after` delay (s).
@@ -925,6 +930,16 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
             ))),
         }
     });
+    let c = ctx.clone();
+    engine.register_fn("updated", move |full: &str| -> RResult<EventSpec> {
+        c.check_stop()?;
+        match VarName::new(full) {
+            Ok(_) => Ok(EventSpec::Event(updated_event(full))),
+            Err(_) => Err(rt(format!(
+                "updated(\"{full}\"): the full name of a variable is expected"
+            ))),
+        }
+    });
     // ---- conditions (docs/controlscripts.md, "Conditions") ----
     let c = ctx.clone();
     engine.register_fn("condition", move |name: &str| -> RResult<()> {
@@ -1505,7 +1520,7 @@ pub(crate) fn load(
     }
     for (s, h) in &decl.events {
         if let EventSpec::Event(n) = s {
-            if n.contains(':') && !known.contains(n) {
+            if n.ends_with(":released") && !known.contains(n) {
                 return Err(ScriptError::plain(format!(
                     "on(released(..), \"{h}\"): there is no such condition(..) in this script"
                 )));

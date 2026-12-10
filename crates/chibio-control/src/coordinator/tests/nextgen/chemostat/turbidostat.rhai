@@ -9,7 +9,7 @@ option("flow",   #{ default: 4.0, min: 0.01, max: 10.0, unit: "ml/s", label: "Fl
 const MAX_RATE = 0.02;                   // as in legacy
 
 on(event("chemostat.settled"), "handle_settled");
-on(event("density.measured"),  "handle_density");
+on(updated("density.value"),   "handle_density");
 
 fn handle_settled(info) { hold("chemostat.settled", 10.0); }   // pump only once the rates are set
 

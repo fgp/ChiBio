@@ -24,5 +24,4 @@ fn handle_settled(info) {
 fn handle_od(info, result) {
     release("chemostat.settled");
     density.value = od_of(result.od);
-    emit("measured", density.value);
 }

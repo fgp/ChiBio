@@ -208,6 +208,7 @@ stand out from helpers. The runtime does not enforce this.
 | `on(after(d), h)` | top level | a one-shot `d` seconds (`d` ≥ 0) after each activation |
 | `on(after(d), h)`, `on(after(d), h, args..)` | inside a handler | a one-shot `d` seconds after the start of the run, scheduled when the run returns. This is how a sequence continues after a wait |
 | `on(event("<script>.<name>"), h)` | top level only | `h` runs once for every occurrence of the named event. The full name is required. Any script of the reactor may subscribe to any script's events, including its own; subscribing to a script that is not attached is allowed (the handler never runs) |
+| `on(updated("<variable>"), h)` | top level only | `h(info, value)` runs after every write of the variable, whoever writes it (a script, the user, the runtime) and also if the value stays the same. The full name (`hw.temp.ir`, `cycle.od`; section 4) of an existing variable is expected. A script that writes several variables in one run causes one event each; a failed run causes none |
 | `on(released("<name>"), h)` | top level only | `h` runs when a condition of this script is released (section 3.6) |
 | `on(activate, h)` | top level only | not an event: `h` is the activation check (section 8) |
 

@@ -247,3 +247,84 @@ fn time_stands_still_during_a_run() {
         ])
     );
 }
+
+/// `on(updated(..))`: every write of a variable, whoever makes it, also with
+/// the same value; not the writes of a failed run, nor of other variables.
+#[test]
+fn a_write_of_a_variable_is_an_event() {
+    let h = harness();
+    h.load(&[
+        (
+            "src",
+            r#"own(["stir"]);
+               export("x", #{ default: 0.0, writable: true });
+               export("y", #{ default: 0.0 });
+               option("o", #{ default: "a" });
+               on(after(1.0), "handle_one");
+               on(after(2.0), "handle_fail");
+               fn handle_one(info)  { src.x = 2; src.y = 1.0; hw.stir.level = 0.5; }
+               fn handle_fail(info) { src.x = 3.0; throw "x"; }"#,
+        ),
+        (
+            "sub",
+            r#"on(updated("src.x"), "handle_x");
+               on(updated("src.o"), "handle_x");
+               on(updated("hw.stir.level"), "handle_x");
+               state.log = [];
+               fn handle_x(info, value) { state.log.push([info.event, info.time, value]); }"#,
+        ),
+    ])
+    .unwrap();
+    h.host.start(StartOptions::default()).unwrap();
+    super::activate_all(&h.host);
+    h.settle();
+    let start = h.state("sub")["log"].as_array().unwrap().len();
+    h.adv(5.0);
+    h.set_api("src.x", 2.0); // the same value
+    h.set_api("src.o", "b");
+    h.settle();
+    let log = h.state("sub")["log"].as_array().unwrap()[start..].to_vec();
+    assert_eq!(
+        serde_json::Value::Array(log),
+        serde_json::json!([
+            ["src.x:updated", 1.0, 2.0],
+            ["hw.stir.level:updated", 1.0, 0.5],
+            ["src.x:updated", 5.0, 2.0],
+            ["src.o:updated", 5.0, "b"],
+        ])
+    );
+    // Nothing reaches an inactive script.
+    h.host.deactivate("sub", "user").unwrap();
+    h.set_api("src.x", 7.0);
+    h.activate("sub");
+    assert_eq!(h.state("sub")["log"], serde_json::json!([]));
+    assert!(h.errors("sub").is_empty(), "{:?}", h.errors("sub"));
+}
+
+/// The runtime's own writes (sensors) count too.
+#[test]
+fn a_measurement_updates_its_variables() {
+    let h = harness();
+    h.run(&[(
+        "t",
+        r#"on(updated("hw.temp.ir"), "handle_ir"); on(after(1.0), "fire"); state.v = 0.0;
+           fn fire(info) { measure(#{ temperatures: true }, "handle_t"); }
+           fn handle_t(info, result) {}
+           fn handle_ir(info, value) { state.v = value; }"#,
+    )]);
+    h.adv(2.0);
+    assert_eq!(h.state("t")["v"], 26.0);
+}
+
+#[test]
+fn updated_names_an_existing_variable() {
+    for (src, want) in [
+        (r#"on(updated("x"), "h"); fn h(info) {}"#, "is expected"),
+        (r#"on(updated("t.nope"), "h"); fn h(info) {}"#, "unknown variable 't.nope'"),
+        (r#"on(updated("hw.temp.nope"), "h"); fn h(info) {}"#, "unknown variable 'hw.temp.nope'"),
+        (r#"on(updated("other.x"), "h"); fn h(info) {}"#, "unknown variable 'other.x'"),
+    ] {
+        let e = harness().load(&[("t", src)]).unwrap_err().to_string();
+        assert!(e.contains(want), "{src}: {e}");
+    }
+}
