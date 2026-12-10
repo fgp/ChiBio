@@ -211,6 +211,8 @@ pub struct ReactorState {
     pub raw: [u16; 13],
     /// Pump drive, indexed P1..P4.
     pub pumps: [PumpDrive; 4],
+    /// Total time each pump has been driven (either direction), seconds.
+    pub pump_on_s: [f64; 4],
     last_update: MonoTime,
 }
 
@@ -227,6 +229,7 @@ impl ReactorState {
             ambient_c: p.ambient_c,
             raw: [0; 13],
             pumps: [PumpDrive::Off; 4],
+            pump_on_s: [0.0; 4],
             last_update: now,
         }
     }
@@ -280,6 +283,7 @@ impl ReactorState {
                 PumpDrive::Forward => 1.0,
                 PumpDrive::Reverse => -1.0,
             };
+            self.pump_on_s[i] += dt;
             let flow = sign * p.pump_flow_ml_s[i];
             match p.pump_roles[i] {
                 PumpRole::Inflow => {
