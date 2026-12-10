@@ -80,26 +80,21 @@ function Stirring({ r }) {
  *  backend's manual-session expiry switches the pump off. */
 function Pump({ r, n, label }) {
   const ns = `pump${n}`;
-  const name = `hw.${ns}.rate`;
+  const name = `hw.${ns}.dir`;
   const o = owner(r, name);
   const locked = scriptOf(o) !== null || !manualSession.value;
   const v = val(r, name);
   const dir = v > 0 ? 'forward' : v < 0 ? 'reverse' : 'stopped';
-  const period = val(r, `hw.${ns}.period`);
   const set = (x) => () => setVar(r.id, name, x);
   return html`<div class="rp-out">
     <div class="rp-out-head"><strong>${label || `Pump ${n}`}</strong> <${Owner} o=${o} />
-      <span class="rp-val">${num(v, 2)} (${dir})</span>${v !== 0 && v != null && html` <${Badge} tone="warn">running<//>`}
+      <span class="rp-val">${dir}</span>${v !== 0 && v != null && html` <${Badge} tone="warn">running<//>`}
       <${ReleaseButton} r=${r} ns=${ns} o=${o} /></div>
     <div class="row">
       <${Action} kind=${v === 1 ? 'primary' : ''} disabled=${locked} run=${set(1)}>Forward<//>
       <${Action} kind=${v === -1 ? 'primary' : ''} disabled=${locked} run=${set(-1)}>Reverse<//>
       <${Action} kind="danger" disabled=${locked} run=${set(0)}>Stop<//>
     </div>
-    <details class="rp-adv"><summary>Continuous rate</summary>
-      <${Slider} r=${r} name=${name} min=${-1} max=${1} step=${0.05} disabled=${locked} />
-      <div class="muted">Below ±1 the pump is pulsed: it runs |rate| × period${period ? ` (${num(period, 0)} s)` : ''} of each period.</div>
-    </details>
   </div>`;
 }
 

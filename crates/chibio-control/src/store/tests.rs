@@ -199,7 +199,7 @@ fn ownership_rules() {
         .unwrap_err();
     assert!(e.to_string().contains("not owned by this script"), "{e}");
     // Claim -> write.
-    s.claim(&["heater", "pump1"], &script("thermostat"))
+    s.claim(&["heater", "led_b", "led_i", "led_v", "pump1"], &script("thermostat"))
         .unwrap();
     assert_eq!(s.owner_of("heater"), Some(script("thermostat")));
     s.write(
@@ -222,23 +222,23 @@ fn ownership_rules() {
     assert_eq!(s.owner_of("stir"), Some(Owner::None));
     // Release resets raw values, keeps config.
     s.write(
-        "hw.pump1.period",
-        Value::Float(100.0),
+        "hw.led_v.scale",
+        Value::Float(0.7),
         Writer::Script("thermostat"),
     )
     .unwrap();
     s.write(
-        "hw.pump1.rate",
-        Value::Float(0.5),
+        "hw.pump1.dir",
+        Value::Int(1),
         Writer::Script("thermostat"),
     )
     .unwrap();
     let mut released = s.release_all(&script("thermostat"));
     released.sort();
-    assert_eq!(released, ["heater", "pump1"]);
+    assert_eq!(released, ["heater", "led_b", "led_i", "led_v", "pump1"]);
     assert_eq!(s.get("hw.heater.duty").unwrap(), Value::Float(0.0));
-    assert_eq!(s.get("hw.pump1.rate").unwrap(), Value::Float(0.0));
-    assert_eq!(s.get("hw.pump1.period").unwrap(), Value::Float(100.0));
+    assert_eq!(s.get("hw.pump1.dir").unwrap(), Value::Int(0));
+    assert_eq!(s.get("hw.led_v.scale").unwrap(), Value::Float(0.7));
     assert_eq!(s.owner_of("heater"), Some(Owner::None));
     // Not a raw namespace.
     assert!(s.claim(&["temp"], &script("x")).is_err());
@@ -529,21 +529,21 @@ fn change_hooks() {
 #[test]
 fn persist_and_restore() {
     let s = std_store();
-    s.write("hw.pump1.period", Value::Float(50.0), Writer::Manual(&sess()))
+    s.write("hw.led_v.scale", Value::Float(0.7), Writer::Manual(&sess()))
         .unwrap();
-    s.write("hw.pump2.period", Value::Float(120.0), Writer::Manual(&sess()))
+    s.write("hw.stir.level", Value::Float(0.5), Writer::Manual(&sess()))
         .unwrap();
     let p = s.persisted_values();
-    assert_eq!(p[&VarName::new("hw.pump1.period").unwrap()], Value::Float(50.0));
+    assert_eq!(p[&VarName::new("hw.led_v.scale").unwrap()], Value::Float(0.7));
     assert!(!p.contains_key(&VarName::new("hw.temp.ir").unwrap()));
     let t = std_store();
     let mut p2 = p.clone();
     p2.insert(VarName::new("gone.var").unwrap(), Value::Int(1));
-    p2.insert(VarName::new("hw.pump3.period").unwrap(), Value::from("bad"));
+    p2.insert(VarName::new("hw.pump3.dir").unwrap(), Value::from("bad"));
     let skipped = t.restore(&p2);
     assert_eq!(skipped.len(), 2);
-    assert_eq!(t.get("hw.pump1.period").unwrap(), Value::Float(50.0));
-    assert_eq!(t.get("hw.pump2.period").unwrap(), Value::Float(120.0));
+    assert_eq!(t.get("hw.led_v.scale").unwrap(), Value::Float(0.7));
+    assert_eq!(t.get("hw.stir.level").unwrap(), Value::Float(0.5));
 }
 
 /// Choices are enforced on every write; errors read as sentences (docs/controlscripts.md, "Checked writes").

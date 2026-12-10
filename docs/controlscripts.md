@@ -416,6 +416,8 @@ fn handle_od(info, result) {
 * A holder's deactivation ends its holds. The owner's deactivation ends the
   condition; its release is then not reported.
 * Emitting a condition that has not been released yet is an error.
+* A release that its owner has not handled yet when it emits the condition
+  again (after a pause) is dropped.
 * A restart of the reactor process drops all holds, because what they were
   waiting for may be lost too; the condition is released at once.
 * Holds run out during a pause as well.
@@ -452,7 +454,7 @@ Reserved names, not usable as script names: `hw`, `persist`, `state`, `info`,
 `manual`, `runtime`, `hal`, `global`, `experiment`.
 
 Every script can **read** every variable of the reactor: the sensors, the
-raw outputs of other scripts (the thermostat reads `hw.pump1.rate`), and the
+raw outputs of other scripts (a script can see that the stirrer is on from `hw.stir.level`), and the
 exports and options of the other attached scripts.
 
 ### 4.2 Raw variables
@@ -470,11 +472,10 @@ equivalents are given for orientation.
 | `hw.led_a.level` … `hw.led_i.level` | [0, 1], 0 | no | LEDs A to I (legacy `LEDA.target` …) |
 | `hw.led_v.level` | [0, 1], 0 | no | virtual white LED (legacy `LEDV`): LED B gets `min(1, hw.led_b.level + hw.led_v.level × hw.led_v.scale)`, LED I gets `min(1, hw.led_i.level + hw.led_v.level)` |
 | `hw.led_v.scale` | [0, 1], 0.4 | no | blue share of the virtual white LED (legacy `ScaleFactor`) |
-| `hw.pump1.rate` … `hw.pump4.rate` | [−1, 1], 0 | yes | slow PWM (legacy `Pump1.target` with `PumpModulation`): every `period` seconds the pump runs for `abs(rate) × period` seconds, forward if positive, in reverse if negative. A *changed* rate or period restarts the period at once; 0 stops the pump; ±1 runs continuously |
-| `hw.pump1.period` … `hw.pump4.period` | [10, 300] s, 63 | no | the PWM period (legacy: cycle time 60 s × 1.05) |
+| `hw.pump1.dir` … `hw.pump4.dir` | −1, 0 or 1; 0 | no | 1 runs the pump forward, −1 in reverse, until it is set to 0. For a dose use `pump_run` (section 5.3) instead |
 
-All are floats; an int is accepted and converted. The upper limits of
-`hw.heater.duty`, `hw.stir.level` and the pump periods follow the HAL's safety
+The pumps' are ints, all others floats; an int is accepted and converted.
+The upper limits of `hw.heater.duty` and `hw.stir.level` follow the HAL's safety
 limits ([hal.md](hal.md), "Safety limits and actuator envelope"); the
 values above are the defaults. Raw variables are saved in checkpoints and
 re-applied after a restart of the reactor process and after a power loss
@@ -496,7 +497,7 @@ listed in [looseends.md](looseends.md), "Control deviations from legacy".
   end of the experiment), its output values go back to their defaults: an
   activated script starts from "everything off", and a deactivated
   script's outputs are switched off. A failed run changes nothing here. The configuration values
-  (`hw.pumpN.period`, `hw.led_v.scale`) are kept.
+  (`hw.led_v.scale`) are kept.
 * Writing a raw variable of a namespace the script does not own is an
   error.
 * For each owner the runtime holds a HAL lease on its resources and renews
@@ -640,7 +641,7 @@ on(event("chemostat.pumped_out"), "handle_pumped_out");      // (top level)
 
 | Function | Notes |
 |---|---|
-| `pump_run(ns, seconds)`, `pump_run(ns, seconds, opts)` | `ns`: `"pump1"` … `"pump4"`. `opts`: `dir` (1 forward, the default; −1 reverse), `done` (event name), `args` (array: the event's arguments) |
+| `pump_run(ns, seconds)`, `pump_run(ns, seconds, opts)` | 0 s stops the pump. `ns`: `"pump1"` … `"pump4"`. `opts`: `dir` (1 forward, the default; −1 reverse), `done` (event name), `args` (array: the event's arguments) |
 | `pulse(ns, level, seconds)`, `pulse(ns, level, seconds, opts)` | `ns`: `"led_a"` … `"led_i"`, `"uv"`, `"laser"` (not `led_v`, `stir`, `heater`). `level` in (0, 1]. `opts`: `done`, `args` |
 
 The HAL switches the resource on and, at the deadline, off again. The
@@ -651,8 +652,8 @@ whole reactor process dies in the meantime. This is what replaces
 
 * The script must own `ns`. `0 < seconds ≤ 86 400`; the HAL's own limits
   apply on top (a pump run at most 300 s, a pulse at most 3600 s).
-* The resource's `hw.pumpN.rate` or `<ns>.level` must be 0, in the store and
-  in this run's writes: otherwise the slow PWM or the output level would
+* The resource's `hw.pumpN.dir` or `<ns>.level` must be 0, in the store and
+  in this run's writes: otherwise it would
   fight the action. It stays 0 while the action runs.
 * The action starts **when the run returns** (section 3.4), in call order.
   A failed run starts nothing.
@@ -1149,9 +1150,9 @@ pulse, a UV dose), use `pump_run` or `pulse`, not "on, one-shot, off":
 A one-shot is right for waits that are not an output being on, such as
 settling.
 
-For a continuous but duty-cycled pump, `hw.pumpN.rate`
-with its slow PWM is the tool, as in legacy. Remember that a timed action
-needs the rate to be 0.
+To run a pump for a share of the time, start a `pump_run` in every period:
+`chemostat` does so each minute. Remember that a timed action needs
+`hw.pumpN.dir` to be 0.
 
 ### 9.7 Keep legacy quirks
 
@@ -1331,8 +1332,7 @@ runs for `pump2_rate` × 60 s; then the stirrer starts and pump 1 runs for
 | `pump1_rate`, `pump2_rate` | export, writable, recorded | 0 | the share of the time that the pump runs, 0 to 1 |
 
 The rates keep their values until somebody changes them, also while the
-script is off. `hw.pump1.rate` and `hw.pump2.rate` stay 0: every run is a
-`pump_run`.
+script is off.
 
 | Deviation from legacy | Reason |
 |---|---|

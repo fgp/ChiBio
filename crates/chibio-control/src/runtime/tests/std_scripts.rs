@@ -596,6 +596,8 @@ fn timed_action_arguments_are_checked() {
         (r#"pulse("led_d", 0.0, 3.0);"#, "level must be in (0, 1]"),
         (r#"pulse("led_d", 0.2, 0.0);"#, "seconds must be"),
         (r#"hw.led_d.level = 0.1; pulse("led_d", 0.2, 3.0);"#, "hw.led_d.level must be 0"),
+        (r#"pump_run("pump1", -1.0);"#, "seconds must be"),
+        (r#"hw.pump1.dir = 1; pump_run("pump1", 2.0);"#, "hw.pump1.dir must be 0"),
         (r#"pump_run("pump1", 2.0, #{ dir: 2 });"#, "dir must be 1 or -1"),
         (r#"pump_run("pump1", 2.0, #{ speed: 1 });"#, "unknown option"),
     ] {
@@ -776,10 +778,8 @@ fn replay_legacy_control(file: &str) -> (usize, usize) {
             let m = h.state("legacy_control");
             assert_eq!(m["cycles"], inp["Experiment.cycles"], "{ctx}");
             steps += 1;
-            cmp(&mut errs, &ctx, "Pump1.target", &json!(h.f("hw.pump1.rate")), &want["Pump1.target"]);
-            // (The pump's duty is limited to 1; the target itself is not.)
-            let p2 = want["Pump2.target"].as_f64().unwrap().clamp(-1.0, 1.0);
-            cmp(&mut errs, &ctx, "Pump2.target", &json!(h.f("hw.pump2.rate")), &json!(p2));
+            cmp(&mut errs, &ctx, "Pump1.target", &json!(h.f("legacy_control.pump1_rate")), &want["Pump1.target"]);
+            cmp(&mut errs, &ctx, "Pump2.target", &json!(h.f("legacy_control.pump2_rate")), &want["Pump2.target"]);
             cmp(&mut errs, &ctx, "OD.Integral", &m["od_integral"], &want["OD.Integral"]);
             cmp(&mut errs, &ctx, "OD.Integral2", &m["od_integral2"], &want["OD.Integral2"]);
             cmp(&mut errs, &ctx, "Zigzag.target", &m["zigzag_target"], &want["Zigzag.target"]);
@@ -917,6 +917,43 @@ fn legacy_control_switches_act_at_once() {
     // The cycles are undisturbed.
     until(175.0);
     assert_eq!(s.store.get("legacy_control.cycles").unwrap(), Value::Int(3));
+    s.assert_healthy();
+    s.finish();
+}
+
+/// In a cycle longer than 63 s (pump 2 is on for 63 s x 2.07) pump 1 runs
+/// again; both stop at once, for good, when the regulation is switched off.
+#[test]
+fn legacy_control_repeats_and_stops_the_pumps() {
+    let s = sim(PhysicsParams::default(), 0.3, 11);
+    s.start(
+        &["legacy_control"],
+        &[
+            ("legacy_control.thermostat_on", Value::Bool(false)),
+            ("legacy_control.od_on", Value::Bool(true)),
+            ("legacy_control.chemostat_on", Value::Bool(true)),
+            ("legacy_control.chemostat_p1", Value::Float(0.5)),
+            ("legacy_control.pump1_direction", Value::Int(-1)),
+        ],
+    );
+    // (In the first, flush cycle pump 2 is on for 63 s x 0.25 only.)
+    s.run_for(60.0 + 10.0);
+    let drives = |s: &Sim| [PumpId::P1, PumpId::P2].map(|p| s.sim.pump_drive(Slot::M0, p).unwrap());
+    use PumpDrive::{Forward, Off, Reverse};
+    assert_eq!(drives(&s), [Reverse, Forward]);
+    assert_eq!(s.f("legacy_control.pump1_rate"), -0.5);
+    s.run_for(35.0);
+    assert_eq!(drives(&s), [Off, Forward]);
+    s.run_for(40.0);
+    assert_eq!(drives(&s), [Reverse, Forward], "repeated after 63 s");
+    crate::adapters::testutil::api_write(&s.store, "legacy_control.od_on", Value::Bool(false)).unwrap();
+    s.run_for(1.0);
+    assert_eq!(drives(&s), [Off, Off]);
+    assert_eq!(s.f("legacy_control.pump1_rate"), 0.0);
+    for _ in 0..12 {
+        s.run_for(10.0);
+        assert_eq!(drives(&s), [Off, Off]);
+    }
     s.assert_healthy();
     s.finish();
 }

@@ -36,9 +36,7 @@
 //
 // Pumps (`PumpModulation`, app.py:766): |target| x 63 s on, repeated every 63 s, and
 // RESTARTED by every regulation step (app.py:2051-2052), so normally one run per 60 s
-// cycle, right after the regulation step. `hw.pumpN.rate` has these semantics except for the
-// restart: an unchanged rate just goes on. There is no "restart" command, so `set_pumps`
-// changes the period by 1 us each time, which restarts it.
+// cycle, right after the regulation step (`set_pumps`, `start_pump`).
 //
 // Comments in the code:
 //   // legacy: "..."    a comment of app.py, copied (spelling included)
@@ -90,6 +88,7 @@ const CYCLE_S = 60.0;         // Experiment.cycleTime
 // legacy: "We make this marginally longer than the experiment cycle time to avoid too much
 // chaos when you come back around to pumping again."
 const PUMP_PERIOD_S = 63.0;   // cycleTime * 1.05 (app.py:789)
+const MAX_PUMP_RUN_S = 300.0; // the HAL's limit for one run (then the next one starts)
 const SETTLE_S = 5.0;         // app.py:2172
 const THERMOSTAT_S = 30.0;    // Thermostat.cycleTime
 // DEVIATION: legacy has nothing like it; its threads lose no steps.
@@ -180,6 +179,8 @@ export("od", #{ default: 0.0, unit: "OD", label: "OD", group: "Measurements", pr
 export("od_raw", #{ default: 65000.0, label: "OD raw reading", group: "Measurements", precision: 0 });
 export("growth_rate", #{ default: 2.0, unit: "1/h", label: "Growth rate", group: "Measurements", precision: 3,
                          description: "zigzag estimate" });
+export("pump1_rate", #{ default: 0.0, persist: false, label: "Pump 1 rate", group: "Measurements", precision: 4 });
+export("pump2_rate", #{ default: 0.0, persist: false, label: "Pump 2 rate", group: "Measurements", precision: 4 });
 export("cycles", #{ default: 0, label: "Cycles", group: "Measurements" });
 export("fp1_base", #{ default: 0.0, label: "FP 1 base", group: "FP 1", precision: 1 });
 export("fp1_emit1", #{ default: 0.0, label: "FP 1 emission 1", group: "FP 1", precision: 4 });
@@ -214,6 +215,7 @@ state.measuring = false;       // the cycle waits for its measurement
 state.stirring = false;        // the cycle has the stirrer on
 state.pump1 = 0.0;             // the pumps' targets (not clamped), 0 when switched off
 state.pump2 = 0.0;
+state.pump_thread = 0;         // the same as `thread`, for the repeated runs of the pumps
 state.thermostat_thread = 0;   // the same for the thermostat's chain
 state.thermostat_due = 0.0;
 state.cycle = 0;               // number of the cycle in progress
@@ -285,12 +287,12 @@ fn thermostat_step(current) {
     let target = legacy_control.thermostat_target;
 
     // legacy: "MPC Controller Component"
-    // Feed-forward for the cooling by incoming medium. app.py:858-865; hw.pump1.rate is
+    // Feed-forward for the cooling by incoming medium. app.py:858-865; state.pump1 is
     // Pump1.target * Pump1.ON * OD.ON (0 while the regulation is off).
     // QUIRK: the external temperature is that of the last cycle, 0 before the first.
     let mpc = 0.0;
     if persist.external > 0.0 {
-        mpc = 2.5 * (current - persist.external) * hw.pump1.rate;
+        mpc = 2.5 * (current - persist.external) * state.pump1;
     }
 
     // legacy: "PI Controller Component"
@@ -376,19 +378,30 @@ fn handle_tick(info) {
 
 // legacy, PumpModulation: "Responsible for turning pumps on/off with an appropriate duty cycle.
 // They are turned on for a fraction of each ~1minute cycle to achieve low pump rates."
-// The runtime does this for `hw.pumpN.rate`. Both pumps run at once. legacy: "Decided to remove
+// Both pumps run at once. legacy: "Decided to remove
 // the below section [pump 1 waits for pump 2] in order to prevent media buildup in the device if
 // you are pumping in very rapidly. This check means that media is removed, then added. Removing
 // this code means these happen simultaneously."
 fn set_pumps(p1, p2) {
     state.pump1 = p1;
     state.pump2 = p2;
-    // DEVIATION: legacy restarts its pump threads; here a change of the period by 1 us does it.
-    let period = if hw.pump1.period == PUMP_PERIOD_S { PUMP_PERIOD_S + 0.000001 } else { PUMP_PERIOD_S };
-    hw.pump1.period = period;
-    hw.pump2.period = period;
-    hw.pump1.rate = clamp(p1, -1.0, 1.0);
-    hw.pump2.rate = clamp(p2, -1.0, 1.0);    // QUIRK: above 1 means on continuously
+    legacy_control.pump1_rate = p1;
+    legacy_control.pump2_rate = p2;
+    state.pump_thread += 1;
+    start_pump("pump1", p1);
+    start_pump("pump2", p2);
+}
+
+// Runs the pump once, replacing its last run, and again after the period.
+// QUIRK: a target above 1 makes the run longer than the period: the pump runs continuously.
+fn start_pump(pump, target) {
+    let secs = min(PUMP_PERIOD_S * target.abs(), MAX_PUMP_RUN_S);
+    pump_run(pump, secs, #{ dir: if target < 0.0 { -1 } else { 1 } });   // 0 s: stops it
+    if secs > 0.0 { on(after(max(secs, PUMP_PERIOD_S)), "handle_pump", state.pump_thread, pump, target); }
+}
+
+fn handle_pump(info, thread, pump, target) {
+    if thread == state.pump_thread { start_pump(pump, target); }
 }
 
 // legacy, LightActuation: "Another optogenetic function, turning LEDs on/off during experiment as
@@ -578,7 +591,7 @@ fn export_fp(fp, m) {
 // DEVIATION: the row holds the results only; legacy's CSV also logs the set-points of all LEDs etc.
 // The data row of a cycle (csvData, app.py:1809, and the records for plotting).
 fn record_cycle() {
-    let row = #{ od: legacy_control.od, cycles: legacy_control.cycles, pump1: state.pump1, pump2: state.pump2,
+    let row = #{ od: legacy_control.od, cycles: legacy_control.cycles, pump1_rate: state.pump1, pump2_rate: state.pump2,
                  od_target: 0.0, growth_rate: 0.0, zigzag_target: persist.zigzag_target,
                  od_zero: legacy_control.od_zero, light: legacy_control.light_on };
     if legacy_control.od_on { row.od_target = legacy_control.od_target; }

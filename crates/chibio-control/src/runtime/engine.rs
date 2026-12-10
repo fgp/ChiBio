@@ -1063,20 +1063,22 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
         if c.env.store.owner_of(ns) != Some(c.owner.clone()) {
             return Err(rt(format!("{what}: '{ns}' is not owned by this script (own([\"{ns}\"]))")));
         }
-        let var = if pump { format!("hw.{ns}.rate") } else { format!("hw.{ns}.level") };
+        let var = if pump { format!("hw.{ns}.dir") } else { format!("hw.{ns}.level") };
         let cur = match pending_write(c, &var) {
             Some(v) => v,
             None => c.env.store.get(&var).map_err(|e| rt(var_error(&e)))?,
         };
         if cur.as_f64().is_some_and(|x| x != 0.0) {
             return Err(rt(format!(
-                "{what}: {var} must be 0 (a timed action and the {} would fight over {ns})",
-                if pump { "rate's PWM" } else { "level" }
+                "{what}: {var} must be 0 (it and a timed action would fight over {ns})"
             )));
         }
         let d = num(&secs)
-            .filter(|d| d.is_finite() && *d > 0.0 && *d <= MAX_EMIT_DELAY_S)
-            .ok_or_else(|| rt(format!("{what}: seconds must be a number in (0, 86400], got {secs}")))?;
+            .filter(|d| d.is_finite() && (*d > 0.0 || pump && *d == 0.0) && *d <= MAX_EMIT_DELAY_S)
+            .ok_or_else(|| {
+                let from = if pump { "[0" } else { "(0" };
+                rt(format!("{what}: seconds must be a number in {from}, 86400], got {secs}"))
+            })?;
         if let (TimedAction::Pulse { level: l, .. }, Some(v)) = (&mut act, &level) {
             *l = num(v)
                 .filter(|x| x.is_finite() && *x > 0.0 && *x <= 1.0)

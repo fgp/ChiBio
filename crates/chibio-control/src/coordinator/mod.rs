@@ -1125,7 +1125,7 @@ impl Inner {
         let unresolved = cp.data.run.unresolved_segments.clone();
         self.sink.attach(db, tail.into_iter().collect(), corrections);
 
-        // The pump and LED configuration survive while idle.
+        // The LED configuration survives while idle.
         for (n, v) in &cp.data.vars.values {
             if let Ok(m) = self.store.meta(n.as_str())
                 && m.kind == VarKind::RawConfig

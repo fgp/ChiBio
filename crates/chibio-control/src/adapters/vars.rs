@@ -3,8 +3,7 @@
 //! info. [`declare_standard`] registers them in a [`Store`].
 //!
 //! Ranges honour the HAL's safety envelope (`SafetyConfig`): `hw.heater.duty`
-//! is capped at `max_heater_duty`, `hw.stir.level` at `max_stir`, pump periods
-//! at `max_pump_run`.
+//! is capped at `max_heater_duty`, `hw.stir.level` at `max_stir`.
 
 use chibio_api::control::ControlResult;
 use chibio_api::safety::SafetyConfig;
@@ -12,8 +11,6 @@ use chibio_api::vars::{Owner, Value, VarKind, VarMeta, VarName, VarType};
 
 use crate::store::Store;
 
-/// Default pump period in seconds (legacy: 60 s × 1.05).
-pub const DEFAULT_PUMP_PERIOD_S: f64 = 63.0;
 /// Default `hw.led_v.scale` (legacy `ScaleFactor`).
 pub const DEFAULT_LEDV_SCALE: f64 = 0.4;
 /// Static device facts for the `hw.<name>` variables (updated later by the
@@ -147,24 +144,19 @@ pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
         DEFAULT_LEDV_SCALE,
         "blue share of the virtual white LED (legacy ScaleFactor)",
     ));
-    let max_period = safety.max_pump_run.as_secs_f64().min(300.0);
     for n in 1..=4 {
-        v.push(raw(
-            &format!("hw.pump{n}.rate"),
-            -1.0,
-            1.0,
-            0.0,
-            true,
-            "pump rate, slow PWM over pump period",
-        ));
-        v.push(config(
-            &format!("hw.pump{n}.period"),
-            "s",
-            10.0_f64.min(max_period),
-            max_period,
-            DEFAULT_PUMP_PERIOD_S.min(max_period),
-            "pump PWM period",
-        ));
+        v.push(VarMeta {
+            ty: VarType::Int,
+            default: Value::Int(0),
+            ..raw(
+                &format!("hw.pump{n}.dir"),
+                -1.0,
+                1.0,
+                0.0,
+                false,
+                "pump: 1 runs it forward, -1 in reverse, until 0 stops it",
+            )
+        });
     }
     for (n, d) in [
         ("internal", "reactor board thermometer"),

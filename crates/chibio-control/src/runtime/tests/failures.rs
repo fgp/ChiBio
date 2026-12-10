@@ -83,7 +83,7 @@ fn failing_script_stays_active_and_recovers_with_its_next_good_run() {
     let h = harness();
     h.run(&[
         ("f", r#"own(["pump1"]); option("fail", #{ default: true }); on(every(10.0), "run");
-                 fn run(info) { hw.pump1.rate = 0.1; if f.fail { throw "boom"; } }"#),
+                 fn run(info) { hw.pump1.dir = 1; if f.fail { throw "boom"; } }"#),
         ("good", STEADY),
     ]);
     h.adv(50.0);
@@ -109,7 +109,7 @@ fn failing_script_stays_active_and_recovers_with_its_next_good_run() {
     h.set_api("f.fail", false);
     h.adv(10.0);
     assert!(!h.failed("f"), "{:?}", h.status("f").last_error);
-    assert_eq!(h.f("hw.pump1.rate"), 0.1);
+    assert_eq!(h.f("hw.pump1.dir"), 1.0);
 }
 
 

@@ -9,7 +9,7 @@ use chibio_api::vars::{Owner, VarName};
 const HEAT: &str = r#"
 own(["pump1"]);
 on(every(30.0), "c");
-fn c(info) { hw.pump1.rate = 0.1; }
+fn c(info) { hw.pump1.dir = 1; }
 "#;
 
 fn name(s: &str) -> VarName {
@@ -101,7 +101,7 @@ fn scripts_and_sessions() {
     c.manual_set(&a, &name("hw.led_a.level"), Value::Float(0.3)).unwrap();
     rig.start(&c, &[("heat", HEAT)]);
     // A script-owned resource: ResourceBusy naming the script.
-    match c.manual_set(&a, &name("hw.pump1.rate"), Value::Float(0.2)) {
+    match c.manual_set(&a, &name("hw.pump1.dir"), Value::Int(1)) {
         Err(ControlError::ResourceBusy { resource, owner }) => {
             assert_eq!(resource, "pump1");
             assert_eq!(owner, "script:heat");
@@ -123,7 +123,7 @@ fn a_script_taking_a_resource_over_ends_the_sessions_claim() {
     let c = rig.coordinator();
     let a = session("a");
     c.join(inline(&[("heat", HEAT)])).unwrap();
-    c.manual_set(&a, &name("hw.pump1.rate"), Value::Float(0.0)).unwrap();
+    c.manual_set(&a, &name("hw.pump1.dir"), Value::Int(0)).unwrap();
     assert_eq!(c.store().owner_of("pump1"), Some(Owner::Manual(a.clone())));
     c.activate_script("heat").unwrap();
     assert_eq!(c.store().owner_of("pump1"), Some(Owner::Script("heat".into())));
@@ -145,7 +145,7 @@ fn raw_variables_are_rejected_by_set_variable_and_others_by_manual_set() {
         r => panic!("{r:?}"),
     }
     assert!(matches!(
-        c.set_variable(&name("hw.pump1.period"), Value::Float(30.0)),
+        c.set_variable(&name("hw.led_v.scale"), Value::Float(0.3)),
         Err(ControlError::ReadOnly { .. })
     ));
     assert_eq!(c.store().owner_of("stir"), Some(Owner::None));

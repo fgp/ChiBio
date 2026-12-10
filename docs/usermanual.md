@@ -310,7 +310,7 @@ measurement. It works whether or not the reactor is in an experiment.
 
 * **Filling and cleaning**: *Stirring* (Off / On (0.5); *Other level* under
   the drop-down), *Pump 1 (feed)* and *Pump 2 (waste)* (Forward, Reverse,
-  Stop; *Continuous rate* for partial rates).
+  Stop).
 * **Pumps 3 and 4**, and **LEDs** (white (virtual), LED A to I) with
   sliders that write when released.
 * **Measurements**: *Temperatures*, *Measure OD*, *Measure spectrum* (gain
@@ -532,7 +532,7 @@ chibioctl export
   configuration file (`--config`).
 * Reading and following the raw data stream (`records`, `updates`).
 * Setting variables that the web interface does not expose, such as
-  `hw.pump1.period`.
+  `hw.led_v.scale`.
 
 ### 3.5 Test limits
 
@@ -675,7 +675,7 @@ example after a measurement. The columns, in order:
 | then one column per recorded value | Sorted by name; empty where a row has no value |
 
 The value columns are variable names such as `hw.temp.ir`, `hw.temp.internal`,
-`hw.temp.external`, `hw.heater.duty`, `hw.stir.level`, `hw.pump1.rate` to `hw.pump4.rate`,
+`hw.temp.external`, `hw.heater.duty`, `hw.stir.level`,
 `thermostat.target`, and the values the scripts record, written as
 `<script>.<name>`, for example `od.value`, `od.raw`, `turbidostat.target`,
 `chemostat.pump1_rate` and `chemostat.pump2_rate`.
@@ -887,7 +887,7 @@ updated only between experiments.
 | Manual control greyed out | The output belongs to a controller: switch it off on the Controllers tab. Or the live connection is down. |
 | "Clock unconfirmed" | Confirm the time (section 6). |
 | Cannot create an experiment | Another experiment is current (end it), or the clock is unconfirmed (use "Confirm time and create"). |
-| A setting is not in the web interface | Use `chibioctl reactor DEV set NAME VALUE` (for example `hw.pump1.period`). |
+| A setting is not in the web interface | Use `chibioctl reactor DEV set NAME VALUE` (for example `hw.led_v.scale`). |
 | Heater not heating, "heater locked" | Section 7: clear it on the System page after finding the cause. |
 | A chart stays empty | No samples recorded in the range yet; or a history request failed and is not retried: reload the page. |
 
@@ -902,7 +902,7 @@ Known limitations (the full list is in [openissues.md](openissues.md)):
   reads about 40 C.
 * The IR sensor of some reactors is noisy (about 1 C jumps); the thermostat
   is built to cope with that.
-* The web interface cannot set `hw.pumpN.period` or `hw.led_v.scale`.
+* The web interface cannot set `hw.led_v.scale`.
 * After a new experiment starts while the status of a reactor could not be
   read at that moment, the charts of that reactor may show the old
   experiment's last values for a short while.

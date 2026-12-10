@@ -1279,29 +1279,35 @@ fn start_actions(env: &Env, slot: &Slot, all: &[Arc<Slot>], actions: Vec<super::
     let Some(hw) = &env.hardware else { return };
     let script = &slot.info.name;
     for a in actions {
-        let tag = lock(&hw.actions).register(super::PendingAction {
-            script: script.clone(),
-            ns: a.ns.clone(),
-            done: a.done.clone(),
-            args: a.args.clone(),
-            requested: a.duration.as_secs_f64(),
+        // `pump_run(.., 0)` stops the pump: no run whose end would be reported.
+        let tag = (!a.duration.is_zero()).then(|| {
+            lock(&hw.actions).register(super::PendingAction {
+                script: script.clone(),
+                ns: a.ns.clone(),
+                done: a.done.clone(),
+                args: a.args.clone(),
+                requested: a.duration.as_secs_f64(),
+            })
         });
-        if let Err(e) = hw.adapters.start_action(&slot.ctx.owner, &a.action, a.duration, tag) {
-            lock(&hw.actions).pending.remove(&tag);
+        let r = hw.adapters.start_action(&slot.ctx.owner, &a.action, a.duration, tag);
+        if let (Some(tag), Err(_)) = (&tag, &r) {
+            lock(&hw.actions).pending.remove(tag);
+        }
+        if let Err(e) = &r {
             let what = if matches!(a.action, chibio_api::hal::TimedAction::Pump { .. }) { "pump_run" } else { "pulse" };
             slot.ctx.log_error_now(&format!("{what} on {}: {e}", a.ns));
-            if let Some(d) = &a.done {
-                publish(all, &format!("{script}.{d}"), env.timeline.exp_now(), &a.args);
-            }
+        }
+        if let (Some(d), true) = (&a.done, tag.is_none() || r.is_err()) {
+            publish(all, &format!("{script}.{d}"), env.timeline.exp_now(), &a.args);
         }
     }
 }
 
 /// The end of a timed action: a warning in the script's log if it ended
-/// early (not `completed`, nor `replaced` by the script itself), then its
+/// early (not `completed`, nor `replaced` / `stopped` by the script itself), then its
 /// `done` event.
 fn finish_action(all: &[Arc<Slot>], p: &super::PendingAction, reason: &str, ran: f64, time: f64) {
-    if reason != "completed" && reason != "replaced" {
+    if !["completed", "replaced", "stopped"].contains(&reason) {
         if let Some(slot) = all.iter().find(|s| s.info.name == p.script) {
             slot.ctx.log_warn_now(&format!(
                 "{} ended early ({reason}) after {ran:.1} s of {:.1} s",
@@ -1476,6 +1482,9 @@ fn run_handler(
                     for t in &mut ts {
                         t.holds.remove(&e.name);       // (left from an earlier activation)
                     }
+                    // A release that the script has not handled yet (it was paused)
+                    // belongs to the last time: it must not end this one.
+                    ts[own].timers.retain(|x| x.event.as_ref() != Some(&released));
                     ts[own].emitted.insert(e.name.clone(), Emitted { time, handlers, check_at: None });
                 }
                 for (k, target) in all.iter().enumerate() {

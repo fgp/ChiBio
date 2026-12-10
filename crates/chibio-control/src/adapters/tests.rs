@@ -266,71 +266,35 @@ fn uv_has_ttl_and_leds_are_direct() {
 }
 
 #[test]
-fn pump_slow_pwm_timing() {
+fn a_pump_runs_until_it_is_stopped() {
     let h = harness();
-    let o = h.script("cycle", &["pump1"]);
-    h.set("hw.pump1.period", 20.0, &o);
+    let o = h.script("a", &["pump1"]);
     h.step();
     h.reactor.take_calls();
-    h.set("hw.pump1.rate", 0.5, &o);
-    // Run the adapter second by second for 70 s and record when pumps start.
+    h.set("hw.pump1.dir", 1.0, &o);
     let mut runs: Vec<(f64, Direction, f64)> = Vec::new();
-    let mut t = 0.0;
-    let mut pending: Vec<(f64, Value)> =
-        vec![(25.0, Value::Float(-0.25)), (47.0, Value::Float(0.0))];
-    while t <= 70.0 {
-        if let Some((_, _)) = pending.first().filter(|(at, _)| *at <= t) {
-            let (_, v) = pending.remove(0);
-            h.store
-                .write("hw.pump1.rate", v, Writer::Script("cycle"))
-                .unwrap();
+    for t in 0..120 {
+        match t {
+            70 => h.set("hw.pump1.dir", -1.0, &o),
+            110 => h.set("hw.pump1.dir", 0.0, &o),
+            _ => {}
         }
-        let next = h.ad.step();
-        // The adapter never asks to sleep past a due pump cycle.
-        assert!(next >= h.clock.now());
-        for (_, d, secs) in pumps(&h.calls()) {
-            runs.push((t, d, secs));
-        }
+        // The adapter never asks to sleep past a due run.
+        assert!(h.ad.step() >= h.clock.now());
+        runs.extend(pumps(&h.calls()).into_iter().map(|(_, d, s)| (f64::from(t), d, s)));
         h.advance(1.0);
-        t += 1.0;
     }
+    use Direction::*;
     assert_eq!(
         runs,
         vec![
-            (0.0, Direction::Forward, 10.0),  // 0.5 × 20 s
-            (20.0, Direction::Forward, 10.0), // next period
-            (25.0, Direction::Reverse, 5.0),  // new rate restarts the period at once
-            (45.0, Direction::Reverse, 5.0),
-            (47.0, Direction::Forward, 0.0), // rate 0 stops the pump
+            (0.0, Forward, 60.0),
+            (30.0, Forward, 60.0), // re-issued before the last run ends
+            (60.0, Forward, 60.0),
+            (70.0, Reverse, 60.0), // at once
+            (100.0, Reverse, 60.0),
+            (110.0, Forward, 0.0), // stopped
         ]
-    );
-}
-
-#[test]
-fn pump_continuous_and_period_change() {
-    let h = harness();
-    let o = h.script("cycle", &["pump2"]);
-    h.set("hw.pump2.rate", 1.0, &o);
-    h.set("hw.pump2.period", 40.0, &o);
-    let c = h.step();
-    assert_eq!(
-        pumps(&c),
-        vec![(PumpId::P2, Direction::Forward, 40.0)],
-        "±1 runs the whole period"
-    );
-    // Re-issued every half period so the pump never stops.
-    h.advance(19.0);
-    assert!(pumps(&h.step()).is_empty());
-    h.advance(1.0);
-    assert_eq!(
-        pumps(&h.step()),
-        vec![(PumpId::P2, Direction::Forward, 40.0)]
-    );
-    // Changing the period restarts.
-    h.set("hw.pump2.period", 100.0, &o);
-    assert_eq!(
-        pumps(&h.step()),
-        vec![(PumpId::P2, Direction::Forward, 100.0)]
     );
 }
 
@@ -338,7 +302,7 @@ fn pump_continuous_and_period_change() {
 fn pump_stops_on_unhealthy_owner_only_by_not_repeating() {
     let h = harness();
     let o = h.script("cycle", &["pump1"]);
-    h.set("hw.pump1.rate", 0.5, &o);
+    h.set("hw.pump1.dir", 1.0, &o);
     assert_eq!(pumps(&h.step()).len(), 1);
     h.health.set_healthy(&o, false);
     for _ in 0..10 {
@@ -349,8 +313,8 @@ fn pump_stops_on_unhealthy_owner_only_by_not_repeating() {
             "{c:?}"
         );
     }
-    // Manual stop (rate 0) is still sent.
-    h.set("hw.pump1.rate", 0.0, &o);
+    // Stopping it is still sent.
+    h.set("hw.pump1.dir", 0.0, &o);
     assert_eq!(
         pumps(&h.step()),
         vec![(PumpId::P1, Direction::Forward, 0.0)]
@@ -401,7 +365,7 @@ fn boot_epoch_change_reapplies_everything() {
     let o = h.script("all", &["heater", "stir", "pump1", "led_a"]);
     h.set("hw.heater.duty", 0.3, &o);
     h.set("hw.stir.level", 0.5, &o);
-    h.set("hw.pump1.rate", 0.5, &o);
+    h.set("hw.pump1.dir", 1.0, &o);
     h.set("hw.led_a.level", 0.1, &o);
     let first = h.step();
     assert_eq!(outs(&first).len(), 2); // heater (TTL) + one plain batch (stir, led_a)
@@ -423,8 +387,8 @@ fn boot_epoch_change_reapplies_everything() {
     }
     assert_eq!(
         pumps(&c),
-        vec![(PumpId::P1, Direction::Forward, 31.5)],
-        "pump cycle restarted"
+        vec![(PumpId::P1, Direction::Forward, 60.0)],
+        "pump restarted"
     );
     assert_eq!(h.store.get("hw.boot_epoch").unwrap(), Value::Int(2));
     assert_eq!(h.ad.status().boot_epoch, Some(2));
@@ -853,7 +817,7 @@ fn an_expired_manual_session_is_not_kept_alive_without_a_reaper() {
         .insert(sess(), clock.now() + Duration::from_secs(25));
     let w = Writer::Manual(&sess());
     store.write("hw.heater.duty", Value::Float(0.2), w).unwrap();
-    store.write("hw.pump1.rate", Value::Float(1.0), w).unwrap();
+    store.write("hw.pump1.dir", Value::Int(1), w).unwrap();
     ad.step();
     let c = calls();
     assert!(c.iter().any(|c| matches!(c, Call::SetOutputs { .. })), "{c:?}");

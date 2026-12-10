@@ -85,7 +85,7 @@ takes, or reset after the script thread has ended.
 Raw variables are `persist: true`, so `Store::persisted_values`
 (`crates/chibio-control/src/store/mod.rs:791-798`), used by the periodic
 snapshot and at shutdown (`coordinator/mod.rs:1580`), includes e.g.
-`hw.pump1.rate = 1` set by a manual session. After a resume
+`hw.pump1.dir = 1` set by a manual session. After a resume
 `store.restore` (`runtime/host.rs:503`) writes that value back with no
 owner. Not unsafe: the adapters drive owned resources only, and the next
 claim resets the value. But the UI shows an output as on that is off.
@@ -398,8 +398,8 @@ epoch changes; the charts stay empty. (Post-merge review, 2026-12-10.)
 measurements yet" cannot appear, and the default of the OD (0.000) shows before the first measurement. Use
 `vars[name].updated == null`. (Post-merge review, 2026-12-10.)
 
-### Web UI: some settings cannot be set anywhere
-`hw.pumpN.period` and `hw.led_v.scale`.
+### Web UI: one setting cannot be set anywhere
+`hw.led_v.scale`.
 (Post-merge review, 2026-12-10.)
 
 ### Web UI: hook inside a dialog body function

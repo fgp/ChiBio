@@ -1,6 +1,6 @@
 //! Manual control from the command line (docs/design.md, "Manual control").
 //!
-//! `reactor set` on a raw variable (`hw.heater.duty`, `hw.pump1.rate`, ...) is
+//! `reactor set` on a raw variable (`hw.heater.duty`, `hw.pump1.dir`, ...) is
 //! manual control: it runs in a *manual session* that the reactor ends when
 //! it is not renewed for `manual_session_ttl` (10 s). Without `--hold` the
 //! command ends right after the write, so the value lasts until the session

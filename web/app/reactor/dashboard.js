@@ -25,8 +25,8 @@ const CHARTS = [
     { names: ['hw.heater.duty'], label: 'heater duty' },
   ] },
   { title: 'Pumps', unit: 'rate', series: [
-    { names: ['chemostat.pump1_rate', 'hw.pump1.rate'], label: 'pump 1' },
-    { names: ['chemostat.pump2_rate', 'hw.pump2.rate'], label: 'pump 2', color: '#c2571a' },
+    { names: ['chemostat.pump1_rate', 'legacy_control.pump1_rate'], label: 'pump 1' },
+    { names: ['chemostat.pump2_rate', 'legacy_control.pump2_rate'], label: 'pump 2', color: '#c2571a' },
   ] },
 ];
 

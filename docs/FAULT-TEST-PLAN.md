@@ -518,7 +518,7 @@ processes:
 Scenario::new("cy4-od-fails-3-cycles")
     .scripts(STD).calibrated().od(0.3).set("thermostat.target", 30.0)
     .at(mins(10), inject(dev, Spectrum(Fail(Bus)), for_(mins(3))))
-    .at(mins(10), expect_within(secs(70), var_eq("hw.pump1.rate", 0.0)))
+    .at(mins(10), expect_within(secs(70), var_eq("chemostat.pump1_rate", 0.0)))
     .during(mins(10)..mins(13), never(event("od.measured")))
     .at(mins(15), expect_within(mins(2), event("od.measured")))
     .run_for(mins(30))
@@ -544,7 +544,7 @@ where meaningful and are skipped otherwise.
 | V5 | no optical output other than the commanded illumination during a shot; restored afterwards | T1/T2 |
 | V6 | after deactivate / `all-off` / end: the script's outputs are 0 within 2 s (clean) or lease/TTL (crash) | all |
 | V7 | no `script_error`, error log or involuntary `script_deactivated` (anything but `user`, `self`, `experiment_end`) unless the scenario allows it | all |
-| V8 | exported values finite and inside their declared ranges; `hw.pump1.rate` ∈ [0, 0.02] in turbidostat | all |
+| V8 | exported values finite and inside their declared ranges; `chemostat.pump1_rate` ∈ [0, 0.02] in turbidostat | all |
 | V9 | records: `seq` contiguous, experiment time monotonic | all |
 | V10 | after the last fault clears: run `Joined`, cycle period back to 60 s within 3 periods, `thermalized` again within 15 min, lease count back to baseline | all |
 | V11 | no process restarts, zombies or pid changes other than the scenario's; RSS growth < 5 MB over the scenario | T2/T3 |

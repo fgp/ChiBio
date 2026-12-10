@@ -235,7 +235,7 @@ enum ReactorCmd {
         prefix: Option<String>,
     },
     /// Write a variable (test limits apply). A raw variable (`hw.heater.duty`,
-    /// `hw.pump1.rate`, ...) is manual control in a manual session: it ends
+    /// `hw.pump1.dir`, ...) is manual control in a manual session: it ends
     /// when the session is not renewed for 10 s (the output then goes
     /// safe), i.e. shortly after this command ends unless `--hold`.
     Set {

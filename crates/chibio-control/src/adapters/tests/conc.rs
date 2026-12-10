@@ -9,7 +9,7 @@ fn out_of_order_boot_epoch_reports_reapply_once() {
     let h = harness();
     let o = h.script("a", &["stir", "pump1"]);
     h.set("hw.stir.level", 0.5, &o);
-    h.set("hw.pump1.rate", 0.5, &o);
+    h.set("hw.pump1.dir", 1.0, &o);
     let first = h.step();
     assert_eq!(pumps(&first).len(), 1);
     // Reported by the adapter thread, then a stale report from another

@@ -381,7 +381,7 @@ impl<'de> Deserialize<'de> for PumpId {
 }
 
 /// Pump direction. Legacy: forward = H-bridge `In1` on, `In2` off; reverse =
-/// `In1` off, `In2` on. A positive pump *rate* above the HAL means forward.
+/// `In1` off, `In2` on. `hw.pumpN.dir` = 1 means forward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Direction {

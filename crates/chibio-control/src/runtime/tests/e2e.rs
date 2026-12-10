@@ -44,8 +44,8 @@ fn measured(info, result) {
     for r in result.od { sum += r; }
     cycle.od = sum / 4.0;
     record(#{ od: cycle.od });
-    hw.pump1.rate = 0.05;
-    hw.pump2.rate = 0.27;
+    pump_run("pump1", 3.0);
+    pump_run("pump2", 17.0);
     hw.stir.level = 0.5;
     state.cycles += 1;
 }

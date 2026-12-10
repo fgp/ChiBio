@@ -347,8 +347,8 @@ fn in2_manual_control_cannot_take_what_a_script_owns_in_any_cycle_phase() {
     // tries each output a script owns: always refused, naming the script.
     let vars = [
         ("hw.stir.level", 0.9),
-        ("hw.pump1.rate", 0.5),
-        ("hw.pump2.rate", 0.5),
+        ("hw.pump1.dir", 1.0),
+        ("hw.pump2.dir", 1.0),
         ("hw.led_d.level", 0.5),
         ("hw.uv.level", 0.5),
     ];
@@ -383,7 +383,7 @@ fn in2_a_manual_session_holds_a_free_output_only_while_renewed() {
         .at(secs(1.0), manual("ui", "hw.stir.level", 0.6))
         .at(secs(1.0), manual("ui", "hw.led_a.level", 0.2))
         .at(secs(1.0), manual("ui", "hw.uv.level", 0.05))
-        .at(secs(1.0), manual("ui", "hw.pump1.rate", 0.5))
+        .at(secs(1.0), manual("ui", "hw.pump1.dir", 1.0))
         .at(secs(3.0), expect_within(secs(2.0), on(Output::Stir).and(on(led(Led::A))).and(on(uv()))))
         .at(secs(3.0), expect_within(secs(2.0), truth_pump_on(chibio_api::PumpId::P1)))
         .during(secs(5.0)..secs(30.0), always(on(Output::Stir).and(on(led(Led::A))).and(on(uv()))))
@@ -595,7 +595,7 @@ fn in5_a_script_that_fails_while_owning_outputs_stays_active_and_the_others_cont
 
 #[test]
 fn in5_a_failing_pump_and_stirrer_owner_stays_active_until_switched_off() {
-    let script = thrower("[\"stir\", \"pump1\", \"pump3\"]", "hw.stir.level = 0.5; hw.pump1.rate = 0.5; hw.pump3.rate = 0.5;", 3);
+    let script = thrower("[\"stir\", \"pump1\", \"pump3\"]", "hw.stir.level = 0.5; hw.pump1.dir = 1; hw.pump3.dir = 1;", 3);
     let r = base("in5-thrower-pumps")
         .scripts(std_and(&[("thrower", &script)]))
         .active(&["thrower"])

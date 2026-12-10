@@ -217,7 +217,7 @@ pub enum VarKind {
     /// by the resource's owner (a script or `manual`); the runtime keeps the
     /// hardware matching it while the owner is healthy.
     Raw,
-    /// Configuration of a raw resource (e.g. `hw.pump1.period`, `hw.led_v.scale`).
+    /// Configuration of a raw resource (e.g. `hw.led_v.scale`).
     /// Written by the resource's owner.
     RawConfig,
     /// A measured value maintained by the runtime (e.g. `hw.temp.ir`). Read-only.

@@ -42,7 +42,7 @@ flow of each pump with tubing connected (e.g. 30 s into a measuring
 cylinder; not possible under the device test rules, which allow only a few
 seconds without tubing), and the dilution rates actually used.
 
-Pump 1 runs `63 s × p1` per 63 s period (`hw.pump1.period`, legacy
+Pump 1 runs `63 s × p1` per 63 s period (legacy
 `cycleTime × 1.05`); at 1 ml/s and 20 ml that is a dilution rate
 D ≈ 189 × p1 per hour. Pump 2 runs once per cycle for
 `63 s × (4·p1 + 0.07)`.

@@ -42,7 +42,7 @@
 //!
 //! For an unhealthy owner they do nothing, so the HAL's TTL and lease expiry
 //! safe the outputs (≤ 30 s for the lease, the heater's TTL, pumps their
-//! remaining run). Writing a zero (heater 0, pump rate 0) is always applied:
+//! remaining run). Writing a zero (heater 0, pump 0) is always applied:
 //! it is the safe direction. If the owner becomes healthy again after its
 //! lease expired, the renewal fails with `LeaseExpired`, the adapter takes a
 //! new lease and re-applies the desired values.
@@ -51,7 +51,7 @@
 //! Every lease grant, `info()` poll (sampler tick) and (optionally) spectrum
 //! reports the HAL's `boot_epoch`. When it differs from the last seen one the
 //! chips were re-initialised: all outputs are off, so the adapters forget what
-//! they believe is applied and re-apply every desired output and pump cycle.
+//! they believe is applied and re-apply every desired output and pump.
 //!
 //! # Outputs
 //! * `hw.heater.duty` → `HEAT` with a TTL, refreshed while healthy.
@@ -60,10 +60,8 @@
 //!   `led_a..i.level` → `LEDA..I`.
 //! * `led_v`: `LEDB = min(1, led_b + led_v·scale)`, `LEDI = min(1, led_i +
 //!   led_v)` (legacy).
-//! * `hw.pump{n}.rate` ∈ [-1, 1] over `hw.pump{n}.period`: slow PWM. Every period
-//!   `run_pump(dir, |rate|·period)`; a changed rate or period restarts the
-//!   cycle at once; rate 0 stops the pump; `|rate| = 1` re-issues a
-//!   full-period run every half period so it never gaps.
+//! * `hw.pump{n}.dir`: 1 runs the pump forward, -1 in reverse, until it is set to
+//!   0. The HAL only knows timed runs: one of 60 s, repeated every 30 s.
 //! * Errors are never fatal: they are recorded in [`RawAdapters::status`]
 //!   and retried after `retry_interval` (2 s). A failed apply whose outcome
 //!   is unknown (bus/transport error) is treated as "unknown" and re-sent.
@@ -272,9 +270,8 @@ struct LeaseRec {
 
 #[derive(Default)]
 struct PumpState {
-    /// Last rate started (0 = believed stopped; NaN = unknown).
-    rate: f64,
-    period: f64,
+    /// Last direction started (0 = believed stopped; NaN = unknown).
+    dir: f64,
     next_due: Option<MonoTime>,
 }
 
@@ -295,6 +292,10 @@ struct State {
 /// expiry (≤ 30 s) and the output TTLs.
 const MAX_RELEASE_ATTEMPTS: u32 = 5;
 
+/// Length of the HAL runs that keep a pump going (`hw.pumpN.dir`), each
+/// replaced half-way by the next.
+const PUMP_RUN: Duration = Duration::from_secs(60);
+
 /// What [`RawAdapters::status`] reports. A leaf lock, never held across a HAL
 /// call: `status()` must not wait for the adapter thread.
 #[derive(Default)]
@@ -311,7 +312,7 @@ struct Sampler {
 
 struct Desired {
     levels: HashMap<Output, f64>,
-    pumps: HashMap<PumpId, (f64, f64)>,
+    pumps: HashMap<PumpId, f64>,
 }
 
 #[derive(PartialEq)]
@@ -614,8 +615,7 @@ impl RawAdapters {
         names.push("hw.led_v.level".into());
         names.push("hw.led_v.scale".into());
         for p in PumpId::ALL {
-            names.push(format!("hw.pump{}.rate", p.number()));
-            names.push(format!("hw.pump{}.period", p.number()));
+            names.push(format!("hw.pump{}.dir", p.number()));
         }
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let vals = self.store.get_many(&refs).ok()?;
@@ -636,13 +636,7 @@ impl RawAdapters {
         }
         let mut pumps = HashMap::new();
         for p in PumpId::ALL {
-            pumps.insert(
-                p,
-                (
-                    f[format!("hw.pump{}.rate", p.number()).as_str()],
-                    f[format!("hw.pump{}.period", p.number()).as_str()],
-                ),
-            );
+            pumps.insert(p, f[format!("hw.pump{}.dir", p.number()).as_str()]);
         }
         Some(Desired { levels, pumps })
     }
@@ -673,10 +667,10 @@ impl RawAdapters {
     /// Starts a tagged timed action for `owner` under its lease
     /// (`pump_run` / `pulse` of a script, docs/controlscripts.md, "Timed actions"): a pump run
     /// or a pulse of an output, stopped by the HAL at its deadline, whose end
-    /// the HAL reports with `tag`.
+    /// the HAL reports with `tag`. A pump run of 0 s stops the pump.
     ///
-    /// The caller has checked that the pump's rate / the output's level is
-    /// 0, so the PWM loop and the output reconciliation leave it alone; the
+    /// The caller has checked that the pump's `dir` / the output's level is
+    /// 0, so the reconciliation leaves it alone; the
     /// believed state is set to "stopped / 0" accordingly (the action replaces
     /// whatever ran). Fails with the HAL's error, `NotLeased` if no lease of
     /// `owner` covers the resource and none can be taken, or `InvalidArgument` for an unhealthy
@@ -686,7 +680,7 @@ impl RawAdapters {
         owner: &Owner,
         action: &chibio_api::hal::TimedAction,
         duration: Duration,
-        tag: chibio_api::hal::ActionTag,
+        tag: Option<chibio_api::hal::ActionTag>,
     ) -> HalResult<()> {
         use chibio_api::hal::TimedAction;
         if !self.healthy(owner) {
@@ -720,12 +714,12 @@ impl RawAdapters {
         };
         let r = match action {
             TimedAction::Pump { pump, direction } => {
-                let r = self.reactor.run_pump(id, *pump, *direction, duration, Some(tag));
+                let r = self.reactor.run_pump(id, *pump, *direction, duration, tag);
                 st.pumps.insert(*pump, PumpState::default());
                 r
             }
             TimedAction::Pulse { output, level } => {
-                let r = self.reactor.pulse(id, *output, *level, duration, Some(tag));
+                let r = self.reactor.pulse(id, *output, *level, duration, tag);
                 st.applied.insert(*output, 0.0);
                 r
             }
@@ -814,7 +808,7 @@ impl RawAdapters {
             .collect();
         for (p, ps) in &st.pumps {
             if let (Some(d), Some(o)) = (ps.next_due, owners.get(&Resource::Pump(*p))) {
-                if ps.rate != 0.0 && self.healthy(o) {
+                if ps.dir != 0.0 && self.healthy(o) {
                     next = next.min(d);
                 }
             }
@@ -1097,52 +1091,30 @@ impl RawAdapters {
             let healthy = self.healthy(&rec.owner);
             for r in &rec.resources {
                 let Resource::Pump(p) = r else { continue };
-                let Some(&(rate, period)) = desired.pumps.get(p) else {
+                let Some(&dir) = desired.pumps.get(p) else {
                     continue;
                 };
                 let key = p.to_string();
                 let ps = st.pumps.entry(*p).or_default();
-                let result = if rate == 0.0 {
-                    if ps.rate == 0.0 {
+                let result = if dir == 0.0 {
+                    if ps.dir == 0.0 {
                         continue;
                     }
                     self.reactor
                         .run_pump(rec.id, *p, Direction::Forward, Duration::ZERO, None)
                         .map(|()| {
-                            ps.rate = 0.0;
+                            ps.dir = 0.0;
                             ps.next_due = None;
                         })
                 } else if healthy {
-                    let changed = !(ps.rate == rate && ps.period == period);
-                    let due = ps.next_due.is_some_and(|d| now >= d);
-                    if !changed && !due {
+                    if ps.dir == dir && ps.next_due.is_some_and(|d| now < d) {
                         continue;
                     }
-                    let base = match ps.next_due {
-                        Some(d)
-                            if !changed
-                                && now.saturating_duration_since(d).as_secs_f64() < period =>
-                        {
-                            d
-                        }
-                        _ => now,
-                    };
-                    let dir = if rate > 0.0 {
-                        Direction::Forward
-                    } else {
-                        Direction::Reverse
-                    };
-                    let run =
-                        Duration::from_secs_f64(rate.abs() * period).min(self.cfg.max_pump_run);
-                    let step = if rate.abs() >= 1.0 {
-                        period / 2.0
-                    } else {
-                        period
-                    };
-                    self.reactor.run_pump(rec.id, *p, dir, run, None).map(|()| {
-                        ps.rate = rate;
-                        ps.period = period;
-                        ps.next_due = Some(base + Duration::from_secs_f64(step));
+                    let d = if dir > 0.0 { Direction::Forward } else { Direction::Reverse };
+                    let run = PUMP_RUN.min(self.cfg.max_pump_run);
+                    self.reactor.run_pump(rec.id, *p, d, run, None).map(|()| {
+                        ps.dir = dir;
+                        ps.next_due = Some(now + run / 2);
                     })
                 } else {
                     continue;
@@ -1165,7 +1137,7 @@ impl RawAdapters {
                             }
                             _ => {
                                 if let Some(ps) = st.pumps.get_mut(p) {
-                                    ps.rate = f64::NAN;
+                                    ps.dir = f64::NAN;
                                     ps.next_due = None;
                                 }
                             }

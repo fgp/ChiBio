@@ -728,8 +728,8 @@ Fixed in the drivers, not reachable through any API or configuration:
 * **Chip set-up.** MODE1 `0x10` (sleep, all-call off), `0x04 = 0xe6`
   (sub-address 3 moved off the multiplexer's `0x74`), prescale, wake.
 
-A pump *rate* (slow PWM, values in [−1, 1]) is a concept of the reactor
-process, built from `run_pump` calls. The virtual white LED "LEDV" of
+Running a pump for a share of the time, as legacy's `PumpModulation` did, is
+up to the scripts (`run_pump` calls). The virtual white LED "LEDV" of
 legacy (LEDB and LEDI mixed with `ScaleFactor` 0.4) is also built above the
 HAL.
 

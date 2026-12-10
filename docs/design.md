@@ -758,8 +758,8 @@ script threads, API threads, the adapters and the recorder.
 
 | Kind | Examples | Written by |
 |---|---|---|
-| `raw` | `hw.heater.duty`, `hw.stir.level`, `hw.pump1.rate`, `hw.led_a.level`, `hw.uv.level`, `hw.laser.level` | the owner of the resource namespace |
-| `raw_config` | `hw.pump1.period`, `hw.led_v.scale` | the owner of the resource namespace |
+| `raw` | `hw.heater.duty`, `hw.stir.level`, `hw.pump1.dir`, `hw.led_a.level`, `hw.uv.level`, `hw.laser.level` | the owner of the resource namespace |
+| `raw_config` | `hw.led_v.scale` | the owner of the resource namespace |
 | `sensor` | `hw.temp.ir`, `hw.temp.internal`, `hw.temp.external`, `hw.temp.age` | the runtime |
 | `info` | `hw.id`, `hw.slot`, `hw.boot_epoch` | the runtime |
 | `exported` | `thermostat.target`, `od.value` | the declaring script; the API if `writable` |
@@ -828,7 +828,7 @@ afresh.
 | `hw.uv.level` | `set_outputs(UV)` with a TTL, refreshed likewise |
 | `hw.stir.level`, `hw.laser.level`, `hw.led_a.level` … `hw.led_i.level` | `set_outputs` (the HAL does the stirrer's spin-up) |
 | `hw.led_v.level`, `hw.led_v.scale` | mixed into LED B (`led_b + led_v × scale`) and LED I (`led_i + led_v`), each limited to 1, as in the legacy program |
-| `pump{1..4}.rate` in [−1, 1], `pump{1..4}.period` (default 63 s) | slow PWM: once per period `run_pump(direction, |rate| × period)`; rate 0 stops the pump; a changed rate or period restarts the cycle |
+| `hw.pump1.dir` … `hw.pump4.dir` (−1, 0, 1) | 1 or −1: `run_pump(direction, 60 s)`, repeated every 30 s; 0 stops the pump |
 
 Scripts can also start a HAL-timed action directly (`pump_run`, `pulse`);
 the adapters issue it under the script's lease.
@@ -1956,7 +1956,7 @@ joining it) require a trusted clock.
 | Heater on because its transistor has failed short | none in software: the watchdog does not switch the heater's 12 V. Unplug the reactor's 12 V supply |
 | Heater on in a reactor whose bus is jammed | HAL emergency-off and controlled power cycle (5; [hal.md](hal.md), "Faults and recovery") |
 | IR thermometer fails while heating | the thermostat lowers its duty to 0 within 25 min (9); duty cap (3) |
-| Pump runs on (overflow, medium wasted) | every pump run has a duration and is stopped by the HAL (4), capped at `max_pump_run` (3); the slow PWM is repeated only for healthy owners (7) |
+| Pump runs on (overflow, medium wasted) | every pump run has a duration and is stopped by the HAL (4), capped at `max_pump_run` (3); a continuous run (`hw.pumpN.dir`) is renewed only for healthy owners (7) |
 | A pump dose is given twice because a call timed out | timed-out requests are not started later (section 3.2); the adapters re-send only when the outcome is unknown |
 | UV left on | UV TTL and lease (4) |
 | Stirrer or LED left on by a dead client | lease (4) |
@@ -2102,7 +2102,6 @@ configuration are the defaults unless noted.
 | `max_pump_run` / `max_pulse` | 300 s / 3600 s | `SafetyConfig` | longest HAL-timed action |
 | `interlock_read_interval` | 2 s | `SafetyConfig` | IR reads while heating |
 | adapter `sample_interval` / `retry_interval` | 10 s / 2 s | `chibio-control/src/adapters/mod.rs` `AdapterConfig` | temperatures; retry after a failed HAL call |
-| pump period | 63 s | `adapters/vars.rs` `DEFAULT_PUMP_PERIOD_S` | slow PWM (legacy: 60 s × 1.05) |
 | `poll_interval` | 2 s | `coordinator/mod.rs` `CoordinatorConfig` | HAL and clock-trust poll of a reactor process |
 | `HAL_POLL_DEADLINE` | 3 s | `chibio-control/src/main.rs` | deadline of those HAL polls |
 | `HAL_POLL_FAILURES` | 3 | `coordinator/mod.rs` | failed polls before a pause (a refused connection pauses at once) |

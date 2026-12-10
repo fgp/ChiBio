@@ -121,7 +121,7 @@ mod tests {
         );
         assert!(
             check_set(
-                &entry("hw.pump1.rate", VarKind::Raw, None),
+                &entry("hw.pump1.dir", VarKind::Raw, None),
                 &Value::Float(0.1)
             )
             .is_err()

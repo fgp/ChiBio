@@ -36,8 +36,8 @@
 //!   raise a wake-up `Signal`).
 //!
 //! # Decisions
-//! * A manual write to a `RawConfig` variable (e.g. `hw.pump1.period`) also makes
-//!   the session take the namespace, like a write to `hw.pump1.rate`.
+//! * A manual write to a `RawConfig` variable (e.g. `hw.led_v.scale`) also makes
+//!   the session take the namespace, like a write to `hw.led_v.level`.
 //! * A manual session taking `led_v` also takes `led_b` and `led_i` (all or nothing),
 //!   because the virtual LED mixes into them.
 //! * Values of `persist` variables can be exported and restored with
