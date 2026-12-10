@@ -25,7 +25,7 @@ the web interface:
 | HAL (`chibio-hal`) | The only program that touches the hardware. It enforces the safety limits (temperature, pump run times, stirrer start-up). |
 | Reactor process (`chibio-reactor`) | One per reactor. Runs the controllers (scripts) of that reactor and records its data. |
 | Supervisor (`chibio-supervisor`) | Starts and watches the others, owns experiments and the clock state. |
-| Web service (`chibio-web`) | Serves the web interface on port 5000. |
+| Web service (`chibio-web`) | Serves the web interface on port 80. |
 | `chibioctl` | The command-line tool (section 3). |
 
 The old (legacy) Python software and this software must never run at the
@@ -134,8 +134,8 @@ flowchart TD
 
 ### 2.1 Opening it
 
-Open `http://<device-address>:5000/` in a browser on any computer in the
-same network. The web service listens on all addresses, port 5000. There is
+Open `http://<device-address>/` in a browser on any computer in the
+same network. The web service listens on all addresses, port 80. There is
 no login: anyone who can reach the port can control the reactors, so keep
 the device on a trusted network.
 
@@ -921,7 +921,7 @@ updated only between experiments.
 
 | Symptom | Cause and remedy |
 |---|---|
-| Page does not load | The web service is down or the address is wrong: `systemctl status chibio-web`; port 5000. |
+| Page does not load | The web service is down or the address is wrong: `systemctl status chibio-web`; port 80. |
 | "Supervisor unreachable" | The control stack is down or restarting: `systemctl status chibio-control`; wait a minute. Running experiments resume by themselves. |
 | "HAL down" / "HAL unhealthy" | See the HAL card on the System page (bus state, watchdog). A HAL that does not come back needs `systemctl restart chibio-control`. |
 | "No reactors found" | Plug a reactor in and press **Rescan slots** (System page, up to 35 s). Check the slot table: "unidentified" means the board's ID cannot be read. |

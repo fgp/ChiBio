@@ -78,7 +78,7 @@ flowchart TB
     end
     hw["I2C multiplexer and reactors, watchdog pin"]
 
-    browser -- "HTTP and SSE, port 5000" --> web
+    browser -- "HTTP and SSE, port 80" --> web
     web -- "control.sock" --> sup
     web -- "reactor-ID.sock" --> ra
     web -- "reactor-ID.sock" --> rb

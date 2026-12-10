@@ -421,7 +421,7 @@ knowing without reading it:
 ## Project
 
 ### Non-goals that still hold
-* **No authentication.** `chibio-web` listens on `0.0.0.0:5000`
+* **No authentication.** `chibio-web` listens on `0.0.0.0:80`
   (`deploy/chibio-web.service`) and anyone on the network can actuate the
   reactors through it; the control sockets rely on file permissions
   (everything runs as root). The device is assumed not to be reachable from

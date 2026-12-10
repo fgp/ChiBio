@@ -75,7 +75,7 @@ envelope"); `chibioctl` and
   armv7, 1 core, 483 MB RAM, no swap). `ssh -A chibio` forwards the agent for
   GitHub access. The login prints a banner; filter it out of parsed output.
   `chibio` is a proper hostname, so use it for HTTP from the dev machine too
-  (web UI at `http://chibio:5000`, a dev `chibio-web` on another port).
+  (web UI at `http://chibio`, a dev `chibio-web` on another port).
 - `/root/chibio` is a git checkout of fgp/ChiBioSquared (formerly fgp/ChiBio), initially on the legacy code (then `master`, now the `legacy` branch). The
   legacy software runs from it through `chibio-legacy.service`
   (`/etc/systemd/system/chibio-legacy.service`; called `chibio.service` until
@@ -173,7 +173,7 @@ Or the HAL alone: `chibio-hal --backend real --socket-dir /tmp/chibio`, with
 
 **As services:** `deploy/chibio-control.service` (supervisor, sockets in
 `/run/chibio`, binaries from `/root/chibio/bin`, test safety profile, 
-`Conflicts=chibio-legacy.service`) and `deploy/chibio-web.service` (port 5000). They
+`Conflicts=chibio-legacy.service`) and `deploy/chibio-web.service` (port 80). They
 are installed but **disabled**; enabling them is cutover (docs/todos.md) and needs
 permission.
 ```bash
