@@ -65,8 +65,7 @@ permission). See docs/looseends.md, "Flash writes: what was measured and why the
 
 ### Legacy features without a standard script
 The standard scripts don't have: light programs (`LightActuation`), the custom
-programs C1 to C6, zigzag and the growth-rate estimate, and fluorescence with
-settings. `legacy_control` has all but C1 to C6. (2026-12-11.)
+programs C1 to C6, and fluorescence with settings. `legacy_control` has all but C1 to C6. (2026-12-11.)
 
 ### Chemostat: a limit for `pump2_rate`
 With a rate near 1 pump 2 would still run at the next minute's measurement;

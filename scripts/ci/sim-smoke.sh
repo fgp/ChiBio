@@ -54,8 +54,10 @@ ctl reactor M0 activate thermostat || fail "activate thermostat"
 
 step "variables update"
 vars() { ctl reactor M0 vars --all; }
-vars | grep -q 'thermostat.target' || fail "thermostat.target not among the variables"
-vars | grep -Eq '^hw\.heater\.duty +[0-9.]*[1-9]' || fail "thermostat does not drive the heater (hw.heater.duty is 0)"
+# (No `vars | grep -q`: grep exits at the match, and chibioctl fails on the closed pipe.)
+now=$(vars)
+grep -q 'thermostat.target' <<<"$now" || fail "thermostat.target not among the variables"
+grep -Eq '^hw\.heater\.duty +[0-9.]*[1-9]' <<<"$now" || fail "thermostat does not drive the heater (hw.heater.duty is 0)"
 # The reactor samples the temperatures every few seconds: wait for a change.
 temps() { vars | grep -E '^hw\.temp\.(internal|external|ir) '; }
 t0=$(temps)
@@ -68,8 +70,8 @@ done
 
 step "records appear"
 recs=$(ctl reactor M0 records --tail --limit 50) || fail "records"
-printf '%s\n' "$recs" | grep -q 'sample' || fail "no sample records"
-printf '%s\n' "$recs" | grep -q 'script_activated' || fail "no script_activated event"
+grep -q 'sample' <<<"$recs" || fail "no sample records"
+grep -q 'script_activated' <<<"$recs" || fail "no script_activated event"
 
 step "end experiment and export"
 ctl reactor M0 deactivate thermostat || fail "deactivate"

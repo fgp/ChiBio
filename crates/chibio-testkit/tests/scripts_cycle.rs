@@ -1,0 +1,116 @@
+//! The control loop on the simulator, in-process on virtual time: the
+//! turbidostat and the zigzag (legacy: `Zigzag`, app.py:2064). CI runs this one.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use chibio_api::data::RecordBody;
+use chibio_testkit::*;
+
+/// The variables right after an OD reading, and what the turbidostat made of it.
+struct Samp {
+    t: f64,
+    vars: BTreeMap<String, f64>,
+    volume: f64,
+}
+
+impl Samp {
+    fn f(&self, name: &str) -> f64 {
+        self.vars[name]
+    }
+    fn od(&self) -> f64 {
+        self.f("od.value")
+    }
+    fn p1(&self) -> f64 {
+        self.f("chemostat.pump1_rate")
+    }
+}
+
+/// Number of complete zigzags in an OD series: a reading >= `hi`, then one <= `lo`.
+fn count_zigzags(ods: impl Iterator<Item = f64>, hi: f64, lo: f64) -> usize {
+    let (mut n, mut up) = (0, false);
+    for o in ods {
+        if !up && o >= hi {
+            up = true;
+        } else if up && o <= lo {
+            up = false;
+            n += 1;
+        }
+    }
+    n
+}
+
+/// A culture inoculated near the target temperature (sim OD 0.47), turbidostat + zigzag:
+/// the OD rises to the upper zigzag target, the dilution brings it down, twice. About 53 min of virtual time.
+#[test]
+fn ci_turbidostat_two_zigzags() {
+    let samps: Arc<Mutex<Vec<Samp>>> = Arc::default();
+    let (tap, tap2) = (samps.clone(), samps.clone());
+    let seen = Mutex::new(None);
+    // Always true; takes a sample whenever `od` has recorded a reading.
+    let tap = cond("tap", move |cx| {
+        let mut seen = seen.lock().unwrap();
+        // (What is there at the start is from the calibration.)
+        for r in &cx.log[seen.unwrap_or(cx.log.len())..] {
+            let RecordBody::Sample { values } = &r.record.body else { continue };
+            if !values.contains_key("od.raw") {
+                continue;
+            }
+            let o = cx.reactor_obs(0).unwrap();
+            let vars = o.vars.vars.iter().filter_map(|e| Some((e.meta.name.to_string(), e.value.as_f64()?))).collect();
+            tap.lock().unwrap().push(Samp { t: r.t, vars, volume: o.truth.as_ref().unwrap().volume_ml });
+        }
+        *seen = Some(cx.log.len());
+        true
+    });
+    let two_zigzags = cond("two zigzags (OD >= 0.54, then <= 0.47)", move |_| {
+        count_zigzags(tap2.lock().unwrap().iter().map(Samp::od), 0.54, 0.47) >= 2
+    });
+    let mut scripts = std_scripts();
+    scripts.push(("zigzag".into(), include_str!("../../../scripts/std/zigzag.rhai").into()));
+    let r = Scenario::new("ci-turbidostat-two-zigzags")
+        .scripts(Scripts::Inline(scripts))
+        .initial_temp(29.5)
+        .set("thermostat.target", 30.0)
+        .calibrated()
+        .od(0.47)
+        .active(&["chemostat", "od", "turbidostat", "zigzag"])
+        .at(secs(0.0), always(tap))
+        .at(secs(0.0), expect_within(mins(55.0), two_zigzags))
+        .at(secs(0.0), always(truth_od_between(0.40, 0.62)))
+        .at(secs(30.0), always(truth_temp_between(29.0, 31.0)))
+        .bound("chemostat.pump1_rate", 0.0, 0.02)
+        .bound("turbidostat.target", 0.44 - 1e-9, 0.69 + 1e-9)
+        .check_interval(secs(2.0))
+        .run_for(mins(55.0))
+        .run_in_proc();
+    let s = samps.lock().unwrap();
+    for x in s.iter() {
+        println!("{:6.0} s: OD {:.3}, pump 1 {:.4}, growth {:.3}/h", x.t, x.od(), x.p1(), x.f("zigzag.growth_rate"));
+    }
+    r.assert_ok();
+    println!("ci_turbidostat_two_zigzags: wall {:.2} s, virtual {:.0} s", r.wall_s, r.virtual_s);
+
+    let growth = |x: &Samp| x.f("zigzag.growth_rate");
+    assert_eq!(count_zigzags(s.iter().map(Samp::od), 0.54, 0.47), 2, "exactly two zigzags in 55 min");
+    // Every minute a reading.
+    for w in s.windows(2) {
+        assert!((w[1].t - w[0].t - 60.0).abs() <= 2.0, "period {:.1} s at t={:.0}", w[1].t - w[0].t, w[1].t);
+    }
+    // No pumping in the growth phase before the first peak.
+    let first_peak = s.iter().position(|x| x.od() >= 0.54).expect("a first peak");
+    assert!(s[..first_peak].iter().all(|x| x.p1() == 0.0), "pump 1 stays off while growing to the upper target");
+    // The dilution pumps at the maximum rate.
+    assert!(s.iter().any(|x| (x.p1() - 0.02).abs() < 1e-9));
+    // The estimate starts at 2.0, and stays there for the first 6 readings and while diluting.
+    assert!(s[..6].iter().all(|x| growth(x) == 2.0));
+    let g_end = growth(s.last().unwrap());
+    assert!(g_end < 2.0 && g_end > 0.8, "the estimate moves from 2.0 towards the true rate (~1.1 /h): {g_end}");
+    for w in s.windows(2) {
+        if w[1].p1() > 0.0 && w[0].p1() > 0.0 {
+            assert_eq!(growth(&w[0]), growth(&w[1]), "no update during dilution (t={:.0})", w[1].t);
+        }
+    }
+    // Volume never above the vessel, culture always there.
+    assert!(s.iter().all(|x| x.volume <= 20.0 + 1e-6 && x.volume >= 18.0));
+}

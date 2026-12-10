@@ -37,7 +37,8 @@ crates/
   chibio-testkit/       tests only: scenarios, fault injection, invariant
                         checks, device fault campaign                      (lib + bins)
 scripts/std/            the standard Rhai scripts (thermostat, chemostat, od,
-                        turbidostat, fluorescence, legacy_control)
+                        turbidostat, zigzag, fluorescence,
+                        legacy_control)
 web/                    browser app (index.html, app/, vendor/), embedded
                         into chibio-web at build time
 deploy/                 build.sh, deploy.sh, device-test.sh, fault-campaign.sh, env.sh;

@@ -563,6 +563,7 @@ with the software:
 | `std/chemostat.rhai` | Chemostat (standard set) |
 | `std/od.rhai` | OD (standard set) |
 | `std/turbidostat.rhai` | Turbidostat (standard set) |
+| `std/zigzag.rhai` | Zigzag |
 | `std/fluorescence.rhai` | Fluorescence |
 | `std/legacy_control.rhai` | Legacy control |
 
@@ -617,8 +618,14 @@ rates after every OD measurement. Needs the chemostat and the OD. *Culture
 volume* and *Flow of pump 1* size the pump rate. When you switch it off, the
 chemostat goes on with the last rates; set them to 0 to stop pumping.
 
-### 4.6 Fluorescence and Legacy control
+### 4.6 Zigzag, Fluorescence and Legacy control
 
+* **Zigzag** estimates the growth rate. It moves the turbidostat's OD target
+  so that the OD rises and falls around its own *OD target*: the culture
+  grows undisturbed to just above it (by the *Width*), then it is diluted to
+  just below. The estimate (*Growth rate*, per hour) starts at 2 and follows
+  the culture only slowly, so it needs a few hours. After you switch Zigzag
+  off, set the turbidostat's OD target again.
 * **Fluorescence** measures one fluorescence channel every minute. The
   settings are in the script; copy and edit it for another channel.
 * **Legacy control** does what the legacy software did, in one controller:

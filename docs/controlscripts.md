@@ -1255,8 +1255,8 @@ of the hardware or the biology that is not written down anywhere.
 
 The library is [`scripts/std/`](../scripts/std/). Four scripts are marked
 `standard` and are preselected for a new reactor: `thermostat`,
-`chemostat`, `od` and `turbidostat`. `fluorescence` is an optional
-addition, and an example of a script that measures something else.
+`chemostat`, `od` and `turbidostat`. `zigzag` and `fluorescence`
+are optional additions.
 `legacy_control` is an alternative to all of them.
 
 Each script's header is its detailed documentation.
@@ -1269,12 +1269,15 @@ flowchart LR
     CH[chemostat]
     OD[od]
     TU[turbidostat]
+    ZI[zigzag]
     FL[fluorescence]
     TH -- "variable thermostat.thermalized" --> OD
     CH -- "condition chemostat.settled" --> OD
     CH -- "condition chemostat.settled" --> TU
     CH -- "condition chemostat.settled" --> FL
     OD -- "variable od.value" --> TU
+    OD -- "variable od.value" --> ZI
+    ZI -- "variable target" --> TU
     TU -- "variables pump1_rate and pump2_rate" --> CH
 ```
 
@@ -1284,6 +1287,7 @@ flowchart LR
 | `chemostat` | `stir`, `pump1`, `pump2` | | `every(60)`; emits `chemostat.settled` |
 | `od` | | `chemostat`, `thermostat` | `chemostat.settled` |
 | `turbidostat` | | `chemostat`, `od` | `chemostat.settled`, updates of `od.value` |
+| `zigzag` | | `od`, `turbidostat` | updates of `od.value` |
 | `fluorescence` | | `chemostat` | `chemostat.settled` |
 
 A normal experiment: the user sets `thermostat.target`, fills the vial with
@@ -1395,21 +1399,45 @@ without an OD there is no pumping.
 
 | Variable | Kind | Default | Meaning |
 |---|---|---|---|
-| `target` | input, recorded | 0.5 | the OD set-point |
+| `target` | bidirectional, recorded | 0.5 | the OD set-point |
 | `volume` | input | 20 ml | the culture volume |
 | `flow` | input | 4 ml/s | the flow of pump 1, as legacy assumes it |
 
 | Deviation from legacy | Reason |
 |---|---|
 | No pumping only after the first reading (legacy: the first two cycles); no flush cycles; no `pastpumping` rule after cycle 15 | simpler |
-| No zigzag, and so no growth-rate estimate | not ported yet; `legacy_control` has it |
+| No zigzag | a script of its own (10.6) |
 
-### 10.6 `fluorescence`
+### 10.6 `zigzag`
+
+Estimates the growth rate by moving the turbidostat's `target` up and down:
+legacy's `Zigzag` (app.py:2064-2097). The culture grows until two readings
+in a row are above `target + width`. Then the turbidostat's target is
+`target - 1.5 width`, until the OD is below `target - width`, and so on.
+While the culture grows, from the sixth reading after a change on, each
+reading moves `growth_rate` by 5 % towards the growth since the one before.
+
+| Variable | Kind | Default | Meaning |
+|---|---|---|---|
+| `target` | input | 0.5 | the OD around which to go up and down |
+| `width` | input | 0.04 OD | how far |
+| `growth_rate` | output, recorded | 2 per hour | the estimate |
+
+When the script is switched off, the turbidostat keeps the target that it
+has then.
+
+| Deviation from legacy | Reason |
+|---|---|
+| A new target is for the next reading, a minute later | a script of its own; the turbidostat handles the reading at the same time |
+| The target is `target + width + 0.15` while the culture grows (legacy: 5), which makes no difference to the pumps | it may remain set when the script is switched off |
+| The growth rate uses the actual time between two readings | legacy assumes a minute |
+
+### 10.7 `fluorescence`
 
 Measures one fluorescence channel, with the settings in the script, whenever
 the culture has settled. For other channels, copy and edit it.
 
-### 10.7 `legacy_control`
+### 10.8 `legacy_control`
 
 The legacy software in one script, replicating `app.py` as exactly as the
 runtime allows: the experiment cycle, thermostat, turbidostat, chemostat,

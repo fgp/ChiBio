@@ -19,6 +19,7 @@ const CHEMOSTAT: &str = include_str!("../../../../../scripts/std/chemostat.rhai"
 const OD: &str = include_str!("../../../../../scripts/std/od.rhai");
 const TURBIDOSTAT: &str = include_str!("../../../../../scripts/std/turbidostat.rhai");
 const FLUORESCENCE: &str = include_str!("../../../../../scripts/std/fluorescence.rhai");
+const ZIGZAG: &str = include_str!("../../../../../scripts/std/zigzag.rhai");
 const LEGACY_CONTROL: &str = include_str!("../../../../../scripts/std/legacy_control.rhai");
 
 const ALL: &[(&str, &str)] = &[
@@ -27,6 +28,7 @@ const ALL: &[(&str, &str)] = &[
     ("od", OD),
     ("turbidostat", TURBIDOSTAT),
     ("fluorescence", FLUORESCENCE),
+    ("zigzag", ZIGZAG),
     ("legacy_control", LEGACY_CONTROL),
 ];
 
@@ -340,7 +342,7 @@ fn every_script_loads_and_legacy_control_excludes_the_others() {
     let h = harness();
     h.load(ALL).unwrap();
     h.host.start(StartOptions::default()).unwrap();
-    for n in ["thermostat", "chemostat", "od", "turbidostat", "fluorescence"] {
+    for n in ["thermostat", "chemostat", "od", "turbidostat", "fluorescence", "zigzag"] {
         h.host.activate(n).unwrap();
     }
     assert!(h.host.activate("legacy_control").is_err());
@@ -797,6 +799,60 @@ fn legacy_control_regulation_matches_legacy_vectors() {
     assert_eq!(steps + skipped, 94);
     assert!(skipped <= 4, "{skipped}"); // cycle 0, target < 0, two legacy crashes
     assert_eq!(replay_legacy_control("regulate_od_random"), (300, 0));
+}
+
+/// `zigzag` decides when to grow and when to dilute, and estimates the growth rate, like
+/// legacy's `Zigzag`.
+#[test]
+fn zigzag_matches_legacy_vectors() {
+    let od = r#"export("value", #{ default: 0.0, direction: "bidirectional" });"#;
+    let turbidostat = r#"export("target", #{ default: 0.5, direction: "bidirectional" });"#;
+    let v = vectors("zigzag");
+    let (mut errs, mut steps) = (Vec::new(), 0);
+    for case in v["cases"].as_array().unwrap() {
+        for (k, st) in case["steps"].as_array().unwrap().iter().enumerate() {
+            let ctx = format!("{}[{k}]", case["name"].as_str().unwrap());
+            let (inp, want) = (&st["input"], &st["output"]);
+            let f = |k: &str| inp[k].as_f64().unwrap();
+            let mut code = src("zigzag").to_string();
+            let mut put = |from: &str, to: String| {
+                assert!(code.contains(from), "{from}");
+                code = code.replacen(from, &to, 1);
+            };
+            if let Some(last) = inp["OD.record"].as_array().unwrap().last() {
+                put("state.last_od = 0.0;", format!("state.last_od = {:?};", last.as_f64().unwrap()));
+                put("state.last_time = -1.0;", "state.last_time = 0.0;".into());
+            }
+            put("state.readings = 0;", format!("state.readings = {};", f("Experiment.cycles") as i64 - 1));
+            put("state.growing = true;", format!("state.growing = {};", f("Zigzag.target") == 5.0));
+            put("state.switched = 0;", format!("state.switched = {};", f("Zigzag.SwitchPoint") as i64));
+            put("growth_rate\", #{ default: 2.0,", format!("growth_rate\", #{{ default: {:?},", f("GrowthRate.current")));
+            let h = harness();
+            h.load(&[("od", od), ("turbidostat", turbidostat), ("zigzag", &code)]).unwrap();
+            h.host.start(StartOptions::default()).unwrap();
+            h.set_api("zigzag.target", Value::Float(f("OD.target")));
+            h.set_api("zigzag.width", Value::Float(f("Zigzag.Zig")));
+            for s in ["od", "turbidostat", "zigzag"] {
+                h.activate(s);
+            }
+            h.adv(60.0);
+            h.set_api("od.value", Value::Float(f("OD.current")));
+            h.adv(5.0);
+            assert!(h.errors("zigzag").is_empty(), "{ctx}: {:?}", h.errors("zigzag"));
+            let m = h.state("zigzag");
+            let target = &want["Zigzag.target"];
+            assert_eq!(m["growing"], json!(*target == json!(5.0)), "{ctx}");
+            // (0 is legacy's target before the first change.)
+            if *target != json!(5.0) && *target != json!(0.0) {
+                cmp(&mut errs, &ctx, "Zigzag.target", &json!(h.f("turbidostat.target")), target);
+            }
+            cmp(&mut errs, &ctx, "Zigzag.SwitchPoint", &m["switched"], &want["Zigzag.SwitchPoint"]);
+            cmp(&mut errs, &ctx, "GrowthRate.current", &json!(h.f("zigzag.growth_rate")), &want["GrowthRate.current"]);
+            steps += 1;
+        }
+    }
+    assert!(errs.is_empty(), "{} mismatches:\n{}", errs.len(), errs.join("\n"));
+    assert!(steps > 200, "{steps}");
 }
 
 /// The chain of a cycle: what happens when, in two consecutive cycles, and that pump 1 is
