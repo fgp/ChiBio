@@ -16,8 +16,8 @@
 //   * IR sensor faults: legacy kept regulating on the last (stale) value and
 //     took the whole system down after 10 failed bus transfers; here an
 //     unusable reading (no answer, or a glitch the HAL replaced by the
-//     previous value) makes the controller fly blind with a decaying
-//     integral, and the HAL's device-fault rules handle a dead bus. The
+//     previous value), or a failed `read_temperatures()` call, makes the
+//     controller fly blind with a decaying integral, and the HAL's device-fault rules handle a dead bus. The
 //     HAL keeps its over-temperature cut-off and the heater TTL.
 //   * New: `thermalized`, judged on an IIR-smoothed IR temperature.
 //   * The control period is a constant (30 s, the legacy `cycleTime`); the
@@ -57,7 +57,16 @@ state.in_since = -1.0;       // experiment time since which ir_smooth was within
 fn handle_tick(ev) {
     // Read the IR thermometer. Legacy: `MeasureTemp(M, 'IR')`, app.py:852
     // (adapted: `read_temperatures()` also refreshes `temp.external`).
-    let t = read_temperatures();
+    // A failed call (every sensor, e.g. a bus error) is a blind run like a
+    // missing IR value: the duty decays instead of staying where it was.
+    let t = #{ ir: (), ir_glitch: false };
+    try {
+        t = read_temperatures();
+    } catch (e) {
+        if state.faults == 0 {
+            log_warn(`thermostat: reading the temperatures failed (${e})`);
+        }
+    }
     let ir = t.ir;
     let have_last = state.last_good_t >= 0.0;
     let age = now() - state.last_good_t;  // since the last usable reading

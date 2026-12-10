@@ -507,9 +507,9 @@ fn all_sensors_fail(kind: FailKind) -> Fault {
 }
 
 #[test]
-fn th6_a_short_outage_of_the_whole_call_costs_two_runs_only() {
-    // `read_temperatures()` throws (no `try` in the script): a failed run, the script survives
-    // while the failures are not 3 in a row. Control resumes by itself.
+fn th6_a_short_outage_of_the_whole_call_costs_two_blind_runs_only() {
+    // `read_temperatures()` throws; the script catches it: two blind runs, no failed run.
+    // Control resumes by itself.
     for kind in [FailKind::Bus, FailKind::Timeout] {
         let base = thermo(&format!("th6-short-outage-{kind:?}"), 30.0);
         let rig = InProcRig::for_scenario(&base);
@@ -519,15 +519,14 @@ fn th6_a_short_outage_of_the_whole_call_costs_two_runs_only() {
             .at(Duration::ZERO, always(c_state))
             .at(Duration::ZERO, always(c_err))
             .at(Duration::ZERO, always(script_is("thermostat", ScriptIs::Active)))
-            .allow(script_errors("read_temperatures"))
             // two runs (930 s, 960 s) fall into the outage
             .at(secs(925.0), inject(all_sensors_fail(kind), for_(secs(55.0))))
             .at(secs(925.0), expect_within(mins(30.0), var_true("thermostat.thermalized")))
             .run_for(mins(35.0));
         let r = go(&sc, rig);
         r.assert_ok();
-        let n = errs.lock().unwrap().last().map(|x| x.1).unwrap();
-        assert_eq!(n, 2, "{kind:?}: two failed runs");
+        let n = errs.lock().unwrap().last().map(|x| x.1).unwrap_or(0);
+        assert_eq!(n, 0, "{kind:?}: no failed runs");
         let s = rel(&st);
         let good = good_runs(&s);
         assert!(good.iter().filter(|(t, _)| *t > 1000.0).count() > 20, "regulating again after the outage");
@@ -537,21 +536,23 @@ fn th6_a_short_outage_of_the_whole_call_costs_two_runs_only() {
 
 #[test]
 fn th6_an_outage_of_the_whole_call_is_a_blind_run() {
-    // W2 (FAULT-TEST-PLAN §9), resolved by "failed is transient": every sensor fails for 100 s,
-    // `read_temperatures()` throws in the thermostat's runs; those runs fail (alert, last error),
-    // but the script stays active and regulates again once the reads return.
+    // W2 (FAULT-TEST-PLAN §9): every sensor fails for 100 s, `read_temperatures()` throws; the
+    // thermostat catches it and flies blind (the duty decays, no failed runs), then
+    // regulates again once the reads return.
+    let (c_d, duty) = tap(|cx| cx.var_f64(0, "heater.duty").unwrap_or(f64::NAN));
     let r = thermo("th6-w2-blind-run", 30.0)
-        .allow(script_errors("read_temperatures"))
+        .at(Duration::ZERO, always(c_d))
         .at(Duration::ZERO, always(script_is("thermostat", ScriptIs::Active)))
         .at(secs(925.0), inject(all_sensors_fail(FailKind::Bus), for_(secs(100.0))))
-        .at(secs(925.0), expect_within(secs(100.0), script_is("thermostat", ScriptIs::LastRunFailed)))
         .at(secs(1025.0), expect_within(mins(30.0), var_true("thermostat.thermalized")))
-        .at(secs(1200.0), expect_within(secs(60.0), cond("the last run is fine again", |cx| {
-            cx.reactor_obs(cx.reactor).is_some_and(|o| o.status.scripts.iter().all(|s| s.last_error.is_none()))
-        })))
         .run_for(mins(40.0))
         .run_in_proc();
     r.assert_ok();
+    // During the outage the duty never rises (blind: the integral only decays).
+    let d = duty.lock().unwrap();
+    let w: Vec<f64> = d.iter().filter(|x| x.0 > 935.0 && x.0 < 1020.0).map(|x| x.1).collect();
+    assert!(!w.is_empty());
+    assert!(w.windows(2).all(|p| p[1] <= p[0] + 1e-9), "duty rose while blind: {w:?}");
 }
 
 // ---------------------------------------------------------------------------
@@ -984,12 +985,10 @@ fn oc1_a_thermostat_that_never_thermalizes_or_fails_keeps_it_waiting() {
     r.assert_ok();
     assert_eq!(r.stats["spectrum_shots"], 0, "no measurement: {:?}", r.stats);
 
-    // The thermostat's runs fail while the calibration waits (the script stays active): the calibration keeps waiting.
+    // The thermostat's reads fail while the calibration waits (it flies blind, not thermalized): the calibration keeps waiting.
     let r = oc("oc1-thermostat-fails")
         .set("od_calibration.n_min", 200i64)
-        .allow(script_errors("read_temperatures"))
         .at(secs(60.0), inject(all_sensors_fail(FailKind::Bus), for_(secs(100.0))))
-        .at(secs(60.0), expect_within(secs(120.0), script_is("thermostat", ScriptIs::LastRunFailed)))
         .during(secs(70.0)..secs(160.0), always(status_is("waiting_temperature").and(stir_is(0.5)).and(script_is("od_calibration", ScriptIs::Active))))
         .run_for(mins(12.0))
         .run_in_proc();

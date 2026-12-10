@@ -172,6 +172,16 @@ fn spectrum(fault: Spf) -> Fault {
     eng(FaultKind::Spectrum { fault })
 }
 
+/// A device outage of minutes makes the thermostat fly blind (its integral
+/// decays by 0.02 per run); with the slow legacy gains it then takes up to
+/// about 25 minutes to be thermalized again: a recovery window of 30 minutes.
+fn blind_recovery(sc: Scenario, dur_min: f64) -> Scenario {
+    sc.run_for(mins(AT + dur_min + 32.0)).check_config(CheckConfig {
+        recovery_window_s: 1800.0,
+        ..CheckConfig::default()
+    })
+}
+
 fn spectrum_fail() -> Fault {
     spectrum(Spf::Fail { failure: Fk::Bus })
 }
@@ -292,7 +302,7 @@ scenarios! {
     // is faulted and re-admitted at each rescan; the thermostat survives
     // because the pauses reset its failure count).
     b3_flaky_cable_bursts => recovers(
-        outage_noise(faulty("b3-bursts", Fault::fail_op(Fk::Bus, None).with_burst(secs(5.0), secs(25.0)), 6.0).waive(Inv::V2)),
+        outage_noise(blind_recovery(faulty("b3-bursts", Fault::fail_op(Fk::Bus, None).with_burst(secs(5.0), secs(25.0)), 6.0), 6.0).waive(Inv::V2)),
         6.0);
 
     // B4: the multiplexer is unusable for 5 s and 30 s (the watchdog-stop
@@ -354,7 +364,7 @@ scenarios! {
     // the reactors lose power (T1 with the power model): everything comes
     // back after the slot's re-probe.
     b7_hang_4_s => recovers_within(
-        outage_noise(faulty_long("b7-hang-4s", Fault::Hang { timeout: Some(secs(4.0)) }, 1.0)).waive(Inv::V2),
+        outage_noise(blind_recovery(faulty_long("b7-hang-4s", Fault::Hang { timeout: Some(secs(4.0)) }, 1.0), 1.0)).waive(Inv::V2),
         1.0, 12.0);
 
     #[ignore = "finding F-HANG: a transfer hanging for 30 s (> the 5 s stuck limit) ends in a second controlled power cycle; the slot is then re-admitted only manually and the run stays paused"]

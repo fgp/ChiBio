@@ -103,18 +103,6 @@ stall limit has passed, wait 1-2 s and call a script wedged only if its
 phase is unchanged (a progress check, not a second timeout).
 (Timing review T26/K9, recommendation 8, 2026-12-09.)
 
-### A script whose runs keep failing keeps its outputs at the last good values
-A failed run is only a diagnostic and the script stays active
-(controlscripts.md section 7), so a script that fails in every run leaves
-its owned outputs as its last good run set them, renewed by the adapters.
-For the thermostat during an outage of all temperature reads that is the
-last duty, for as long as the outage lasts (bounded by the HAL's interlock
-and set-point cap, not by the script). Decided 2026-12-10; a script that
-wants "off on failure" catches the error and writes its outputs itself.
-Open: whether `thermostat.rhai` should do so for a failed
-`read_temperatures()` (it does not: legacy kept regulating blind).
-(Transient-failed change, 2026-12-10.)
-
 ### A re-apply of the outputs doses rate-driven pumps again
 On every re-apply the adapter clears its pump state
 (`crates/chibio-control/src/adapters/mod.rs:787-790`), so `apply_pumps`
