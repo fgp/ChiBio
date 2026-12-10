@@ -487,10 +487,10 @@ combines a HAL lock-up with a heater that may be on.
   emergency off / controlled power cycle" (hal.md 7.5, the one path that
   matters most and has only been checked electrically with
   `chibio-hal-diag emergency-off`). With the jam emulated (`ETIMEDOUT` on every ioctl of that slot's
-  executor), the HAL cannot write the off itself, so the heater stays on until the power cycle:
-  expected ≤ 1 s TTL + ≈ 2 s ≈ 3 s on. This exceeds the letter of the 1-s
+  executor), the HAL cannot write the off itself, so the heater may stay on until the
+  emulated jam ends, up to ≈ 30 s. This exceeds the letter of the 1-s
   rule; **approved by the user** for exactly this scenario (2026-12-10: on all
-  three connected reactors), and only after HW-0, HW-0b and the H0 jam scenarios
+  three connected reactors; 2026-12-11: up to 30 s), and only after HW-0, HW-0b and the H0 jam scenarios
   (`ETIMEDOUT` slot outages with the heater off) have passed in the same
   campaign run. At most 3 repetitions per reactor, ≥ 2 min apart.
 
@@ -696,7 +696,7 @@ stay untouched; the contract changes serve only the simulator in T2.
    F1–F8 of §5.2 and the residual risks of §5.3; skill: a pointer to it and
    the `strace` install note. **docs/DEVELOPMENT.md**: `chibioctl fault …`,
    `chibioctl sim snapshot`, the campaign runner.
-6. **Decided (not a contract):** scenario H2 (heater on up to ≈ 3 s at duty
+6. **Decided (not a contract):** scenario H2 (heater on up to 30 s at duty
    0.3 under an emulated jam) is approved by the user, under the conditions
    of F4.
 
