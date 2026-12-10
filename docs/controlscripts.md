@@ -433,7 +433,7 @@ listed in [looseends.md](looseends.md), "Control deviations from legacy".
 | Variable | Type | Recorded | Meaning |
 |---|---|---|---|
 | `temp.internal` | float, °C | yes | thermometer on the reactor board |
-| `temp.external` | float, °C | yes | air / media reference thermometer |
+| `temp.external` | float, °C | yes | thermometer on the control board, one for all reactors (docs/hal.md 1.2); it says nothing about the reactor, the medium or the room, but the thermostat's MPC term uses it |
 | `temp.ir` | float, °C | yes | IR thermometer aimed at the culture; the temperature the thermostat regulates |
 | `temp.age` | float, s | no | seconds since the last good IR value |
 | `od.cal_a`, `od.cal_b` | float, 0.226 / 1.833 | no | quadratic and linear coefficient of the OD curve (legacy `LASERa`, `LASERb`); written through the API only |

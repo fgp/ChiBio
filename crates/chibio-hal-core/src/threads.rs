@@ -165,7 +165,7 @@ impl<B: Backend> Inner<B> {
             let now = self.now();
 
             // Bus recovery: at most once per `bus_recover_interval` while the
-            // bus is unusable.
+            // bus is unusable. Not while the power is off or only just back.
             let bh = self.backend.bus_health();
             let unusable = {
                 let mut st = self.lock();
@@ -173,13 +173,15 @@ impl<B: Backend> Inner<B> {
                     st.bus_unusable_since.get_or_insert(now);
                 }
                 st.bus_unusable_since.is_some()
+                    && !st.watchdog_stopped
+                    && reinit_at.is_none_or(|t| t <= now)
             };
             if unusable && last_recover.is_none_or(|t| now - t >= self.opts.bus_recover_interval) {
                 last_recover = Some(now);
                 match self.backend.recover_bus() {
                     Ok(()) => {
                         tracing::info!("bus recovered");
-                        self.lock().bus_unusable_since = None;
+                        self.lock().bus_works();
                     }
                     Err(e) => tracing::warn!(error = %e, "bus recovery failed"),
                 }
@@ -208,7 +210,8 @@ impl<B: Backend> Inner<B> {
                     reinit_at = None;
                 }
             }
-            if reinit_at.is_some_and(|t| t <= now) {
+            // Only once the bus works again.
+            if reinit_at.is_some_and(|t| t <= now) && self.lock().bus_unusable_since.is_none() {
                 reinit_at = None;
                 tracing::info!("watchdog resumed: re-initialising all reactors");
                 // Every reactor was unpowered, so the quarantined slots get
@@ -356,6 +359,7 @@ impl<B: Backend> Inner<B> {
         };
         loop {
             let now = self.now();
+            self.bus_fault_tick(now);
             match self.gate(now) {
                 Ok(()) => {
                     {

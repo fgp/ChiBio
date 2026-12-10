@@ -156,7 +156,8 @@ Not covered: private forks and forks deeper than one level beyond the four that 
 2. **Distinguish jam from NAK.** Legacy treats both as "tries". Classify a transfer timeout/`EBUSY` right
    after a select as a jam (quarantine at once, no 20x retry) and a NAK on one device as a transient (retry 3x
    per 5.2.4). Failing fast shortens the window in which every reactor stalls (legacy: about 20 x 20 ms plus
-   several 200 ms resets, seconds).
+   several 200 ms resets, seconds). A timeout alone does not prove a jam: an unpowered multiplexer or a
+   crashed kernel driver looks the same (docs/hal.md sections 1.2 and 7.6).
 3. **Never block a caller for an hour or hold the bus lock while recovering.** Perform the reset inside the
    bus actor, return `Faulted` to the calling reactor and let its control loop go to a safe state. Fault state
    is data (per-slot state machine plus `boot_epoch`), not a sleeping thread with flags.
@@ -175,6 +176,7 @@ Not covered: private forks and forks deeper than one level beyond the four that 
    should model "select X: all transfers time out until mux reset".
 9. **Hardware dependency:** the P8_15 reset only exists on Control Board V1.2+ / recent Labmaker units. The
    driver must be configured with, or detect, its presence; without it a jam cannot be cleared and the
-   honest response is `BusFault`. Record the board revision in device config.
+   honest response is `BusFault`. Even with it, the reset works only while the multiplexer has power and the
+   kernel driver is alive (docs/hal.md section 1.2). Record the board revision in device config.
 10. **Document the operational mitigation** (o-rings, disconnect the top level ring, lower humidity): per
     upstream it removes most triggers.

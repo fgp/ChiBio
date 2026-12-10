@@ -109,6 +109,9 @@ impl Backend for RealBackend {
     }
 
     fn set_watchdog_pin(&self, high: bool) -> Result<(), BackendError> {
+        if high {
+            self.bus.note_watchdog_toggle();
+        }
         let mut pin = self.watchdog.lock().unwrap_or_else(|e| e.into_inner());
         pin.set(high).map_err(|e| BackendError::Mux { detail: format!("watchdog pin: {e}") })
     }

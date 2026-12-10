@@ -184,6 +184,62 @@ fn bus_fault_state_after_fault_after() {
     assert_ne!(be.bus_health().state, BusState::Fault);
 }
 
+fn quick_backend(fake: &FakeBus, cfg: BusConfig) -> RealBackend {
+    fake.plug(Slot::M0, ReactorConfig::default());
+    RealBackend::new(
+        Box::new(fake.clone()),
+        Box::new(fake.watchdog_pin()),
+        Box::new(fake.reset_pin()),
+        Arc::new(fake.sleeper()),
+        cfg,
+    )
+    .unwrap()
+}
+
+#[test]
+fn no_bus_traffic_while_the_power_is_off_or_only_just_back() {
+    let fake = FakeBus::new();
+    let ms = Duration::from_millis;
+    let cfg = BusConfig { power_drop_after: ms(100), power_up: ms(100), ..BusConfig::default() };
+    let be = quick_backend(&fake, cfg);
+    let mut m0 = be.open_slot(Slot::M0).unwrap();
+    be.set_watchdog_pin(true).unwrap();
+    assert!(m0.probe().unwrap());
+    std::thread::sleep(ms(150));
+    let quiet = |m0: &mut <RealBackend as Backend>::Slot| {
+        let n = fake.state().transfers;
+        assert!(matches!(m0.probe(), Err(BackendError::BusJam { .. })));
+        assert!(be.recover_bus().is_err());
+        assert_eq!(fake.state().transfers, n, "the dead bus was used");
+        assert_eq!(fake.state().reset_pulses, 0);
+    };
+    quiet(&mut m0);
+    be.set_watchdog_pin(true).unwrap();
+    quiet(&mut m0);
+    for _ in 0..4 {
+        std::thread::sleep(ms(40));
+        be.set_watchdog_pin(true).unwrap();
+    }
+    assert!(m0.probe().unwrap());
+    let h = be.bus_health();
+    assert!(h.unusable_since.is_none() && h.mux_resets == 0, "{h:?}");
+}
+
+#[test]
+fn crashed_driver_is_reloaded_after_some_failed_recoveries() {
+    let fake = FakeBus::new();
+    let be = quick_backend(&fake, BusConfig { reload_after: 3, ..BusConfig::default() });
+    let mut m0 = be.open_slot(Slot::M0).unwrap();
+    fake.state().driver_crashed = true;
+    // The burst's own recovery is the first failure.
+    assert!(matches!(m0.probe(), Err(BackendError::Mux { .. })));
+    assert!(be.recover_bus().is_err());
+    assert_eq!(be.bus().stats().driver_reloads, 0);
+    be.recover_bus().unwrap();
+    assert_eq!(be.bus().stats().driver_reloads, 1);
+    assert!(m0.probe().unwrap());
+}
+
 #[test]
 fn stuck_bus_with_nothing_selected_is_reset_and_retried() {
     let (fake, be) = two_reactors();

@@ -409,7 +409,7 @@ impl<B: Backend> Inner<B> {
                             inner.on_jam(s, detail, sb);
                         }
                         if !matches!(p, Probe::Failed(_) | Probe::Jam(_)) {
-                            inner.lock().bus_unusable_since = None;
+                            inner.lock().bus_works();
                         }
                         Ok(p)
                     }),

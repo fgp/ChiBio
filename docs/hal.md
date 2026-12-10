@@ -147,8 +147,10 @@ watchdog does. Only unplugging the reactor's 12 V supply stops it.
   between **[files]**. Pull-ups: 2.2 kΩ on the BeagleBone side, 1.5 kΩ on
   each channel.
 * **While the power is cut, the whole bus is dead**, also with no channel
-  selected and after a multiplexer reset: every transfer fails with `EBUSY`
-  (the first one after the power drops with `ETIMEDOUT`) **[device]**. The multiplexer is unpowered, and the pull-ups lead to a
+  selected and after a multiplexer reset: every transfer fails with
+  `EBUSY`. The first transfer after the power dropped fails with
+  `ETIMEDOUT`, even if the power is back by then; the next one works again
+  **[device]**. The multiplexer is unpowered, and the pull-ups lead to a
   dead rail and hold the lines low **[inferred]**. The state of the reactors
   has nothing to do with it.
 * **`0x1b` is on the BeagleBone's side of the multiplexer [files].** It
@@ -261,7 +263,7 @@ Start-up with the real backend:
 1. refuse to start if the legacy `app.py` (or gunicorn) is running;
 2. take the hardware lock `/tmp/chibio-hw.lock` without waiting; refuse if
    it is held (section 10.5);
-3. open `/dev/i2c-2` and set up the GPIOs as the legacy start-up: make each
+3. open `/dev/i2c-2`, keep its controller awake (below), and set up the GPIOs as the legacy start-up: make each
    pin an output driven low, in the order watchdog (then toggled once),
    multiplexer RESET (then high), D-latch (then high). This also resets the
    multiplexer (the pins' functions: section 1.2);
@@ -270,6 +272,13 @@ Start-up with the real backend:
    watchdog thread, wait `watchdog.boot_wait` (2 s), start the executors and
    the safety and maintenance threads, run the initial scan;
 6. bind `<socket-dir>/hal.sock` and serve.
+
+**The I2C controller is kept awake** by writing `on` to its
+`power/control` in sysfs; a failure is only logged. By default the kernel
+switches the controller's clock off between transfers. If the interrupt of a
+transfer that timed out is handled only after that, the driver accesses the
+stopped controller and crashes (section 7.6). The setting stays until the
+next boot.
 
 The socket therefore exists only once the HAL is ready. Every start-up
 failure exits with code 1.
@@ -356,8 +365,7 @@ resources, `expires_in`), `outputs` (the non-zero ones: level,
 `devices()`), `at`.
 
 `HalHealth`: `backend` (`real`/`sim`), `version`, `started_at`, `uptime`,
-`safety` (the active `SafetyConfig`), `healthy` (the
-watchdog gate, section 8), `bus` (`state` = `ok`/`degraded`/`fault`,
+`safety` (the active `SafetyConfig`), `healthy` (section 8), `bus` (`state` = `ok`/`degraded`/`fault`,
 `mux_resets`, `transient_errors`, `failed_bursts`, `unusable_since`,
 `last_error`), `watchdog` (`enabled`, `kicking`, `kicks`,
 `stopped_reason`), `slots`, `executors` (per slot: `current_op`,
@@ -1125,17 +1133,24 @@ stays jammed with no channel selected even after a reset. Causes:
 | Cause | Error | What ends it |
 |---|---|---|
 | The power is cut (watchdog not toggled) | `EBUSY`, at first `ETIMEDOUT` | toggling again |
-| The kernel's I2C driver has crashed | `ETIMEDOUT` while powered, `EBUSY` while not | a reboot |
+| The kernel's I2C driver has crashed | `ETIMEDOUT` while powered, `EBUSY` while not | reloading the driver (tried only with a healthy one), else a reboot |
 | A fault on the BeagleBone's side of the multiplexer | either | a repair |
 | A jammed slot on a control board without the RESET line (V1.1) | either | freeing the slot |
 
 * While the bus is unusable, the maintenance thread calls
   `Backend::recover_bus` (reset pulse and verification) at most once per
   second.
-* If the bus stays unusable for longer than `bus_fault_after` (10 s), the
-  HAL is unhealthy: the watchdog stops toggling and every reactor loses
-  power. `BusHealth::state` is `fault`. Recovery attempts continue, and
-  toggling resumes once one succeeds.
+* After every fifth failed recovery in a row the real backend also reloads
+  the kernel's I2C driver: it closes the bus, unbinds the driver from the
+  controller in sysfs, binds it again, and reopens the bus.
+* If the bus stays unusable for longer than `bus_fault_after` (10 s), there
+  is a bus fault. The HAL then **cycles the power until the bus works
+  again**, as legacy does by exiting and being restarted: the watchdog stops
+  for `powercycle_off_s` (3 s) and every reactor loses power; it resumes,
+  and after `boot_wait` recovery is tried again (without power it cannot
+  succeed); if the bus is still unusable after another `bus_fault_after`,
+  the power is cut again. Device operations stay paused (7.7) throughout,
+  `BusHealth::state` is `fault` and the HAL is unhealthy.
 * `BusHealth::state` is `degraded` while the bus is unusable for less than
   that, and for 60 s after any multiplexer error, reset or jam (real
   backend).
@@ -1149,13 +1164,13 @@ power cycle), the reactors and the multiplexer lose power, and the whole bus
 is dead (section 1.2). So the core **pauses** device traffic:
 
 * device operations and scans fail with `Unavailable`; safety passes and
-  re-probes are skipped;
+  re-probes are skipped, and so is the recovery of the bus;
 * the output bookkeeping of every device is reset (the chips are off after
   the power loss); leases are kept; running tagged actions complete with
   `fault`.
 
 When the HAL is healthy again, the watchdog resumes, the maintenance thread
-waits `boot_wait` and runs a scan with forced re-initialisation of every
+waits `boot_wait` (and until the bus works, after a bus fault) and runs a scan with forced re-initialisation of every
 reactor (`boot_epoch` + 1 everywhere); quarantined slots are probed by that
 scan whatever their back-off says (every reactor was off, so a jam they
 reported before says nothing now). The pause ends after that scan. If the
@@ -1166,6 +1181,12 @@ stopped with SIGSTOP, or the watchdog thread was starved) is handled like a
 stop: the reactors lost power in the gap, so the core pauses and
 re-initialises after `boot_wait`, as above. The same holds when a jam
 reports it first (7.5).
+
+**The real backend refuses every transfer** if the watchdog was not toggled
+for 1.5 s, and until 1.5 s after it was toggled again. This
+covers operations that were already running when the pause began, or when
+the process was stopped: they end with `BusJam`, which does not count
+against the slot then.
 
 **The power was off long enough.** If the watchdog has been stopped for at
 least `powercycle_off_s` (stop, gap or controlled power cycle), that was a
@@ -1230,7 +1251,7 @@ escalates, or states which path is responsible.
 | Slot jams with a pump running | pump | power cycle when the run would have ended, unless a re-probe and initialisation succeed first |
 | Scan loses a powered reactor | anything | all-off attempt; else power cycle after the remaining TTL or run (7.8) |
 | An executor hangs in a bus call | everything on that slot | no progress for 5 s: watchdog stops, power lost about 2 s later |
-| Bus unusable | everything | 10 s: watchdog stops |
+| Bus unusable | everything | 10 s: watchdog stops for 3 s, again and again (7.6) |
 | HAL process dies, is killed, or a HAL thread panics | everything | the watchdog stops with the process: power lost about 2 s later |
 | HAL shut down cleanly | nothing | all-off, then the watchdog stops |
 | The transistor of the heater or the UV LED has failed short | heater, UV | **none**: a power loss does not cut their 12 V (1.2). Unplug the reactor's 12 V supply |
@@ -1253,8 +1274,9 @@ switching everything off.
   `hal-watchdog`.
 * **Start-up.** The watchdog thread starts first; the core waits
   `boot_wait` (2 s, legacy) before any bus traffic.
-* **Gate.** The pin toggles only while the HAL is healthy.
-  `HalHealth::healthy` is exactly this gate:
+* **Gate.** The pin toggles only while the HAL is healthy
+  (`HalHealth::healthy`), except that during a bus fault it also toggles for
+  the attempts to recover the bus (7.6):
 
 | Condition | Unhealthy when |
 |---|---|
@@ -1448,7 +1470,8 @@ Division of work:
 
 * **`i2c`**: the SMBus primitives the legacy libraries used (`read_byte`,
   `write_byte_data`, `read_byte_data`, `read_word_data`) on `/dev/i2c-2`,
-  and the classification of errno values into NACK, timeout and other.
+  and the classification of errno values into NACK, timeout and other;
+  keeping the controller awake (1.4) and reloading the driver (7.6).
 * **`bus`**: the multiplexed bus. `Bus::burst(slot, retry, f)` runs `f` as
   one select–verify–transfer–deselect burst with the retries, jam detection
   and multiplexer reset of section 7.1. Retry policies: *standard* (3
@@ -1654,6 +1677,6 @@ switches everything off at the end.
 | `probe` | read-only: probe, ID, temperatures, a dark spectrum; `--init` also runs the chip initialisation |
 | `outputs` | exercises LEDs and laser; with `--stir`, `--pumps`, `--heat` also those, within the same test limits as the client |
 | `stress` | interleaved reads and PWM writes on several slots, one thread per slot |
-| `jam` | stops the watchdog for some seconds, keeps operating, resumes and recovers |
+| `jam` | stops the watchdog for some seconds, keeps operating (the backend refuses, 7.7), resumes and recovers |
 | `core` | runs `HalCore` on the real backend through a fixed set of checks |
 | `emergency-off` | verifies the emergency-off burst electrically by reading the PWM registers back |

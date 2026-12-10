@@ -939,10 +939,12 @@ Known limitations (the full list is in [openissues.md](openissues.md)):
 * `chibioctl --json reactor DEV vars --prefix` ignores the prefix, and
   `chibioctl reactors` shows a reactor as joined for a few seconds after the
   experiment ended.
-* The external temperature sensor of some reactors reads about 40 C, and the
-  IR sensor of some is noisy (about 1 C jumps); the thermostat is built to
-  cope with the noise, but the external temperature feeds its feed-forward
-  term while pumping.
+* The external temperature says nothing about the room or a reactor: it
+  comes from one sensor on the control board, which all reactors share, and
+  reads about 40 C. It still feeds the thermostat's feed-forward term while
+  pumping.
+* The IR sensor of some reactors is noisy (about 1 C jumps); the thermostat
+  is built to cope with that.
 * The web interface cannot set `pumpN.period` or `led_v.scale`.
 * After a new experiment starts while the status of a reactor could not be
   read at that moment, the charts of that reactor may show the old

@@ -42,7 +42,7 @@ reactor has a heater, a stirrer, four peristaltic pumps, LEDs, a UV LED, a
 | One ARMv7 core (AM335x, 1 GHz), 483 MB RAM, no swap | Threads block, they do not poll. Processes are small (a few MB each). Timeouts are generous: a slow component is normal, see "Communication" |
 | Debian 10, glibc 2.28 | Binaries are static musl builds, cross-compiled; nothing is compiled on the device |
 | All reactors hang on **one** I2C bus (`/dev/i2c-2`) behind a multiplexer; a slot is a multiplexer channel `M0`…`M7` | Exactly one process (the HAL) may use the bus |
-| The reactors are powered only while a watchdog pin (GPIO P8_11) is toggled | The process that toggles it is the last line of defence: when it stops, every reactor loses power within about 2 s |
+| The reactors are powered only while a watchdog pin (GPIO P8_11) is toggled | The process that toggles it is the last line of defence: when it stops, every reactor loses power within about 2 s, and (inferred) the multiplexer with them. The heaters' 12 V stays on ([hal.md](hal.md), section 1.2) |
 | No usable real-time clock: after a boot the wall clock is wrong until NTP syncs | Wall time is untrusted until confirmed; nothing waits for it. See "Time" |
 | Storage is eMMC flash | Few, batched writes. See "Experiments and data" |
 | Real hardware with a heater and pumps, running unattended | Safety limits are enforced in the lowest layer, independent of the control code. See "Safety" |
@@ -1870,8 +1870,8 @@ it knows about the experiment.
 
 | # | Layer | Where | What it guarantees |
 |---|---|---|---|
-| 1 | Hardware watchdog | the reactors' power supply | Reactors are powered only while the HAL toggles the watchdog pin. A dead or stuck HAL means all outputs off within about 2 s |
-| 2 | HAL: watchdog gating | `chibio-hal` | The HAL stops toggling when it cannot do its job: an executor stuck in a bus call, or an unusable bus. A panic in a HAL thread aborts the process |
+| 1 | Hardware watchdog | the reactors' power supply | Reactors are powered only while the HAL toggles the watchdog pin. A dead or stuck HAL means all outputs off within about 2 s, except a heater or UV LED whose transistor has failed short: their 12 V is not switched ([hal.md](hal.md), section 1.2) |
+| 2 | HAL: watchdog gating | `chibio-hal` | The HAL stops toggling when it cannot do its job: an executor stuck in a bus call, or (for 3 s at a time) an unusable bus. A panic in a HAL thread aborts the process |
 | 3 | HAL: interlock and envelope | `chibio-hal` | Heater off and locked when the vial is too hot or its temperature cannot be read; hard caps on duty, levels and the length of pump runs and pulses; the legacy sequences (stirrer spin-up, PWM frequencies) |
 | 4 | HAL: leases and TTLs | `chibio-hal` | Every output belongs to a lease that must be renewed (30 s); heater and UV additionally carry a TTL (at most 120 s); pump runs and pulses are timed by the HAL. An output whose client disappears switches off by itself |
 | 5 | HAL: fault isolation | `chibio-hal` | A reactor that misbehaves on the bus becomes `Faulted` and is switched off; the others continue |
@@ -1942,6 +1942,7 @@ joining it) require a trusted clock.
 | Heater on while its script hangs | handler deadline and stall rule (8); adapters stop renewing (7); heater TTL and lease (4) |
 | Heater on while the reactor process is dead | heater TTL ≤ 30 s, lease 30 s (4); `force_release` before the respawn (6) |
 | Heater on while the HAL is dead or stuck | watchdog (1, 2) |
+| Heater on because its transistor has failed short | none in software: the watchdog does not switch the heater's 12 V. Unplug the reactor's 12 V supply |
 | Heater on in a reactor whose bus is jammed | HAL emergency-off and controlled power cycle (5; [hal.md](hal.md), "Faults and recovery") |
 | IR thermometer fails while heating | HAL interlock (3) |
 | Pump runs on (overflow, medium wasted) | every pump run has a duration and is stopped by the HAL (4), capped at `max_pump_run` (3); the slow PWM is repeated only for healthy owners (7) |
@@ -2138,7 +2139,7 @@ How they fit together:
 | A reactor process crashes | its outputs go off: at the latest by lease (30 s) and heater TTL, in practice at the respawn about 1 s later (`force_release`); HAL-timed pump runs end on time | records and control state since the last commit (≤ 60 s) are lost; other reactors are not affected; manual sessions end | the supervisor respawns it; it resumes from the checkpoint with a new time segment and re-applies the outputs |
 | A reactor process hangs | outputs stay as long as its adapter thread still renews them; otherwise off by lease and TTL | — | the supervisor's ping fails 6 times: SIGTERM, then SIGKILL, then as above |
 | `chibio-hal` crashes or is killed | the watchdog stops: every reactor loses power | every reactor process pauses at its next poll; scripts keep their state | the supervisor respawns the HAL (back-off 1 s to 60 s); it boots, scans and initialises the chips; the reactor processes see a new HAL instance, take new leases, re-apply all outputs and continue |
-| `chibio-hal` hangs | the HAL stops its own watchdog when an executor is stuck for 5 s or the bus is unusable for 10 s; if the whole process is stuck the watchdog thread stops with it | reactor processes pause after three failed polls | the supervisor's `health` poll fails 6 times: SIGTERM, then SIGKILL, then as above |
+| `chibio-hal` hangs | the HAL stops its own watchdog when an executor is stuck for 5 s, and cuts the power for 3 s at a time while the bus is unusable for more than 10 s; if the whole process is stuck the watchdog thread stops with it | reactor processes pause after three failed polls | the supervisor's `health` poll fails 6 times: SIGTERM, then SIGKILL, then as above |
 | One reactor faults on the bus, or is unplugged | the HAL switches it off (`Faulted` / `Absent`); the others continue | that reactor's run pauses | resumes by itself when the device is Ready again, in any slot |
 | `chibio-web` dies | none, except that manual outputs go off after 10 s | none | systemd restarts it; browsers reconnect by themselves and get a new manual session |
 | A browser closes or loses the network | its manual outputs go off after 10 s | none | — |

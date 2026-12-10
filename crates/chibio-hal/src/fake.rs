@@ -478,6 +478,8 @@ pub struct FakeState {
     pub jam_slots: BTreeSet<Slot>,
     /// The bus is currently stuck (cleared by the mux reset).
     pub stuck: bool,
+    /// The driver has crashed: every transfer fails until it is reloaded.
+    pub driver_crashed: bool,
     /// Every transfer times out, reset or not.
     pub global_jam: bool,
     pub transfers: u64,
@@ -506,6 +508,7 @@ impl FakeBus {
             faults: Vec::new(),
             jam_slots: BTreeSet::new(),
             stuck: false,
+            driver_crashed: false,
             global_jam: false,
             transfers: 0,
             watchdog_edges: 0,
@@ -667,6 +670,11 @@ impl FakeState {
 }
 
 impl I2cBus for FakeBus {
+    fn reload_driver(&mut self) -> std::io::Result<()> {
+        self.state().driver_crashed = false;
+        Ok(())
+    }
+
     fn exec(&mut self, addr: u8, op: I2cOp) -> Result<u16, I2cError> {
         let mut s = self.state();
         s.transfers += 1;
@@ -675,7 +683,7 @@ impl I2cBus for FakeBus {
             I2cOp::WriteByteData(_, v) => u16::from(v),
             _ => 0,
         };
-        if s.global_jam || s.stuck {
+        if s.global_jam || s.stuck || s.driver_crashed {
             s.record(FakeState::event(addr, op, attempted), slot, true);
             return Err(I2cError::Timeout("fake: bus stuck (SDA held low)".into()));
         }

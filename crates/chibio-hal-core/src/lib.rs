@@ -387,7 +387,7 @@ impl<B: Backend> Inner<B> {
                     d.consecutive_failures = 0;
                     d.last_ok = Some(wall);
                 }
-                st.bus_unusable_since = None;
+                st.bus_works();
                 Ok(v)
             }
             Err(OpError::Hal(e)) => Err(e),
@@ -626,18 +626,44 @@ impl<B: Backend> Inner<B> {
                 ));
             }
         }
-        if self.bus_fault(now) {
+        if matches!(self.lock().bus_fault, Some(state::BusFault::Off { .. })) {
             return Err("bus fault: bus unusable for longer than bus_fault_after".into());
         }
         Ok(())
     }
 
-    pub fn bus_fault(&self, now: MonoTime) -> bool {
-        let core = self
-            .lock()
-            .bus_unusable_since
-            .is_some_and(|t| now - t > self.cfg.bus_fault_after);
-        core || self.backend.bus_health().state == chibio_api::hal::BusState::Fault
+    /// Whether there is a bus fault, also while the power is back to try again.
+    pub fn bus_fault(&self) -> bool {
+        self.lock().bus_fault.is_some()
+            || self.backend.bus_health().state == chibio_api::hal::BusState::Fault
+    }
+
+    /// Starts and ends the power cuts of a bus fault ([`state::BusFault`]).
+    /// Each attempt with the power on gets `bus_fault_after` after the boot
+    /// wait, the first one after the bus became unusable.
+    pub fn bus_fault_tick(&self, now: MonoTime) {
+        use state::BusFault;
+        let mut st = self.lock();
+        let cut = match st.bus_fault {
+            Some(BusFault::Off { until }) => {
+                if until <= now {
+                    tracing::warn!("bus fault: restoring the power to try again");
+                    st.bus_fault = Some(BusFault::Retry { since: now });
+                }
+                false
+            }
+            Some(BusFault::Retry { since }) => {
+                now - since > self.cfg.watchdog.boot_wait + self.cfg.bus_fault_after
+            }
+            None => st
+                .bus_unusable_since
+                .is_some_and(|t| now - t > self.cfg.bus_fault_after),
+        };
+        if cut {
+            st.bus_fault = Some(BusFault::Off {
+                until: now + self.cfg.safety.powercycle_off_s,
+            });
+        }
     }
 }
 
@@ -881,7 +907,8 @@ impl<B: Backend> Controller for HalCore<B> {
         let gate = i.gate(now);
         let mut bus = i.backend.bus_health();
         let slots = i.lock().slot_statuses(now);
-        if i.bus_fault(now) {
+        let bus_fault = i.bus_fault();
+        if bus_fault {
             bus.state = chibio_api::hal::BusState::Fault;
         }
         Ok(HalHealth {
@@ -890,7 +917,7 @@ impl<B: Backend> Controller for HalCore<B> {
             started_at: i.started_at,
             uptime: now - i.started_mono,
             safety: i.cfg.safety.clone(),
-            healthy: gate.is_ok(),
+            healthy: gate.is_ok() && !bus_fault,
             bus,
             watchdog: i.watchdog.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             slots,

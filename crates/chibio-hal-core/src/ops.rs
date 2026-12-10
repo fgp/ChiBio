@@ -954,7 +954,7 @@ impl<B: Backend> Inner<B> {
             Ok(si) => {
                 let wall = self.clock.wall();
                 let mut st = self.lock();
-                st.bus_unusable_since = None;
+                st.bus_works();
                 st.confirm_off(slot);
                 if let Some(d) = st.devices.get_mut(id) {
                     // The lock was not held during `init`: a scan may have

@@ -13,19 +13,19 @@ git history of `docs/`).
 ## Control scripts
 
 ### External temperature reads about 40 °C
-On M0 and M2 the external temperature read 39.6–40.1 °C throughout the
-thermostat test (room ≈ 26 °C). The driver decodes the MCP9808 at 0x1b
-exactly as legacy does for positive temperatures
-(`crates/chibio-hal/src/drivers/mcp9808.rs:22-27`, `app.py:1738-1742`), so
-legacy would show the same value: the sensor probably does not measure
-ambient. It feeds the thermostat's feed-forward term
-`2.5 × (IR − external) × pump1.rate` (`scripts/std/thermostat.rhai:96-99`):
+The external temperature read 39.6–40.1 °C throughout the thermostat test
+(room ≈ 26 °C). It is one sensor for all reactors: the MCP9808 at 0x1b is on
+the control board, next to the BeagleBone (inferred from the published board
+files, docs/hal.md 1.2), and so says nothing about the room, a reactor or
+its medium. The driver decodes it exactly as legacy does for positive
+temperatures (`crates/chibio-hal/src/drivers/mcp9808.rs:22-27`,
+`app.py:1738-1742`), so legacy would show the same value. It feeds the
+thermostat's feed-forward term `2.5 × (IR − external) × pump1.rate`
+(`scripts/std/thermostat.rhai:106-107`):
 with IR 35 °C, external 40 °C and pump 1 at its clamp 0.02 the term is
 −0.25, about twice the steady duty (0.13), so the heater would switch off
-while pumping. Not measured on the device with pumping; compare with legacy
-on `legacy` before changing anything.
-The sensor is on the control board (docs/hal.md 1.2), so it says nothing
-about the reactor. **Decided (user, 2026-12-10): don't use it.** Not done yet.
+while pumping. Not measured on the device with pumping.
+**Decided (user, 2026-12-10): don't use it.** Not done yet.
 (Thermostat convergence test, 2026-12-10; code re-checked 2026-12-10.)
 
 ### Chemostat: with `chemostat_p1` above about 0.65 inflow exceeds outflow
@@ -270,24 +270,17 @@ open and write a database that failed the check. (SQLite storage plan,
 
 ## HAL
 
-### The kernel's I2C driver can crash, and only a reboot helps
+### The kernel's I2C driver can crash
 After a power cut the driver's interrupt thread can crash (external abort
 0x1028 in `omap_i2c_xfer_data`); the kernel then disables the bus interrupt
 and every transfer times out until a reboot. Seen on the device once in the
 fault tests (2026-12-10) and once under the legacy software (Jan 14, 2026).
 Probable cause: the thread runs late, after runtime power management has
-switched off the idle controller's clock. Proposed fix, untested: keep the
-controller powered while the HAL runs (`power/control` = `on` in sysfs).
-(Fault campaign, device-h0, 2026-12-10.)
-
-### A bus fault that has cut the power never ends
-After 10 s of bus fault the watchdog stops, which also switches off the
-multiplexer (docs/hal.md 1.2). The power comes back only once a
-`Backend::recover_bus` succeeds, but that needs the multiplexer. So the HAL
-stays in the fault until it is restarted. Legacy restores the power and
-tries again. Proposed fix: the same. The maintenance thread also goes on
-using the dead bus while the core is paused (docs/hal.md 7.7). From the
-code; not tested by itself.
+switched off the idle controller's clock. The HAL now keeps the controller
+powered, doesn't use the bus without power, and reloads the driver if the
+bus stays unusable (docs/hal.md 1.4, 7.6, 7.7). Open: whether the first two prevent
+the crash, and whether a reload helps after one (it works when nothing is
+wrong); the crash has not been reproduced.
 (Fault campaign, device-h0, 2026-12-10.)
 
 ### A misrouted write can leave a stray actuator on another reactor
@@ -374,8 +367,8 @@ The HAL's watchdog thread runs at normal priority (no `sched_setscheduler`
 or similar anywhere in `crates/`), on a single-core CPU. Under web load
 (load average ≈ 2.8) the pulse was 31–66 ms high and 139–171 ms low instead
 of 50/150 ms (docs/measurements/validation-2026-12-09.md, "Web load"). Far
-from tripping in that test, but the trip time of the watchdog circuit is
-unknown, so the margin is unknown too. A real-time priority needs the
+from tripping in that test: the watchdog chip needs at least 1.12 s without
+an edge (datasheet, docs/hal.md 1.2). A real-time priority needs the
 user's permission on the device. (Refactoring plan §11 and on-device
 validation, 2026-12-09.)
 

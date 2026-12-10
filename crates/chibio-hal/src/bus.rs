@@ -58,6 +58,15 @@ pub struct BusConfig {
     pub degraded_for: Duration,
     /// Unusable for longer than this → `BusState::Fault` (`bus_fault_after`).
     pub fault_after: Duration,
+    /// Once the watchdog has not been toggled for this long, the power may be
+    /// off (as `POWER_DROP_AFTER` of the core): the bus is not used.
+    pub power_drop_after: Duration,
+    /// How long the bus stays unused after the power returned (the core
+    /// waits longer, `boot_wait`).
+    pub power_up: Duration,
+    /// Every that many failed recoveries in a row, the I2C driver is
+    /// reloaded.
+    pub reload_after: u32,
 }
 
 impl Default for BusConfig {
@@ -68,6 +77,9 @@ impl Default for BusConfig {
             reset_high: Duration::from_millis(100),
             degraded_for: Duration::from_secs(60),
             fault_after: Duration::from_secs(10),
+            power_drop_after: Duration::from_millis(1500),
+            power_up: Duration::from_millis(1500),
+            reload_after: 5,
         }
     }
 }
@@ -147,6 +159,17 @@ enum AttemptErr {
 struct Inner {
     i2c: Box<dyn I2cBus>,
     recovering: bool,
+    /// Failed recoveries in a row.
+    failed_recoveries: u32,
+}
+
+/// What the watchdog toggling says about the power of the multiplexer and the
+/// reactors. Nothing is known before the first toggle.
+#[derive(Default)]
+struct Power {
+    last_toggle: Option<Instant>,
+    /// Since when the power has been back after a gap.
+    on_since: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -173,6 +196,8 @@ pub struct BusStats {
     pub mux_errors: u64,
     /// Deselects that failed (non-timeout) after a successful burst.
     pub deselect_errors: u64,
+    /// Times the I2C driver was reloaded.
+    pub driver_reloads: u64,
 }
 
 /// The multiplexed bus. Shared (`Arc`) by all slot handles of a backend.
@@ -182,6 +207,7 @@ pub struct Bus {
     reset_pin: Mutex<Box<dyn OutputPin>>,
     sleeper: Arc<dyn Sleeper>,
     track: Mutex<Track>,
+    power: Mutex<Power>,
     cfg: BusConfig,
 }
 
@@ -215,11 +241,12 @@ impl Bus {
     ) -> std::io::Result<Bus> {
         reset_pin.set(true)?;
         Ok(Bus {
-            inner: Mutex::new(Inner { i2c, recovering: false }),
+            inner: Mutex::new(Inner { i2c, recovering: false, failed_recoveries: 0 }),
             ready: Condvar::new(),
             reset_pin: Mutex::new(reset_pin),
             sleeper,
             track: Mutex::new(Track::default()),
+            power: Mutex::new(Power::default()),
             cfg,
         })
     }
@@ -231,6 +258,30 @@ impl Bus {
     /// Sleeps (outside any burst).
     pub fn sleep(&self, d: Duration) {
         gpio::sleep(&*self.sleeper, d);
+    }
+
+    /// The watchdog is being toggled (to be called before the pin goes high).
+    pub fn note_watchdog_toggle(&self) {
+        let now = Instant::now();
+        let mut p = lock(&self.power);
+        if p.last_toggle.is_some_and(|t| now - t > self.cfg.power_drop_after) {
+            p.on_since = Some(now);
+        }
+        p.last_toggle = Some(now);
+    }
+
+    /// Why the bus must not be used now, if so: without power the multiplexer
+    /// and the pull-ups are off, every transfer fails, and a transfer may
+    /// crash the kernel's I2C driver.
+    fn unpowered(&self) -> Option<&'static str> {
+        let p = lock(&self.power);
+        if p.last_toggle.is_some_and(|t| t.elapsed() > self.cfg.power_drop_after) {
+            return Some("the power is off (watchdog not toggled)");
+        }
+        if p.on_since.is_some_and(|t| t.elapsed() < self.cfg.power_up) {
+            return Some("the power has only just returned");
+        }
+        None
     }
 
     /// Takes the bus lock, waiting while a multiplexer reset is in progress.
@@ -268,6 +319,11 @@ impl Bus {
                 }
                 Err(e) => e,
             };
+            // Whatever failed while the power was off says nothing about the
+            // bus or the slot.
+            if let Some(why) = self.unpowered() {
+                return Err(BackendError::BusJam { detail: format!("{slot}: {why}") });
+            }
             match err {
                 AttemptErr::Jam(detail) => {
                     self.note_transient(&detail, true);
@@ -320,7 +376,9 @@ impl Bus {
     fn attempt<T>(&self, slot: Slot, f: &mut impl FnMut(&mut Dev<'_>) -> Result<T, OpError>) -> Result<T, AttemptErr> {
         let mut g = self.lock_ready();
         let _in = InBurst::enter();
-        let i2c: &mut dyn I2cBus = &mut *g.i2c;
+        // With the lock held: the wait for it may have been long.
+        let mut guarded = Guarded { bus: self, i2c: &mut *g.i2c };
+        let i2c: &mut dyn I2cBus = &mut guarded;
         let mask = slot.mux_mask();
         if let Err(e) = i2c.exec(MUX_ADDR, I2cOp::WriteByteData(0x00, mask)) {
             let timeout = e.is_timeout();
@@ -415,6 +473,9 @@ impl Bus {
     /// Other bursts wait during the reset (they cannot use the bus anyway),
     /// but the bus mutex itself is not held across the pulse's sleeps.
     pub fn recover(&self) -> Result<(), String> {
+        if let Some(why) = self.unpowered() {
+            return Err(format!("not tried: {why}"));
+        }
         {
             let mut g = self.lock_ready();
             g.recovering = true;
@@ -433,18 +494,24 @@ impl Bus {
         }
         let verify = {
             let mut g = lock(&self.inner);
-            let _in = InBurst::enter();
-            let r = g
-                .i2c
-                .exec(MUX_ADDR, I2cOp::WriteByteData(0x00, 0x00))
-                .and_then(|_| g.i2c.exec(MUX_ADDR, I2cOp::ReadByte));
+            let mut r = self.verify(&mut g);
+            g.failed_recoveries = if r.is_ok() { 0 } else { g.failed_recoveries + 1 };
+            if r.is_err() && g.failed_recoveries % self.cfg.reload_after == 0 {
+                tracing::error!(failed = g.failed_recoveries, "the bus stays unusable: reloading the I2C driver");
+                lock(&self.track).stats.driver_reloads += 1;
+                match g.i2c.reload_driver() {
+                    Ok(()) => {
+                        r = self.verify(&mut g);
+                        if r.is_ok() {
+                            g.failed_recoveries = 0;
+                        }
+                    }
+                    Err(e) => tracing::error!(error = %e, "reloading the I2C driver failed"),
+                }
+            }
             g.recovering = false;
             self.ready.notify_all();
-            match r {
-                Ok(0) => Ok(()),
-                Ok(v) => Err(format!("multiplexer reads 0x{v:02x} after reset, expected 0")),
-                Err(e) => Err(format!("no channel selected, but the bus fails: {e}")),
-            }
+            r
         };
         let mut t = lock(&self.track);
         t.stats.mux_resets += 1;
@@ -460,6 +527,16 @@ impl Bus {
             }
         }
         r
+    }
+
+    /// Checks that the bus works with no channel selected.
+    fn verify(&self, g: &mut Inner) -> Result<(), String> {
+        let _in = InBurst::enter();
+        match g.i2c.exec(MUX_ADDR, I2cOp::WriteByteData(0x00, 0x00)).and_then(|_| g.i2c.exec(MUX_ADDR, I2cOp::ReadByte)) {
+            Ok(0) => Ok(()),
+            Ok(v) => Err(format!("multiplexer reads 0x{v:02x} after reset, expected 0")),
+            Err(e) => Err(format!("no channel selected, but the bus fails: {e}")),
+        }
     }
 
     /// Current health, no I/O.
@@ -485,5 +562,20 @@ impl Bus {
     /// Diagnostic counters.
     pub fn stats(&self) -> BusStats {
         lock(&self.track).stats.clone()
+    }
+}
+
+/// The raw bus, refusing every transfer while the power is off.
+struct Guarded<'a> {
+    bus: &'a Bus,
+    i2c: &'a mut dyn I2cBus,
+}
+
+impl I2cBus for Guarded<'_> {
+    fn exec(&mut self, addr: u8, op: I2cOp) -> Result<u16, I2cError> {
+        match self.bus.unpowered() {
+            Some(why) => Err(I2cError::Timeout(why.into())),
+            None => self.i2c.exec(addr, op),
+        }
     }
 }

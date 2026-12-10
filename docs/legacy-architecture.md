@@ -32,13 +32,14 @@ computer.
             ┌────────────────────────────────────────┴───────────┐
             │ per reactor (identical addresses on every channel): │
             │   0x18 MCP9808 thermometer (internal / board)        │
-            │   0x1b MCP9808 thermometer (external / air)          │
             │   0x5a MLX90614 IR thermometer (media), via SMBus     │
             │   0x39 AS7341 11-channel spectrometer                 │
             │   0x48 DAC (laser 650 nm drive)                       │
             │   0x60 PCA9685 PWM: LEDs, UV, stirrer, heater        │
             │   0x61 PCA9685 PWM on pump board: pumps 1–4 (H-bridge)│
             └──────────────────────────────────────────────────────┘
+
+ On the control board, the same for all reactors: 0x1b MCP9808 thermometer ("external")
  GPIO: P8_11 hardware watchdog · P8_15 multiplexer RESET · P8_17 D-latch
 ```
 

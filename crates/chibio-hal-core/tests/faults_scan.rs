@@ -477,17 +477,30 @@ fn bus_fault_stops_watchdog_and_recovery_resumes_and_reinitialises() {
     let h = r.hal.health().unwrap();
     assert!(!h.watchdog.kicking && h.watchdog.stopped_reason.is_some());
     assert_eq!(h.bus.state, chibio_api::hal::BusState::Fault);
+    // Off for `powercycle_off_s` (300 ms), without using the dead bus ...
     std::thread::sleep(ms(100));
     let k = r.w().kicks();
-    std::thread::sleep(ms(300));
-    assert_eq!(r.w().kicks(), k, "no toggling during a bus fault");
     let rc = r.w().recover_calls;
-    assert!(rc >= 3, "recover_bus keeps being tried ({rc})");
-    assert!(rc <= 12, "at most once per interval ({rc})");
-    r.w().mux_broken = false;
-    assert!(eventually(ms(1000), || r.hal.health().unwrap().healthy));
     std::thread::sleep(ms(100));
-    assert!(r.w().kicks() > k, "toggling resumed");
+    assert_eq!(r.w().kicks(), k, "no toggling while the power is cut");
+    assert_eq!(r.w().recover_calls, rc, "no recovery without power");
+    // ... then the power returns, and after the boot wait (100 ms) the bus
+    // is tried again ...
+    assert!(eventually(ms(500), || r.w().kicks() > k));
+    assert_eq!(r.w().recover_calls, rc, "no recovery before the boot wait");
+    assert!(eventually(ms(500), || r.w().recover_calls > rc));
+    assert!(!r.hal.health().unwrap().healthy, "still a bus fault");
+    assert!(matches!(rx.read_temperatures(), Err(HalError::Unavailable { .. })), "still paused");
+    // ... and as it stays unusable, the power is cut again, and so on.
+    let kicking = || r.hal.health().unwrap().watchdog.kicking;
+    for _ in 0..2 {
+        assert!(eventually(ms(1000), || !kicking()));
+        assert!(eventually(ms(1000), kicking));
+    }
+    r.w().mux_broken = false;
+    assert!(eventually(ms(2000), || r.hal.health().unwrap().healthy));
+    std::thread::sleep(ms(100));
+    assert!(kicking());
     // Reactors lost power: re-initialised after the boot wait.
     assert!(eventually(ms(1000), || rx.info().unwrap().boot_epoch == 2));
     assert_eq!(rx.info().unwrap().state, ReactorState::Ready);

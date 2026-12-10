@@ -193,9 +193,9 @@ the ones that exist today:
 | Interlock read | every 2 s while heating | far tighter than the physics, cheap | delays the over-temperature check only |
 | Safety tick | 250 ms | backstop for lease/TTL expiry; pump stops and spin-up steps have their own exact deadlines | none |
 | Stuck executor | 5 s without a heartbeat | hung I2C call: TTLs cannot be enforced on that slot | all reactors power-cycled |
-| Bus fault / recover | 10 s / 1 s | arbitrary | all reactors power-cycled |
+| Bus fault / recover | 10 s / 1 s | arbitrary | all reactors power-cycled, again every ~15 s while the fault lasts |
 | Jam back-off | 30, 60, 300 s | arbitrary | none |
-| Power cycle | 3 s off; no rate limit (re-probe back-off 30/60/300 s) | 3 s against the measured 1.5-1.9 s drop-out (1.1 s margin; depends on that one measurement) | ~6 s global outage |
+| Power cycle | 3 s off; no rate limit (re-probe back-off 30/60/300 s) | 3 s against the measured 1.5-1.9 s drop-out (1.1 s margin; 0.8 s against the watchdog chip's datasheet maximum of 2.24 s) | ~6 s global outage |
 | Liveness poll | every 5 s, 6 failures, `ping` with 10 s | patience for a hung child | SIGTERM, then SIGKILL after 30 s |
 | Ready timeouts | HAL 120 s, reactor 600 s | joining a long experiment reads its records first | kill + respawn |
 | Respawn back-off | 1 s ... 60 s, reset after 60 s uptime | crash loops; all reactors are unpowered while the HAL is down | up to 60 s without the HAL |
@@ -235,9 +235,11 @@ immediate. The periodic scan is about 40 000 probes per reactor in four
 weeks; the soak saw 0 transient errors in about 800.
 (Timing review T16 and its fix review, 2026-12-09.)
 
-### Kernel I2C timeout is the driver default
+### Kernel I2C timeout is the driver's
 The HAL does not set `I2C_TIMEOUT` (`crates/chibio-hal/src/i2c.rs`); the
-omap-i2c default of about 1 s per transfer is assumed, not measured. Every
+driver's own applies. The stock omap-i2c driver waits 1 s; the device's
+kernel carries a Chi.Bio patch that cuts a failed transfer to about 50 ms
+(according to the Chi.Bio forum, docs/hal.md 1.2; not measured by us). Every
 select of a dead slot costs that plus a mux reset (>= 200 ms) with the
 shared bus lock held, which is why jobs stop using a slot after the first
 jam.
@@ -440,7 +442,9 @@ knowing without reading it:
   stops, every reactor loses power and is re-initialised afterwards
   (`boot_epoch`); the reactors' processes re-apply their outputs. Hence: the
   HAL is kept small, the supervisor restarts it, and state is persisted.
-* **The trip time of the hardware watchdog circuit is unknown.** The legacy
+* **The trip time of the hardware watchdog circuit varies.** The reactors
+  drop out after 1.5–1.9 s (measured); the chip's datasheet allows
+  1.12–2.24 s (docs/hal.md 1.2). The legacy
   timing (50 ms high every ≈ 200 ms, 2 s wait at start) is reused; the
   design assumes that any HAL restart trips it. Measured jitter of our
   pulse: docs/measurements/validation-2026-12-09.md, "Watchdog timing".
@@ -478,8 +482,11 @@ not proposed again without new facts.
 
 ### Hardware dependency: the multiplexer reset line
 Clearing a jammed slot needs the multiplexer's RESET on P8_15 (`gpio47`,
-`crates/chibio-hal/src/gpio.rs:6, 21`), which exists only on control boards
-V1.2 and later (recent Labmaker units). The HAL neither detects nor is
+`crates/chibio-hal/src/gpio.rs:6, 20`), which exists only on control boards
+V1.2 and later (recent Labmaker units). On those the multiplexer loses its
+power with the reactors (inferred), so a reset has no effect while the power is cut;
+nor does it help when the kernel's I2C driver has crashed (docs/hal.md 1.2,
+7.6). The HAL neither detects nor is
 configured with the board revision: on an older board the pulse has no
 effect, the bus stays stuck and the HAL ends in the global bus fault (which
 is the honest answer there). Operational mitigation from upstream for

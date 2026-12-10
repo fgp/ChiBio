@@ -590,6 +590,8 @@ pub(crate) struct State {
     /// The core's own view of bus usability: set on the first `Mux` error,
     /// cleared by any successful slot operation or `recover_bus`.
     pub bus_unusable_since: Option<MonoTime>,
+    /// A bus fault: the bus was unusable for `bus_fault_after`.
+    pub bus_fault: Option<BusFault>,
     /// The watchdog stopped toggling (bus fault, stuck executor): every
     /// reactor lost power; once healthy again all are re-initialised.
     pub watchdog_stopped: bool,
@@ -616,6 +618,17 @@ pub(crate) struct State {
     pub shutting_down: bool,
 }
 
+/// What a bus fault does: the power is cut, restored after a while to try the
+/// bus again (it cannot work without power: the multiplexer is off too), and
+/// cut again if that did not help.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum BusFault {
+    /// The watchdog is held off until then.
+    Off { until: MonoTime },
+    /// The power is back since then.
+    Retry { since: MonoTime },
+}
+
 /// What [`State::jam_slot`] found.
 pub(crate) struct JamInfo {
     /// HEAT or UV may be on in the jammed reactor.
@@ -635,6 +648,7 @@ impl State {
             next_lease: lease_seed,
             scan: None,
             bus_unusable_since: None,
+            bus_fault: None,
             watchdog_stopped: false,
             paused: false,
             powercycle_at: None,
@@ -644,6 +658,12 @@ impl State {
             unconfirmed_off: BTreeSet::new(),
             shutting_down: false,
         }
+    }
+
+    /// The bus works (again).
+    pub fn bus_works(&mut self) {
+        self.bus_unusable_since = None;
+        self.bus_fault = None;
     }
 
     pub fn device(&self, id: &DeviceId) -> Result<&Device, HalError> {
