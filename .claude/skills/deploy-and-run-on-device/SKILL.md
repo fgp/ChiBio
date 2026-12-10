@@ -36,6 +36,10 @@ element.**
     (`safety.profile = "test"`: a 35 °C cap and a 36 °C cut-off;
     docs/hal.md, "Safety profiles and actuator envelope"). It is the default when no `--hal-config` /
     `--config` is given. Never pass a config with the production profile.
+    The one exception is the user's own service: by the user's decision
+    (2026-12-10) `chibio-control` runs the production profile
+    (`/root/chibio/hal.toml`). **Never test on it:** stop it and start your
+    own stack, which runs the test profile.
   - Heating tests must check `HalHealth::safety.profile == Test` and refuse to
     run otherwise.
 - **Backstops:** the HAL's test-profile cut-off (heater locked above 36 °C),
@@ -172,7 +176,7 @@ Or the HAL alone: `chibio-hal --backend real --socket-dir /tmp/chibio`, with
 `chibio-hal-client` / `chibioctl hal …` against it. Keep socket paths short.
 
 **As services:** `deploy/chibio-control.service` (supervisor, sockets in
-`/run/chibio`, binaries from `/root/chibio/bin`, test safety profile, 
+`/run/chibio`, binaries from `/root/chibio/bin`, **production** safety profile, 
 `Conflicts=chibio-legacy.service`) and `deploy/chibio-web.service` (port 80). They
 are installed but **disabled**; enabling them is cutover (docs/todos.md) and needs
 permission.

@@ -19,16 +19,10 @@ The procedure is not written down yet;
 it belongs in docs/usermanual.md, "System setup notes". (Refactoring plan
 §8, 2026-12-09.)
 
-### Production safety profile
-`deploy/chibio-control.service` starts the supervisor without
-`--hal-config`, so the HAL runs the test profile (set-point cap 35 °C,
-cut-off 36 °C, heater TTL 30 s); `thermostat.target` defaults to 37 °C and
-is capped. A production `hal.toml` (cap 50 °C, cut-off 52 °C) and the
-unit's `--hal-config` are part of the cutover. The production profile has
-never run on the device (only in `crates/chibio-hal/tests/server_sim.rs`,
-`production_profile_from_a_config_file`); set-points above 35 °C on
-hardware need the user present. (Safety specification §1 and on-device
-validation, 2026-12-09.)
+### Production safety profile: exercise it on the device
+The service uses it since 2026-12-10 (the user's decision;
+`deploy/hal.toml`), but set-points above 35 °C have not been exercised.
+They need the user present.
 
 ### Device tests that need the user
 Still open from the on-device validation

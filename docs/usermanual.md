@@ -554,13 +554,12 @@ chibioctl export
 
 ### 3.5 Test limits
 
-While the device runs with the test safety profile (the default of the
-installed service, section 7), `chibioctl` itself refuses a few things when
+Unless it is told otherwise, `chibioctl` itself refuses a few things when
 it drives outputs: no direct write to `heater.*`, `pump*` or `uv.*`; no
 temperature set-point above 35 C; no stirrer, LED or laser level above 0.5;
 and no activation of a heater-owning script outside the test profile.
 `--no-test-limits` lifts these, and is refused unless the HAL runs the
-production safety profile.
+production safety profile (as the installed service does, section 7).
 
 ## 4. Control scripts in brief
 
@@ -813,16 +812,17 @@ envelope" and "Thermal interlock".
 
 **Temperature limit.** The temperature target cannot be set above the
 profile's cap, in the web interface, `chibioctl` or scripts alike. The
-installed service starts the HAL in the *test* safety profile (cap 35 C,
-cut-off 36 C; the System page shows "TEST safety profile"). A production
-profile (cap 50 C, cut-off 52 C) needs a HAL configuration file and is a
-deliberate step.
+installed service starts the HAL in the *production* safety profile (cap
+50 C, cut-off 52 C), selected by its configuration file
+`/root/chibio/hal.toml`. Without a configuration file the HAL runs the
+*test* profile (cap 35 C, cut-off 36 C; the System page shows "TEST safety
+profile").
 
 **Over-temperature and the heater lock.** While the heater is on, the HAL
 reads the IR temperature every 2 seconds. If three consecutive good readings
 exceed the cut-off, the heater is switched off at once and *locked*: any
 request to heat is refused. The lock clears by itself once the temperature
-has fallen 2 C below the cut-off (34 C in the test profile). If you need to
+has fallen 2 C below the cut-off (50 C in production, 34 C in the test profile). If you need to
 clear it earlier, use **Reset heater lock** on the System page
 (or `chibioctl hal reset-heater-lock DEV`): it takes a fresh reading and
 clears the lock only if the temperature allows; otherwise it changes nothing.
