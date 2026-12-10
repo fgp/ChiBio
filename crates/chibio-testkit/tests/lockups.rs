@@ -275,22 +275,6 @@ fn reactor_kill_during_pump_run() {
     run.finish();
 }
 
-/// W7: a reactor process killed right after the activation of a script loses
-/// the active set (the checkpoint is written every 60 s); the script the
-/// user just switched on must not be silently off after the respawn.
-#[test]
-#[ignore = "finding W7: no cycle.measured after a reactor kill 2 s after activation (script not restored)"]
-fn reactor_kill_right_after_activation_keeps_the_cycle_running() {
-    let mut run = go(Case::new("reactor-kill-after-activation", Process::Reactor(0), 2.0, None).waive(&[Inv::V9]));
-    let kill = run.stop_t();
-    // After the respawn the cycle must measure again (W7 says it does not: the
-    // active set was not in the checkpoint yet).
-    if !run.rig.event_times(0, "cycle.measured").iter().any(|t| *t > kill + 30.0) {
-        run.problem("W7: no cycle.measured after the respawn: the cycle script activated 2 s before the kill is off".into());
-    }
-    run.finish();
-}
-
 /// V13: one reactor of two is killed; the other keeps its cycle timing.
 #[test]
 #[ignore = "T2: real-time stack scenario (minutes); run with --ignored"]

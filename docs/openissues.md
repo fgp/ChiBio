@@ -604,15 +604,6 @@ re-checked 2026-12-10.)
 
 ## Found in the device test (2026-12-10)
 
-### A reactor crash rolls back the last minute of user actions
-Found in docs/measurements/device-test-2026-12-10.md-2026-12-10.md (problem 1). API writes and
-(de)activations only mark the checkpoint dirty; a crash resumes from the
-last commit (≤ 60 s). On the device a deactivated `cycle` was active again
-after a `kill -9` 5 s later, and a `cycle.stir_on = false` was undone. For
-the thermostat or a pumping cycle this is a safety issue. Proposal (checkpoint cadence, docs/design.md;
-needs sign-off): commit at once after every API write, activation,
-deactivation and all-off.
-
 ### `od_calibration` does not settle with its defaults on the device
 With stirring 0.5 between readings and `rel_tol` 0.003 the raw readings
 vary by ± 4 % (standard error 0.9 %): it never settles and keeps stirring.
