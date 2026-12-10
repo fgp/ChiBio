@@ -332,6 +332,7 @@ pub struct StackDeviceRig {
     /// The latest attachment: rig times of start and end, reactors.
     strace_span: Option<(f64, Option<f64>, Option<Vec<usize>>)>,
     led_probe: Option<LedProbe>,
+    recovery_failed: bool,
     logs: Vec<(String, String)>,
 }
 
@@ -357,6 +358,7 @@ impl StackDeviceRig {
             traced: None,
             strace_span: None,
             led_probe: None,
+            recovery_failed: false,
             logs: Vec::new(),
         }
     }
@@ -541,7 +543,10 @@ impl StackDeviceRig {
     fn recovered(&mut self, what: &str, since: f64) -> Result<(), String> {
         let real = self.cfg.real;
         let mut last = String::new();
-        let r = self.wait_for(what, RECOVERY, |s| {
+        // Once a recovery has failed in this scenario the state usually persists: do not
+        // wait the full time again for every repetition.
+        let timeout = if self.recovery_failed { Duration::from_secs(60) } else { RECOVERY };
+        let r = self.wait_for(what, timeout, |s| {
             let r = s.outputs_as_held().and_then(|_| s.all_joined()).and_then(|_| {
                 if real {
                     return Ok(());
@@ -563,7 +568,10 @@ impl StackDeviceRig {
                 self.say(format!("{what}: recovered {s:.0} s after the check started"));
                 Ok(())
             }
-            Err(e) => Err(format!("{e}: {last}")),
+            Err(e) => {
+                self.recovery_failed = true;
+                Err(format!("{e}: {last}"))
+            }
         }
     }
 
@@ -615,9 +623,29 @@ impl StackDeviceRig {
         }
     }
 
+    /// The HAL side of a power cut: every reactor Ready again with
+    /// `boot_epoch` + 1 (a stop), or a new HAL (a kill). Whether the reactor
+    /// processes rejoin and re-apply is `recovered-v10`.
     fn check_power_lost(&mut self) -> Result<(), String> {
-        let since = self.resume_t();
-        self.recovered("recovery after the HAL lock-up", since)?;
+        let Some(sig) = &self.signal else { return Err("no HAL signal in this scenario".into()) };
+        let (want, kill) = (sig.epochs.clone(), sig.sig == Sig::Kill);
+        let ready = |s: &mut Self| {
+            let e = s.epochs();
+            let st = match s.stack() {
+                Ok(st) => st,
+                Err(_) => return false,
+            };
+            let c = st.hal_quick();
+            let all_ready = (0..st.reactors()).all(|i| c.device(st.device(i)).info().is_ok_and(|x| x.state == ReactorState::Ready));
+            all_ready && (kill || want.iter().zip(&e).all(|(b, a)| matches!((b, a), (Some(b), Some(a)) if a > b)))
+        };
+        if let Err(e) = self.wait_for("HAL re-initialised every reactor", Duration::from_secs(90), ready) {
+            let states: Vec<String> = match self.stack() {
+                Ok(st) => (0..st.reactors()).map(|i| format!("{:?}", st.hal_quick().device(st.device(i)).info().map(|x| x.state))).collect(),
+                Err(_) => Vec::new(),
+            };
+            return Err(format!("{e}; boot_epoch before {want:?}, now {:?}; states {states:?}", self.epochs()));
+        }
         let Some(sig) = &self.signal else { return Err("no HAL signal in this scenario".into()) };
         let after = self.epochs();
         let pid_now = self.stack()?.pid(Process::Hal);
@@ -895,6 +923,7 @@ impl DeviceRig for StackDeviceRig {
         self.strace_span = None;
         self.led_probe = None;
         self.traced = None;
+        self.recovery_failed = false;
         self.logs.clear();
     }
 

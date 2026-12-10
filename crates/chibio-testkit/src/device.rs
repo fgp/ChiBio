@@ -245,20 +245,26 @@ fn h0_scenarios() -> Vec<DeviceScenario> {
         } else {
             hw0.push(stop(Process::Hal, secs(5)));
         }
-        hw0.push(check("power-lost-boot-epoch-plus-1"));
         hw0.push(check("gpio45-static-during-stop"));
+        hw0.push(check("power-lost-boot-epoch-plus-1"));
+        // The reactor processes re-apply their outputs and the runs go on.
+        hw0.push(check("recovered-v10"));
         hw0.push(Step::Wait(LOCKUP_SPACING));
     }
     v.push(sc("hw-0", set, &["hw-s0-overhead"], hw0));
     // HW-0b (F6): the pump board loses power with the reactor.
     v.push(sc("hw-0b", set, &["hw-0"], vec![hook(SETUP_H0), hook("pump-board-mode1-baseline"), stop(Process::Hal, secs(5)), check("pump-board-mode1-default")]));
+    // The remaining H0 scenarios do not wait for HW-0/HW-0b: F3 and F6 gate lock-ups with a
+    // heater that may be on and with running pumps, and H0 has neither (no heater, no pump).
+    // So a failing HW-0 (e.g. a reactor that does not rejoin) does not hide the rest of the set.
+    let none: &[&str] = &[];
     // Stop-length sweep (5.3): the edge is 1.5-2.5 s.
     let lengths_ms = [500u64, 1000, 1500, 1750, 2000, 2250, 2500, 5000, 20_000, 45_000, 120_000];
     for l in lengths_ms {
         v.push(sc(
             &format!("h0-hal-stop-{l}ms"),
             set,
-            &["hw-0"],
+            none,
             vec![hook(SETUP_H0), stop(Process::Hal, ms(l)), check("hal-stop-recovery"), Step::Wait(LOCKUP_SPACING)],
         ));
     }
@@ -269,15 +275,15 @@ fn h0_scenarios() -> Vec<DeviceScenario> {
         st.push(Step::Wait(ms(300)));
     }
     st.push(check("led-off-within-6s-of-first-stop"));
-    v.push(sc("h0-stutter", set, &["hw-0"], st));
+    v.push(sc("h0-stutter", set, none, st));
     // strace patterns.
-    ioctl_patterns(&mut v, set, "h0", &["hw-0", "hw-0b"], SETUP_H0);
+    ioctl_patterns(&mut v, set, "h0", &["hw-install-check"], SETUP_H0);
     // All signals x {0.5, 3, 15, 45 s}.
     for (proc_name, p) in [("reactor", Process::Reactor(0)), ("supervisor", Process::Supervisor), ("web", Process::Web), ("hal", Process::Hal)] {
         for l in [500u64, 3000, 15_000, 45_000] {
-            v.push(sc(&format!("h0-stop-{proc_name}-{l}ms"), set, &["hw-0"], vec![hook(SETUP_H0), stop(p, ms(l)), check("recovered-v10"), Step::Wait(LOCKUP_SPACING)]));
+            v.push(sc(&format!("h0-stop-{proc_name}-{l}ms"), set, none, vec![hook(SETUP_H0), stop(p, ms(l)), check("recovered-v10"), Step::Wait(LOCKUP_SPACING)]));
         }
-        v.push(sc(&format!("h0-kill-{proc_name}"), set, &["hw-0"], vec![hook(SETUP_H0), signal(p, Sig::Kill, secs(45)), check("recovered-v10"), Step::Wait(LOCKUP_SPACING)]));
+        v.push(sc(&format!("h0-kill-{proc_name}"), set, none, vec![hook(SETUP_H0), signal(p, Sig::Kill, secs(45)), check("recovered-v10"), Step::Wait(LOCKUP_SPACING)]));
     }
     v
 }
@@ -561,7 +567,8 @@ pub enum Mode {
 pub struct Config {
     pub mode: Mode,
     pub tools: Tools,
-    /// `--only`: run scenarios whose name contains this.
+    /// `--only`: run scenarios whose name contains one of these
+    /// comma-separated strings.
     pub only: Option<String>,
     /// Where `fault-report.{md,jsonl}` and the attachment log go.
     pub report_dir: PathBuf,
@@ -655,7 +662,7 @@ impl<'a> Campaign<'a> {
                 result = Err(e);
                 break;
             }
-            let list: Vec<_> = catalogue(*set).into_iter().filter(|s| self.cfg.only.as_deref().is_none_or(|o| s.name.contains(o))).collect();
+            let list: Vec<_> = catalogue(*set).into_iter().filter(|s| self.cfg.only.as_deref().is_none_or(|o| o.split(',').any(|o| s.name.contains(o.trim())))).collect();
             self.say(format!("== {} ({} scenarios, mode {:?})", set.name(), list.len(), self.cfg.mode));
             for s in list {
                 let r = self.run_scenario(&s);

@@ -48,7 +48,7 @@ struct Cli {
     /// Where `fault-report.md` / `.jsonl` are written.
     #[arg(long, default_value = "fault-campaign-report")]
     report_dir: PathBuf,
-    /// Only scenarios whose name contains this.
+    /// Only scenarios whose name contains one of these (comma separated).
     #[arg(long)]
     only: Option<String>,
     /// Directory of the stack's binaries (`--execute`; default: this executable's).
