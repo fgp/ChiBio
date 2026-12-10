@@ -207,6 +207,37 @@ pub trait Backend: Send + Sync + 'static {
         let _ = (slot, od);
         Err(BackendError::Unsupported { detail: "only the simulator backend can set the OD".into() })
     }
+
+    /// **Simulator only:** installs a fault (docs/FAULT-TEST-PLAN.md §4.1).
+    /// Real hardware has no fault injection layer: the default, which the
+    /// real backend keeps, returns `Unsupported`. The target may name a
+    /// device ([`crate::fault::FaultTarget::Device`]); the simulator
+    /// resolves it itself.
+    fn fault_inject(&self, spec: crate::fault::FaultSpec) -> Result<crate::fault::FaultId, BackendError> {
+        let _ = spec;
+        Err(BackendError::Unsupported { detail: "only the simulator backend can inject faults".into() })
+    }
+
+    /// **Simulator only:** removes the fault `id`, or every fault (`None`);
+    /// returns how many were removed (0 for an unknown id). State faults
+    /// are undone. Default: `Unsupported`.
+    fn fault_clear(&self, id: Option<crate::fault::FaultId>) -> Result<u32, BackendError> {
+        let _ = id;
+        Err(BackendError::Unsupported { detail: "only the simulator backend can inject faults".into() })
+    }
+
+    /// **Simulator only:** the installed faults, ordered by id. Default:
+    /// `Unsupported`.
+    fn fault_list(&self) -> Result<Vec<crate::fault::ActiveFault>, BackendError> {
+        Err(BackendError::Unsupported { detail: "only the simulator backend can inject faults".into() })
+    }
+
+    /// **Simulator only:** ground truth of the reactor in `slot`. Default:
+    /// `Unsupported`.
+    fn sim_snapshot(&self, slot: Slot) -> Result<crate::fault::SimSnapshot, BackendError> {
+        let _ = slot;
+        Err(BackendError::Unsupported { detail: "only the simulator backend has a ground truth".into() })
+    }
 }
 
 /// Raw operations on one slot (whatever reactor is plugged in there).

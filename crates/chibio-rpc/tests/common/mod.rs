@@ -11,6 +11,7 @@ use std::time::Duration;
 use chibio_api::clock::EpochMs;
 use chibio_api::control::*;
 use chibio_api::data::*;
+use chibio_api::fault::{ActiveFault, FaultId, FaultKind, FaultPhase, FaultSpec, FaultTarget, SimOutput, SimPump, SimSnapshot};
 use chibio_api::hal::*;
 use chibio_api::ids::*;
 use chibio_api::safety::{HeaterLock, HeaterLockReason, SafetyConfig};
@@ -672,6 +673,22 @@ impl HalAdmin for FakeHal {
     fn sim_set_od(&self, device: &DeviceId, od: f64) -> HalResult<()> {
         self.beh.enter(format!("sim_set_od {device} {od}"))
     }
+    fn fault_inject(&self, spec: FaultSpec) -> HalResult<FaultId> {
+        self.beh.enter(format!("fault_inject {spec:?}"))?;
+        Ok(FaultId(7))
+    }
+    fn fault_clear(&self, id: Option<FaultId>) -> HalResult<u32> {
+        self.beh.enter(format!("fault_clear {id:?}"))?;
+        Ok(2)
+    }
+    fn fault_list(&self) -> HalResult<Vec<ActiveFault>> {
+        self.beh.enter("fault_list".into())?;
+        Ok(vec![active_fault()])
+    }
+    fn sim_snapshot(&self, device: &DeviceId) -> HalResult<SimSnapshot> {
+        self.beh.enter(format!("sim_snapshot {device}"))?;
+        Ok(sim_snapshot(device))
+    }
     fn reprobe_slot(&self, slot: Slot) -> HalResult<SlotStatus> {
         self.beh.enter(format!("reprobe_slot {slot}"))?;
         Ok(SlotStatus { slot, content: SlotContent::Jammed { device_id: Some(m2()), retry_in_s: u64::MAX } })
@@ -903,5 +920,46 @@ impl Harness {
     pub fn start_supervisor(&self, s: &FakeSupervisor) -> ServerHandle {
         let l = sock::bind(&self.control_path()).unwrap();
         serve_supervisor(&self.rt.handle(), l, Arc::new(s.clone())).unwrap()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fault injection DTOs
+// ---------------------------------------------------------------------------
+
+/// A spec that uses every kind of field (target, nested enums, schedule).
+pub fn fault_spec() -> FaultSpec {
+    use chibio_api::backend::TempSensor;
+    use chibio_api::fault::{Burst, Schedule, SensorFault};
+    FaultSpec {
+        target: FaultTarget::Device { device: m0() },
+        fault: FaultKind::Sensor { sensor: TempSensor::Ir, fault: SensorFault::Fixed { value: 1000.0 } },
+        schedule: Schedule {
+            start_after: Duration::from_millis(1500),
+            duration: Some(Duration::from_secs(60)),
+            burst: Some(Burst { on: Duration::from_secs(2), off: Duration::from_millis(500) }),
+            probability: 0.25,
+            count: Some(9),
+        },
+    }
+}
+
+pub fn active_fault() -> ActiveFault {
+    ActiveFault { id: FaultId(7), spec: fault_spec(), phase: FaultPhase::Idle, hits: 3 }
+}
+
+pub fn sim_snapshot(device: &DeviceId) -> SimSnapshot {
+    SimSnapshot {
+        device: device.clone(),
+        slot: Slot::M4,
+        od: 0.1 + 0.2,
+        volume_ml: 20.0,
+        temp_c: 36.25,
+        board_c: 36.0,
+        ext_c: 35.5,
+        ambient_c: 25.0,
+        powered: true,
+        outputs: vec![SimOutput { output: Output::Heat, raw: 1234, level: 0.3 }, SimOutput { output: Output::Led(Led::D), raw: 0, level: 0.0 }],
+        pumps: vec![SimPump { pump: PumpId::P2, drive: chibio_api::backend::PumpDrive::Reverse, on_total_s: 12.5 }],
     }
 }

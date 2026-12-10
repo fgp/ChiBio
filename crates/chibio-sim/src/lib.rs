@@ -64,6 +64,7 @@
 //! ```
 
 pub mod faults;
+mod inject;
 pub mod physics;
 pub mod rng;
 mod sim;

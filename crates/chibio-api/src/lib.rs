@@ -11,6 +11,7 @@
 //! |---|---|---|
 //! | [`ids`] | `DeviceId`, `Slot`, `Output`, `Led`, `PumpId`, `Direction`, `Resource`, `Band`, `LeaseId` | REFACTORING §3.3, §3.8 |
 //! | [`hal`] | HAL DTOs, `HalError`, `HalConfig`, traits `Controller`, `Reactor`, `HalAdmin` | §5.2, docs/SAFETY.md |
+//! | [`fault`] | simulator-only fault injection: `FaultSpec`, `Schedule`, `SimSnapshot` | docs/FAULT-TEST-PLAN.md §4.1 |
 //! | [`backend`] | `Backend` / `SlotBackend`: what real hardware and the simulator provide to `chibio-hal-core` | §5.2.8 |
 //! | [`safety`] | `SafetyConfig` (profiles `test` (default) and `production`), legacy constants, heater lock | §5.2.3a, docs/SAFETY.md |
 //! | [`vars`] | variable names, values, metadata, owners, snapshots | §5.4.1, docs/SCRIPTING.md |
@@ -43,6 +44,7 @@ pub mod backend;
 pub mod control;
 pub mod data;
 pub mod error;
+pub mod fault;
 pub mod hal;
 pub mod ids;
 pub mod safety;

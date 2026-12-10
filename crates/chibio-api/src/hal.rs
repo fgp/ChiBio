@@ -837,4 +837,27 @@ pub trait HalAdmin: Send + Sync {
     /// `InvalidArgument` and changes nothing. Fails with `Absent` if the
     /// device is not in a slot.
     fn sim_set_od(&self, device: &DeviceId, od: f64) -> HalResult<()>;
+
+    /// **Simulator only** (docs/FAULT-TEST-PLAN.md §4.1): installs a fault
+    /// into the simulated hardware and returns its id. The spec is validated
+    /// ([`crate::fault::FaultSpec::validate`]) and rejected with
+    /// `InvalidArgument` if malformed, if the simulator does not support the
+    /// kind or schedule, or on the real backend (which has no fault layer).
+    /// A `Device` target that is not known fails with `InvalidArgument`.
+    fn fault_inject(&self, spec: crate::fault::FaultSpec) -> HalResult<crate::fault::FaultId>;
+
+    /// **Simulator only:** removes the fault `id` (`None`: all faults),
+    /// undoing state faults, and returns how many were removed (an unknown id
+    /// removes none). `InvalidArgument` on the real backend.
+    fn fault_clear(&self, id: Option<crate::fault::FaultId>) -> HalResult<u32>;
+
+    /// **Simulator only:** the installed faults, ordered by id.
+    /// `InvalidArgument` on the real backend.
+    fn fault_list(&self) -> HalResult<Vec<crate::fault::ActiveFault>>;
+
+    /// **Simulator only:** ground truth of the device's simulated reactor
+    /// (true OD and temperatures, output registers, pump drive and on-time
+    /// totals), independent of what the sensors report. `Absent` if the
+    /// device is not in a slot, `InvalidArgument` on the real backend.
+    fn sim_snapshot(&self, device: &DeviceId) -> HalResult<crate::fault::SimSnapshot>;
 }
