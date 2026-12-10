@@ -646,6 +646,8 @@ impl StackDeviceRig {
             };
             return Err(format!("{e}; boot_epoch before {want:?}, now {:?}; states {states:?}", self.epochs()));
         }
+        // `observe` refreshes the pid table from the supervisor.
+        self.observe();
         let Some(sig) = &self.signal else { return Err("no HAL signal in this scenario".into()) };
         let after = self.epochs();
         let pid_now = self.stack()?.pid(Process::Hal);
