@@ -1,0 +1,461 @@
+//! `InProcRig` (tier T1): `SimBackend` + `HalCore` + one `Coordinator` per
+//! reactor in this process, on a `VirtualClock`. Lifted from the rigs of
+//! `chibio-control` (`coordinator/tests/mod.rs::Rig`,
+//! `runtime/tests/std_scripts.rs::sim`): every thread that does simulated
+//! work is a clock participant; the rig drives time with `run_until`.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chibio_api::control::{ExperimentRef, ReactorControl, RecordQuery, RunConfig, ScriptSource, ScriptSpec};
+use chibio_api::hal::{Controller, HalConfig, WatchdogConfig};
+use chibio_api::ids::{DeviceId, Output, PumpId, Slot};
+use chibio_api::safety::SafetyConfig;
+use chibio_api::time::ClockTrust;
+use chibio_api::vars::VarName;
+use chibio_clock::{Clock, EpochMs, MonoTime, VirtualClock};
+use chibio_control::coordinator::trust::FixedTrust;
+use chibio_control::coordinator::{Coordinator, CoordinatorConfig};
+use chibio_control::storage::{ExperimentStore, Io, Layout};
+use chibio_hal_core::{HalCore, HalCoreOptions};
+use chibio_sim::{ReactorKey, SimBackend, SimBuilder};
+
+use crate::fault::Fault;
+use crate::observe::{ObsRecord, Observation, ReactorObs, ShotTrace, Truth};
+use crate::probe::{Probed, ShotLog};
+use crate::rig::{Applied, Rig, RigError, Tier};
+use crate::scenario::{Action, Restart, Scenario, Scripts};
+
+/// 2026-12-08T15:30:00Z (the same origin as the control crate's tests).
+const T0: EpochMs = EpochMs(1_796_743_800_000);
+
+const THERMOSTAT: &str = include_str!("../../../scripts/std/thermostat.rhai");
+const OD_CALIBRATION: &str = include_str!("../../../scripts/std/od_calibration.rhai");
+const CYCLE: &str = include_str!("../../../scripts/std/cycle.rhai");
+const LIGHT: &str = include_str!("../../../scripts/std/light.rhai");
+
+/// The standard scripts as inline sources.
+pub fn std_scripts() -> Vec<(String, String)> {
+    [("thermostat", THERMOSTAT), ("od_calibration", OD_CALIBRATION), ("cycle", CYCLE), ("light", LIGHT)]
+        .into_iter()
+        .map(|(n, c)| (n.to_string(), c.to_string()))
+        .collect()
+}
+
+fn run_config(scripts: &[(String, String)]) -> RunConfig {
+    RunConfig {
+        scripts: scripts
+            .iter()
+            .map(|(n, c)| ScriptSpec { name: n.clone(), source: ScriptSource::Inline { code: c.clone() } })
+            .collect(),
+    }
+}
+
+/// A temporary data directory, on tmpfs if there is one (the coordinator
+/// fsyncs a lot).
+fn temp_dir() -> tempfile::TempDir {
+    let shm = std::path::Path::new("/dev/shm");
+    if shm.is_dir() {
+        if let Ok(d) = tempfile::tempdir_in(shm) {
+            return d;
+        }
+    }
+    tempfile::tempdir().expect("temporary directory")
+}
+
+/// One reactor of the rig.
+struct Unit {
+    slot: Slot,
+    id: DeviceId,
+    exp: ExperimentRef,
+    dir: std::path::PathBuf,
+    coord: Option<Arc<Coordinator>>,
+    last_seq: u64,
+    unplugged: Option<ReactorKey>,
+}
+
+pub struct InProcRig {
+    clock: Arc<VirtualClock>,
+    sim: SimBackend,
+    hal: Arc<HalCore<Probed>>,
+    shots: ShotLog,
+    units: Vec<Unit>,
+    trust: Arc<FixedTrust>,
+    /// Keeps the data directories alive.
+    _dir: tempfile::TempDir,
+    origin: MonoTime,
+    origin_wall: EpochMs,
+    seed: u64,
+    poll: Duration,
+    safety: SafetyConfig,
+}
+
+impl InProcRig {
+    /// Builds the rig a scenario describes: `reactors` simulated reactors in
+    /// the first slots, each with its own coordinator that has joined its
+    /// own experiment with the scenario's scripts. No script is active.
+    pub fn for_scenario(sc: &Scenario) -> InProcRig {
+        let scripts = match &sc.scripts {
+            Scripts::Std => std_scripts(),
+            Scripts::Inline(v) => v.clone(),
+            Scripts::None => Vec::new(),
+        };
+        let mut rig = InProcRig::new(sc.seed, sc.reactors, sc.poll);
+        if let Some(t) = sc.initial_temp_c {
+            for u in &rig.units {
+                rig.sim.set_temp(u.slot, t);
+            }
+        }
+        for i in 0..rig.units.len() {
+            rig.join(i, &scripts);
+        }
+        rig
+    }
+
+    /// `n` reactors, nothing joined yet.
+    pub fn new(seed: u64, n: usize, poll: Duration) -> InProcRig {
+        assert!((1..=8).contains(&n), "1..=8 reactors");
+        let clock = VirtualClock::new(T0);
+        clock.set_quiesce_timeout(Duration::from_secs(60));
+        let c: Arc<dyn Clock> = clock.clone();
+        let sim = SimBuilder::new(c.clone()).seed(seed).first_n(n).build();
+        for s in Slot::ALL.iter().take(n) {
+            sim.set_temp(*s, 25.0);
+        }
+        let (probed, shots) = Probed::new(sim.clone());
+        // Start-up (boot wait, initial scan) needs time to pass.
+        clock.set_auto_advance(true);
+        let hal = HalCore::start(
+            Arc::new(probed),
+            c.clone(),
+            HalConfig {
+                // The watchdog is a T2/T3 matter; a 1 s safety tick makes
+                // long simulations several times faster.
+                watchdog: WatchdogConfig { enabled: false, ..Default::default() },
+                safety_tick: Duration::from_secs(1),
+                ..HalConfig::default()
+            },
+            HalCoreOptions {
+                // The confirmation probes sleep on the clock, and this rig
+                // scans from the thread that advances virtual time.
+                scan_confirm_probes: 0,
+                ..HalCoreOptions::default()
+            },
+        )
+        .expect("HAL core");
+        clock.set_auto_advance(false);
+        let safety = hal.health().expect("HAL health").safety;
+        assert!(safety.max_setpoint_c <= 35.0, "the test safety profile is required");
+        let hal = Arc::new(hal);
+        let mut devices = hal.devices().expect("devices");
+        devices.sort_by_key(|d| d.slot.map(|s| s.index()));
+        let dir = temp_dir();
+        let units = devices
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                let udir = dir.path().join(format!("r{i}"));
+                std::fs::create_dir_all(&udir).expect("data dir");
+                let exps = ExperimentStore::new(Layout::new(&udir), Io::new(), c.clone());
+                let e = exps.create_experiment("test run", T0, ClockTrust::Synced, BTreeMap::new()).expect("experiment");
+                exps.set_current(&e.folder, T0).expect("current experiment");
+                let exp = ExperimentRef {
+                    path: exps.layout().experiment_dir(&e.folder).to_string_lossy().into_owned(),
+                    folder: e.folder.clone(),
+                    name: e.name,
+                };
+                Unit {
+                    slot: d.slot.expect("slot"),
+                    id: d.device_id.clone(),
+                    exp,
+                    dir: udir,
+                    coord: None,
+                    last_seq: 0,
+                    unplugged: None,
+                }
+            })
+            .collect();
+        let origin = clock.now();
+        let origin_wall = clock.wall();
+        InProcRig {
+            clock,
+            sim,
+            hal,
+            shots,
+            units,
+            trust: FixedTrust::new(ClockTrust::Synced),
+            _dir: dir,
+            origin,
+            origin_wall,
+            seed,
+            poll,
+            safety,
+        }
+    }
+
+    /// The simulator, for tests that want to look at (or poke) the ground
+    /// truth directly.
+    pub fn sim(&self) -> &SimBackend {
+        &self.sim
+    }
+
+    /// The virtual clock.
+    pub fn clock(&self) -> &Arc<VirtualClock> {
+        &self.clock
+    }
+
+    pub fn slot_of(&self, reactor: usize) -> Slot {
+        self.units[reactor].slot
+    }
+
+    /// The coordinator of a reactor.
+    pub fn coordinator(&self, reactor: usize) -> &Arc<Coordinator> {
+        self.units[reactor].coord.as_ref().expect("coordinator running")
+    }
+
+    fn new_coordinator(&self, i: usize) -> Arc<Coordinator> {
+        let u = &self.units[i];
+        let mut cfg = CoordinatorConfig::new(u.id.clone(), &u.dir);
+        cfg.poll_interval = self.poll;
+        let c = Coordinator::new(cfg, self.clock.clone(), self.hal.clone(), self.trust.clone()).expect("coordinator");
+        let joined = c.join_current().expect("join the current experiment");
+        assert_eq!(joined.map(|e| e.folder), Some(u.exp.folder.clone()));
+        self.settle();
+        c
+    }
+
+    fn join(&mut self, i: usize, scripts: &[(String, String)]) {
+        let c = self.new_coordinator(i);
+        c.join(run_config(scripts)).expect("join the run");
+        self.settle();
+        self.units[i].coord = Some(c);
+    }
+
+    /// Lets every participant run until blocked (no time passes).
+    fn settle(&self) {
+        self.clock.advance(Duration::ZERO);
+    }
+
+    /// Runs `f` on a helper thread while advancing virtual time in small
+    /// steps until it returns (for calls that wait for a script inside a
+    /// measurement). Time moves only as far as needed.
+    fn drive<T: Send>(&self, f: impl FnOnce() -> T + Send) -> T {
+        std::thread::scope(|s| {
+            let h = s.spawn(f);
+            loop {
+                // Give it real time first: most calls need no virtual time.
+                std::thread::sleep(Duration::from_millis(5));
+                if h.is_finished() {
+                    break;
+                }
+                self.clock.advance(Duration::from_millis(100));
+            }
+            h.join().expect("driven call panicked")
+        })
+    }
+
+    fn rig_secs(&self, t: MonoTime) -> f64 {
+        t.saturating_duration_since(self.origin).as_secs_f64()
+    }
+
+    fn truth(&self, slot: Slot) -> Option<Truth> {
+        let s = self.sim.snapshot(slot)?;
+        Some(Truth {
+            temp_c: s.temp_c,
+            ambient_c: s.ambient_c,
+            od: s.od,
+            volume_ml: s.volume_ml,
+            powered: s.powered,
+            outputs: Output::ALL.iter().map(|o| (*o, self.sim.output_level(slot, *o).unwrap_or(0.0))).collect(),
+            pumps: [
+                self.sim.pump_drive(slot, PumpId::P1).unwrap_or(chibio_api::backend::PumpDrive::Off),
+                self.sim.pump_drive(slot, PumpId::P2).unwrap_or(chibio_api::backend::PumpDrive::Off),
+                self.sim.pump_drive(slot, PumpId::P3).unwrap_or(chibio_api::backend::PumpDrive::Off),
+                self.sim.pump_drive(slot, PumpId::P4).unwrap_or(chibio_api::backend::PumpDrive::Off),
+            ],
+        })
+    }
+
+    fn err<E: std::fmt::Display>(what: &str, e: E) -> RigError {
+        RigError::Failed(format!("{what}: {e}"))
+    }
+
+    fn inject(&mut self, reactor: usize, fault: &Fault) {
+        if matches!(fault, Fault::Unplug) {
+            let slot = self.units[reactor].slot;
+            self.units[reactor].unplugged = self.sim.unplug(slot);
+        } else {
+            fault.apply(&self.sim, self.units[reactor].slot);
+        }
+    }
+
+    fn clear(&mut self, reactor: usize, fault: &Fault) {
+        if matches!(fault, Fault::Unplug) {
+            let slot = self.units[reactor].slot;
+            if let Some(key) = self.units[reactor].unplugged.take() {
+                self.sim.plug_existing(key, slot);
+            }
+        } else {
+            fault.revert(&self.sim, self.units[reactor].slot);
+        }
+    }
+}
+
+impl Rig for InProcRig {
+    fn tier(&self) -> Tier {
+        Tier::T1
+    }
+
+    fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    fn reactors(&self) -> usize {
+        self.units.len()
+    }
+
+    fn safety(&self) -> SafetyConfig {
+        self.safety.clone()
+    }
+
+    fn now(&self) -> Duration {
+        self.clock.now().saturating_duration_since(self.origin)
+    }
+
+    fn advance(&mut self, d: Duration) -> Result<(), RigError> {
+        let t = self.clock.now() + d;
+        let reached = self.clock.run_until(t);
+        if reached == t { Ok(()) } else { Err(RigError::Stalled(self.clock.describe())) }
+    }
+
+    fn apply(&mut self, action: &Action) -> Result<Applied, RigError> {
+        let n = self.units.len();
+        if let Some(r) = action.reactor() {
+            if r >= n {
+                return Err(RigError::Failed(format!("{action:?}: no reactor {r}")));
+            }
+        }
+        match action {
+            Action::Set { reactor, name, value } => {
+                let c = self.coordinator(*reactor).clone();
+                let var = VarName::new(name.clone()).map_err(|e| Self::err("variable name", e))?;
+                self.drive(|| c.set_variable(&var, value.clone())).map_err(|e| Self::err(&format!("set {name}"), e))?;
+            }
+            Action::Activate { reactor, script } => {
+                let c = self.coordinator(*reactor).clone();
+                self.drive(|| c.activate_script(script)).map_err(|e| Self::err(&format!("activate {script}"), e))?;
+            }
+            Action::Deactivate { reactor, script } => {
+                let c = self.coordinator(*reactor).clone();
+                self.drive(|| c.deactivate_script(script)).map_err(|e| Self::err(&format!("deactivate {script}"), e))?;
+            }
+            Action::AllOff { reactor } => {
+                let c = self.coordinator(*reactor).clone();
+                self.drive(|| {
+                    c.deactivate_all()
+                })
+                .map_err(|e| Self::err("all-off", e))?;
+            }
+            Action::End { reactor } => {
+                let c = self.coordinator(*reactor).clone();
+                self.drive(|| c.leave_experiment()).map_err(|e| Self::err("leave experiment", e))?;
+            }
+            Action::SimOd { reactor, od } => self.sim.set_od(self.units[*reactor].slot, *od),
+            Action::SimTemp { reactor, temp_c } => self.sim.set_temp(self.units[*reactor].slot, *temp_c),
+            Action::SimAmbient { reactor, temp_c } => self.sim.set_ambient(self.units[*reactor].slot, *temp_c),
+            Action::Inject { reactor, fault, .. } => self.inject(*reactor, fault),
+            Action::Clear { reactor, fault } => self.clear(*reactor, fault),
+            Action::Signal { process, sig } => {
+                return Ok(Applied::Skipped(format!("{sig:?} to {process:?}: no processes in-process")));
+            }
+            Action::RestartReactor { reactor, how } => {
+                let c = self.units[*reactor].coord.take().expect("coordinator running");
+                match how {
+                    Restart::Crash => {
+                        assert_eq!(Arc::strong_count(&c), 1, "someone else holds the coordinator");
+                        self.drive(move || drop(c));
+                    }
+                    Restart::Clean => {
+                        self.drive(move || {
+                            c.shutdown();
+                            drop(c)
+                        });
+                    }
+                }
+                let c = self.new_coordinator(*reactor);
+                // The restarted coordinator continues the stream after what
+                // was committed; a crash loses the unflushed tail, so the
+                // numbering may restart below what the rig has read.
+                let newest = c
+                    .records(RecordQuery { limit: 1, before_seq: Some(0), ..Default::default() })
+                    .map_err(|e| Self::err("records", e))?
+                    .records
+                    .first()
+                    .map(|r| r.seq)
+                    .unwrap_or(0);
+                self.units[*reactor].last_seq = newest;
+                self.units[*reactor].coord = Some(c);
+            }
+        }
+        self.settle();
+        Ok(Applied::Done)
+    }
+
+    fn observe(&mut self) -> Result<Observation, RigError> {
+        self.settle();
+        let t = self.now().as_secs_f64();
+        let mut reactors = Vec::new();
+        let mut new_records = Vec::new();
+        for i in 0..self.units.len() {
+            let c = self.units[i].coord.clone().expect("coordinator running");
+            let status = c.status().map_err(|e| Self::err("status", e))?;
+            let vars = c.variables().map_err(|e| Self::err("variables", e))?;
+            let hal = self.hal.reactor(&self.units[i].id).info().ok();
+            let truth = self.truth(self.units[i].slot);
+            // New records.
+            let mut after = self.units[i].last_seq;
+            loop {
+                let page = c
+                    .records(RecordQuery { after_seq: after, limit: 1000, ..Default::default() })
+                    .map_err(|e| Self::err("records", e))?;
+                if page.records.is_empty() {
+                    break;
+                }
+                after = page.records.last().map(|r| r.seq).unwrap_or(after);
+                for r in page.records {
+                    let rt = (r.t_wall.0 - self.origin_wall.0) as f64 / 1000.0;
+                    new_records.push(ObsRecord { t: rt, reactor: i, record: r });
+                }
+            }
+            self.units[i].last_seq = after;
+            reactors.push(ReactorObs { index: i, device: self.units[i].id.to_string(), status, vars, hal, truth });
+        }
+        let raw: Vec<_> = std::mem::take(&mut *self.shots.lock().unwrap_or_else(|e| e.into_inner()));
+        let shots = raw
+            .into_iter()
+            .filter_map(|s| {
+                let reactor = self.units.iter().position(|u| u.slot == s.slot)?;
+                Some(ShotTrace {
+                    reactor,
+                    t: self.rig_secs(s.t),
+                    stir_start: s.stir_start,
+                    stir_end: s.stir_end,
+                    optical_start: s.optical_start,
+                    optical_end: s.optical_end,
+                })
+            })
+            .collect();
+        Ok(Observation { t, reactors, new_records, shots, hal: None, process: None })
+    }
+}
+
+impl Drop for InProcRig {
+    fn drop(&mut self) {
+        // Let the coordinators' threads finish their final flush.
+        self.clock.set_auto_advance(true);
+        for u in &mut self.units {
+            u.coord = None;
+        }
+    }
+}

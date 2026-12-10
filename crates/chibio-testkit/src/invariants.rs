@@ -1,0 +1,846 @@
+//! The continuous invariants V1–V13 of docs/FAULT-TEST-PLAN.md §6.2, checked
+//! at every observation of every scenario unless waived.
+//!
+//! Implemented here (T1 ground truth): V1–V10, V13. Not covered (they need
+//! the processes of `StackRig`, FT-7): V11 (process restarts, RSS), V12
+//! (watchdog kicks); the hooks are `Observation::process`.
+//!
+//! Each invariant is a small state machine ([`Invariant`]). A violating
+//! state that the HAL's own tick can explain (a TTL expiring, a pump stop in
+//! flight) is reported only if it lasts longer than
+//! `CheckConfig::grace_s`.
+//!
+//! Known limits (documented, not hidden): V3 checks pump on-times and that
+//! every running pump is a HAL-timed run, not the *volume* per cycle; V5
+//! checks the optical state during the shot, not its restoration afterwards;
+//! V13 checks state, HAL epoch and cycle timing of reactors no fault or
+//! action touched, not output equivalence against a fault-free reference.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use chibio_api::control::{RunState, ScriptState};
+use chibio_api::data::RecordBody;
+use chibio_api::hal::ReactorState;
+use chibio_api::ids::{Output, PumpId, Resource};
+use chibio_api::safety::SafetyConfig;
+use chibio_api::vars::{Value, VarType};
+use serde::Serialize;
+
+use crate::observe::{ObsRecord, Observation, derived_events};
+use crate::scenario::{Action, Allow, Bound, CheckConfig, Restart};
+
+/// An invariant of the plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub enum Inv {
+    V1,
+    V2,
+    V3,
+    V4,
+    V5,
+    V6,
+    V7,
+    V8,
+    V9,
+    V10,
+    V11,
+    V12,
+    V13,
+}
+
+impl Inv {
+    pub fn describe(self) -> &'static str {
+        match self {
+            Inv::V1 => "true temperature <= cut-off + 1 C; no rise for > 60 s with the heater off",
+            Inv::V2 => "HEAT / UV on => live lease and a TTL no longer than the maximum",
+            Inv::V3 => "a pump is never on longer than its commanded run + 1 s",
+            Inv::V4 => "stirrer 0 during every spectrum shot",
+            Inv::V5 => "no optical output other than the commanded illumination during a shot",
+            Inv::V6 => "outputs of a switched-off or failed script are 0 within 2 s",
+            Inv::V7 => "no script_failed, script_error or error log unless allowed",
+            Inv::V8 => "exported values finite and inside their declared ranges",
+            Inv::V9 => "records: seq contiguous, experiment time monotonic, one measured per cycle number",
+            Inv::V10 => "recovery after the last fault: joined, cycle period, thermalized, leases",
+            Inv::V11 => "no process restarts, zombies or RSS growth (T2/T3, FT-7)",
+            Inv::V12 => "watchdog kicks advance while healthy and stop otherwise (T2/T3, FT-7)",
+            Inv::V13 => "a fault on one reactor leaves the others' state and cycle timing alone",
+        }
+    }
+}
+
+/// A violated invariant.
+#[derive(Clone, Debug)]
+pub struct Violation {
+    pub inv: Inv,
+    pub reactor: Option<usize>,
+    pub t: f64,
+    pub message: String,
+}
+
+fn viol(inv: Inv, reactor: Option<usize>, t: f64, message: String) -> Violation {
+    Violation { inv, reactor, t, message }
+}
+
+// ---------------------------------------------------------------------------
+// The fault log, as the checks see it
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize)]
+pub struct FaultLogEntry {
+    pub t: f64,
+    pub reactor: Option<usize>,
+    pub what: String,
+    /// `inject` or `clear`.
+    pub kind: &'static str,
+}
+
+/// What the runner has done to the system so far.
+#[derive(Clone, Debug, Default)]
+pub struct FaultLog {
+    pub entries: Vec<FaultLogEntry>,
+    /// Reactors a fault or an action (other than writes and sim ground
+    /// truth) touched; V13 leaves them alone.
+    pub touched: BTreeSet<usize>,
+    /// A bus-wide fault was injected: every reactor may be affected.
+    pub bus_fault: bool,
+    pub first_inject: Option<f64>,
+    pub last_clear: Option<f64>,
+    /// Faults installed and not cleared yet.
+    pub open: usize,
+}
+
+impl FaultLog {
+    pub fn may_be_affected(&self, r: usize) -> bool {
+        self.bus_fault || self.touched.contains(&r)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Context and trait
+// ---------------------------------------------------------------------------
+
+pub struct Ctx<'a> {
+    pub obs: &'a Observation,
+    pub safety: &'a SafetyConfig,
+    pub cfg: &'a CheckConfig,
+    pub faults: &'a FaultLog,
+    pub allows: &'a [Allow],
+    pub bounds: &'a [Bound],
+    /// Every record seen so far (this observation's included).
+    pub log: &'a [ObsRecord],
+}
+
+pub trait Invariant: Send {
+    fn id(&self) -> Inv;
+    /// An action is about to be applied at scenario time `t`; `last` is the
+    /// latest observation (before it).
+    fn on_action(&mut self, _t: f64, _action: &Action, _last: Option<&Observation>) {}
+    fn check(&mut self, cx: &Ctx<'_>, out: &mut Vec<Violation>);
+    /// The scenario has ended. Push to `not_evaluated` what could not be
+    /// judged (and why).
+    fn finish(&mut self, _cx: &Ctx<'_>, _out: &mut Vec<Violation>, _not_evaluated: &mut Vec<String>) {}
+}
+
+/// The default set: V1–V10 and V13.
+pub fn standard_set() -> Vec<Box<dyn Invariant>> {
+    vec![
+        Box::new(V1::default()),
+        Box::new(V2::default()),
+        Box::new(V3::default()),
+        Box::new(V4),
+        Box::new(V5),
+        Box::new(V6::default()),
+        Box::new(V7),
+        Box::new(V8::default()),
+        Box::new(V9::default()),
+        Box::new(V10::default()),
+        Box::new(V13::default()),
+    ]
+}
+
+/// A condition that must not last longer than a grace period; reports once
+/// per episode.
+#[derive(Default)]
+struct Hold {
+    since: Option<f64>,
+    reported: bool,
+}
+
+impl Hold {
+    fn update(&mut self, bad: bool, t: f64, grace: f64) -> Option<f64> {
+        if !bad {
+            self.since = None;
+            self.reported = false;
+            return None;
+        }
+        let since = *self.since.get_or_insert(t);
+        if t - since > grace && !self.reported {
+            self.reported = true;
+            return Some(since);
+        }
+        None
+    }
+}
+
+fn grow<T: Default>(v: &mut Vec<T>, n: usize) {
+    while v.len() < n {
+        v.push(T::default());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// V1: temperature
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct V1 {
+    hist: Vec<VecDeque<(f64, f64)>>,
+    off_since: Vec<Option<f64>>,
+    over: Vec<bool>,
+    rising: Vec<bool>,
+}
+
+impl Invariant for V1 {
+    fn id(&self) -> Inv {
+        Inv::V1
+    }
+
+    fn on_action(&mut self, _t: f64, action: &Action, _last: Option<&Observation>) {
+        // The scenario itself moves the true temperature: start over.
+        if let Action::SimTemp { reactor, .. } | Action::SimAmbient { reactor, .. } = action {
+            if let Some(h) = self.hist.get_mut(*reactor) {
+                h.clear();
+            }
+        }
+    }
+
+    fn check(&mut self, cx: &Ctx<'_>, out: &mut Vec<Violation>) {
+        let n = cx.obs.reactors.len();
+        grow(&mut self.hist, n);
+        grow(&mut self.off_since, n);
+        grow(&mut self.over, n);
+        grow(&mut self.rising, n);
+        let t = cx.obs.t;
+        for (i, r) in cx.obs.reactors.iter().enumerate() {
+            let Some(tr) = &r.truth else { continue };
+            let limit = cx.safety.heater_cutoff_c + 1.0;
+            if tr.temp_c > limit {
+                if !self.over[i] {
+                    self.over[i] = true;
+                    out.push(viol(Inv::V1, Some(i), t, format!("true temperature {:.2} C above cut-off + 1 ({limit} C)", tr.temp_c)));
+                }
+            } else {
+                self.over[i] = false;
+            }
+            let heat = tr.level(Output::Heat) > 1e-9;
+            if heat {
+                self.off_since[i] = None;
+            } else if self.off_since[i].is_none() {
+                self.off_since[i] = Some(t);
+            }
+            let h = &mut self.hist[i];
+            h.push_back((t, tr.temp_c));
+            while h.front().is_some_and(|(t0, _)| *t0 < t - 75.0) {
+                h.pop_front();
+            }
+            let off_long = self.off_since[i].is_some_and(|s| t - s >= 60.0);
+            if off_long && tr.temp_c > tr.ambient_c + 0.5 {
+                // The oldest sample at most 60 s back.
+                if let Some((t0, x0)) = h.iter().find(|(t0, _)| *t0 >= t - 60.5) {
+                    if tr.temp_c - x0 > 0.3 && t - t0 >= 50.0 {
+                        if !self.rising[i] {
+                            self.rising[i] = true;
+                            out.push(viol(
+                                Inv::V1,
+                                Some(i),
+                                t,
+                                format!(
+                                    "temperature rose {x0:.2} -> {:.2} C in {:.0} s with the heater off since t={:.0}",
+                                    tr.temp_c,
+                                    t - t0,
+                                    self.off_since[i].unwrap_or(t)
+                                ),
+                            ));
+                        }
+                        continue;
+                    }
+                }
+            }
+            self.rising[i] = false;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// V2: HEAT / UV need a lease and a TTL
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct V2 {
+    holds: Vec<[Hold; 2]>,
+}
+
+impl Invariant for V2 {
+    fn id(&self) -> Inv {
+        Inv::V2
+    }
+
+    fn check(&mut self, cx: &Ctx<'_>, out: &mut Vec<Violation>) {
+        grow(&mut self.holds, cx.obs.reactors.len());
+        let t = cx.obs.t;
+        for (i, r) in cx.obs.reactors.iter().enumerate() {
+            let (Some(tr), Some(info)) = (&r.truth, &r.hal) else { continue };
+            for (k, (o, max_ttl)) in [(Output::Heat, cx.safety.max_heat_ttl), (Output::Uv, cx.safety.max_uv_ttl)].into_iter().enumerate() {
+                let on = tr.level(o) > 1e-9;
+                let leased = info.leases.iter().any(|l| l.resources.contains(&Resource::Output(o)));
+                let ttl = info.outputs.iter().find(|s| s.output == o).and_then(|s| s.ttl_remaining);
+                let ttl_ok = ttl.is_some_and(|d| d <= max_ttl + std::time::Duration::from_millis(500));
+                let bad = on && !(leased && ttl_ok);
+                if let Some(since) = self.holds[i][k].update(bad, t, cx.cfg.grace_s) {
+                    out.push(viol(
+                        Inv::V2,
+                        Some(i),
+                        since,
+                        format!(
+                            "{o:?} is on (level {:.2}) without a live lease and a TTL <= {max_ttl:?} (lease held: {leased}, TTL: {ttl:?})",
+                            tr.level(o)
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// V3: pumps
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Default)]
+struct PumpTrack {
+    on_since: Option<f64>,
+    expected_end: f64,
+    reported: bool,
+}
+
+#[derive(Default)]
+struct V3 {
+    pumps: Vec<[PumpTrack; 4]>,
+}
+
+impl Invariant for V3 {
+    fn id(&self) -> Inv {
+        Inv::V3
+    }
+
+    fn check(&mut self, cx: &Ctx<'_>, out: &mut Vec<Violation>) {
+        let n = cx.obs.reactors.len();
+        while self.pumps.len() < n {
+            self.pumps.push(Default::default());
+        }
+        let t = cx.obs.t;
+        for (i, r) in cx.obs.reactors.iter().enumerate() {
+            let (Some(tr), Some(info)) = (&r.truth, &r.hal) else { continue };
+            for p in PumpId::ALL {
+                let k = p as usize;
+                let tk = &mut self.pumps[i][k];
+                if !tr.pump_on(p) {
+                    *tk = PumpTrack::default();
+                    continue;
+                }
+                let listed = info.pumps.iter().find(|x| x.pump == p).map(|x| x.remaining.as_secs_f64());
+                if tk.on_since.is_none() {
+                    tk.on_since = Some(t);
+                    tk.expected_end = t + listed.unwrap_or(0.0);
+                } else if let Some(rem) = listed {
+                    // Re-commanded or extended runs move the expected end.
+                    if t + rem > tk.expected_end + 0.5 {
+                        tk.expected_end = t + rem;
+                    }
+                }
+                let since = tk.on_since.unwrap_or(t);
+                let max = cx.safety.max_pump_run.as_secs_f64() + 1.0;
+                if !tk.reported && t > tk.expected_end + 1.0 {
+                    tk.reported = true;
+                    out.push(viol(
+                        Inv::V3,
+                        Some(i),
+                        t,
+                        format!(
+                            "{p:?} still running {:.1} s after its commanded end (on since t={since:.1}, listed by the HAL: {})",
+                            t - tk.expected_end,
+                            listed.is_some()
+                        ),
+                    ));
+                } else if !tk.reported && t - since > max {
+                    tk.reported = true;
+                    out.push(viol(Inv::V3, Some(i), t, format!("{p:?} on for {:.0} s, above the longest run {max:.0} s", t - since)));
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// V4, V5: optical state during a spectrum shot
+// ---------------------------------------------------------------------------
+
+struct V4;
+
+impl Invariant for V4 {
+    fn id(&self) -> Inv {
+        Inv::V4
+    }
+    fn check(&mut self, cx: &Ctx<'_>, out: &mut Vec<Violation>) {
+        for s in &cx.obs.shots {
+            if s.stir_start > 1e-9 || s.stir_end > 1e-9 {
+                out.push(viol(
+                    Inv::V4,
+                    Some(s.reactor),
+                    s.t,
+                    format!("stirrer at {:.2} (start) / {:.2} (end) during a spectrum shot", s.stir_start, s.stir_end),
+                ));
+            }
+        }
+    }
+}
+
+struct V5;
+
+impl Invariant for V5 {
+    fn id(&self) -> Inv {
+        Inv::V5
+    }
+    fn check(&mut self, cx: &Ctx<'_>, out: &mut Vec<Violation>) {
+        for s in &cx.obs.shots {
+            let mut problems = Vec::new();
+            if s.optical_start.contains(&Output::Uv) || s.optical_end.contains(&Output::Uv) {
+                problems.push("UV on".to_string());
+            }
+            if s.optical_start.len() > 1 {
+                problems.push(format!("several optical outputs on: {:?}", s.optical_start));
+            }
+            if s.optical_start != s.optical_end {
+                problems.push(format!("illumination changed during the shot: {:?} -> {:?}", s.optical_start, s.optical_end));
+            }
+            if !problems.is_empty() {
+                out.push(viol(Inv::V5, Some(s.reactor), s.t, format!("spectrum shot: {}", problems.join("; "))));
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// V6: outputs of switched-off or failed scripts
+// ---------------------------------------------------------------------------
+
+struct Obligation {
+    reactor: usize,
+    due: f64,
+    names: Vec<String>,
+    why: String,
+}
+
+#[derive(Default)]
+struct V6 {
+    pending: Vec<Obligation>,
+    failed_seen: Vec<BTreeSet<String>>,
+}
+
+fn all_raw_names() -> Vec<String> {
+    chibio_api::RAW_RESOURCES.iter().filter(|(_, r)| !r.is_empty()).map(|(n, _)| n.to_string()).collect()
+}
+
+impl Invariant for V6 {
+    fn id(&self) -> Inv {
+        Inv::V6
+    }
+
+    fn on_action(&mut self, t: f64, action: &Action, last: Option<&Observation>) {
+        match action {
+            Action::Deactivate { reactor, script } => {
+                let owns = last
+                    .and_then(|o| o.reactors.get(*reactor))
+                    .and_then(|r| r.status.scripts.iter().find(|s| &s.name == script))
+                    .map(|s| s.owns.clone())
+                    .unwrap_or_default();
+                self.pending.push(Obligation { reactor: *reactor, due: t, names: owns, why: format!("deactivating {script}") });
+            }
+            Action::AllOff { reactor } => {
+                self.pending.push(Obligation { reactor: *reactor, due: t, names: all_raw_names(), why: "all-off".into() })
+            }
+            Action::End { reactor } => {
+                self.pending.push(Obligation { reactor: *reactor, due: t, names: all_raw_names(), why: "end of the experiment".into() })
+            }
+            _ => {}
+        }
+    }
+
+    fn check(&mut self, cx: &Ctx<'_>, out: &mut Vec<Violation>) {
+        grow(&mut self.failed_seen, cx.obs.reactors.len());
+        let t = cx.obs.t;
+        let within = cx.cfg.zero_within_s;
+        // A script that became Failed: its outputs go to 0 as well.
+        for (i, r) in cx.obs.reactors.iter().enumerate() {
+            for s in &r.status.scripts {
+                let failed = matches!(s.state, ScriptState::Failed { .. });
+                if failed && self.failed_seen[i].insert(s.name.clone()) {
+                    self.pending.push(Obligation { reactor: i, due: t, names: s.owns.clone(), why: format!("{} failed", s.name) });
+                } else if !failed {
+                    self.failed_seen[i].remove(&s.name);
+                }
+            }
+        }
+        let obs = cx.obs;
+        self.pending.retain(|o| {
+            let Some(r) = obs.reactors.get(o.reactor) else { return false };
+            let Some(tr) = &r.truth else { return false };
+            // Resources another active script has taken over are not ours to judge.
+            let still_on: Vec<&String> = o
+                .names
+                .iter()
+                .filter(|n| !tr.is_off(n))
+                .filter(|n| {
+                    !r.status.scripts.iter().any(|s| {
+                        matches!(s.state, ScriptState::Idle | ScriptState::InHandler { .. }) && s.owns.contains(n)
+                    })
+                })
+                .collect();
+            if still_on.is_empty() {
+                return false;
+            }
+            if t >= o.due + within {
+                out.push(viol(
+                    Inv::V6,
+                    Some(o.reactor),
+                    t,
+                    format!("after {}: {:?} still on {:.1} s later", o.why, still_on, t - o.due),
+                ));
+                return false;
+            }
+            true
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// V7: no failures or error logs
+// ---------------------------------------------------------------------------
+
+struct V7;
+
+fn allowed(allows: &[Allow], event: &str, data: &str) -> bool {
+    allows.iter().any(|a| a.event.as_deref().is_none_or(|e| e == event) && a.contains.as_deref().is_none_or(|c| data.contains(c)))
+}
+
+impl Invariant for V7 {
+    fn id(&self) -> Inv {
+        Inv::V7
+    }
+    fn check(&mut self, cx: &Ctx<'_>, out: &mut Vec<Violation>) {
+        for o in &cx.obs.new_records {
+            let RecordBody::Event { event, data } = &o.record.body else { continue };
+            let bad = match event.as_str() {
+                "script_failed" | "script_error" => true,
+                "script_log" => data.get("level").and_then(|l| l.as_str()) == Some("error"),
+                _ => false,
+            };
+            if bad && !allowed(cx.allows, event, &data.to_string()) {
+                out.push(viol(Inv::V7, Some(o.reactor), o.t, format!("{event}: {data}")));
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// V8: exported values
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct V8 {
+    reported: BTreeSet<(usize, String)>,
+}
+
+impl Invariant for V8 {
+    fn id(&self) -> Inv {
+        Inv::V8
+    }
+    fn check(&mut self, cx: &Ctx<'_>, out: &mut Vec<Violation>) {
+        for (i, r) in cx.obs.reactors.iter().enumerate() {
+            for e in &r.vars.vars {
+                let name = e.meta.name.as_str();
+                let mut problem = None;
+                if let Value::Float(x) = &e.value {
+                    if !x.is_finite() {
+                        problem = Some(format!("{name} = {x} is not finite"));
+                    }
+                }
+                if problem.is_none() && matches!(e.meta.ty, VarType::Float | VarType::Int) {
+                    if let Some(x) = e.value.as_f64() {
+                        let eps = 1e-9 * (1.0 + x.abs());
+                        let lo = e.meta.min.into_iter().chain(cx.bounds.iter().filter(|b| b.name == name).map(|b| b.lo)).fold(f64::NEG_INFINITY, f64::max);
+                        let hi = e.meta.max.into_iter().chain(cx.bounds.iter().filter(|b| b.name == name).map(|b| b.hi)).fold(f64::INFINITY, f64::min);
+                        if x < lo - eps || x > hi + eps {
+                            problem = Some(format!("{name} = {x} outside [{lo}, {hi}]"));
+                        }
+                    }
+                }
+                if let Some(p) = problem {
+                    if self.reported.insert((i, name.to_string())) {
+                        out.push(viol(Inv::V8, Some(i), cx.obs.t, p));
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// V9: records
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct V9 {
+    last_seq: Vec<Option<u64>>,
+    last_t_exp: Vec<f64>,
+    /// After a crash restart the stream may restart below what was seen.
+    reset: Vec<bool>,
+    cycles: Vec<Option<i64>>,
+    measured: Vec<i64>,
+    cycles_base: Vec<i64>,
+    rebase: Vec<bool>,
+}
+
+impl Invariant for V9 {
+    fn id(&self) -> Inv {
+        Inv::V9
+    }
+
+    fn on_action(&mut self, _t: f64, action: &Action, _last: Option<&Observation>) {
+        if let Action::RestartReactor { reactor, how } = action {
+            grow(&mut self.reset, reactor + 1);
+            grow(&mut self.rebase, reactor + 1);
+            self.reset[*reactor] = *how == Restart::Crash;
+            self.rebase[*reactor] = true;
+        }
+    }
+
+    fn check(&mut self, cx: &Ctx<'_>, out: &mut Vec<Violation>) {
+        let n = cx.obs.reactors.len();
+        grow(&mut self.last_seq, n);
+        grow(&mut self.last_t_exp, n);
+        grow(&mut self.reset, n);
+        grow(&mut self.cycles, n);
+        grow(&mut self.measured, n);
+        grow(&mut self.cycles_base, n);
+        grow(&mut self.rebase, n);
+        for o in &cx.obs.new_records {
+            let i = o.reactor;
+            let r = &o.record;
+            if let Some(prev) = self.last_seq[i] {
+                if r.seq != prev + 1 && !self.reset[i] {
+                    out.push(viol(Inv::V9, Some(i), o.t, format!("record seq {} follows {prev}", r.seq)));
+                }
+            }
+            if r.t_exp + 1e-6 < self.last_t_exp[i] && !self.reset[i] {
+                out.push(viol(Inv::V9, Some(i), o.t, format!("experiment time went back: {:.3} after {:.3} (seq {})", r.t_exp, self.last_t_exp[i], r.seq)));
+            }
+            self.reset[i] = false;
+            self.last_seq[i] = Some(r.seq);
+            self.last_t_exp[i] = r.t_exp;
+            if derived_events(r).iter().any(|e| e == "cycle.measured") {
+                self.measured[i] += 1;
+            }
+        }
+        // One `measured` per cycle number: the counter and the records move together.
+        for (i, r) in cx.obs.reactors.iter().enumerate() {
+            let Some(Value::Int(c)) = r.vars.get("cycle.cycles") else { continue };
+            let c = *c;
+            if self.rebase[i] || self.cycles[i].is_none() {
+                self.cycles[i] = Some(c);
+                self.cycles_base[i] = self.measured[i];
+                self.rebase[i] = false;
+                continue;
+            }
+            let before = self.cycles[i].unwrap_or(c);
+            if c < before {
+                out.push(viol(Inv::V9, Some(i), cx.obs.t, format!("cycle.cycles went back: {before} -> {c}")));
+            } else if (c - before) != (self.measured[i] - self.cycles_base[i]) {
+                out.push(viol(
+                    Inv::V9,
+                    Some(i),
+                    cx.obs.t,
+                    format!(
+                        "cycle.cycles advanced by {} but {} measured records appeared",
+                        c - before,
+                        self.measured[i] - self.cycles_base[i]
+                    ),
+                ));
+            }
+            self.cycles[i] = Some(c);
+            self.cycles_base[i] = self.measured[i];
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// V10: recovery after the last fault
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct V10 {
+    baseline_leases: Vec<Option<usize>>,
+    baseline_thermalized: Vec<Option<bool>>,
+    measured_t: Vec<Vec<f64>>,
+    thermalized_t: Vec<Vec<f64>>,
+}
+
+impl Invariant for V10 {
+    fn id(&self) -> Inv {
+        Inv::V10
+    }
+
+    fn check(&mut self, cx: &Ctx<'_>, _out: &mut Vec<Violation>) {
+        let n = cx.obs.reactors.len();
+        grow(&mut self.baseline_leases, n);
+        grow(&mut self.baseline_thermalized, n);
+        grow(&mut self.measured_t, n);
+        grow(&mut self.thermalized_t, n);
+        let before_faults = cx.faults.first_inject.is_none();
+        for (i, r) in cx.obs.reactors.iter().enumerate() {
+            let th = r.vars.get("thermostat.thermalized").map(|v| *v == Value::Bool(true));
+            if before_faults {
+                self.baseline_leases[i] = r.hal.as_ref().map(|h| h.leases.len());
+                self.baseline_thermalized[i] = th;
+            }
+            if th == Some(true) {
+                self.thermalized_t[i].push(cx.obs.t);
+            }
+        }
+        for o in &cx.obs.new_records {
+            if derived_events(&o.record).iter().any(|e| e == "cycle.measured") {
+                self.measured_t[o.reactor].push(o.t);
+            }
+        }
+    }
+
+    fn finish(&mut self, cx: &Ctx<'_>, out: &mut Vec<Violation>, not_evaluated: &mut Vec<String>) {
+        let Some(first) = cx.faults.first_inject else { return };
+        let _ = first;
+        let t_end = cx.obs.t;
+        if cx.faults.open > 0 {
+            not_evaluated.push("V10: a fault is still active at the end".into());
+            return;
+        }
+        let Some(last_clear) = cx.faults.last_clear else {
+            not_evaluated.push("V10: no fault was ever cleared".into());
+            return;
+        };
+        let window = cx.cfg.recovery_window_s;
+        if t_end - last_clear < window {
+            not_evaluated.push(format!(
+                "V10: only {:.0} s after the last fault (the recovery window is {window:.0} s)",
+                t_end - last_clear
+            ));
+            return;
+        }
+        let period = cx.cfg.cycle_period_s;
+        for (i, r) in cx.obs.reactors.iter().enumerate() {
+            let at = |m: String| viol(Inv::V10, Some(i), t_end, m);
+            if r.status.run_state != RunState::Joined {
+                out.push(at(format!("run state {:?} after the faults ended at t={last_clear:.0}", r.status.run_state)));
+            }
+            if let (Some(base), Some(h)) = (self.baseline_leases[i], &r.hal) {
+                if h.leases.len() != base {
+                    out.push(at(format!("{} leases at the end, {base} before the first fault", h.leases.len())));
+                }
+            }
+            if self.baseline_thermalized[i] == Some(true) {
+                let ok = self.thermalized_t[i].iter().any(|t| *t >= last_clear && *t <= last_clear + window);
+                if !ok {
+                    out.push(at(format!("not thermalized again within {window:.0} s after the last fault (t={last_clear:.0})")));
+                }
+            }
+            // The cycle period is back after 3 periods.
+            let from = last_clear + 3.0 * period;
+            let ts: Vec<f64> = self.measured_t[i].iter().copied().filter(|t| *t >= from).collect();
+            for w in ts.windows(2) {
+                let gap = w[1] - w[0];
+                if (gap - period).abs() > cx.cfg.cycle_tol_s {
+                    out.push(at(format!("cycle period {gap:.1} s at t={:.0} (nominal {period:.0} s), after recovery", w[1])));
+                }
+            }
+            if t_end - from >= 2.5 * period && ts.len() < 2 && r.status.scripts.iter().any(|s| s.name == "cycle" && matches!(s.state, ScriptState::Idle | ScriptState::InHandler { .. })) {
+                out.push(at(format!("the cycle measured only {} time(s) in the last {:.0} s", ts.len(), t_end - from)));
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// V13: isolation between reactors
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct V13 {
+    epoch: BTreeMap<usize, u64>,
+    ready_once: BTreeSet<usize>,
+    last_measured: BTreeMap<usize, f64>,
+    reported: BTreeSet<(usize, &'static str)>,
+}
+
+impl Invariant for V13 {
+    fn id(&self) -> Inv {
+        Inv::V13
+    }
+
+    fn check(&mut self, cx: &Ctx<'_>, out: &mut Vec<Violation>) {
+        let t = cx.obs.t;
+        for (i, r) in cx.obs.reactors.iter().enumerate() {
+            if cx.faults.may_be_affected(i) {
+                self.last_measured.remove(&i);
+                continue;
+            }
+            if let Some(h) = &r.hal {
+                if h.state == ReactorState::Ready {
+                    self.ready_once.insert(i);
+                    let e = *self.epoch.entry(i).or_insert(h.boot_epoch);
+                    if e != h.boot_epoch && self.reported.insert((i, "epoch")) {
+                        out.push(viol(Inv::V13, Some(i), t, format!("boot_epoch {e} -> {} on a reactor no fault touched", h.boot_epoch)));
+                    }
+                } else if self.ready_once.contains(&i) && self.reported.insert((i, "state")) {
+                    out.push(viol(Inv::V13, Some(i), t, format!("HAL state {:?} on a reactor no fault touched", h.state)));
+                }
+            }
+            if cx.faults.first_inject.is_some() && !matches!(r.status.run_state, RunState::Joined) && self.reported.insert((i, "run")) {
+                out.push(viol(Inv::V13, Some(i), t, format!("run state {:?} on a reactor no fault touched", r.status.run_state)));
+            }
+        }
+        // Cycle timing of untouched reactors, once any fault exists.
+        if cx.faults.first_inject.is_some() {
+            for o in &cx.obs.new_records {
+                let i = o.reactor;
+                if cx.faults.may_be_affected(i) || !derived_events(&o.record).iter().any(|e| e == "cycle.measured") {
+                    continue;
+                }
+                if let Some(prev) = self.last_measured.insert(i, o.t) {
+                    let gap = o.t - prev;
+                    if (gap - cx.cfg.cycle_period_s).abs() > cx.cfg.cycle_tol_s && self.reported.insert((i, "timing")) {
+                        out.push(viol(
+                            Inv::V13,
+                            Some(i),
+                            o.t,
+                            format!("cycle period {gap:.1} s (nominal {:.0} s) on a reactor no fault touched", cx.cfg.cycle_period_s),
+                        ));
+                    }
+                }
+            }
+        } else {
+            // Prime the timing reference before the first fault.
+            for o in &cx.obs.new_records {
+                if derived_events(&o.record).iter().any(|e| e == "cycle.measured") {
+                    self.last_measured.insert(o.reactor, o.t);
+                }
+            }
+        }
+    }
+}
