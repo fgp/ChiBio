@@ -173,13 +173,16 @@ reactors"). Problems appear as coloured banners above the cards:
 * the reactor process does not respond,
 * the device is faulted or absent,
 * the reactor is paused (with the reason),
-* a controller (script) failed, with its error message.
+* the last run of a controller (script) failed, with its error message. This
+  is a diagnostic: the controller stays on and is run again at its next
+  event; the banner disappears after its next successful run. A controller
+  that cannot work keeps showing it; switch it off if you want it to stop.
 
 Each card shows the reactor's name and slot, badges for its device and run
 state, the latest OD (with the target, if the cycle is set up), the IR
 temperature (with the temperature target) and the growth rate, two small
 trend lines (OD and IR temperature), a dot per controller (green: on, red:
-failed, with the calibration status next to `od_calibration`) and the last
+its last run failed, with the calibration status next to `od_calibration`) and the last
 two alerts. Clicking a card opens the reactor; a reactor that is not in the
 experiment opens its Setup tab and says "Not in the experiment".
 
@@ -277,10 +280,14 @@ The Controllers tab has one panel per script. Each panel shows:
 * an **Advanced** section for rarely changed options.
 
 The state badge shows the script's state: `inactive` (off), `idle` or `in
-handler` (on, waiting or working), or `failed`. A failed controller shows the
-error message in a red banner; switching it on again retries. A script that
-fails three times in a row, or that takes much longer than allowed, is
-stopped as `failed` and its outputs are put in their safe state.
+handler` (on, waiting or working). When the last run of a controller failed
+(an error, or it took longer than allowed) the card shows the error message
+in a banner. This is only a notice: the controller stays on, keeps its
+outputs and is run again at its next event; the banner goes away after its
+next successful run. If a controller keeps failing and should stop, switch
+it off. In the rare case that a controller gets stuck for good, the reactor
+process saves its data and restarts itself; the experiment resumes where it
+was (the controllers that were on are on again).
 
 The OD calibration has no switch here; it is run from the Calibration tab.
 
@@ -386,8 +393,8 @@ stateDiagram-v2
     paused --> waiting: End experiment
 ```
 
-Within *joined*, each controller is independently inactive, on (idle or in
-handler) or failed.
+Within *joined*, each controller is independently inactive or on (idle or in
+handler).
 
 ### 2.12 System page
 
@@ -925,7 +932,7 @@ updated only between experiments.
 | Cannot add a reactor / validation error | Read the red messages on the Setup tab: a script that does not load, missing dependency (for example Light needs the cycle) or two scripts driving the same output. |
 | Cycle will not switch on: "OD not calibrated" | Calibrate first (section 2.6). |
 | Calibration stays at "waiting temperature" | The thermostat is off, or the temperature has not settled. Switch the thermostat on. Cancel with **Cancel the calibration**. |
-| A controller shows `failed` | Read the message in the banner (and the alerts). Fix the cause, switch it on again. |
+| A controller shows "the last run failed" | Read the message in the banner (and the alerts). The controller keeps running and tries again at its next event; fix the cause, or switch it off. |
 | Manual control greyed out | The output belongs to a controller: switch it off on the Controllers tab. Or the live connection is down. |
 | "Clock unconfirmed" | Confirm the time (section 6). |
 | Cannot create an experiment | Another experiment is current (end it), or the clock is unconfirmed (use "Confirm time and create"). |

@@ -18,7 +18,7 @@ use chibio_api::RAW_RESOURCES;
 use chibio_api::control::{
     ControlError, ControlResult, HandlerRun, ScriptErrorInfo, ScriptState, ScriptStatus,
 };
-use chibio_api::data::{PersistedScriptState, TimerState, events};
+use chibio_api::data::{TimerState, events};
 use chibio_api::vars::{Owner, Value, VarKind, VarMeta, VarName};
 use crate::store::Writer;
 use chibio_clock::Signal;
@@ -61,8 +61,6 @@ pub struct RestoreData {
     pub states: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
     /// Timers per script (experiment time).
     pub timers: BTreeMap<String, Vec<TimerState>>,
-    /// Scripts that are `Failed` (they are not started again).
-    pub failed: BTreeMap<String, String>,
     /// The active set: re-activated by `start` without running the
     /// activation check.
     pub active: Vec<String>,
@@ -73,22 +71,6 @@ pub struct RestoreData {
     /// outputs), written after ownership is taken. Unknown / invalid ones are
     /// skipped with a warning.
     pub values: BTreeMap<VarName, Value>,
-}
-
-impl RestoreData {
-    /// Script health in the checkpoint format.
-    pub fn persisted_scripts(&self, names: &[String]) -> BTreeMap<String, PersistedScriptState> {
-        names
-            .iter()
-            .map(|n| {
-                let s = match self.failed.get(n) {
-                    Some(e) => PersistedScriptState::Failed { error: e.clone() },
-                    None => PersistedScriptState::Active,
-                };
-                (n.clone(), s)
-            })
-            .collect()
-    }
 }
 
 /// Options of [`ScriptHost::start`].
@@ -106,9 +88,11 @@ pub struct StartOptions {
 struct SlotStatus {
     state: ScriptState,
     last_run: Option<HandlerRun>,
-    consecutive: u32,
+    /// Diagnostic: the last run failed (cleared by the next successful run).
     last_error: Option<ScriptErrorInfo>,
-    failed: Option<String>,
+    /// The current run's failure was reported already (by the monitor, at
+    /// its deadline): the run's end must not report it again.
+    reported: bool,
 }
 
 /// One script of the current run (shared by host, thread and monitor).
@@ -123,6 +107,10 @@ struct Slot {
     /// What the script thread is doing, for the monitor's liveness check
     /// Taken alone, never with another lock held.
     phase: Mutex<Phase>,
+    /// The monitor found the script overdue or stalled and marked its owner
+    /// unhealthy (outputs stop being renewed); cleared, with the health,
+    /// when the thread progresses again.
+    suspect: AtomicBool,
     /// The script is switched on. Checked by event delivery **under the
     /// target's `timers` lock** (an atomic, so no lock order is involved):
     /// deactivation clears it first, so no event can arrive after it.
@@ -147,11 +135,6 @@ enum Phase {
     Ended,
 }
 
-/// How long a script thread may be busy outside a handler, or late for a
-/// timer, before the monitor fails the script: its outputs would otherwise
-/// stay renewed by the adapters with nobody controlling them.
-const STALL: Duration = Duration::from_secs(30);
-
 /// Most named events queued for one script; on overflow the oldest is
 /// dropped with a warning (docs/controlscripts.md, "Limits, deadlines and failures").
 const MAX_QUEUED_EVENTS: usize = 1000;
@@ -173,10 +156,6 @@ impl Drop for EndGuard<'_> {
 }
 
 impl Slot {
-    fn failed(&self) -> bool {
-        lock(&self.status).failed.is_some()
-    }
-
     fn is_active(&self) -> bool {
         self.active.load(Ordering::SeqCst)
     }
@@ -425,21 +404,17 @@ impl ScriptHost {
                 let e = timers.last_run.entry(h).or_insert(l);
                 *e = e.max(l);
             }
-            let failed = restore.failed.get(&name).cloned();
             slots.push(Arc::new(Slot {
                 info,
                 ctx: c.ctx.clone(),
                 timers: Mutex::new(timers),
                 phase: Mutex::new(Phase::Waiting(None)),
+                suspect: AtomicBool::new(false),
                 status: Mutex::new(SlotStatus {
-                    state: match &failed {
-                        Some(e) => ScriptState::Failed { error: e.clone() },
-                        None => ScriptState::Inactive,
-                    },
+                    state: ScriptState::Inactive,
                     last_run: None,
-                    consecutive: 0,
                     last_error: None,
-                    failed,
+                    reported: false,
                 }),
                 active: AtomicBool::new(false),
                 compiled: Mutex::new(Some(c)),
@@ -485,7 +460,7 @@ impl ScriptHost {
         let mut claimed = Vec::new();
         for slot in slots.iter() {
             let name = &slot.info.name;
-            if !restore.active.contains(name) || slot.failed() {
+            if !restore.active.contains(name) {
                 continue;
             }
             match self.claim_for(slot) {
@@ -495,7 +470,7 @@ impl ScriptHost {
                     env.recorder.event(
                         "runtime",
                         events::SCRIPT_DEACTIVATED,
-                        serde_json::json!({"script": name, "by": "failure", "error": e.to_string()}),
+                        serde_json::json!({"script": name, "by": "resume", "error": e.to_string()}),
                     );
                 }
             }
@@ -580,9 +555,9 @@ impl ScriptHost {
             // `status` before `timers`.
             let mut st = lock(&slot.status);
             st.state = ScriptState::Idle;
-            st.failed = None;
-            st.consecutive = 0;
             st.last_error = None;
+            st.reported = false;
+            slot.suspect.store(false, Ordering::SeqCst);
             *lock(&slot.timers) = timers;
             slot.active.store(true, Ordering::SeqCst);
         }
@@ -796,10 +771,7 @@ impl ScriptHost {
             let _ = h.join();
         }
         for s in slots.iter() {
-            let mut st = lock(&s.status);
-            if st.failed.is_none() {
-                st.state = ScriptState::Loaded;
-            }
+            lock(&s.status).state = ScriptState::Loaded;
         }
     }
 
@@ -830,8 +802,7 @@ impl ScriptHost {
     }
 
     /// Pauses the run (device faulted / absent, HAL down): no new handler
-    /// runs start; a run in progress finishes (its failures do not count
-    /// towards `Failed`). State and timers are kept.
+    /// runs start; a run in progress finishes. State and timers are kept.
     ///
     /// Handler deadlines are suspended while paused: a handler blocked on the
     /// HAL during the outage is not failed for overrunning; on `resume` its
@@ -908,7 +879,6 @@ impl ScriptHost {
                     options: exports_of(&i.decl, true),
                     timers: Vec::new(),
                     last_run: None,
-                    consecutive_failures: 0,
                     last_error: None,
                 })
                 .collect();
@@ -927,7 +897,6 @@ impl ScriptHost {
                     options: exports_of(&s.info.decl, true),
                     timers,
                     last_run: st.last_run.clone(),
-                    consecutive_failures: st.consecutive,
                     last_error: st.last_error.clone(),
                 }
             })
@@ -974,9 +943,6 @@ impl ScriptHost {
                 if !t.last_run.is_empty() {
                     r.last_runs.insert(n.clone(), t.last_run.clone());
                 }
-            }
-            if let Some(e) = &lock(&s.status).failed {
-                r.failed.insert(n, e.clone());
             }
         }
         r
@@ -1086,9 +1052,7 @@ fn deactivate_slot(env: &Env, slot: &Slot, by: &str) -> bool {
     let released = env.store.release_all(&slot.ctx.owner);
     {
         let mut st = lock(&slot.status);
-        if st.failed.is_none() {
-            st.state = ScriptState::Inactive;
-        }
+        st.state = ScriptState::Inactive;
         lock(&slot.timers).timers.clear();
     }
     if let Some(hw) = &env.hardware {
@@ -1119,36 +1083,25 @@ fn reset_memory(env: &Env, slot: &Slot) {
     }
 }
 
-fn fail(env: &Env, slot: &Slot, error: String) {
-    {
-        let mut st = lock(&slot.status);
-        if st.failed.is_some() {
-            return;
-        }
-        st.failed = Some(error.clone());
-        st.state = ScriptState::Failed {
-            error: error.clone(),
-        };
-    }
-    let was_active = slot.active.swap(false, Ordering::SeqCst);
-    let name = &slot.info.name;
-    tracing::error!(script = %name, "script failed: {error}");
-    env.health.set_healthy(&slot.ctx.owner, false);
-    let released = env.store.release_all(&slot.ctx.owner);
+/// A failed run: the diagnostic "last run failed" on the script's status
+/// (cleared by its next successful run), a `script_error` event and the
+/// alert. The script stays active; nothing is released or reset.
+fn report_failure(env: &Env, slot: &Slot, handler: &str, e: &ScriptError) {
+    lock(&slot.status).last_error = Some(ScriptErrorInfo {
+        message: e.message.clone(),
+        handler: Some(handler.to_string()),
+        line: e.line,
+        column: e.column,
+        at: env.clock.wall(),
+    });
+    tracing::warn!(script = %slot.info.name, %handler, "handler failed: {e}");
     env.recorder.event(
-        "runtime",
-        events::SCRIPT_FAILED,
-        serde_json::json!({"script": name, "error": error, "released": released}),
+        &slot.info.name,
+        events::SCRIPT_ERROR,
+        serde_json::json!({
+            "script": slot.info.name, "handler": handler, "error": e.to_string(),
+        }),
     );
-    reset_memory(env, slot);
-    if was_active {
-        env.recorder.event(
-            "runtime",
-            events::SCRIPT_DEACTIVATED,
-            serde_json::json!({"script": name, "by": "failure"}),
-        );
-    }
-    slot.ctx.request_stop();
 }
 
 enum Next {
@@ -1173,7 +1126,7 @@ fn script_thread(
     loop {
         slot.set_phase(Phase::Busy(env.clock.now()), &monitor);
         slot.ctx.wake.clear();
-        if slot.ctx.stopped() || slot.failed() || !slot.is_active() {
+        if slot.ctx.stopped() || !slot.is_active() {
             break;
         }
         let next = {
@@ -1191,7 +1144,26 @@ fn script_thread(
             }
         };
         match next {
-            Next::Run(f) => run_handler(&env, &slot, &all, &mut c, f, &monitor),
+            Next::Run(f) => {
+                // A panic outside the native functions (those are caught
+                // where they are called) ends the run, not the thread.
+                let h = f.handler.clone();
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_handler(&env, &slot, &all, &mut c, f, &monitor)
+                }));
+                if let Err(p) = r {
+                    let msg = p
+                        .downcast_ref::<&str>()
+                        .map(|s| s.to_string())
+                        .or_else(|| p.downcast_ref::<String>().cloned())
+                        .unwrap_or_default();
+                    slot.ctx.end_run();
+                    lock(&slot.ctx.state).rollback();
+                    let e = ScriptError { message: format!("panic in the runtime: {msg}"), line: None, column: None };
+                    report_failure(&env, &slot, &h, &e);
+                    lock(&slot.status).state = ScriptState::Idle;
+                }
+            }
             Next::Wait(at) => {
                 slot.set_phase(Phase::Waiting(at), &monitor);
                 env.clock.wait_until(at, Some(&slot.ctx.wake));
@@ -1252,7 +1224,7 @@ fn deliver_into(t: &mut Timers, target: &Slot, name: &str, time: f64) -> bool {
 /// each subscriber's queue is updated on its own.
 fn publish(all: &[Arc<Slot>], name: &str, time: f64) {
     for target in all {
-        if !target.is_active() || target.failed() || target.ctx.stopped() {
+        if !target.is_active() || target.ctx.stopped() {
             continue;
         }
         let any = deliver_into(&mut lock(&target.timers), target, name, time);
@@ -1383,11 +1355,11 @@ fn run_handler(
     ctx.begin_run(&f.handler, Some((start + len, len)));
     monitor.sig.raise();
 
-    let paused_before = env.paused.load(Ordering::SeqCst);
     slot.set_phase(Phase::Handler, monitor);
     let res = c.call(&f.handler, ev_map(&f));
     slot.set_phase(Phase::Busy(env.clock.now()), monitor);
     let effects = ctx.end_run();
+    monitor.sig.raise(); // the run no longer has a deadline
     let self_deactivate = effects.deactivate;
     // A run's effects apply together, and only if it succeeds: the state
     // (checked first), the device-variable writes (all or nothing, one store
@@ -1415,11 +1387,6 @@ fn run_handler(
         // with this commit for `snapshot`.
         let me = all.iter().position(|s| std::ptr::eq(&**s, slot));
         let publish = !effects.emits.is_empty() && me.is_some();
-        // The failed flags are read BEFORE any `timers` lock is taken: `failed()`
-        // locks `status`, and `status` is ordered before `timers` (`status()`
-        // takes them in that order; the reverse is an AB-BA deadlock).
-        let failed: Vec<bool> =
-            if publish { all.iter().map(|s| s.failed()).collect() } else { Vec::new() };
         let mut ts: Vec<MutexGuard<'_, Timers>> = if publish {
             all.iter().map(|s| lock(&s.timers)).collect()
         } else {
@@ -1438,9 +1405,6 @@ fn run_handler(
             for (name, d, at) in &effects.emits {
                 let time = exp - (mono - *at).as_secs_f64() + d;
                 for (k, target) in all.iter().enumerate() {
-                    if failed[k] {
-                        continue;
-                    }
                     if deliver_into(&mut ts[k], target, name, time) {
                         woken.push(k);
                     }
@@ -1469,48 +1433,17 @@ fn run_handler(
         Ok(()) => {
             // Lock order: `status` before `timers` (see `status()`); never
             // take `status` while holding `timers`.
-            lock(&slot.status).consecutive = 0;
+            let mut st = lock(&slot.status);
+            st.last_error = None;
         }
         Err(e) => {
             lock(&ctx.state).rollback();
-            let deadline = ctx.deadline_hit.load(Ordering::SeqCst);
-            if slot.failed() {
-                // Failed by the monitor meanwhile.
-            } else if deadline {
-                fail(env, slot, e.message.clone());
-            } else if ctx.stopped() {
+            if ctx.stopped() && !ctx.deadline_hit.load(Ordering::SeqCst) {
                 // A stop interrupted the run: not a failure.
             } else {
-                let paused = paused_before || env.paused.load(Ordering::SeqCst);
-                let consecutive = {
-                    let mut st = lock(&slot.status);
-                    if !paused {
-                        st.consecutive += 1;
-                    }
-                    st.last_error = Some(ScriptErrorInfo {
-                        message: e.message.clone(),
-                        handler: Some(f.handler.clone()),
-                        line: e.line,
-                        column: e.column,
-                        at: env.clock.wall(),
-                    });
-                    st.consecutive
-                };
-                tracing::warn!(script = %slot.info.name, handler = %f.handler, "handler failed: {e}");
-                env.recorder.event(
-                    &slot.info.name,
-                    events::SCRIPT_ERROR,
-                    serde_json::json!({
-                        "script": slot.info.name, "handler": f.handler,
-                        "error": e.to_string(), "consecutive": consecutive,
-                    }),
-                );
-                if consecutive >= env.limits.max_failures {
-                    fail(
-                        env,
-                        slot,
-                        format!("{consecutive} consecutive failed runs; last: {e}"),
-                    );
+                let reported = std::mem::take(&mut lock(&slot.status).reported);
+                if !reported {
+                    report_failure(env, slot, &f.handler, &e);
                 }
             }
         }
@@ -1524,13 +1457,23 @@ fn run_handler(
     {
         let mut st = lock(&slot.status);
         st.last_run = Some(run.clone());
-        if st.failed.is_none() && slot.is_active() {
+        st.reported = false;
+        if slot.is_active() {
             st.state = ScriptState::Idle;
         }
     }
     env.recorder.run_finished(&slot.info.name, &run);
 }
 
+/// The monitor: watches the script threads. A run over its deadline ends
+/// itself at its next runtime call (see `ScriptCtx::check_deadline`); the
+/// monitor additionally reports it at once, so the UI shows it even while the
+/// thread is blocked in a native call, and marks the owner unhealthy for as
+/// long as the run has not returned (the outputs are then no longer renewed
+/// and the HAL's lease and TTL make them safe; they are re-applied when the
+/// run returns). A thread that cannot be cancelled, i.e. still inside the run
+/// `stall` after its deadline, or without progress outside a handler for
+/// `stall`, is wedged: `Env::wedged` is called (the process restarts).
 fn monitor_thread(
     env: Arc<Env>,
     slots: Arc<Vec<Arc<Slot>>>,
@@ -1539,66 +1482,98 @@ fn monitor_thread(
 ) {
     let _p = env.clock.participant("script-monitor");
     let _ = registered.send(());
+    let stall = env.limits.stall;
+    let mut wedged = vec![false; slots.len()];
     loop {
         m.sig.clear();
         if m.stop.load(Ordering::SeqCst) {
             break;
         }
         let now = env.clock.now();
-        let mut earliest = None;
-        let mut overdue = Vec::new();
-        for s in slots.iter() {
-            if !s.is_active() || s.failed() {
+        let mut earliest: Option<chibio_clock::MonoTime> = None;
+        let mut consider = |t: chibio_clock::MonoTime| {
+            if earliest.is_none_or(|e| t < e) {
+                earliest = Some(t);
+            }
+        };
+        for (k, s) in slots.iter().enumerate() {
+            if !s.is_active() || s.ctx.stopped() {
                 continue;
             }
-            let r = lock(&s.ctx.run);
-            // A paused run's deadlines are suspended (see `pause`).
-            if let Some(d) = r.deadline.filter(|_| !env.paused.load(Ordering::SeqCst)) {
+            // The run's deadline (suspended while paused).
+            let mut suspect = false;
+            let mut wedge: Option<String> = None;
+            // Read under the run lock, acted on after it is released
+            // (`status` is never taken inside `run`).
+            let (overdue, handler) = {
+                let r = lock(&s.ctx.run);
+                let paused = env.paused.load(Ordering::SeqCst);
+                let od = r.deadline.filter(|_| !paused).map(|d| {
+                    let msg = format!(
+                        "handler '{}' exceeded its deadline of {} s",
+                        r.handler,
+                        r.deadline_len.as_secs_f64()
+                    );
+                    (d, msg)
+                });
+                (od, r.handler.clone())
+            };
+            if let Some((d, msg)) = overdue {
                 if now >= d {
-                    overdue.push((
-                        s.clone(),
-                        format!(
-                            "handler '{}' exceeded its deadline of {} s",
-                            r.handler,
-                            r.deadline_len.as_secs_f64()
-                        ),
-                    ));
-                } else if earliest.is_none_or(|e| d < e) {
-                    earliest = Some(d);
+                    suspect = true;
+                    s.ctx.deadline_hit.store(true, Ordering::SeqCst);
+                    let first = !std::mem::replace(&mut lock(&s.status).reported, true);
+                    if first {
+                        let e = ScriptError { message: msg.clone(), line: None, column: None };
+                        report_failure(&env, s, &handler, &e);
+                    }
+                    if now >= d + stall {
+                        wedge = Some(format!("{msg} and cannot be terminated"));
+                    } else {
+                        consider(d + stall);
+                    }
+                } else {
+                    consider(d);
                 }
             }
-        }
-        for (s, msg) in overdue {
-            s.ctx.deadline_hit.store(true, Ordering::SeqCst);
-            fail(&env, &s, msg);
-        }
-        // Liveness of the script threads themselves.
-        let mut stalled = Vec::new();
-        for s in slots.iter() {
+            // Liveness of the script thread outside handlers.
             let phase = *lock(&s.phase);
-            if !s.is_active() || s.failed() || s.ctx.stopped() {
-                continue;
-            }
             let limit = match phase {
                 Phase::Ended => {
-                    stalled.push((s.clone(), "the script thread ended unexpectedly".to_string()));
-                    continue;
+                    wedge.get_or_insert_with(|| "the script thread ended unexpectedly".to_string());
+                    None
                 }
-                Phase::Busy(since) => since + STALL,
-                Phase::Waiting(Some(due)) => due + STALL,
-                Phase::Waiting(None) | Phase::Handler => continue,
+                Phase::Busy(since) => Some(since + stall),
+                Phase::Waiting(Some(due)) => Some(due + stall),
+                Phase::Waiting(None) | Phase::Handler => None,
             };
-            if now >= limit {
-                stalled.push((
-                    s.clone(),
-                    format!("the script thread made no progress for {} s ({phase:?})", STALL.as_secs()),
-                ));
-            } else if earliest.is_none_or(|e| limit < e) {
-                earliest = Some(limit);
+            if let Some(l) = limit {
+                if now >= l {
+                    wedge.get_or_insert_with(|| {
+                        format!("the script thread made no progress for {} s ({phase:?})", stall.as_secs())
+                    });
+                } else {
+                    consider(l);
+                }
             }
-        }
-        for (s, msg) in stalled {
-            fail(&env, &s, msg);
+            if let Some(msg) = wedge {
+                suspect = true;
+                if !wedged[k] {
+                    wedged[k] = true;
+                    let e = ScriptError { message: format!("script wedged: {msg}"), line: None, column: None };
+                    report_failure(&env, s, &handler, &e);
+                    env.health.set_healthy(&s.ctx.owner, false);
+                    (env.wedged)(&format!("script {}: {msg}", s.info.name));
+                }
+            }
+            if suspect {
+                if !s.suspect.swap(true, Ordering::SeqCst) {
+                    env.health.set_healthy(&s.ctx.owner, false);
+                }
+            } else if s.suspect.swap(false, Ordering::SeqCst) {
+                wedged[k] = false;
+                env.health.set_healthy(&s.ctx.owner, true);
+            }
         }
         env.clock.wait_until(earliest, Some(&m.sig));
     }

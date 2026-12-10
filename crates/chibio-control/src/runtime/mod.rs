@@ -25,12 +25,12 @@
 //! while a script computes.
 //!
 //! # Liveness
-//! A script's owner entry in the adapters' [`HealthRegistry`] is healthy
-//! while it runs normally. A run over its deadline, or `max_failures`
-//! consecutive failed runs, make the script `Failed`: unhealthy, ownership
-//! released (outputs go safe), `script_failed` event, thread ends. Other
-//! scripts are unaffected. Panics in native functions are caught and become
-//! script errors.
+//! A failed run (error, deadline, budget) is diagnostic only: the script
+//! stays active and its handlers keep being invoked. The monitor reports a
+//! run over its deadline at once and marks the owner unhealthy until the run
+//! returns. A thread that cannot be cancelled is wedged: `RuntimeEnv::wedged`
+//! is called (default: the process exits and is respawned).
+//! Panics in native functions are caught and become script errors.
 
 mod convert;
 mod engine;
@@ -72,8 +72,10 @@ pub struct Limits {
     pub max_state_bytes: usize,
     /// Deadline of an `after` handler run (an `every` run's is its period).
     pub after_deadline: Duration,
-    /// Consecutive failed runs before the script is `Failed`.
-    pub max_failures: u32,
+    /// How long a script thread may make no progress (a run that cannot be
+    /// terminated after its deadline, or a thread busy or late outside a
+    /// handler) before the script counts as wedged ([`RuntimeEnv::wedged`]).
+    pub stall: Duration,
     /// Shortest `every(p)`.
     pub min_period_s: f64,
 }
@@ -87,7 +89,7 @@ impl Default for Limits {
             max_collection_len: 10_000,
             max_state_bytes: 256 * 1024,
             after_deadline: Duration::from_secs(600),
-            max_failures: 3,
+            stall: Duration::from_secs(30),
             min_period_s: 1.0,
         }
     }
@@ -166,7 +168,16 @@ pub struct RuntimeEnv {
     /// Backs `clock_confirmed()` (the supervisor's trust state, docs/design.md, "Clock trust").
     pub clock_confirmed: Arc<dyn Fn() -> bool + Send + Sync>,
     pub limits: Limits,
+    /// Called (once per wedged script, from the monitor thread) with a
+    /// description when a script thread is wedged and cannot be cancelled.
+    /// The default logs and exits the process (non-zero) so that the
+    /// supervisor respawns it and the run resumes from the checkpoint.
+    pub wedged: Arc<dyn Fn(&str) + Send + Sync>,
 }
+
+/// Exit code of a reactor process that restarts itself because a script
+/// thread is wedged.
+pub const EXIT_WEDGED: i32 = 70;
 
 impl RuntimeEnv {
     /// An environment without hardware, recording nothing, clock confirmed,
@@ -180,7 +191,16 @@ impl RuntimeEnv {
             recorder: Arc::new(NullRecorder),
             clock_confirmed: Arc::new(|| true),
             limits: Limits::default(),
+            wedged: Arc::new(|what| {
+                tracing::error!("{what}: restarting the process");
+                std::process::exit(EXIT_WEDGED);
+            }),
         }
+    }
+
+    pub fn with_wedged(mut self, f: Arc<dyn Fn(&str) + Send + Sync>) -> Self {
+        self.wedged = f;
+        self
     }
 
     pub fn with_hardware(mut self, hw: Arc<Hardware>) -> Self {
@@ -245,6 +265,7 @@ pub(crate) struct Env {
     pub recorder: Arc<dyn Recorder>,
     pub clock_confirmed: Arc<dyn Fn() -> bool + Send + Sync>,
     pub limits: Limits,
+    pub wedged: Arc<dyn Fn(&str) + Send + Sync>,
     pub timeline: Timeline,
     pub paused: AtomicBool,
 }
@@ -263,6 +284,7 @@ impl Env {
             recorder: e.recorder,
             clock_confirmed: e.clock_confirmed,
             limits: e.limits,
+            wedged: e.wedged,
             paused: AtomicBool::new(false),
         })
     }

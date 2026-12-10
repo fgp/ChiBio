@@ -134,11 +134,7 @@ fn write_checks_become_script_errors() {
     let src = format!(
         "own([\"heater\"]);\noption(\"mode\", #{{ default: \"a\" }});\nstate.n = 0;\nstate.f = 0;\n{src}"
     );
-    let limits = Limits {
-        max_failures: 100,
-        ..Limits::default()
-    };
-    let h2 = harness_with(limits, true);
+    let h2 = harness();
     h2.set_api("stir.level", 0.5);
     h2.run(&[("w", &src)]);
     h2.adv(cases.len() as f64);
@@ -147,7 +143,7 @@ fn write_checks_become_script_errors() {
     for ((_, want), got) in cases.iter().zip(&errs) {
         assert!(got.contains(want), "want {want:?}, got {got:?}");
     }
-    assert!(!h2.failed("w"));
+    assert!(h2.active("w"));
     drop(h);
 }
 
@@ -186,7 +182,7 @@ fn state_mutation_in_place_and_commit() {
     assert_eq!(s["m"], serde_json::json!({"x": 3}));
     assert_eq!(s["c"], 2);
     assert_eq!(h.errors("m"), vec!["fail second (line 9, column 35)".to_string()]);
-    assert_eq!(h.status("m").consecutive_failures, 0);
+    assert!(h.active("m"));
 }
 
 #[test]

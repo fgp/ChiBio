@@ -140,7 +140,7 @@ use chibio_api::control::{
     ScriptSource as ApiScriptSource, ScriptSpec,
 };
 use chibio_api::data::{
-    PersistedScriptState, Record, RunCheckpoint, SCHEMA_VERSION, ScriptStateFile, VarsFile,
+    Record, RunCheckpoint, SCHEMA_VERSION, ScriptStateFile, VarsFile,
     events,
 };
 use chibio_api::hal::{Controller, LedVersion, Reactor, ReactorInfo, ReactorState};
@@ -166,6 +166,8 @@ use trust::ClockTrustSource;
 
 /// How long a clean shutdown waits for the lifecycle lock.
 const SHUTDOWN_LIFE_WAIT: Duration = Duration::from_secs(10);
+/// How long the final write before a restart for a wedged script may take.
+const WEDGE_COMMIT_WAIT: Duration = Duration::from_secs(10);
 
 /// How often the readable name is re-read from the experiment database.
 const NAME_REFRESH: Duration = Duration::from_secs(30);
@@ -324,6 +326,9 @@ pub(crate) struct Inner {
     shutting_down: AtomicBool,
     started: MonoTime,
     names_at: Mutex<Option<MonoTime>>,
+    /// How the process leaves after the final write for a wedged script
+    /// ([`Inner::restart_for_wedged`]); replaceable by tests.
+    wedge_exit: Mutex<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// One reactor's coordinator. See the module docs.
@@ -389,11 +394,20 @@ impl Coordinator {
         sink.set_slot(info.as_ref().and_then(|i| i.slot));
         let trusted = Arc::new(AtomicBool::new(trust_src.trust().is_trusted()));
         let t2 = trusted.clone();
+        // Filled in once `Inner` exists (the runtime is built before it).
+        let wedge_cell: Arc<std::sync::OnceLock<std::sync::Weak<Inner>>> = Arc::default();
+        let wc = wedge_cell.clone();
+        let wedge_hook: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |what| {
+            if let Some(i) = wc.get().and_then(|w| w.upgrade()) {
+                i.restart_for_wedged(what);
+            }
+        });
         let env = RuntimeEnv::new(store.clone(), clock.clone(), health)
             .with_hardware(hw.clone())
             .with_recorder(Arc::new(RunRecorder { sink: sink.clone() }))
             .with_clock_confirmed(Arc::new(move || t2.load(Ordering::SeqCst)))
-            .with_limits(cfg.limits.clone());
+            .with_limits(cfg.limits.clone())
+            .with_wedged(wedge_hook.clone());
         let host = ScriptHost::new(env);
         subscribe_ownership(&store, &sink);
         let exps = ExperimentStore::new(Layout::new(&cfg.data_dir), Io::new(), clock.clone());
@@ -437,8 +451,10 @@ impl Coordinator {
             shutting_down: AtomicBool::new(false),
             started: clock.now(),
             names_at: Mutex::new(None),
+            wedge_exit: Mutex::new(Arc::new(|| std::process::exit(crate::runtime::EXIT_WEDGED))),
             cfg,
         });
+        let _ = wedge_cell.set(Arc::downgrade(&inner));
         let adt = adapters.spawn();
         let i2 = inner.clone();
         let (reg_tx, reg_rx) = std::sync::mpsc::channel::<()>();
@@ -495,6 +511,12 @@ impl Coordinator {
     pub fn shutdown(&self) {
         self.inner.shutdown_run(SHUTDOWN_LIFE_WAIT);
         self.stop_threads();
+    }
+
+    /// Replaces the process exit after the final write for a wedged script
+    /// (tests).
+    pub fn set_wedge_exit(&self, f: Arc<dyn Fn() + Send + Sync>) {
+        *lock(&self.inner.wedge_exit) = f;
     }
 
     /// Releases every lease now, without waiting for anything but the
@@ -1283,16 +1305,6 @@ impl Inner {
                 .map(|(k, v)| (k.clone(), v.state.clone()))
                 .collect(),
             timers: cp.data.run.timers.clone(),
-            failed: cp
-                .data
-                .run
-                .scripts
-                .iter()
-                .filter_map(|(k, v)| match v {
-                    PersistedScriptState::Failed { error } => Some((k.clone(), error.clone())),
-                    PersistedScriptState::Active => None,
-                })
-                .collect(),
             active: cp.data.run.active.clone(),
             last_runs: cp.data.run.last_runs.clone(),
             values: cp.data.vars.values.clone(),
@@ -1539,7 +1551,7 @@ impl Inner {
         };
         let run = &mut cp.data.run;
         if let Some(n) = only
-            && !run.scripts.contains_key(n)
+            && !run.timers.contains_key(n)
         {
             return Err(ControlError::NotFound {
                 what: format!("script '{n}'"),
@@ -1553,6 +1565,53 @@ impl Inner {
         run.active = active;
         self.sink.mark_dirty();
         Ok(())
+    }
+
+    /// A script thread is wedged and cannot be cancelled: write what there
+    /// is (records, events, a forced checkpoint with the scripts' last
+    /// committed `state` and persist; the wedged run's own effects are
+    /// discarded as ever), let go of the outputs, and leave for the
+    /// supervisor to respawn the process (the run resumes from the
+    /// checkpoint). The write does not wait for the wedged thread (no
+    /// `host.stop()`), and everything that might touch a lock it holds runs
+    /// on a helper thread with a bound: past it the process leaves anyway.
+    fn restart_for_wedged(self: &Arc<Self>, what: &str) {
+        tracing::error!("{what}: saving, then restarting the process");
+        let me = self.clone();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let spawned = std::thread::Builder::new().name("wedge-save".into()).spawn(move || {
+            me.shutting_down.store(true, Ordering::SeqCst);
+            me.sink.set_samples(false);
+            let t0 = Instant::now();
+            loop {
+                if let Some(mut life) = lock_try(&me.life) {
+                    let _ = me.persist(&mut life, true, None);
+                    break;
+                }
+                if t0.elapsed() >= WEDGE_COMMIT_WAIT {
+                    tracing::error!("wedged script: the lifecycle lock is busy; no checkpoint");
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if let Err(e) = me.sink.flush() {
+                tracing::error!("final flush: {e}");
+            }
+            let _ = tx.send(());
+        });
+        if spawned.is_ok() && rx.recv_timeout(WEDGE_COMMIT_WAIT * 2).is_err() {
+            tracing::error!("wedged script: saving did not finish in time; leaving anyway");
+        }
+        // Outputs go safe now (bounded: waits for the adapters' current call).
+        let me = self.clone();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let _ = std::thread::Builder::new().name("release".into()).spawn(move || {
+            me.adapters.shutdown();
+            let _ = tx.send(());
+        });
+        let _ = rx.recv_timeout(Duration::from_secs(5));
+        let exit = lock(&self.wedge_exit).clone();
+        exit();
     }
 
     fn shutdown_run(&self, wait: Duration) {
@@ -1654,7 +1713,7 @@ impl Inner {
         host_started: bool,
         over: Option<BTreeMap<VarName, Value>>,
     ) -> Option<CheckpointData> {
-        let names: Vec<String> = run.config.as_ref()?.scripts.iter().map(|s| s.name.clone()).collect();
+        run.config.as_ref()?;
         let over_values = over;
         let state_files =
             |states: &BTreeMap<String, serde_json::Map<String, serde_json::Value>>| {
@@ -1689,7 +1748,6 @@ impl Inner {
                         last_flushed_seq: 0,
                         timers: snap.timers.clone(),
                         last_runs: snap.last_runs.clone(),
-                        scripts: snap.persisted_scripts(&names),
                     },
                     vars: VarsFile {
                         schema: SCHEMA_VERSION,

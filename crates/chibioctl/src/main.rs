@@ -293,7 +293,7 @@ enum ReactorCmd {
         /// clock_unresolved); repeatable.
         #[arg(long)]
         kind: Vec<String>,
-        /// Only these events (script_failed, ...); repeatable.
+        /// Only these events (script_error, ...); repeatable.
         #[arg(long)]
         event: Vec<String>,
         /// Only records of these sources (a script, runtime, manual, hal);
@@ -982,13 +982,12 @@ fn reactor(ctx: &Ctx, device: &str, cmd: ReactorCmd) -> Result<bool> {
                 }
                 for sc in &s.scripts {
                     println!(
-                        "  script {:<12} {:<12} failures {}{}",
+                        "  script {:<12} {:<12}{}",
                         sc.name,
                         fmt::script_state(&sc.state),
-                        sc.consecutive_failures,
                         sc.last_error
                             .as_ref()
-                            .map(|e| format!("  last error: {}", e.message))
+                            .map(|e| format!("  LAST RUN FAILED: {}", e.message))
                             .unwrap_or_default()
                     );
                 }

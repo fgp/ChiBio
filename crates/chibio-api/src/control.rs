@@ -169,9 +169,6 @@ pub enum ScriptState {
     Idle,
     /// Running a handler (possibly inside `sleep` or a measurement).
     InHandler { handler: String, since: EpochMs },
-    /// Inactive after repeated failures or a deadline miss; its resources
-    /// were released. Activating it again clears the failure.
-    Failed { error: String },
 }
 
 /// One timer of a script.
@@ -197,7 +194,9 @@ pub struct ScriptStatus {
     pub options: Vec<VarName>,
     pub timers: Vec<TimerStatus>,
     pub last_run: Option<HandlerRun>,
-    pub consecutive_failures: u32,
+    /// Diagnostic only: set while the script's last run failed (also a run
+    /// terminated at its deadline, or a wedged script that was restarted);
+    /// cleared by the next successful run. The script stays active.
     pub last_error: Option<ScriptErrorInfo>,
 }
 
@@ -467,7 +466,7 @@ pub struct RecordFilter {
     /// Record kinds: `sample`, `event`, `clock_confirmed`, `clock_unresolved`.
     #[serde(default)]
     pub kinds: Vec<String>,
-    /// Event names (`script_failed`, ...); only event records have one.
+    /// Event names (`script_error`, ...); only event records have one.
     #[serde(default)]
     pub events: Vec<String>,
     /// The record's `source` (a script name, `runtime`, `manual`, `hal`, ...).

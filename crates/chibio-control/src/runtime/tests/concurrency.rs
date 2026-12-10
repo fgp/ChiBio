@@ -57,7 +57,7 @@ fn shift_is_atomic_with_timer_evaluation() {
         for k in 1..=400 {
             h.adv(1.0);
             // After k s: `run` fired at 0, 2, .. and `later` at 1, 3, ..
-            assert!(!h.failed("t"), "script failed at {k} s: {:?}", h.status("t").state);
+            assert!(!h.failed("t"), "run failed at {k} s: {:?}", h.status("t").last_error);
             let s = h.state("t");
             let (runs, laters) = (s["runs"].as_i64().unwrap(), s["laters"].as_i64().unwrap());
             assert_eq!(runs, k / 2 + 1, "runs at {k} s");
@@ -269,40 +269,46 @@ fn hooked(on_finish: impl Fn(&Arc<dyn Clock>) + Send + Sync + 'static) -> H {
     })
 }
 
-fn failed_error(h: &H, script: &str) -> String {
-    match h.status(script).state {
-        ScriptState::Failed { error } => error,
-        s => panic!("{script} not failed: {s:?}"),
-    }
-}
-
 #[test]
-fn script_thread_that_ends_unexpectedly_is_failed_and_released() {
-    // The panic ends the script thread outside a handler.
+fn panic_in_a_run_is_contained_and_the_script_stays_active() {
+    // The panic (here: in the recorder, on the script thread) ends the run,
+    // not the thread: the script is marked "last run failed" and carries on.
     let h = hooked(|_| panic!("injected script thread panic"));
     h.run(&[
         ("w", HEATER),
         ("good", r#"on(every(10.0), "run"); state.n = 0; fn run(ev) { state.n += 1; }"#),
     ]);
     h.settle();
-    assert!(failed_error(&h, "w").contains("ended unexpectedly"));
-    assert!(!h.healthy("w"));
-    assert_eq!(h.store.owner_of("heater"), Some(Owner::None));
-    assert_eq!(h.f("heater.duty"), 0.0);
+    assert!(h.errors("w")[0].contains("injected script thread panic"), "{:?}", h.errors("w"));
+    assert!(h.failed("w"));
+    assert!(h.active("w"));
+    assert!(h.healthy("w"));
+    assert_eq!(h.store.owner_of("heater"), Some(Owner::Script("w".into())));
+    h.adv(5.0);
+    assert!(!h.failed("w"), "the next successful run clears the diagnostic");
+    assert!(h.wedged.lock().unwrap().is_empty());
     assert!(!h.failed("good"));
 }
 
 #[test]
-fn script_thread_stalled_outside_a_handler_is_failed_and_released() {
+fn script_thread_stalled_outside_a_handler_is_wedged() {
     // The thread sleeps (on the virtual clock) after its handler, outside
-    // any handler deadline.
+    // any handler deadline: nothing can cancel it, so the runtime calls its
+    // wedge hook (the process restarts). The script is not deactivated and
+    // its ownership is not released; its outputs stop being renewed.
     let h = hooked(|clock| clock.sleep(Duration::from_secs(3600)));
     h.run(&[("w", HEATER)]);
     h.adv(25.0);
-    assert!(!h.failed("w"));
+    assert!(h.wedged.lock().unwrap().is_empty());
+    assert!(h.healthy("w"));
     h.adv(10.0);
-    assert!(failed_error(&h, "w").contains("no progress"));
+    let w = h.wedged.lock().unwrap().clone();
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].contains("script w") && w[0].contains("no progress"), "{w:?}");
     assert!(!h.healthy("w"));
-    assert_eq!(h.store.owner_of("heater"), Some(Owner::None));
-    assert_eq!(h.f("heater.duty"), 0.0);
+    assert!(h.active("w"));
+    assert!(h.status("w").last_error.unwrap().message.contains("wedged"));
+    assert_eq!(h.store.owner_of("heater"), Some(Owner::Script("w".into())));
+    h.adv(100.0);
+    assert_eq!(h.wedged.lock().unwrap().len(), 1, "once per wedge");
 }

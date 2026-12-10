@@ -184,7 +184,7 @@ fn reactor_control_every_method() {
         before_seq: Some(0),
         filter: chibio_api::control::RecordFilter {
             kinds: vec!["event".into()],
-            events: vec!["script_failed".into()],
+            events: vec!["script_error".into()],
             sources: vec!["runtime".into()],
         },
         ..Default::default()

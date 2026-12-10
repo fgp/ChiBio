@@ -11,7 +11,7 @@
 .ov-dot-label { display: inline-flex; align-items: center; gap: 5px; }
 .ov-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--off); display: inline-block; }
 .ov-dot.on { background: var(--ok); }
-.ov-dot.failed { background: var(--bad); }
+.ov-dot.errored { background: var(--bad); }
 .ov-alerts { margin: 0; padding-left: 18px; color: var(--warn); font-size: .9rem; }
 .ov-empty { text-align: center; padding: 32px 16px; }
 .ov-empty .btn { display: inline-flex; align-items: center; }

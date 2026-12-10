@@ -43,6 +43,8 @@ pub(super) struct H {
     pub rec: Arc<MemoryRecorder>,
     pub adapters: Arc<RawAdapters>,
     pub host: ScriptHost,
+    /// What `RuntimeEnv::wedged` was called with (the process would exit).
+    pub wedged: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 pub(super) fn harness() -> H {
@@ -99,7 +101,10 @@ pub(super) fn harness_full(
     let hw = Hardware::new(reactor.clone(), store.clone(), c.clone(), ad.clone());
     let adapters = ad.clone();
     let wrapped = wrap(rec.clone(), c.clone());
+    let wedged: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let w2 = wedged.clone();
     let env = RuntimeEnv::new(store.clone(), c, health.clone())
+        .with_wedged(Arc::new(move |what| w2.lock().unwrap().push(what.to_string())))
         .with_hardware(hw)
         .with_recorder(wrapped)
         .with_limits(limits)
@@ -112,6 +117,7 @@ pub(super) fn harness_full(
         rec,
         adapters,
         host: ScriptHost::new(env),
+        wedged,
     }
 }
 
@@ -175,8 +181,14 @@ impl H {
             .unwrap()
     }
 
+    /// The diagnostic "last run failed" is set.
     pub fn failed(&self, script: &str) -> bool {
-        matches!(self.status(script).state, ScriptState::Failed { .. })
+        self.status(script).last_error.is_some()
+    }
+
+    /// The script is switched on.
+    pub fn active(&self, script: &str) -> bool {
+        matches!(self.status(script).state, ScriptState::Idle | ScriptState::InHandler { .. })
     }
 
     pub fn errors(&self, script: &str) -> Vec<String> {

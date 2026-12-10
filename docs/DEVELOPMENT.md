@@ -275,7 +275,7 @@ with the HAL's test profile; activating a script that owns the heater needs
 every temperature set-point ≤ 35 (set it first with `reactor set`). `--no-test-limits` is refused unless the
 HAL runs the production profile. `script test` runs the whole reactor
 runtime on an in-process simulator and virtual clock (hours in seconds) and
-exits 1 if a script failed or logged errors. At present a script that
+exits 1 if a run failed or a script logged errors. At present a script that
 needs `cycle` cannot be tested this way, and `--with-std` does not work
 (`cycle` needs `od_calibration`, and every attached script is activated at
 once): see [openissues.md](openissues.md), "`chibioctl script test

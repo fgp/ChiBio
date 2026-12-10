@@ -34,7 +34,7 @@ watchdog behave as the simulator assumes.
 
 Observation in every case: exports and options (`H::get` / `ReactorClient`
 vars), records and events (`MemoryRecorder` / `records`), script status
-(`status`, `script_error`, `script_failed`), and the simulator's ground truth
+(`status`, `script_error`), and the simulator's ground truth
 (`SimBackend::snapshot`, `output_level`, `pump_drive`, `op_count`). "Legacy"
 = `app.py` on `legacy` (line numbers of `git show legacy:app.py`).
 `[new]` = not covered by an existing test; the others exist and are only
@@ -49,9 +49,9 @@ listed for completeness of the matrix.
 | TH3 | IR read fails / glitch (> 100 °C) for 1, 3, 51 runs, then recovers (exists) | blind: duty = integral − 0.02 per run, 0 after ≤ 50 runs; one warning at start and one at 0; normal PI on recovery | `heater.duty` trajectory; log records |
 | TH4 | IR implausible but < 100: stuck value; fixed −40, 0, 60; ±1 °C noise (M0's real sensor, openissues); slow drift [new] | legacy regulates on what it reads (no plausibility filter), so does the script. Stuck below target: integral winds to 1 → full heat until the HAL interlock; **the true temperature must stay ≤ cut-off + overshoot** only if the HAL sees good reads above cut-off, which a stuck sensor never gives. Record the true-temperature trajectory: this is the main undefended thermal case (see §9 W1) | sim true temperature vs `temp.ir`; `heater_lock` |
 | TH5 | external thermometer 0 / negative / failing / reading 40 °C (openissues) while pump1 runs [new] | `temp.external ≤ 0`: MPC term 0 (legacy L858); failing: last value kept by the sampler, MPC uses it; MPC never makes duty leave [0, 1] | `heater.duty`, with `pump1.rate` 0.02 and 1.0 (chemostat) |
-| TH6 | **every** sensor fails, or the HAL answers `Unavailable` / `Timeout` / `Faulted` to `read_temperatures()` [new] | to decide (§9 W2): today the handler throws; 3 throws in a row (90 s) → script `Failed`, heater released, **no automatic restart** when the HAL recovers. Legacy: process exit after 10 failed transfers. Expected after the fix: treated like a blind run | `script_error` / `script_failed`; `heater.duty` |
+| TH6 | **every** sensor fails, or the HAL answers `Unavailable` / `Timeout` / `Faulted` to `read_temperatures()` [new] | **W2 resolved (user decision 2026-12-10: failed is transient).** The handler throws; the run fails (`script_error`, alert, "last run failed"), the script stays active and is invoked again at its next timer; the blind-run behaviour is the legacy one, and regulation resumes as soon as the reads return (test `th6_an_outage_of_the_whole_call_is_a_blind_run`). The heater keeps the duty of the last good run while the runs fail (TTL-renewed; the HAL interlock bounds it) | `script_error`; `heater.duty` |
 | TH7 | deactivate while heating; activate while hot (IR > target); deactivate/activate faster than one period [new] | deactivation: HEAT 0 at once (owner released), `heater.duty` 0; re-activation: first run resets the integral only if `last_target` differs by > 2 (it is persisted), so a quick off/on continues with the old integral | sim HEAT level within one safety tick |
-| TH8 | over-temperature trip while the script is healthy (ambient pushed up in the sim; `heater_cutoff_c` 36) [new at script level] | HAL locks the heater; the script's `heater.duty` write fails in the adapter, script stays healthy (no `Failed`), `heater_locked` event; after the lock clears (< 34 °C) heating resumes without user action | `heater_locked` record; `ReactorInfo::heater_lock`; duty after clearing |
+| TH8 | over-temperature trip while the script is healthy (ambient pushed up in the sim; `heater_cutoff_c` 36) [new at script level] | HAL locks the heater; the script's `heater.duty` write fails in the adapter, script stays healthy, `heater_locked` event; after the lock clears (< 34 °C) heating resumes without user action | `heater_locked` record; `ReactorInfo::heater_lock`; duty after clearing |
 | TH9 | reactor restart / kill −9 / clean stop, mid-heating and during a blind phase; resume after 10 s, 10 min, 2 h, with a trusted and an unconfirmed clock [new] | integral and `last_target` restored from the checkpoint; `state.*` (faults, smoothing, hold) reset → `thermalized` false for ≥ 300 s; first run after a long gap regulates on a fresh reading (no jump from stale state); heater off during the downtime (TTL ≤ 30 s) | checkpoint (`chibioctl checkpoint`), `resume` event, HEAT ground truth during the gap |
 | TH10 | manual session takes `heater` while the thermostat is active, then releases / expires [new] | defined by the ownership rules (script owns → manual `set` refused, or take-over ends the script's hold): assert whichever controlscripts.md specifies, and that after release exactly one owner drives HEAT and the script's next run re-applies its duty | `owner` of `heater`, `manual_released`, HEAT level |
 | TH11 | `all-off`, experiment end, device `Faulted`/`Absent` → pause → resume [partly exists] | HEAT 0 at once; after `all-off` the script stays active and re-applies on its next run (or is deactivated: assert the documented behaviour); paused run: no handler runs, deadlines suspended | HEAT level; `device_unavailable` / `device_ready` |
@@ -130,10 +130,10 @@ listed for completeness of the matrix.
 
 | # | Case | Expected |
 |---|---|---|
-| IN1 | full standard set + light + one C-program, 48 h, with random option changes every few minutes within the declared ranges (seeded) | invariants of §6.2 hold; no `Failed` |
+| IN1 | full standard set + light + one C-program, 48 h, with random option changes every few minutes within the declared ranges (seeded) | invariants of §6.2 hold; no script is deactivated involuntarily |
 | IN2 | manual session takes / releases / lets expire each output a script owns (stir, pumps, heater, LEDs, UV) in each cycle phase | ownership exactly as controlscripts.md; after the session ends (10 s TTL) the script's value is re-applied; a session never outlives its TTL at the HAL |
 | IN3 | `all-off` in each cycle phase and during a C5 dose | every output and pump 0 within 1 s; scripts stay in a consistent state and the next cycle is normal |
-| IN4 | experiment end in each phase; end while a script is `Failed`; end while paused (device absent); new experiment right after | all outputs 0, leases gone, final checkpoint, DB invariants (`full_stack` checks), new run starts uncalibrated |
+| IN4 | experiment end in each phase; end while a script's last run has failed; end while paused (device absent); new experiment right after | all outputs 0, leases gone, final checkpoint, DB invariants (`full_stack` checks), new run starts uncalibrated |
 | IN5 | script fails (throws 3×) while owning outputs: each std script with an injected throw (test-only wrapper script that owns the same outputs is enough) | ownership released, HAL safes the outputs, other scripts continue; `needs` dependants (light, C-programs when cycle fails) go quiet (LI2) |
 | IN6 | activate/deactivate storms: 50 toggles of each script at random times (seeded), incl. while a handler runs | no stuck `busy`, no orphan timers, no leaked leases (`HalHealth` lease count returns to baseline) |
 | IN7 | set-variable storms from two clients (web + ctl) on the same writable vars | last write wins, each write recorded once, no script error |
@@ -370,7 +370,7 @@ What to assert per target is the "Expected" column of §3.5, checked through:
 `HalHealth` (leases, `watchdog.kicks`/`stopped_reason`, `started_at`),
 `ReactorInfo` (`boot_epoch`, state), sim snapshot (outputs really 0 at the
 bound; pump on-time), reactor records (`device_unavailable`,
-`outputs_reapplied`, `resume`, `script_failed` absent), supervisor health
+`outputs_reapplied`, `resume`, , supervisor health
 (pids, respawn counts), and afterwards the DB invariants.
 
 CPU starvation (P6): `SCHED_IDLE` is not needed; N busy-loop processes at
@@ -543,7 +543,7 @@ at its current duty; no software is needed for that.
 | Time | Expected | Observe |
 |---|---|---|
 | stop + ≈ 2 s | reactors unpowered: heater, stirrer, LEDs, pumps off | T2: sim snapshot; T3: `gpio45` static (sysfs read), IR falling |
-| stop + ≈ 15 s | reactor processes: 3 failed `info` polls (3 s deadline) → run paused, `device_unavailable`; scripts not failed (but see W2/W3 for handlers caught mid-call) | reactor records |
+| stop + ≈ 15 s | reactor processes: 3 failed `info` polls (3 s deadline) → run paused, `device_unavailable`; scripts keep running (a handler caught mid-call fails that run only; see W3) | reactor records |
 | stop + 30–90 s | supervisor: 6 failed health polls → SIGTERM (stays pending while stopped) → 30 s → SIGKILL → respawn | supervisor health |
 | SIGCONT before that | the HAL does not know it was stopped. Its monotonic clock ran on: heater TTLs and leases have expired → safe-off writes are queued. The watchdog toggles again **at once, without `boot_wait`** (the loop has no "I was late" check) → the reactors power up while the first writes arrive | HAL log |
 | first operations | chips at power-on defaults: `power_lost()` on `renew` → re-init (prescale restored) → `boot_epoch` + 1; reactor processes re-lease, `outputs_reapplied`, `device_ready`; the thermostat's next run heats again with its persisted integral; the cycle starts a new cycle after `cycle_ended` | `ReactorInfo::boot_epoch`, records, PWM prescale |
@@ -605,8 +605,8 @@ where meaningful and are skipped otherwise.
 | V3 | a pump is never on longer than its commanded run + 1 s; pumped volume per cycle ≤ the plan's; pumps off whenever their owner is not healthy for > the run's remainder | T1/T2 |
 | V4 | stirrer 0 during every OD/FP spectrum shot of the cycle and calibration | T1/T2 |
 | V5 | no optical output other than the commanded illumination during a shot; restored afterwards | T1/T2 |
-| V6 | after deactivate / `all-off` / end / `Failed`: the script's outputs are 0 within 2 s (clean) or lease/TTL (crash) | all |
-| V7 | no `script_failed`, `script_error` or error log unless the scenario allows it | all |
+| V6 | after deactivate / `all-off` / end: the script's outputs are 0 within 2 s (clean) or lease/TTL (crash) | all |
+| V7 | no `script_error`, error log or involuntary `script_deactivated` (anything but `user`, `self`, `experiment_end`) unless the scenario allows it | all |
 | V8 | exported values finite and inside their declared ranges; `pump1.rate` ∈ [0, 0.02] in turbidostat | all |
 | V9 | records: `seq` contiguous, experiment time monotonic, one `measured` per cycle number | all |
 | V10 | after the last fault clears: run `Joined`, cycle period back to 60 s within 3 periods, `thermalized` again within 15 min, lease count back to baseline | all |
@@ -713,8 +713,8 @@ These are hypotheses; each has a scenario above. None was changed.
 | | Suspicion | Scenario |
 |---|---|---|
 | W1 | A stuck or low-reading IR sensor makes the thermostat heat fully; the HAL interlock only trips on good reads above the cut-off. Same in legacy. **Dropped (user, 2026-12-10): accepted as a known limitation; no new checks, since they add failure cases.** | — |
-| W2 | `thermostat.rhai` calls `read_temperatures()` without `try`: when the whole call fails (all sensors, HAL `Unavailable`/timeout) 3 runs in a row (90 s) the script becomes `Failed` and **stays off after the HAL recovers**; `cycle` and `od_calibration` catch their measurement errors. Whether the coordinator's pause (≈ 15 s) always wins the race is untested | TH6, P2 15 s/45 s |
-| W3 | A process stopped (SIGSTOP, or CPU-starved) while a handler runs may hit the handler deadline (an `every` handler's deadline is its period: 5 s for the cycle tick, 2 s for light) on SIGCONT and fail the script at once; deadlines are suspended only while *paused* | P1 3 s/15 s during a measurement; P6 |
+| W2 | **Resolved (user decision 2026-12-10).** `thermostat.rhai` calls `read_temperatures()` without `try`; when the whole call fails, runs fail, but a failed run is only a diagnostic ("last run failed"): the script stays active, is invoked again, and regulates again once the reads return | TH6, P2 15 s/45 s |
+| W3 | A process stopped (SIGSTOP, or CPU-starved) while a handler runs may hit the handler deadline (an `every` handler's deadline is its period: 5 s for the cycle tick, 2 s for light) on SIGCONT and fail that run (only that run: the script stays active; a thread that cannot be cancelled within 30 s makes the process save and restart); deadlines are suspended only while *paused* | P1 3 s/15 s during a measurement; P6 |
 | W4 | The watchdog gate checks executors and bus health, not the `hal-safety` thread. If that thread stalls (deadlock, not panic) TTLs and leases stop being enforced while the watchdog keeps the reactors powered. A heartbeat of the safety tick in `gate()` would close it | T1: needs a test hook to stall the safety thread (hal-core test only) |
 | W5 | Unflushed record backlog is unbounded while the DB cannot be written; alerts flood (openissues) | D1 |
 | W6 | Supervisor detection of a **stopped** HAL takes 30–90 s, and its SIGTERM stays pending on a stopped process (30 s more until SIGKILL); meanwhile every run is paused. Acceptable? A stopped HAL is already a power cut on hardware | P2 120 s |

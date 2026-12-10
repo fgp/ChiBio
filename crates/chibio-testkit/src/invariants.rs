@@ -55,8 +55,8 @@ impl Inv {
             Inv::V3 => "a pump is never on longer than its commanded run + 1 s",
             Inv::V4 => "stirrer 0 during every spectrum shot",
             Inv::V5 => "no optical output other than the commanded illumination during a shot",
-            Inv::V6 => "outputs of a switched-off or failed script are 0 within 2 s",
-            Inv::V7 => "no script_failed, script_error or error log unless allowed",
+            Inv::V6 => "outputs of a switched-off script are 0 within 2 s",
+            Inv::V7 => "no script_error (a failed run), error log or involuntary deactivation unless allowed",
             Inv::V8 => "exported values finite and inside their declared ranges",
             Inv::V9 => "records: seq contiguous, experiment time monotonic, one measured per cycle number",
             Inv::V10 => "recovery after the last fault: joined, cycle period, thermalized, leases",
@@ -446,7 +446,6 @@ struct Obligation {
 #[derive(Default)]
 struct V6 {
     pending: Vec<Obligation>,
-    failed_seen: Vec<BTreeSet<String>>,
 }
 
 fn all_raw_names() -> Vec<String> {
@@ -479,20 +478,8 @@ impl Invariant for V6 {
     }
 
     fn check(&mut self, cx: &Ctx<'_>, out: &mut Vec<Violation>) {
-        grow(&mut self.failed_seen, cx.obs.reactors.len());
         let t = cx.obs.t;
         let within = cx.cfg.zero_within_s;
-        // A script that became Failed: its outputs go to 0 as well.
-        for (i, r) in cx.obs.reactors.iter().enumerate() {
-            for s in &r.status.scripts {
-                let failed = matches!(s.state, ScriptState::Failed { .. });
-                if failed && self.failed_seen[i].insert(s.name.clone()) {
-                    self.pending.push(Obligation { reactor: i, due: t, names: s.owns.clone(), why: format!("{} failed", s.name) });
-                } else if !failed {
-                    self.failed_seen[i].remove(&s.name);
-                }
-            }
-        }
         let obs = cx.obs;
         self.pending.retain(|o| {
             let Some(r) = obs.reactors.get(o.reactor) else { return false };
@@ -543,7 +530,13 @@ impl Invariant for V7 {
         for o in &cx.obs.new_records {
             let RecordBody::Event { event, data } = &o.record.body else { continue };
             let bad = match event.as_str() {
-                "script_failed" | "script_error" => true,
+                "script_error" => true,
+                // Scripts stay active through failures: only the user, the
+                // script itself and the end of the experiment switch one off.
+                "script_deactivated" => !matches!(
+                    data.get("by").and_then(|b| b.as_str()),
+                    Some("user" | "self" | "experiment_end")
+                ),
                 "script_log" => data.get("level").and_then(|l| l.as_str()) == Some("error"),
                 _ => false,
             };

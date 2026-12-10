@@ -298,3 +298,37 @@ fn db_checkpoints_raw_count(rig: &Rig) -> i64 {
         .unwrap()
 }
 
+
+/// A wedged script thread: the process saves (records, events, a forced
+/// checkpoint, without waiting for the thread), then leaves (here: the exit
+/// hook) and the run resumes from that checkpoint, losing nothing.
+#[test]
+fn a_wedged_script_makes_the_process_save_and_leave_and_the_run_resumes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let rig = Rig::new();
+    let c = rig.coordinator();
+    rig.start(&c, &[("probe", PROBE)]);
+    rig.run_for(10.0 * 60.0 + 45.0);
+    let n_before = c.script_state("probe").unwrap()["n"].as_i64().unwrap();
+    let seq_before = all_records(&c).last().unwrap().seq;
+    let left = Arc::new(AtomicBool::new(false));
+    let l2 = left.clone();
+    c.set_wedge_exit(Arc::new(move || l2.store(true, Ordering::SeqCst)));
+    let inner = c.inner.clone();
+    rig.drive(move || inner.restart_for_wedged("script probe: the script thread made no progress"));
+    assert!(left.load(Ordering::SeqCst), "the process leaves after saving");
+    // The process is gone (no clean shutdown of the scripts).
+    rig.crash(c);
+    downtime(&rig, 5.0);
+
+    let c = rig.coordinator();
+    assert!(running(&c), "{:?}", c.status().unwrap().run_state);
+    let recs = all_records(&c);
+    assert_contiguous(&recs);
+    assert!(recs.last().unwrap().seq >= seq_before, "records saved before leaving");
+    assert!(
+        c.script_state("probe").unwrap()["n"].as_i64().unwrap() >= n_before,
+        "the last committed state was saved"
+    );
+    assert_eq!(events(&recs, "resume").len(), 1);
+}

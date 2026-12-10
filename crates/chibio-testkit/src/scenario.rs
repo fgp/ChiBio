@@ -244,7 +244,8 @@ pub fn clear(fault: Fault) -> Action {
 pub enum ScriptIs {
     Active,
     Inactive,
-    Failed,
+    /// Active, and its last run failed (`ScriptStatus::last_error` is set).
+    LastRunFailed,
 }
 
 pub(crate) type CondFn = Arc<dyn Fn(&CondCtx<'_>) -> bool + Send + Sync>;
@@ -365,7 +366,7 @@ pub fn var_between(name: &str, lo: f64, hi: f64) -> Cond {
             .is_some_and(|v| v >= lo && v <= hi)
     })
 }
-/// An event record occurred: a system event (`script_failed`,
+/// An event record occurred: a system event (`script_error`,
 /// `device_unavailable`, ...) or a script event derived from the records
 /// (`cycle.measured`, see `observe::derived_events`). In `expect_within` the
 /// window starts at the expectation; in `never` / `always` it is the time
@@ -389,12 +390,13 @@ pub fn script_is(name: &str, is: ScriptIs) -> Cond {
         cx.reactor_obs(cx.reactor).is_some_and(|o| {
             o.status.scripts.iter().any(|s| {
                 s.name == n
-                    && matches!(
-                        (&s.state, is),
-                        (S::Idle | S::InHandler { .. }, ScriptIs::Active)
-                            | (S::Inactive | S::Loaded, ScriptIs::Inactive)
-                            | (S::Failed { .. }, ScriptIs::Failed)
-                    )
+                    && match is {
+                        ScriptIs::Active => matches!(s.state, S::Idle | S::InHandler { .. }),
+                        ScriptIs::Inactive => matches!(s.state, S::Inactive | S::Loaded),
+                        ScriptIs::LastRunFailed => {
+                            matches!(s.state, S::Idle | S::InHandler { .. }) && s.last_error.is_some()
+                        }
+                    }
             })
         })
     })
@@ -476,8 +478,7 @@ impl From<Check> for Step {
 // Allowances
 // ---------------------------------------------------------------------------
 
-/// Waives V7 for matching events: a `script_log` error, `script_error` or
-/// `script_failed` event whose name equals `event` (if set) and whose data
+/// Waives V7 for matching events: a `script_log` error, or `script_error` event whose name equals `event` (if set) and whose data
 /// contains `contains` (if set).
 #[derive(Clone, Debug, Default)]
 pub struct Allow {

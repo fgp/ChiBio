@@ -51,7 +51,6 @@ pub fn script_state(s: &ScriptState) -> String {
         ScriptState::Inactive => "inactive".into(),
         ScriptState::Idle => "active".into(),
         ScriptState::InHandler { handler, .. } => format!("in {handler}"),
-        ScriptState::Failed { error } => format!("FAILED: {error}"),
     }
 }
 

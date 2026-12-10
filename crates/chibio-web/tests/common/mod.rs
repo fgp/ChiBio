@@ -164,7 +164,6 @@ fn script_statuses(config: &RunConfig, decls: &std::collections::BTreeMap<String
                 options: names(true),
                 timers: vec![],
                 last_run: None,
-                consecutive_failures: 0,
                 last_error: None,
             }
         })

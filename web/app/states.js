@@ -12,11 +12,11 @@ export function script(r, name) {
 }
 
 /** Whether a script is switched on: the backend's script states other than
- *  inactive, failed and loaded (for the on/off switch). */
+ *  inactive and loaded (for the on/off switch). */
 export function isActive(s) {
   if (!s) return false;
   const st = s.state?.state;
-  return st !== 'inactive' && st !== 'failed' && st !== 'loaded';
+  return st !== 'inactive' && st !== 'loaded';
 }
 
 const TONE = {
@@ -38,13 +38,14 @@ export function StateBadges({ r }) {
     ${rs && html`<${Badge} tone=${TONE[rs.state] || 'off'} title=${rsDetail}>${words(rs.state)}${rsDetail ? `: ${rsDetail}` : ''}<//>`}`;
 }
 
-/** Attached scripts with their backend state: [{name, state, on, failed, error}]. */
+/** Attached scripts with their backend state: [{name, state, on, lastRunFailed, error}]; the error is the backend's diagnostic
+ *  "last run failed" (cleared by the next successful run; the script stays active).. */
 export function scriptStates(r) {
   return (r.status?.scripts || []).map((s) => ({
     name: s.name,
     state: s.state?.state,
     on: isActive(s),
-    failed: s.state?.state === 'failed',
-    error: s.last_error?.message || s.state?.error,
+    lastRunFailed: !!s.last_error,
+    error: s.last_error?.message,
   }));
 }

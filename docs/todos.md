@@ -585,7 +585,7 @@ re-checked against the test names): the join of a long record stream
 (time and peak memory; see docs/openissues.md); the 1000-event queue
 overflow; action-tag reuse across reactor processes; a HAL restart and
 `truncated` in the completion thread; events while paused and events to a
-failed script; in the HAL, a failed start or stop write of a tagged
+script whose last run failed; in the HAL, a failed start or stop write of a tagged
 action, the watchdog pause and re-initialisation with tagged actions, a
 pulse during `measure_spectrum`, concurrent `wait_events` pollers and
 shutdown waking a poller; in the interlock, `high_reads` across heater

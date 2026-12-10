@@ -4,7 +4,7 @@
 
 use super::*;
 use chibio_api::hal::{Controller, HalConfig};
-use chibio_api::ids::{Output, PumpId, Slot};
+use chibio_api::ids::{Output, Slot};
 use chibio_hal_core::{HalCore, HalCoreOptions};
 use chibio_sim::{SimBackend, SimBuilder};
 
@@ -150,29 +150,26 @@ fn standard_scripts_against_hal_core_and_simulator() {
     assert!(s.sim.output_level(Slot::M0, Output::Stir).unwrap() > 0.0);
     assert!(s.sim.op_count(Slot::M0, chibio_sim::OpKind::SetPump) > 0);
 
-    // The cycle fails; the thermostat carries on; pumps and stirrer go safe.
+    // The cycle's runs fail; it stays active and owns its resources (the
+    // failure is a diagnostic), and the thermostat carries on.
     s.store
         .write("cycle.fail", Value::Bool(true), Writer::Api)
         .unwrap();
     s.run_for(4.0 * 60.0);
-    assert!(matches!(
-        s.host.status()[1].state,
-        ScriptState::Failed { .. }
-    ));
-    assert_eq!(s.store.owner_of("pump1"), Some(Owner::None));
-    s.run_for(120.0);
-    assert_eq!(s.sim.output_level(Slot::M0, Output::Stir), Some(0.0));
-    assert_eq!(
-        s.sim.pump_drive(Slot::M0, PumpId::P1),
-        Some(chibio_api::backend::PumpDrive::Off)
-    );
-    assert!(!matches!(
-        s.host.status()[0].state,
-        ScriptState::Failed { .. }
-    ));
+    let cyc = s.host.status()[1].clone();
+    assert!(matches!(cyc.state, ScriptState::Idle | ScriptState::InHandler { .. }), "{cyc:?}");
+    assert!(cyc.last_error.is_some());
+    assert_eq!(s.store.owner_of("pump1"), Some(Owner::Script("cycle".into())));
+    assert!(s.host.status()[0].last_error.is_none());
     let runs = s.rec.runs("thermostat").len();
     s.run_for(120.0);
     assert_eq!(s.rec.runs("thermostat").len(), runs + 4);
+    // The next successful run clears the diagnostic.
+    s.store
+        .write("cycle.fail", Value::Bool(false), Writer::Api)
+        .unwrap();
+    s.run_for(120.0);
+    assert!(s.host.status()[1].last_error.is_none());
 
     s.clock.set_auto_advance(true);
     s.host.stop();

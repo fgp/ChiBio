@@ -320,11 +320,9 @@ pub fn script_statuses() -> Vec<ScriptStatus> {
             TimerStatus { handler: "once".into(), period_s: None, next_due_exp_s: 11.5 },
         ],
         last_run: Some(HandlerRun { handler: "on_timer".into(), started: EpochMs(3), duration_s: 0.012, ok: true }),
-        consecutive_failures: 0,
         last_error: None,
     };
-    let mut failed = base("c", ScriptState::Failed { error: "boom".into() });
-    failed.consecutive_failures = 3;
+    let mut failed = base("c", ScriptState::Idle);
     failed.last_run = None;
     failed.last_error = Some(ScriptErrorInfo { message: "boom".into(), handler: Some("on_timer".into()), line: Some(3), column: Some(14), at: EpochMs(8) });
     vec![

@@ -575,18 +575,13 @@ impl Recorder for RunRecorder {
 
     fn event(&self, source: &str, event: &str, data: serde_json::Value) {
         use chibio_api::data::events;
-        if event == events::SCRIPT_FAILED || event == events::SCRIPT_ERROR {
+        if event == events::SCRIPT_ERROR {
             let script = data
                 .get("script")
                 .and_then(|v| v.as_str())
                 .unwrap_or(source);
             let err = data.get("error").and_then(|v| v.as_str()).unwrap_or("");
-            let what = if event == events::SCRIPT_FAILED {
-                "failed"
-            } else {
-                "error"
-            };
-            self.sink.alert(format!("script {script} {what}: {err}"));
+            self.sink.alert(format!("script {script} error: {err}"));
         }
         self.sink.event(source, event, data);
         self.sink.mark_dirty();

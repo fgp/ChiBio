@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use chibio_api::control::{
-    ReactorControl, RecordQuery, RunConfig, ScriptSource, ScriptSpec, ScriptState,
+    ReactorControl, RecordQuery, RunConfig, ScriptSource, ScriptSpec,
 };
 use chibio_api::data::{Record, RecordBody};
 use chibio_api::hal::{Controller, HalConfig, WatchdogConfig};
@@ -176,10 +176,7 @@ pub fn run(o: Options) -> Result<bool> {
     let failed: Vec<(String, String)> = status
         .scripts
         .iter()
-        .filter_map(|s| match &s.state {
-            ScriptState::Failed { error } => Some((s.name.clone(), error.clone())),
-            _ => None,
-        })
+        .filter_map(|s| s.last_error.as_ref().map(|e| (s.name.clone(), e.message.clone())))
         .collect();
     let shown: &[Record] = if o.max_records > 0 && records.len() > o.max_records {
         &records[records.len() - o.max_records..]
@@ -200,7 +197,7 @@ pub fn run(o: Options) -> Result<bool> {
             "records": shown,
             "record_count": records.len(),
             "scripts": status.scripts,
-            "failed": failed,
+            "last_run_failed": failed,
             "variables": exported,
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
@@ -235,10 +232,9 @@ pub fn run(o: Options) -> Result<bool> {
                 .map(|e| format!("  last error: {}", e.message))
                 .unwrap_or_default();
             println!(
-                "{:<12} {:<10} failures={} runs={}{err}",
+                "{:<12} {:<10} last run={}{err}",
                 s.name,
                 crate::fmt::script_state(&s.state),
-                s.consecutive_failures,
                 s.last_run
                     .as_ref()
                     .map(|r| if r.ok { "ok" } else { "failed" })
@@ -258,7 +254,7 @@ pub fn run(o: Options) -> Result<bool> {
         }
     }
     let script_errors = records.iter().any(|r| {
-        matches!(&r.body, RecordBody::Event { event, .. } if event == "script_error" || event == "script_failed")
+        matches!(&r.body, RecordBody::Event { event, .. } if event == "script_error")
     });
     Ok(failed.is_empty() && !stalled && !script_errors)
 }

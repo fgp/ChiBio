@@ -55,7 +55,7 @@ Only exports declared `persist: false` are reset at deactivation
 defaults to true (`runtime/engine.rs:694`). So `light.active`
 (`scripts/std/light.rhai:37`), `c1.green` / `c1.red` and `cN.uv_level`
 (`scripts/std/custom/c2.rhai:28` and the others) stay at e.g. `true` or
-0.3 after the script was switched off or failed, although the output is
+0.3 after the script was switched off, although the output is
 off. They are `record: true`, so every later sample row repeats the stale
 value. (UI backend spec review, minor 4, 2026-12-09.)
 
@@ -81,7 +81,7 @@ cycle is discarded. (Events review, minor 13, 2026-12-09; re-checked
 ### Script warnings do not reach the UI
 `log_warn` / `log_error` write a `script_log` record only
 (`crates/chibio-control/src/runtime/engine.rs:453-466`); alerts are raised
-only for `script_error` and `script_failed`
+only for `script_error`
 (`crates/chibio-control/src/coordinator/sink.rs:578-593`), and the UI has
 no log view. The cycle's "delayed" warning, the thermostat's "flying blind"
 and `od_calibration`'s refused zero therefore show nowhere in the UI,
@@ -90,44 +90,30 @@ refusal is visible. (Documentation clean-up, 2026-12-10.)
 
 ## Reactor process and script runtime
 
-### A handler that overruns its deadline fails the script for good
-A handler run that is still going at its deadline (`every(p)`: `p`; `after`:
-600 s) is failed at once by the monitor or by the next native call
-(`crates/chibio-control/src/runtime/host.rs:1557-1575`,
-`runtime/engine.rs:380-401`); `fail()` (`host.rs:1123`) releases the
-script's resources and stops it until a person re-activates it. The rule
-cannot tell "slow but making progress" from "wedged". With `min_period_s`
-= 1 s a 1 s handler has a 1 s deadline, which one HAL call queued behind a
-spectrum job can exceed. Legacy only printed a warning and started the next
-cycle late. Suggested: an overrun is a warning with skipped ticks
-(`ev.missed`); only "no return from one native call for longer than that
-call can take" fails the script; keep a loose hard bound (e.g. 10 x period).
-(Timing review T22/T28, recommendation 1, 2026-12-09.)
-
-### Three failed handler runs are terminal, with no retry
-`max_failures` = 3 consecutive failed runs make the script `Failed`
-(`crates/chibio-control/src/runtime/host.rs:1509-1515`,
-`runtime/mod.rs:89`), and nothing tries again: a disturbance of three
-periods (90 s for the thermostat) ends that control loop for the rest of an
-unattended run. Releasing the outputs on the third failure is right; never
-retrying is the robustness loss. Suggested: after the release, retry with a
-back-off (1, 5, 15 min, then every 15 min) from the last committed `state`;
-load-time and compile errors stay terminal. General rule behind this and the
-previous entry: a timeout may make things safe and may report, but may not
-on its own put a component into a state that needs a person.
-(Timing review T23, recommendation 1, 2026-12-09.)
-
-### Script-liveness check has no confirmation step (process freeze fails all scripts)
-The monitor fails a script whose thread is `Busy` for 30 s or 30 s late for
+### Script-liveness check has no confirmation step (process freeze restarts the process)
+The monitor treats as wedged (the process saves and restarts, `controlscripts.md` section 7) a script whose thread is `Busy` for 30 s or 30 s late for
 a timer (`STALL`, `crates/chibio-control/src/runtime/host.rs:153,
 1576-1603`) the moment the limit has passed. After the whole reactor
 process was frozen for more than 30 s (SIGSTOP, swap storm) the monitor may
-run before the script threads and fail every script that had a timer due in
-the gap, although the HAL had already made everything safe by lease expiry.
-Handler deadlines have the same exposure. Suggested: when a limit has
-passed, wait 1-2 s and fail only if the phase is unchanged (a progress
-check, not a second timeout).
+run before the script threads and see every script with a timer due in
+the gap as wedged: an avoidable restart of the process, although the HAL had
+already made everything safe by lease expiry. Handler deadlines have the
+same exposure (as a failed run, which is harmless). Suggested: when the
+stall limit has passed, wait 1-2 s and call a script wedged only if its
+phase is unchanged (a progress check, not a second timeout).
 (Timing review T26/K9, recommendation 8, 2026-12-09.)
+
+### A script whose runs keep failing keeps its outputs at the last good values
+A failed run is only a diagnostic and the script stays active
+(controlscripts.md section 7), so a script that fails in every run leaves
+its owned outputs as its last good run set them, renewed by the adapters.
+For the thermostat during an outage of all temperature reads that is the
+last duty, for as long as the outage lasts (bounded by the HAL's interlock
+and set-point cap, not by the script). Decided 2026-12-10; a script that
+wants "off on failure" catches the error and writes its outputs itself.
+Open: whether `thermostat.rhai` should do so for a failed
+`read_temperatures()` (it does not: legacy kept regulating blind).
+(Transient-failed change, 2026-12-10.)
 
 ### A re-apply of the outputs doses rate-driven pumps again
 On every re-apply the adapter clears its pump state
@@ -165,14 +151,6 @@ snapshot and at shutdown (`coordinator/mod.rs:1580`), includes e.g.
 owner. Not unsafe: the adapters drive owned resources only, and the next
 claim resets the value. But the UI shows an output as on that is off.
 (UI backend review, minor 8, 2026-12-10; re-checked 2026-12-10.)
-
-### A failed script keeps its pending timed actions
-`deactivate_slot` drops the script's entries from `hw.actions.pending`
-(`crates/chibio-control/src/runtime/host.rs:1095-1098`); `fail`
-(`host.rs:1123-1153`) does not. The completions of a failed script's
-`pump_run` / `pulse` calls (the HAL ends them when the lease goes) still
-log a warning for it and publish its `done` event to other scripts.
-(UI backend review, minor 9, 2026-12-10; re-checked 2026-12-10.)
 
 ### A checkpoint is not atomic with a commit that emits events
 A handler's commit that emits locks every script's timers

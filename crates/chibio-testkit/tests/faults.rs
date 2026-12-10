@@ -144,15 +144,11 @@ fn run_paused() -> Cond {
     })
 }
 
-/// Every script of the reactor is healthy: none is `Failed`.
+/// The last run of no script of the reactor failed (no script has a
+/// `last_error`).
 fn no_script_failed() -> Cond {
-    cond("no script failed", |cx| {
-        cx.reactor_obs(cx.reactor).is_some_and(|o| {
-            !o.status
-                .scripts
-                .iter()
-                .any(|s| matches!(s.state, chibio_api::control::ScriptState::Failed { .. }))
-        })
+    cond("no script's last run failed", |cx| {
+        cx.reactor_obs(cx.reactor).is_some_and(|o| o.status.scripts.iter().all(|s| s.last_error.is_none()))
     })
 }
 

@@ -688,10 +688,11 @@ stateDiagram-v2
     InHandler --> Idle: handler returns
     Idle --> Inactive: deactivate
     InHandler --> Inactive: deactivate, or the script deactivates itself
-    InHandler --> Failed: deadline missed, or 3 failed runs in a row
-    Idle --> Failed: script thread stalled
-    Failed --> Idle: activate again
 ```
+
+A failed run (an error, a deadline overrun) is not a state: the script goes
+back to `Idle`, stays active, and its status carries the diagnostic "last
+run failed" (`ScriptStatus::last_error`) until its next successful run.
 
 | | Inactive | Active (`Idle`, `InHandler`) |
 |---|---|---|
@@ -708,7 +709,7 @@ stateDiagram-v2
   script's message (`ControlError::Script`). Then the script takes its
   resources: `ResourceBusy` if another active script holds one; a manual
   session yields. Then its timers start, with every `every` handler due at
-  once. Activating a failed script clears the failure.
+  once.
 * **Deactivation** (`deactivate_script`, `deactivate_all`, or the script's
   own `deactivate()`): the stop flag ends a running handler at its next
   runtime call, pending one-shots and queued events are dropped, the
@@ -716,11 +717,11 @@ stateDiagram-v2
   reset. It is accepted in every state of a joined reactor, also while
   paused or waiting for the device, where it changes the set of scripts
   that will resume.
-* **Failure** is a deactivation by the runtime; the script is marked
-  `Failed` with the error (section 6.6).
+* **Failure** is not a deactivation: the run is discarded, the script
+  stays active and is invoked again (section 6.6).
 * The set of active scripts is part of the checkpoint and is restored on
   resume. Activation and deactivation write `script_activated` /
-  `script_deactivated {by: user | self | failure | experiment_end}`
+  `script_deactivated {by: user | self | resume | experiment_end}`
   records.
 * **Leaving** (`leave_experiment`, sent by the supervisor when the
   experiment ends): every script is deactivated, the final checkpoint is
@@ -919,18 +920,25 @@ failures"):
 |---|---|---|
 | operations between two blocking runtime calls | 1 000 000 | the run fails |
 | call depth, string, array and map sizes, size of the private memory | 32; 64 KiB; 10 000; 256 KiB | the run fails |
-| handler deadline | its period for `every`; 600 s otherwise | the script becomes `Failed` |
-| consecutive failed runs | 3 | the script becomes `Failed` |
-| script thread makes no progress outside a handler | 30 s (`STALL`) | the script becomes `Failed` |
+| handler deadline | its period for `every`; 600 s otherwise | the run is terminated and fails |
+| a run still not returned after its deadline, or a thread without progress outside a handler | 30 s (`Limits::stall`) | the script is wedged: the process saves and restarts |
 
-A **monitor thread** enforces the deadline and the stall rule from
-outside, so they hold even when the script's thread is stuck in native
-code. `Failed` means: the script is marked unhealthy (the adapters stop
-renewing for it), its resources are released (the outputs go safe), a
-`script_failed` event and an alert are written, and the thread is told to
-stop. Other scripts are not affected. A script error never takes the
-process down: Rhai returns errors as values, and panics in native
-functions are caught.
+A failed run is only a diagnostic: `script_error` and an alert are written,
+the status shows "last run failed" until the next successful run, and the
+script stays active (ownership, outputs, memory and timers are untouched;
+nothing is counted; nothing survives a restart). A **monitor thread**
+enforces the deadline and the stall rule from outside, so they hold even
+when the script's thread is stuck in native code: at the deadline it reports
+the failure and marks the owner unhealthy until the run returns (the adapters
+stop renewing; the HAL's lease and TTL make the outputs safe, and they are
+re-applied afterwards). A thread that still cannot be cancelled after the
+stall limit is wedged, and a thread cannot be killed: the reactor process
+saves (records, events, a forced checkpoint, without waiting for the wedged
+thread, with bounded waits), releases its leases and exits with code 70; the
+supervisor respawns it and the run resumes from the checkpoint. Other
+scripts are not affected by a failure. A script error never takes the
+process down: Rhai returns errors as values, and panics in native functions
+and in the runtime's handling of a run are caught.
 
 ### 6.7 Manual control
 
@@ -972,10 +980,10 @@ Ctrl-C.
 The reactor keeps its last 20 alerts in memory and reports them in
 `status` for the user interface. An alert is raised when the heater
 becomes locked by the interlock, when the run is paused, when a script run
-fails or a script becomes `Failed`, when a run cannot be resumed, and when
+fails, when a run cannot be resumed, and when
 writing data fails. Alerts are a convenience for display; the authoritative
 trace of the same events is in the records (`script_error`,
-`script_failed`, `device_unavailable`, `heater_locked`, …).
+`device_unavailable`, `heater_locked`, …).
 
 ### 6.9 Shutdown
 
@@ -1214,7 +1222,7 @@ CONFLICT (dev) DO UPDATE`).
 
 | Part of `CheckpointData` | Content |
 |---|---|
-| `run` (`RunCheckpoint`) | `active` (names of the active scripts), `elapsed_s` and `last_commit_wall` (experiment time and wall time, taken at the same instant), `segment`, `segment_tentative`, `unresolved_segments`, `last_flushed_seq` (equal to `last_record_seq`), `timers` per script (due times in experiment time, including queued named events), `last_runs` per script and handler, `scripts` (health: a failed script stays failed) |
+| `run` (`RunCheckpoint`) | `active` (names of the active scripts), `elapsed_s` and `last_commit_wall` (experiment time and wall time, taken at the same instant), `segment`, `segment_tentative`, `unresolved_segments`, `last_flushed_seq` (equal to `last_record_seq`), `timers` per script (due times in experiment time, including queued named events), `last_runs` per script and handler, |
 | `vars` (`VarsFile`) | every `persist`-flagged variable: desired raw outputs, calibration, exported and option values |
 | `script_state` | the committed `state` map of each script |
 
@@ -1284,7 +1292,6 @@ join or resume and leaving); non-finite floats are dropped from a sample.
 | `resume` | runtime | resumed after a restart; `data`: `checkpoint_seq`, `data_seq`, `gap_s` (null if unknown) |
 | `script_activated`, `script_deactivated` | runtime | `data`: script, by whom |
 | `script_error` | the script | a handler run failed |
-| `script_failed` | runtime | a script was switched off after repeated failures |
 | `script_log` | the script | `log()` at level warn or error |
 | `state_field_dropped` | runtime | a restored `state` field is no longer declared |
 | `ownership_changed` | runtime | a raw resource changed owner |
@@ -1870,7 +1877,7 @@ it knows about the experiment.
 | 5 | HAL: fault isolation | `chibio-hal` | A reactor that misbehaves on the bus becomes `Faulted` and is switched off; the others continue |
 | 6 | Supervisor | `chibio-supervisor` | Restarts dead and hung processes; force-releases the leases of a dead reactor process |
 | 7 | Reactor process: store and adapters | `chibio-reactor` | Set-point cap; exclusive ownership; type and range checks on every write; outputs renewed only for healthy owners; dead-man switch for manual control |
-| 8 | Reactor process: script runtime | `chibio-reactor` | Limits, deadlines and failure counting per script; a handler's effects apply only if it succeeds |
+| 8 | Reactor process: script runtime | `chibio-reactor` | Limits, deadlines and the monitor per script; a handler's effects apply only if it succeeds |
 | 9 | Scripts | `scripts/` | The control algorithms, with the legacy program's own guards (for example the thermostat's handling of implausible readings) |
 
 Layers 1 to 5 are described in [hal.md](hal.md): "Watchdog", "Thermal
@@ -1913,7 +1920,7 @@ release itself cannot reach the HAL, the lease and TTL expire.
 
 **Heater TTL renewal.** The heater is never switched on "until further
 notice". The adapters apply `heater.duty` with a TTL of at most 30 s and
-refresh it every 10 s. Whatever stops the refreshing (script failed,
+refresh it every 10 s. Whatever stops the refreshing (script hung,
 adapter thread dead, process killed, HAL unreachable) ends the heating
 within the TTL.
 
@@ -1938,7 +1945,7 @@ joining it) require a trusted clock.
 | Hazard | Bounded by |
 |---|---|
 | Culture overheated by a wrong set-point or a control bug | set-point cap in the store (7); HAL interlock cut-off (3); duty cap (3) |
-| Heater on while its script hangs or failed | handler deadline, stall rule, failure count (8); adapters stop renewing (7); heater TTL and lease (4) |
+| Heater on while its script hangs | handler deadline and stall rule (8); adapters stop renewing (7); heater TTL and lease (4) |
 | Heater on while the reactor process is dead | heater TTL ≤ 30 s, lease 30 s (4); `force_release` before the respawn (6) |
 | Heater on while the HAL is dead or stuck | watchdog (1, 2) |
 | Heater on in a reactor whose bus is jammed | HAL emergency-off and controlled power cycle (5; [hal.md](hal.md), "Faults and recovery") |
@@ -2095,8 +2102,7 @@ configuration are the defaults of both profiles unless noted.
 | `HAL_POLL_FAILURES` | 3 | `coordinator/mod.rs` | failed polls before a pause (a refused connection pauses at once) |
 | `manual_session_ttl` | 10 s | `CoordinatorConfig` | dead-man switch |
 | handler deadline | period, or 600 s (`after_deadline`) | `runtime/mod.rs` `Limits` | |
-| `max_failures` | 3 | same | failed runs in a row |
-| `STALL` | 30 s | `runtime/host.rs` | script thread without progress |
+| `stall` | 30 s | same | script thread without progress, or run past its deadline: wedged, the process restarts |
 | `POLL_WAIT` | 2 s | same | `max_wait` of the completion poller |
 | `flush_interval_s` | 60 s | `storage/mod.rs` `StorageConfig` | commit of records and checkpoint |
 | `wal_checkpoint_interval_s` | 900 s | same, and `--wal-checkpoint-interval` | durability tick |
@@ -2133,7 +2139,7 @@ How they fit together:
 
 | Event | Effect on hardware | Effect on the experiment | Recovery |
 |---|---|---|---|
-| A script throws, or exceeds a limit | none while it stays healthy; after the third failed run in a row its outputs go off | the run's effects are discarded; other scripts continue | `script_error` record and alert; after three: `Failed`, the user activates it again |
+| A script throws, or exceeds a limit | none: the script stays active and keeps the outputs of its last good run | the run's effects are discarded; the script is invoked again at its next event; other scripts continue | `script_error` record and alert; "last run failed" on the status until the next good run |
 | A script hangs | its outputs go off when the monitor fails it (handler deadline, or 30 s stall) | other scripts continue | as above |
 | A reactor process crashes | its outputs go off: at the latest by lease (30 s) and heater TTL, in practice at the respawn about 1 s later (`force_release`); HAL-timed pump runs end on time | records and control state since the last commit (≤ 60 s) are lost; other reactors are not affected; manual sessions end | the supervisor respawns it; it resumes from the checkpoint with a new time segment and re-applies the outputs |
 | A reactor process hangs | outputs stay as long as its adapter thread still renews them; otherwise off by lease and TTL | — | the supervisor's ping fails 6 times: SIGTERM, then SIGKILL, then as above |

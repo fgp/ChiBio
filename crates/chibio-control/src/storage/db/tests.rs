@@ -67,7 +67,6 @@ pub(crate) fn ckpt(last_commit_wall: i64, marker: i64) -> CheckpointData {
             unresolved_segments: vec![],
             last_flushed_seq: 0,
             timers: BTreeMap::new(),
-            scripts: BTreeMap::new(),
         },
         vars: VarsFile { schema: SCHEMA_VERSION, values: BTreeMap::new() },
         script_state: [(

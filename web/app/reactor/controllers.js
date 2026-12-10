@@ -108,7 +108,7 @@ function Switch({ on, busy, onChange, label }) {
 /** The script's backend state, as named by the backend. */
 function StateBadge({ s }) {
   const st = s.state?.state || 'unknown';
-  const tone = st === 'failed' ? 'bad' : isActive(s) ? 'ok' : 'off';
+  const tone = s.last_error ? 'warn' : isActive(s) ? 'ok' : 'off';
   return html`<${Badge} tone=${tone}>${words(st)}<//>`;
 }
 
@@ -137,7 +137,7 @@ function Panel({ r, s, lib }) {
         ${adv.map((g) => html`<${Group} key=${g.title} r=${r} g=${g} />`)}</details>`}
       ${main.length + adv.length === 0 && html`<p class="muted">No settings.</p>`}`;
   }
-  return html`<section class="card ct-panel ${on ? 'is-on' : ''} ${s.state?.state === 'failed' ? 'is-failed' : ''}">
+  return html`<section class="card ct-panel ${on ? 'is-on' : ''} ${s.last_error ? 'is-errored' : ''}">
     <header>
       <h3>${title} <span class="muted ct-name">${s.name}</span></h3>
       <div class="card-actions ct-state">
@@ -146,8 +146,7 @@ function Panel({ r, s, lib }) {
       </div>
     </header>
     <div class="card-body stack">
-      ${s.state?.state === 'failed' && html`<${Banner} tone="bad">Failed${s.last_error?.message ? `: ${s.last_error.message}` : ''}. Switch it on again to retry.<//>`}
-      ${s.state?.state !== 'failed' && s.last_error?.message && html`<div class="muted ct-lasterr">Last error: ${s.last_error.message}</div>`}
+      ${s.last_error && html`<${Banner} tone="warn">The last run failed: ${s.last_error.message}<//>`}
       ${body}
       ${!on && s.name !== 'od_calibration' && html`<div class="muted ct-note">Settings can be changed while this is off; they apply when it is switched on.</div>`}
     </div>

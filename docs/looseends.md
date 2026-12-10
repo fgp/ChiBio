@@ -131,8 +131,8 @@ fail by being late: a slow cycle printed "Experiment Cycle Time is too
 short!!!" and carried on; a failed measurement produced a fake value or a
 retry; only 20 failed multiplexer attempts ended the process. The rewrite
 protects against death; ways to fail by being late are not required by its
-goals and should be removed where they remain (see the open issues on
-handler deadlines and failed scripts).
+goals and should be removed where they remain (a handler over its deadline is terminated and only reported; the script
+stays active).
 (Timing review section 2.6, 2026-12-09.)
 
 ### Limitations accepted by decision

@@ -808,10 +808,10 @@ impl Sim {
     fn assert_healthy(&self) {
         for s in self.host.status() {
             assert!(
-                !matches!(s.state, ScriptState::Failed { .. }),
-                "script {} failed: {:?}",
+                s.last_error.is_none(),
+                "the last run of script {} failed: {:?}",
                 s.name,
-                s.state
+                s.last_error
             );
         }
         let errs = self.rec.events(chibio_api::data::events::SCRIPT_ERROR);

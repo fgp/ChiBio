@@ -5,38 +5,38 @@ use super::*;
 const STEADY: &str = r#"own(["stir"]); on(every(10.0), "run"); state.n = 0;
 fn run(ev) { state.n += 1; stir.level = 0.5; }"#;
 
-fn assert_failed_and_released(h: &H, script: &str, ns: &str, want: &str) {
+/// The script is still active, still owns `ns` and is healthy; its last run
+/// failed with a message containing `want`.
+fn assert_last_run_failed_but_active(h: &H, script: &str, ns: &str, want: &str) {
     let st = h.status(script);
-    match &st.state {
-        ScriptState::Failed { error } => assert!(error.contains(want), "{error}"),
-        s => panic!("{script} not failed: {s:?}"),
-    }
-    assert!(!h.healthy(script));
-    assert_eq!(h.store.owner_of(ns), Some(Owner::None));
-    let failed = h.rec.events(chibio_api::data::events::SCRIPT_FAILED);
-    assert!(failed.iter().any(|(src, d)| src == "runtime" && d["script"] == script));
+    assert!(matches!(st.state, ScriptState::Idle | ScriptState::InHandler { .. }), "{:?}", st.state);
+    let e = st.last_error.clone().unwrap_or_else(|| panic!("{script}: no last error"));
+    assert!(e.message.contains(want), "{e:?}");
+    assert!(h.healthy(script), "{st:?} {:?}", h.wedged.lock().unwrap());
+    assert_eq!(h.store.owner_of(ns), Some(Owner::Script(script.into())));
 }
 
 #[test]
-fn runaway_script_fails_others_carry_on() {
+fn runaway_script_keeps_running_others_carry_on() {
     let h = harness();
     h.run(&[
         ("bad", r#"own(["heater"]); on(every(10.0), "run"); fn run(ev) { heater.duty = 0.5; loop {} }"#),
         ("good", STEADY),
     ]);
     assert!(h.errors("bad")[0].contains("too many operations"), "{:?}", h.errors("bad"));
-    h.adv(25.0);
-    assert_failed_and_released(&h, "bad", "heater", "3 consecutive failed runs");
-    assert_eq!(h.f("heater.duty"), 0.0); // released → reset to the safe value
-    assert_eq!(h.state("good")["n"], 3);
+    h.adv(55.0);
+    // Six runs, all failed: no permanent failure, no release, no reset.
+    assert_eq!(h.errors("bad").len(), 6);
+    assert_last_run_failed_but_active(&h, "bad", "heater", "too many operations");
+    assert_eq!(h.f("heater.duty"), 0.0); // the failed runs' writes were discarded
+    assert!(!h.status("bad").timers.is_empty());
+    assert_eq!(h.state("good")["n"], 6);
     assert!(h.healthy("good"));
-    h.adv(20.0);
-    assert_eq!(h.state("good")["n"], 5);
-    assert_eq!(h.rec.events(chibio_api::data::events::SCRIPT_FAILED).len(), 1);
+    assert!(h.rec.events("script_deactivated").is_empty());
 }
 
 #[test]
-fn hung_handler_fails_at_its_deadline() {
+fn hung_handler_is_terminated_at_its_deadline_and_runs_again() {
     let h = harness();
     h.run(&[
         ("hung", r#"own(["heater"]); on(every(30.0), "run"); state.x = 0;
@@ -47,16 +47,18 @@ fn hung_handler_fails_at_its_deadline() {
     assert!(!h.failed("hung"));
     assert!(h.healthy("hung"));
     h.adv(1.0);
-    assert_failed_and_released(&h, "hung", "heater", "exceeded its deadline of 30 s");
+    assert_last_run_failed_but_active(&h, "hung", "heater", "exceeded its deadline of 30 s");
     assert_eq!(h.state("hung")["x"], 0); // rolled back
     assert_eq!(h.state("good")["n"], 4);
-    h.adv(100.0);
-    assert_eq!(h.state("good")["n"], 14);
+    // Invoked again at its next timer.
+    h.adv(31.0);
+    assert_eq!(h.errors("hung").len(), 2, "{:?}", h.errors("hung"));
+    assert_eq!(h.state("good")["n"], 7);
+    assert!(h.wedged.lock().unwrap().is_empty());
 }
 
 /// A handler blocked while the run is paused (HAL down) is not failed for
-/// overrunning; its deadline moves out by the length of the pause. Fails on
-/// the old code (failed at 30 s, in the middle of the pause).
+/// overrunning; its deadline moves out by the length of the pause.
 #[test]
 fn handler_deadlines_are_suspended_while_paused() {
     let h = harness();
@@ -68,14 +70,14 @@ fn handler_deadlines_are_suspended_while_paused() {
     h.adv(10.0);
     h.host.pause();
     h.adv(100.0);
-    assert!(!h.failed("hung"), "{:?}", h.status("hung").state);
+    assert!(!h.failed("hung"), "{:?}", h.status("hung").last_error);
     h.host.resume();
     h.settle();
     // 20 s of the 30 s were left when the pause began: they run from here.
     h.adv(19.0);
     assert!(!h.failed("hung"));
     h.adv(1.0);
-    assert_failed_and_released(&h, "hung", "heater", "exceeded its deadline of 30 s");
+    assert_last_run_failed_but_active(&h, "hung", "heater", "exceeded its deadline of 30 s");
 }
 
 #[test]
@@ -88,60 +90,42 @@ fn try_catch_cannot_swallow_termination() {
     )]);
     h.adv(10.0);
     assert!(h.failed("t"));
+    assert!(h.active("t"));
     assert_eq!(h.state("t")["caught"], 0);
 }
 
 #[test]
-fn failing_script_fails_after_three_and_stays_failed() {
+fn failing_script_stays_active_and_recovers_with_its_next_good_run() {
     let h = harness();
     h.run(&[
-        ("f", r#"own(["pump1"]); on(every(10.0), "run"); fn run(ev) { pump1.rate = 0.1; throw "boom"; }"#),
+        ("f", r#"own(["pump1"]); option("fail", #{ default: true }); on(every(10.0), "run");
+                 fn run(ev) { pump1.rate = 0.1; if f.fail { throw "boom"; } }"#),
         ("good", STEADY),
     ]);
-    h.adv(10.0);
-    assert_eq!(h.status("f").consecutive_failures, 2);
-    assert!(h.healthy("f"));
-    h.adv(10.0);
-    assert_failed_and_released(&h, "f", "pump1", "boom");
+    h.adv(50.0);
+    assert_eq!(h.errors("f").len(), 6);
+    assert_last_run_failed_but_active(&h, "f", "pump1", "boom");
     let err = h.status("f").last_error.unwrap();
     assert_eq!(err.handler.as_deref(), Some("run"));
-    assert_eq!(err.line, Some(1));
-    assert!(h.status("f").timers.is_empty(), "a failed script is inactive");
-    h.adv(50.0);
-    assert_eq!(h.errors("f").len(), 3);
-    // Failure persists across a restore …
+    assert_eq!(err.line, Some(2));
+    assert!(!h.status("f").timers.is_empty(), "a failing script keeps its timers");
+    assert_eq!(h.status("f").last_run.map(|r| r.ok), Some(false));
+    assert!(h.rec.events("script_deactivated").is_empty());
+    // The active set is unchanged by failures, so a restart re-activates it.
     let snap = h.host.snapshot();
-    assert!(snap.failed.contains_key("f"));
+    assert!(snap.active.contains(&"f".to_string()));
     h.host.stop();
     h.host
-        .start(StartOptions {
-            t_exp: h.host.t_exp(),
-            restore: Some(snap.clone()),
-            ..Default::default()
-        })
+        .start(StartOptions { t_exp: h.host.t_exp(), restore: Some(snap), ..Default::default() })
         .unwrap();
     h.settle();
-    assert!(h.failed("f"));
-    assert_ne!(h.store.owner_of("pump1"), Some(Owner::Script("f".into())));
-    // … until the run is stopped and started without it.
-    h.host.stop();
-    let mut s2 = snap;
-    s2.failed.clear();
-    h.host
-        .start(StartOptions {
-            t_exp: h.host.t_exp(),
-            restore: Some(s2),
-            ..Default::default()
-        })
-        .unwrap();
-    h.settle();
-    // Not in the active set (it had failed): activating it again clears the
-    // failure; its first run fails once more.
-    assert!(!h.failed("f"));
-    assert_eq!(h.status("f").state, ScriptState::Inactive);
-    h.activate("f");
-    assert!(!h.failed("f"));
-    assert_eq!(h.status("f").consecutive_failures, 1);
+    assert!(h.active("f"));
+    assert_eq!(h.store.owner_of("pump1"), Some(Owner::Script("f".into())));
+    // The next successful run clears the diagnostic.
+    h.set_api("f.fail", false);
+    h.adv(10.0);
+    assert!(!h.failed("f"), "{:?}", h.status("f").last_error);
+    assert_eq!(h.f("pump1.rate"), 0.1);
 }
 
 #[test]
@@ -201,9 +185,14 @@ fn call_depth_and_collection_limits() {
 }
 
 /// A native call wedged in Rust (here: a HAL call that does not return for
-/// 3 s of real time) is caught by the monitor on the real clock.
+/// 3 s of real time) overruns the handler's deadline (1 s): the monitor
+/// reports the failure at once and the owner is unhealthy while the thread
+/// is stuck (the outputs are no longer renewed); with a stall limit of 1.5 s
+/// the call cannot be cancelled, which is a wedged script (the process would
+/// restart: the hook). When the call returns the run ends as failed, the
+/// script is still active and healthy again.
 #[test]
-fn wedged_native_call_fails_through_the_monitor() {
+fn wedged_native_call_is_reported_then_the_process_restarts() {
     use chibio_clock::SystemClock;
     let clock = SystemClock::shared();
     let safety = SafetyConfig::test();
@@ -233,7 +222,14 @@ fn wedged_native_call_fails_through_the_monitor() {
         AdapterConfig::from_safety(&safety),
     );
     let hw = Hardware::new(reactor, store.clone(), clock.clone(), ad);
-    let host = ScriptHost::new(RuntimeEnv::new(store.clone(), clock, health.clone()).with_hardware(hw));
+    let wedged: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let w2 = wedged.clone();
+    let host = ScriptHost::new(
+        RuntimeEnv::new(store.clone(), clock, health.clone())
+            .with_hardware(hw)
+            .with_limits(Limits { stall: Duration::from_millis(1500), ..Limits::default() })
+            .with_wedged(Arc::new(move |what| w2.lock().unwrap().push(what.to_string()))),
+    );
     host.load(&[(
         "w".into(),
         r#"own(["heater"]); on(every(1.0), "run"); fn run(ev) { heater.duty = 0.1; measure_od_raw(1); }"#.into(),
@@ -242,12 +238,32 @@ fn wedged_native_call_fails_through_the_monitor() {
     host.start(StartOptions::default()).unwrap();
     host.activate("w").unwrap();
     let t0 = std::time::Instant::now();
-    while !matches!(host.status()[0].state, ScriptState::Failed { .. }) {
-        assert!(t0.elapsed() < Duration::from_millis(2500), "not failed in time");
+    let owner = Owner::Script("w".into());
+    // The deadline (1 s): reported, owner unhealthy, still active and owning.
+    while host.status()[0].last_error.is_none() {
+        assert!(t0.elapsed() < Duration::from_millis(2000), "not reported in time");
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(t0.elapsed() >= Duration::from_millis(900));
-    assert!(!health.is_healthy(&Owner::Script("w".into())));
-    assert_eq!(store.owner_of("heater"), Some(Owner::None));
+    assert!(host.status()[0].last_error.clone().unwrap().message.contains("exceeded its deadline"));
+    while health.is_healthy(&owner) {
+        assert!(t0.elapsed() < Duration::from_millis(2000), "owner still healthy");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(store.owner_of("heater"), Some(owner.clone()));
+    assert!(wedged.lock().unwrap().is_empty());
+    // 1.5 s past the deadline: wedged.
+    while wedged.lock().unwrap().is_empty() {
+        assert!(t0.elapsed() < Duration::from_millis(2900), "not wedged in time");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(wedged.lock().unwrap()[0].contains("cannot be terminated"));
+    // The call returns: the script lives on and is healthy again.
+    while !health.is_healthy(&owner) {
+        assert!(t0.elapsed() < Duration::from_millis(5000), "never healthy again");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(matches!(host.status()[0].state, ScriptState::Idle | ScriptState::InHandler { .. }));
+    assert_eq!(store.owner_of("heater"), Some(owner));
     host.stop(); // waits for the wedged call to return
 }

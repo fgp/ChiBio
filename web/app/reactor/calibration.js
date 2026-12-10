@@ -153,11 +153,10 @@ export function Calibration({ r }) {
     return html`<${Banner} tone="warn">No <code>od_calibration</code> script is attached to this reactor.
       Scripts are fixed when the reactor joins; see the Setup tab.<//>`;
   }
-  const failed = cal.state?.state === 'failed';
+  const failed = !!cal.last_error;
   const active = isActive(cal);
   return html`<div class="cal stack">
-    ${failed && html`<${Banner} tone="bad">The calibration script failed${cal.last_error?.message ? `: ${cal.last_error.message}` : ''}.
-      Starting it again clears the failure.<//>`}
+    ${failed && html`<${Banner} tone="bad">The last run of the calibration script failed: ${cal.last_error.message}.<//>`}
     ${active && html`<${Progress} r=${r} />`}
     <${Result} r=${r} />
     ${!active && html`<${Card} title=${calibrated ? 'Recalibrate' : 'Calibrate'}>

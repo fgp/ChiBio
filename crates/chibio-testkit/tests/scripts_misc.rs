@@ -52,7 +52,7 @@ fn tick(ev) {
 "#;
 
 /// Owns a few outputs, switches them on for the first `ok_runs` ticks and
-/// then throws in every tick (three throws in a row fail the script).
+/// then throws in every tick (the script stays active; its last run failed).
 fn thrower(owns: &str, writes: &str, ok_runs: u32) -> String {
     format!(
         r#"
@@ -447,7 +447,7 @@ fn li2_a_failing_cycle_leaves_the_light_to_time_out_and_stay_off() {
         .active(&["cycle", "light"])
         .allow(script_errors("injected failure"))
         .at(secs(10.0), expect_within(secs(5.0), on(led(Led::D))))
-        .at(secs(30.0), expect_within(secs(30.0), script_is("cycle", ScriptIs::Failed)))
+        .at(secs(30.0), expect_within(secs(30.0), script_is("cycle", ScriptIs::LastRunFailed)))
         .at(secs(60.0), always(script_is("light", ScriptIs::Active)))
         .at(secs(40.0), expect_within(secs(33.0), no_light_on()))
         .during(secs(75.0)..secs(200.0), never(on(led(Led::D))))
@@ -1214,7 +1214,7 @@ fn chaos(name: &str, seed: u64, hours_n: f64) -> Scenario {
         t += rng.range(120.0, 540.0);
     }
     for s in ["thermostat", "od_calibration", "cycle", "light", "c2"] {
-        sc = sc.at(secs(0.0), never(script_is(s, ScriptIs::Failed)));
+        sc = sc.at(secs(0.0), never(script_is(s, ScriptIs::LastRunFailed)));
     }
     // About 60 cycles an hour; a long pump-out can delay some.
     sc.at(secs(0.0), expect_within(secs(end - 1.0), var_ge("cycle.cycles", end / 60.0 * 0.6))).run_for(secs(end))
@@ -1403,7 +1403,7 @@ fn in3_all_off_in_every_cycle_phase_stops_everything_and_the_next_cycle_is_norma
             .at(secs(t + 10.0), expect_within(secs(75.0), event("cycle.measured")))
             .at(secs(t + 10.0), expect_within(secs(110.0), on(led(Led::D)).and(on(uv()))))
             .at(secs(t + 10.0), expect_within(secs(110.0), level_between(Output::Stir, 0.45, 0.55)))
-            .during(secs(t + 10.0)..secs(t + 130.0), never(script_is("cycle", ScriptIs::Failed)))
+            .during(secs(t + 10.0)..secs(t + 130.0), never(script_is("cycle", ScriptIs::LastRunFailed)))
             .run_for(secs(t + 140.0))
             .run_in_proc();
         r.assert_ok();
@@ -1456,13 +1456,13 @@ fn in4_experiment_end_in_every_cycle_phase_leaves_nothing_on() {
 }
 
 #[test]
-fn in4_experiment_end_while_a_script_has_failed() {
+fn in4_experiment_end_while_a_script_has_a_failed_run() {
     let script = thrower("[\"uv\", \"led_a\"]", "uv.level = 0.2; led_a.level = 0.1;", 3);
     let r = base("in4-end-with-failed-script")
         .scripts(std_and(&[("thrower", &script)]))
         .active(&["cycle", "thrower"])
         .allow(script_errors("injected failure"))
-        .at(secs(30.0), expect_within(secs(10.0), script_is("thrower", ScriptIs::Failed)))
+        .at(secs(30.0), expect_within(secs(10.0), script_is("thrower", ScriptIs::LastRunFailed)))
         .at(secs(45.0), end())
         .at(secs(45.0), expect_within(secs(1.0), everything_off()))
         .at(secs(45.0), expect_within(secs(3.0), nothing_leased()))
@@ -1493,11 +1493,11 @@ fn in4_experiment_end_while_the_device_is_absent() {
 // --- IN5: a failing script -----------------------------------------------------------
 
 #[test]
-fn in5_a_script_that_fails_while_owning_outputs_releases_them_and_the_others_continue() {
+fn in5_a_script_that_fails_while_owning_outputs_stays_active_and_the_others_continue() {
     // `thrower` owns the heater, the UV and led_a, switches them on for three
-    // ticks and then throws three times in a row: Failed, its outputs go off,
-    // the cycle (and the light that cannot own led_a any more: it is not
-    // active) goes on.
+    // ticks and then throws in every tick: its runs fail, it stays active and
+    // keeps its resources (the outputs keep the values of its last good run);
+    // the cycle goes on. Switching it off (the user) puts the outputs off.
     let script = thrower("[\"heater\", \"uv\", \"led_a\"]", "heater.duty = 0.1; uv.level = 0.2; led_a.level = 0.1;", 3);
     let r = base("in5-thrower-owning-outputs")
         .scripts(std_and(&[("thrower", &script)]))
@@ -1506,9 +1506,11 @@ fn in5_a_script_that_fails_while_owning_outputs_releases_them_and_the_others_con
         .at(secs(0.0), deactivate("thermostat"))
         .at(secs(1.0), activate("thrower"))
         .at(secs(1.0), expect_within(secs(5.0), on(Output::Heat).and(on(uv())).and(on(led(Led::A)))))
-        .at(secs(1.0), expect_within(secs(40.0), script_is("thrower", ScriptIs::Failed)))
-        .at(secs(30.0), expect_within(secs(3.0), off(Output::Heat).and(off(uv())).and(off(led(Led::A)))))
-        .during(secs(34.0)..secs(200.0), never(on(Output::Heat).or(on(uv())).or(on(led(Led::A)))))
+        .at(secs(1.0), expect_within(secs(40.0), script_is("thrower", ScriptIs::LastRunFailed)))
+        .during(secs(30.0)..secs(99.0), always(script_is("thrower", ScriptIs::Active)))
+        .at(secs(100.0), deactivate("thrower"))
+        .at(secs(100.0), expect_within(secs(3.0), off(Output::Heat).and(off(uv())).and(off(led(Led::A)))))
+        .during(secs(104.0)..secs(200.0), never(on(Output::Heat).or(on(uv())).or(on(led(Led::A)))))
         .at(secs(30.0), expect_within(secs(70.0), event("cycle.measured")))
         .at(secs(100.0), always(script_is("cycle", ScriptIs::Active)))
         .run_for(mins(4.0))
@@ -1517,24 +1519,25 @@ fn in5_a_script_that_fails_while_owning_outputs_releases_them_and_the_others_con
 }
 
 #[test]
-fn in5_a_failing_pump_and_stirrer_owner_leaves_pumps_off() {
+fn in5_a_failing_pump_and_stirrer_owner_stays_active_until_switched_off() {
     let script = thrower("[\"stir\", \"pump1\", \"pump3\"]", "stir.level = 0.5; pump1.rate = 0.5; pump3.rate = 0.5;", 3);
     let r = base("in5-thrower-pumps")
         .scripts(std_and(&[("thrower", &script)]))
         .active(&["thrower"])
         .allow(script_errors("injected failure"))
         .at(secs(2.0), expect_within(secs(8.0), on(Output::Stir).and(truth_pump_on(chibio_api::PumpId::P1))))
-        .at(secs(10.0), expect_within(secs(30.0), script_is("thrower", ScriptIs::Failed)))
-        .at(secs(30.0), expect_within(secs(3.0), off(Output::Stir).and(truth_off("pump1")).and(truth_off("pump3"))))
-        .during(secs(34.0)..secs(120.0), never(on(Output::Stir).or(truth_pump_on(chibio_api::PumpId::P1))))
+        .at(secs(10.0), expect_within(secs(30.0), script_is("thrower", ScriptIs::LastRunFailed)))
+        .at(secs(60.0), deactivate("thrower"))
+        .at(secs(60.0), expect_within(secs(3.0), off(Output::Stir).and(truth_off("pump1")).and(truth_off("pump3"))))
+        .during(secs(64.0)..secs(120.0), never(on(Output::Stir).or(truth_pump_on(chibio_api::PumpId::P1))))
         .run_for(mins(2.0))
         .run_in_proc();
     r.assert_ok();
 }
 
 #[test]
-fn in5_a_failed_cycle_silences_its_dependants_c4_keeps_its_last_uv_level() {
-    // `cycle` (stand-in) fails at 35 s. The light times out and stays off. A
+fn in5_a_failing_cycle_silences_its_dependants_c4_keeps_its_last_uv_level() {
+    // `cycle` (stand-in) fails in every tick from 35 s (it stays active, but emits nothing). The light times out and stays off. A
     // UV program does not hear `measured` any more and, as in legacy, leaves
     // the UV at its last level while it stays switched on (the plan's CU3
     // expects it off: noted in the report).
@@ -1546,7 +1549,7 @@ fn in5_a_failed_cycle_silences_its_dependants_c4_keeps_its_last_uv_level() {
         .set("c4.start", 100)
         .active(&["cycle", "light", "c4"])
         .allow(script_errors("injected failure"))
-        .at(secs(30.0), expect_within(secs(30.0), script_is("cycle", ScriptIs::Failed)))
+        .at(secs(30.0), expect_within(secs(30.0), script_is("cycle", ScriptIs::LastRunFailed)))
         .during(secs(75.0)..secs(200.0), never(on(led(Led::D))))
         .at(secs(75.0), always(on(uv())))
         .run_for(mins(4.0))

@@ -16,7 +16,7 @@ pub trait Recorder: Send + Sync {
     /// `record(#{..})`). `source` is the script name.
     fn sample(&self, source: &str, values: BTreeMap<String, Value>);
     /// An event record (`chibio_api::data::events`), e.g. `script_error`
-    /// (source: the script) or `script_failed` (source: `"runtime"`).
+    /// (source: the script).
     fn event(&self, source: &str, event: &str, data: serde_json::Value);
     /// A handler run finished (ok or not). The coordinator uses this to mark
     /// the checkpoint dirty (after a commit) and to write the `record`-flagged

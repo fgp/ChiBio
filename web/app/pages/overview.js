@@ -53,8 +53,8 @@ function ReactorCard({ r }) {
           <div><${Spark} updates=${r.updates} name="temp.ir" color="var(--warn)" /><span class="muted">IR temp</span></div>
         </div>`}`}
       ${ctl.length > 0 && html`<div class="row ov-ctl">${ctl.map((c) => html`
-        <span class="ov-dot-label" title=${c.failed ? (c.error || 'failed') : words(c.state || '')}>
-          <span class="ov-dot ${c.failed ? 'failed' : c.on ? 'on' : ''}"></span>${c.name}${c.name === 'od_calibration' && calStatus
+        <span class="ov-dot-label" title=${c.lastRunFailed ? ('last run failed: ' + (c.error || '')) : words(c.state || '')}>
+          <span class="ov-dot ${c.lastRunFailed ? 'errored' : c.on ? 'on' : ''}"></span>${c.name}${c.name === 'od_calibration' && calStatus
             ? html`<span class="muted">: ${words(String(calStatus))}</span>` : ''}</span>`)}</div>`}
       ${alerts.length > 0 && html`<ul class="ov-alerts">${alerts.map((a) => html`<li>${a}</li>`)}</ul>`}
     </div>
@@ -74,7 +74,7 @@ export function Overview() {
     else if (hal?.state === 'absent') banners.push(['bad', html`<b>${n}</b>: device absent.`]);
     else if (rs?.state === 'paused') banners.push(['warn', html`<b>${n}</b>: paused${rs.reason ? ': ' + rs.reason : ''}.`]);
     for (const c of scriptStates(r)) {
-      if (c.failed) banners.push(['bad', html`<b>${n}</b>: script <b>${c.name}</b> failed${c.error ? ': ' + c.error : ''}.`]);
+      if (c.lastRunFailed) banners.push(['warn', html`<b>${n}</b>: the last run of script <b>${c.name}</b> failed${c.error ? ': ' + c.error : ''}.`]);
     }
   }
   const total = list.length;

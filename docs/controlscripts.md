@@ -274,7 +274,7 @@ For the activation check, `ev` has the timer fields with `dt` 0 and
   the script is free. `ev.scheduled` (or `ev.time`) keeps the intended
   time, `ev.now` is the real one. Use `ev.now` for decisions about the
   present.
-* **Inactive scripts receive nothing.** An event for an inactive or failed
+* **Inactive scripts receive nothing.** An event for an inactive
   script is dropped. At a deactivation the script's pending one-shots and
   queued events are dropped too, so a freshly activated script never sees
   anything stale.
@@ -416,9 +416,9 @@ listed in [looseends.md](looseends.md), "Control deviations from legacy".
   that names the owner. A manual-control session yields its resources to a
   script that is activated.
 * When ownership of a namespace changes hands (activation, deactivation,
-  failure), its output values go back to their defaults: an activated
-  script starts from "everything off", and a deactivated or failed
-  script's outputs are switched off. The configuration values
+  end of the experiment), its output values go back to their defaults: an
+  activated script starts from "everything off", and a deactivated
+  script's outputs are switched off. A failed run changes nothing here. The configuration values
   (`pumpN.period`, `led_v.scale`) are kept.
 * Writing a raw variable of a namespace the script does not own is an
   error.
@@ -599,7 +599,7 @@ most of the design of a script.
 | Types | float, int, bool, string | those, plus arrays and maps of plain data | the same |
 | Written by | the script (exports), the API (options, writable exports) | the script | the script |
 | Recorded | if `record: true` | no | no |
-| At a deactivation (user, self, failure, end of the experiment) | kept; exports with `persist: false` go back to their default | **kept** | **reset to the defaults** |
+| At a deactivation (user, self, end of the experiment) | kept; exports with `persist: false` go back to their default | **kept** | **reset to the defaults** |
 | After a restart of the reactor process | restored from the checkpoint; variables with `persist: false` start at their default | restored | restored if the script was active, otherwise at the defaults |
 | In a new experiment | defaults | defaults | defaults |
 | Typical use | set-points, user parameters, results, status | controller integrals, histories, counters, anything that must survive switching the controller off and on | bookkeeping of the current activation: the step of a sequence, the start time of a cycle, "warning already given" |
@@ -642,7 +642,7 @@ sequence from its beginning.
 
 The runtime saves, per reactor, in one checkpoint:
 
-* the set of active scripts and the scripts that have failed;
+* the set of active scripts;
 * each script's committed `persist` and `state`;
 * the timers, pending one-shots and queued events of the active scripts,
   and when each handler last ran (for `ev.dt` and `ev.first`);
@@ -689,34 +689,69 @@ the software is not upgraded during an experiment.
 | Array / map size | 10 000 elements |
 | `persist` + `state`, serialised | 256 KiB |
 | Duration of a handler run, measurements included | `every` handler: its period; one-shot and event handlers: 600 s |
-| Consecutive failed runs before the script fails | 3 |
 | Script thread without progress outside a handler | 30 s |
 
 **A failed run.** Any error in a handler (a Rhai error, a `throw`, a
-rejected write, an uncaught HAL error from a measurement) ends that run
-and discards its effects. The runtime writes a `script_error` event with
-the handler, the message and the line, and raises an alert that the UI
-shows. The event that triggered the run is consumed; the script keeps
-running and the handler runs again at its next event.
+rejected write, an uncaught HAL error from a measurement, an exhausted
+operation budget) and a run terminated at its deadline end that run and
+discard its effects. The runtime writes a `script_error` event with the
+handler, the message and the line, and raises an alert that the UI shows.
+The event that triggered the run is consumed.
 
-**A failed script.** A script becomes `failed` when
+**A failure is only a diagnostic.** There is no permanent failed state. The
+script's status carries a "last run failed" indication with the message
+(`last_error`); the next successful run clears it. The script stays active
+through failures: its handlers keep being invoked at their next timers and
+events, even if every run fails, and its ownership, outputs, `state`,
+`persist` and timers are neither released nor reset because of a failure
+(outputs keep the values of the last run that succeeded). Failures do not
+count and do not survive a restart. Other scripts are not affected, and
+a script that depends on one whose last run failed (`needs`) is not
+affected either: a script is a dependency as long as it is active. A script
+that wants a permanent failed state implements it itself (an option or an
+export it checks, and `deactivate()`); the runtime may later give scripts
+more power over their own activation.
 
-* three runs in a row fail (runs that overlap a pause of the reactor do
-  not count: their HAL errors are the outage's fault), or
-* a run exceeds its deadline (at once, without three strikes: a handler of
-  an `every` timer must finish within its period), or
-* its thread makes no progress for 30 s.
+**A run over its deadline.** A handler of an `every` timer must finish
+within its period. The run is terminated (at its next runtime call, or when
+its operation budget is renewed or spent), counted as failed, and the script
+carries on. The monitor reports the failure as soon as the deadline passes,
+so the UI shows it even while the thread is still inside a blocking call.
+For as long as the run has not returned the script's outputs are no longer
+renewed by the adapters (as if its owner were unhealthy: the HAL's lease
+and TTL make them safe) and they are re-applied when it returns.
 
-A failed script is inactive: its ownership is released and its outputs go
-off, its one-shots and queued events are dropped, `state` and the
-`persist: false` exports are reset, `persist` is kept. `script_failed` and
-`script_deactivated {by: "failure"}` events are written. Other scripts are
-not affected: the thermostat keeps regulating when the cycle fails. The
-failure survives restarts; activating the script again clears it.
+**A wedged script.** A script thread that cannot be cancelled is *wedged*:
+it is still inside a run 30 s after its deadline (a native call that does
+not return), or it makes no progress for 30 s outside a handler (busy, or
+late for a timer). A wedged script cannot be recovered in this process
+(a thread cannot be killed), so the reactor process restarts itself,
+committing its transactions first:
+
+1. the failure is reported (`script_error`, alert; the message says the
+   script is wedged);
+2. the process **saves**: the records and events, and a forced checkpoint
+   (the active set, each script's last committed `state` and `persist`,
+   timers, variables); the wedged run's own effects are discarded as for any
+   failed run. The save does not wait for the wedged thread; every step that
+   might need a lock it holds runs with a bound (10 s for the lifecycle
+   lock, 20 s in all). Past it the process logs and leaves anyway: the run
+   then resumes from the previous checkpoint;
+3. the leases are released (outputs go safe; the HAL's TTL and lease cover
+   whatever this misses) and the process exits with code 70;
+4. the supervisor respawns it with its usual back-off, and the reactor
+   resumes from the checkpoint like after any restart (section 8, item 7):
+   the scripts that were active are activated again without the activation
+   check, their outputs are re-applied, and what became due runs once.
+
+Nothing else follows from a wedge: no script is left failed, inactive or
+released because of it. A panic in the runtime itself (outside the native
+functions, whose panics are script errors) ends the run, not the thread: it
+is a failed run.
 
 **What cannot be caught.** A stop (deactivation), a deadline and an
 exhausted operation budget terminate the run; `try`/`catch` does not catch
-them. The operation budget is renewed only by blocking calls
+them (the run then counts as failed, except after a deactivation). The operation budget is renewed only by blocking calls
 (measurements, `read_temperatures`), not by variable access or logging: a
 handler is meant to be short. Deadlines are suspended while the reactor is
 paused, so a handler blocked on a HAL call during an outage is not failed
@@ -759,13 +794,14 @@ stateDiagram-v2
     in_handler --> idle: run returns
     idle --> inactive: deactivate
     in_handler --> inactive: deactivate
-    in_handler --> failed: deadline or third failed run
-    failed --> idle: activate
+    in_handler --> idle: run fails (deadline, error): diagnostic "last run failed"
     inactive --> [*]: experiment ends
 ```
 
 The states are those the status API reports (`loaded` before the join,
-then `inactive`, `idle`, `in_handler`, `failed`).
+then `inactive`, `idle`, `in_handler`). Whether the last run failed is not a
+state but an indication next to it (`last_error`, set by a failed run,
+cleared by the next successful one or by an activation).
 
 1. **Join.** Once per experiment and reactor: the configuration is
    validated, the sources are stored with the experiment, each top level
@@ -796,14 +832,14 @@ then `inactive`, `idle`, `in_handler`, `failed`).
    recovery due handlers run once (section 3.3). The outputs are
    re-applied by the runtime.
 6. **Deactivation**, by the user (one script, or all scripts of the
-   reactor at once), by the script itself (`deactivate()`), by a failure,
-   or at the end of the experiment: a running handler is stopped without
+   reactor at once), by the script itself (`deactivate()`), or at
+   the end of the experiment: a running handler is stopped without
    effects (after `deactivate()` the run's effects are applied first),
    one-shots, queued events and the completions of running timed actions
    are dropped, the resources are released and go to their defaults,
    `state` and the `persist: false` exports are reset. `persist` and the
    other exports are kept. A `script_deactivated` event records who did it
-   (`user`, `self`, `failure`, `experiment_end`). Deactivation is accepted
+   (`user`, `self`, `experiment_end`). Deactivation is accepted
    in every state of a joined reactor, also while paused.
 7. **Restart of the reactor process** (crash, update between experiments,
    reboot): the scripts are loaded again, memory and variables are
@@ -1113,9 +1149,10 @@ of the hardware or the biology that is not written down anywhere.
 **Failing versus alerting**
 
 * Let a run fail (throw, or do not catch) when the step cannot be
-  completed and repeating it at the next event is right. Three in a row
-  switch the script off, which is the right outcome for a script that
-  cannot work.
+  completed and repeating it at the next event is right. The script stays
+  active and the failure is shown to the user (alert, "last run failed");
+  a script that cannot work and should stop trying says so with
+  `log_error` and `deactivate()`.
 * Catch, clean up and return normally when the hardware must be left in a
   defined state (`cycle` after a failed measurement), and report with
   `log_error`.
@@ -1410,7 +1447,7 @@ measuring.
 On at `cycle.measured`, off at `cycle.started`. A 2 s tick applies changes
 of the options while the light is on, and switches the light off 60 s
 after the last `cycle.measured` if no new cycle has started (the cycle was
-switched off or failed).
+switched off, or its runs fail).
 
 | Deviation from legacy | Reason |
 |---|---|
@@ -1490,8 +1527,8 @@ activates **every** attached script in the order library scripts, then
 the script under test, runs for the given time and prints the records, the
 state of each script with its last error, the script's exported variables
 and the alerts. With the global `--json` flag the result is one JSON
-document. The exit code is 1 if a script failed, if any run failed
-(`script_error`), or if the simulation stalled.
+document. The exit code is 1 if any run failed (`script_error`), if a script's last
+run was still failed at the end, or if the simulation stalled.
 
 Because every script is activated at the start, a set that contains
 `cycle` cannot be started this way: `cycle` needs `od_calibration` in the

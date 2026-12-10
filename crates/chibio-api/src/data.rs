@@ -109,15 +109,15 @@ pub mod events {
     /// A script was switched on (`data`: script, by: "user").
     pub const SCRIPT_ACTIVATED: &str = "script_activated";
     /// A script was switched off (`data`: script, by: "user" | "self" |
-    /// "failure" | "experiment_end").
+    /// "resume" (not re-activated after a restart: a resource is taken) |
+    /// "experiment_end").
     pub const SCRIPT_DEACTIVATED: &str = "script_deactivated";
     /// Resumed after a restart (`data`: checkpoint_seq, data_seq, gap_s or
     /// null if unconfirmed).
     pub const RESUME: &str = "resume";
-    /// A handler run failed (`data`: script, handler, error, consecutive).
+    /// A handler run failed, or a wedged script was restarted (`data`:
+    /// script, handler, error). Raises an alert; the script stays active.
     pub const SCRIPT_ERROR: &str = "script_error";
-    /// A script became `Failed` (`data`: script, error).
-    pub const SCRIPT_FAILED: &str = "script_failed";
     /// A restored `state` field is no longer declared and was dropped
     /// (`data`: script, field).
     pub const STATE_FIELD_DROPPED: &str = "state_field_dropped";
@@ -164,16 +164,6 @@ pub struct TimerState {
     pub event: Option<String>,
 }
 
-/// Persisted health of a script.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum PersistedScriptState {
-    /// Not failed (whether it is active is `RunCheckpoint::active`).
-    Active,
-    /// Stays failed across a resume until it is activated again.
-    Failed { error: String },
-}
-
 /// The `run` part of a checkpoint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunCheckpoint {
@@ -197,7 +187,6 @@ pub struct RunCheckpoint {
     /// Per script and handler: experiment time of its last run (also of
     /// inactive scripts, so `ev.first` / `ev.dt` survive a re-activation).
     pub last_runs: BTreeMap<String, BTreeMap<String, f64>>,
-    pub scripts: BTreeMap<String, PersistedScriptState>,
 }
 
 /// The committed `state` map of one script, in a checkpoint.
@@ -312,12 +301,12 @@ mod tests {
         assert_eq!(serde_json::from_value::<Record>(j).unwrap(), r);
 
         let e = Record {
-            body: RecordBody::Event { event: events::SCRIPT_FAILED.into(), data: serde_json::json!({"script": "light"}) },
+            body: RecordBody::Event { event: events::SCRIPT_ERROR.into(), data: serde_json::json!({"script": "light"}) },
             ..r.clone()
         };
         let j = serde_json::to_value(&e).unwrap();
         assert_eq!(j["kind"], "event");
-        assert_eq!(j["event"], "script_failed");
+        assert_eq!(j["event"], "script_error");
         assert_eq!(serde_json::from_value::<Record>(j).unwrap(), e);
 
         let c = Record { body: RecordBody::ClockConfirmed { gap_s: -3.5, true_resume_wall: EpochMs(5) }, ..r };

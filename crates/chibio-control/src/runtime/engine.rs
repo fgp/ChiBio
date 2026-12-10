@@ -1108,10 +1108,14 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
             let clock = &c.env.clock;
             let end = clock.now() + Duration::from_secs_f64(secs);
             loop {
-                let deadline = lock(&c.run)
-                    .deadline
-                    .filter(|_| !c.env.paused.load(Ordering::SeqCst));
-                let target = deadline.map_or(end, |d| d.min(end));
+                // While paused the deadline is suspended (and moves on resume):
+                // look again every second then.
+                let paused = c.env.paused.load(Ordering::SeqCst);
+                let deadline = lock(&c.run).deadline.filter(|_| !paused);
+                let mut target = deadline.map_or(end, |d| d.min(end));
+                if paused {
+                    target = target.min(clock.now() + Duration::from_secs(1));
+                }
                 let outcome = clock.wait_until(Some(target), Some(&c.stop_sig));
                 if outcome == WaitOutcome::Signalled {
                     return Err(terminated("script stopped"));

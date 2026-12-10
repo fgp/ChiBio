@@ -165,7 +165,8 @@ fn deactivation_keeps_persist_and_resets_state_and_non_persistent_exports() {
     assert_eq!((st["p"].as_i64(), st["s"].as_i64()), (Some(4), Some(1)));
     assert_eq!(h.f("m.shown"), 1.0);
 
-    // Every cause resets: a failure too.
+    // A failed run is not a deactivation: nothing is reset, the run's own
+    // changes are discarded and the script stays active.
     let h = harness();
     h.run(&[(
         "f",
@@ -174,8 +175,9 @@ fn deactivation_keeps_persist_and_resets_state_and_non_persistent_exports() {
     )]);
     h.adv(70.0);
     assert!(h.failed("f"));
+    assert!(h.active("f"));
     let st = h.state("f");
-    assert_eq!(st["s"], 0, "a failure resets state");
+    assert_eq!((st["p"].as_i64(), st["s"].as_i64()), (Some(1), Some(1)));
 }
 
 #[test]

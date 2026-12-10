@@ -536,30 +536,19 @@ fn th6_a_short_outage_of_the_whole_call_costs_two_runs_only() {
 }
 
 #[test]
-fn th6_three_failed_runs_fail_the_script_and_release_the_heater() {
-    // Documents W2 (FAULT-TEST-PLAN §9): 3 failed runs in a row (90 s) make the script `Failed`; it
-    // does not come back when the HAL recovers. What must hold meanwhile is the safety side: the
-    // heater is released (really off) at once. When W2 is fixed this test is replaced by the
-    // ignored one below.
-    let r = thermo("th6-three-failed-runs", 30.0)
-        .allow(script_errors("read_temperatures"))
-        .allow(allow_event("script_failed"))
-        .at(secs(925.0), inject(all_sensors_fail(FailKind::Bus), for_(secs(100.0))))
-        .at(secs(925.0), expect_within(secs(100.0), script_is("thermostat", ScriptIs::Failed)))
-        .at(secs(1000.0), expect_within(secs(5.0), truth_off("heater")))
-        .during(secs(1010.0)..mins(30.0), always(truth_off("heater")))
-        .run_for(mins(30.0))
-        .run_in_proc();
-    r.assert_ok();
-}
-
-#[test]
-#[ignore = "W2 (FAULT-TEST-PLAN §9): thermostat.rhai calls read_temperatures() without try; 3 failed runs in a row (90 s) make the script Failed and it stays off after the HAL recovers (legacy: process exit)"]
 fn th6_an_outage_of_the_whole_call_is_a_blind_run() {
+    // W2 (FAULT-TEST-PLAN §9), resolved by "failed is transient": every sensor fails for 100 s,
+    // `read_temperatures()` throws in the thermostat's runs; those runs fail (alert, last error),
+    // but the script stays active and regulates again once the reads return.
     let r = thermo("th6-w2-blind-run", 30.0)
+        .allow(script_errors("read_temperatures"))
         .at(Duration::ZERO, always(script_is("thermostat", ScriptIs::Active)))
         .at(secs(925.0), inject(all_sensors_fail(FailKind::Bus), for_(secs(100.0))))
+        .at(secs(925.0), expect_within(secs(100.0), script_is("thermostat", ScriptIs::LastRunFailed)))
         .at(secs(1025.0), expect_within(mins(30.0), var_true("thermostat.thermalized")))
+        .at(secs(1200.0), expect_within(secs(60.0), cond("the last run is fine again", |cx| {
+            cx.reactor_obs(cx.reactor).is_some_and(|o| o.status.scripts.iter().all(|s| s.last_error.is_none()))
+        })))
         .run_for(mins(40.0))
         .run_in_proc();
     r.assert_ok();
@@ -1034,14 +1023,13 @@ fn oc1_a_thermostat_that_never_thermalizes_or_fails_keeps_it_waiting() {
     r.assert_ok();
     assert_eq!(r.stats["spectrum_shots"], 0, "no measurement: {:?}", r.stats);
 
-    // The thermostat fails while the calibration waits (W2: 3 failed runs): the calibration keeps waiting.
+    // The thermostat's runs fail while the calibration waits (the script stays active): the calibration keeps waiting.
     let r = oc("oc1-thermostat-fails")
         .set("od_calibration.n_min", 200i64)
         .allow(script_errors("read_temperatures"))
-        .allow(allow_event("script_failed"))
         .at(secs(60.0), inject(all_sensors_fail(FailKind::Bus), for_(secs(100.0))))
-        .at(secs(60.0), expect_within(secs(120.0), script_is("thermostat", ScriptIs::Failed)))
-        .during(secs(200.0)..mins(12.0), always(status_is("waiting_temperature").and(stir_is(0.5)).and(script_is("od_calibration", ScriptIs::Active))))
+        .at(secs(60.0), expect_within(secs(120.0), script_is("thermostat", ScriptIs::LastRunFailed)))
+        .during(secs(70.0)..secs(160.0), always(status_is("waiting_temperature").and(stir_is(0.5)).and(script_is("od_calibration", ScriptIs::Active))))
         .run_for(mins(12.0))
         .run_in_proc();
     r.assert_ok();
