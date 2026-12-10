@@ -75,3 +75,30 @@ Minor 2 (memory tail capped at 1000, the unflushed backlog not,
 database error floods the alerts,
 `crates/chibio-control/src/coordinator/mod.rs:1642`); 4, 8, 9 and 10 were
 not re-checked. (Post-merge review, 2026-12-10.)
+
+## A reactor crash rolls back the last minute of user actions
+Found in docs/DEVICE-TEST-2026-12-10.md (problem 1). API writes and
+(de)activations only mark the checkpoint dirty; a crash resumes from the
+last commit (≤ 60 s). On the device a deactivated `cycle` was active again
+after a `kill -9` 5 s later, and a `cycle.stir_on = false` was undone. For
+the thermostat or a pumping cycle this is a safety issue. Proposal (STATE.md
+§5.3, needs sign-off): commit at once after every API write, activation,
+deactivation and all-off.
+
+## `od_calibration` does not settle with its defaults on the device
+With stirring 0.5 between readings and `rel_tol` 0.003 the raw readings
+vary by ± 4 % (standard error 0.9 %): it never settles and keeps stirring.
+Without stirring it settles in 2–4 min. Settle time / default tolerance to
+be decided against legacy and a real medium vial
+(docs/DEVICE-TEST-2026-12-10.md problem 2).
+
+## The web API accepts manual heater writes
+`PUT /api/v2/reactors/{id}/manual/heater.duty` is accepted at any duty
+while the page is open (the UI has no heater control, `chibioctl` refuses
+it); only the HAL's over-temperature cut-off limits it. Refuse manual
+heater/UV writes or give them a short TTL
+(docs/DEVICE-TEST-2026-12-10.md problem 3).
+
+## `cycle.stir_on` acts only with the next cycle
+Switching stirring off keeps it running until the next cycle start (up to
+~55 s); switching it on waits for the next pump-out. Legacy acted at once.
