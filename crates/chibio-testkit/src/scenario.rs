@@ -68,27 +68,63 @@ pub enum Restart {
 #[derive(Clone, Debug)]
 pub enum Action {
     /// Writes a variable through the control API (`set_variable`).
-    Set { reactor: usize, name: String, value: Value },
-    Activate { reactor: usize, script: String },
-    Deactivate { reactor: usize, script: String },
+    Set {
+        reactor: usize,
+        name: String,
+        value: Value,
+    },
+    Activate {
+        reactor: usize,
+        script: String,
+    },
+    Deactivate {
+        reactor: usize,
+        script: String,
+    },
     /// Every script of the reactor off (`all-off`).
-    AllOff { reactor: usize },
+    AllOff {
+        reactor: usize,
+    },
     /// Leaves the experiment (the run ends).
-    End { reactor: usize },
+    End {
+        reactor: usize,
+    },
     /// Simulator ground truth: the true culture density / vial temperature /
     /// ambient temperature.
-    SimOd { reactor: usize, od: f64 },
-    SimTemp { reactor: usize, temp_c: f64 },
-    SimAmbient { reactor: usize, temp_c: f64 },
+    SimOd {
+        reactor: usize,
+        od: f64,
+    },
+    SimTemp {
+        reactor: usize,
+        temp_c: f64,
+    },
+    SimAmbient {
+        reactor: usize,
+        temp_c: f64,
+    },
     /// Installs a fault (bus-scoped faults ignore `reactor`); with
     /// `duration` it is cleared again after that long.
-    Inject { reactor: usize, fault: Fault, duration: Option<Duration> },
+    Inject {
+        reactor: usize,
+        fault: Fault,
+        duration: Option<Duration>,
+    },
     /// Clears a fault installed before.
-    Clear { reactor: usize, fault: Fault },
+    Clear {
+        reactor: usize,
+        fault: Fault,
+    },
     /// A signal to a process (T2/T3).
-    Signal { process: Process, sig: Sig },
+    Signal {
+        process: Process,
+        sig: Sig,
+    },
     /// Restarts a reactor process: the coordinator is replaced and resumes.
-    RestartReactor { reactor: usize, how: Restart },
+    RestartReactor {
+        reactor: usize,
+        how: Restart,
+    },
 }
 
 impl Action {
@@ -129,20 +165,33 @@ impl Action {
             | Action::Inject { reactor, .. }
             | Action::Clear { reactor, .. }
             | Action::RestartReactor { reactor, .. } => Some(*reactor),
-            Action::Signal { process: Process::Reactor(r), .. } => Some(*r),
+            Action::Signal {
+                process: Process::Reactor(r),
+                ..
+            } => Some(*r),
             Action::Signal { .. } => None,
         }
     }
 }
 
 pub fn set(name: &str, value: impl Into<Value>) -> Action {
-    Action::Set { reactor: 0, name: name.to_string(), value: value.into() }
+    Action::Set {
+        reactor: 0,
+        name: name.to_string(),
+        value: value.into(),
+    }
 }
 pub fn activate(script: &str) -> Action {
-    Action::Activate { reactor: 0, script: script.to_string() }
+    Action::Activate {
+        reactor: 0,
+        script: script.to_string(),
+    }
 }
 pub fn deactivate(script: &str) -> Action {
-    Action::Deactivate { reactor: 0, script: script.to_string() }
+    Action::Deactivate {
+        reactor: 0,
+        script: script.to_string(),
+    }
 }
 pub fn all_off() -> Action {
     Action::AllOff { reactor: 0 }
@@ -176,7 +225,11 @@ pub fn for_(d: Duration) -> For {
 /// Installs `fault` on reactor 0 (`.on(r)` to pick another). The second
 /// argument is `for_(d)` (cleared after `d`) or `None` (until `clear`).
 pub fn inject(fault: Fault, duration: impl Into<Option<For>>) -> Action {
-    Action::Inject { reactor: 0, fault, duration: duration.into().map(|f| f.0) }
+    Action::Inject {
+        reactor: 0,
+        fault,
+        duration: duration.into().map(|f| f.0),
+    }
 }
 pub fn clear(fault: Fault) -> Action {
     Action::Clear { reactor: 0, fault }
@@ -200,9 +253,16 @@ pub(crate) type CondFn = Arc<dyn Fn(&CondCtx<'_>) -> bool + Send + Sync>;
 #[derive(Clone)]
 pub enum Cond {
     /// `reactor` is the index the closure sees as `CondCtx::reactor`.
-    Leaf { reactor: usize, label: String, test: CondFn },
+    Leaf {
+        reactor: usize,
+        label: String,
+        test: CondFn,
+    },
     /// A (script or system) event occurred in the evaluated time window.
-    Event { reactor: usize, name: String },
+    Event {
+        reactor: usize,
+        name: String,
+    },
     Not(Box<Cond>),
     All(Vec<Cond>),
     Any(Vec<Cond>),
@@ -220,15 +280,27 @@ impl Cond {
             Cond::Leaf { label, .. } => label.clone(),
             Cond::Event { name, .. } => format!("event {name}"),
             Cond::Not(c) => format!("not ({})", c.label()),
-            Cond::All(v) => v.iter().map(|c| format!("({})", c.label())).collect::<Vec<_>>().join(" and "),
-            Cond::Any(v) => v.iter().map(|c| format!("({})", c.label())).collect::<Vec<_>>().join(" or "),
+            Cond::All(v) => v
+                .iter()
+                .map(|c| format!("({})", c.label()))
+                .collect::<Vec<_>>()
+                .join(" and "),
+            Cond::Any(v) => v
+                .iter()
+                .map(|c| format!("({})", c.label()))
+                .collect::<Vec<_>>()
+                .join(" or "),
         }
     }
 
     /// The same condition on another reactor (default 0).
     pub fn on(self, r: usize) -> Cond {
         match self {
-            Cond::Leaf { label, test, .. } => Cond::Leaf { reactor: r, label, test },
+            Cond::Leaf { label, test, .. } => Cond::Leaf {
+                reactor: r,
+                label,
+                test,
+            },
             Cond::Event { name, .. } => Cond::Event { reactor: r, name },
             Cond::Not(c) => Cond::Not(Box::new(c.on(r))),
             Cond::All(v) => Cond::All(v.into_iter().map(|c| c.on(r)).collect()),
@@ -250,19 +322,25 @@ impl Cond {
 /// A custom condition; the closure reads `CondCtx::reactor`'s data through
 /// the accessors (`cx.var(cx.reactor, ..)`).
 pub fn cond(label: &str, f: impl Fn(&CondCtx<'_>) -> bool + Send + Sync + 'static) -> Cond {
-    Cond::Leaf { reactor: 0, label: label.to_string(), test: Arc::new(f) }
+    Cond::Leaf {
+        reactor: 0,
+        label: label.to_string(),
+        test: Arc::new(f),
+    }
 }
 
 /// A variable equals a value (numbers compare as `f64`, within 1e-9).
 pub fn var_eq(name: &str, value: impl Into<Value>) -> Cond {
     let v: Value = value.into();
     let n = name.to_string();
-    cond(&format!("{name} == {v}"), move |cx| match cx.var(cx.reactor, &n) {
-        Some(a) => match (a.as_f64(), v.as_f64()) {
-            (Some(x), Some(y)) => (x - y).abs() <= 1e-9,
-            _ => *a == v,
-        },
-        None => false,
+    cond(&format!("{name} == {v}"), move |cx| {
+        match cx.var(cx.reactor, &n) {
+            Some(a) => match (a.as_f64(), v.as_f64()) {
+                (Some(x), Some(y)) => (x - y).abs() <= 1e-9,
+                _ => *a == v,
+            },
+            None => false,
+        }
     })
 }
 pub fn var_true(name: &str) -> Cond {
@@ -270,15 +348,22 @@ pub fn var_true(name: &str) -> Cond {
 }
 pub fn var_ge(name: &str, x: f64) -> Cond {
     let n = name.to_string();
-    cond(&format!("{name} >= {x}"), move |cx| cx.var_f64(cx.reactor, &n).is_some_and(|v| v >= x))
+    cond(&format!("{name} >= {x}"), move |cx| {
+        cx.var_f64(cx.reactor, &n).is_some_and(|v| v >= x)
+    })
 }
 pub fn var_le(name: &str, x: f64) -> Cond {
     let n = name.to_string();
-    cond(&format!("{name} <= {x}"), move |cx| cx.var_f64(cx.reactor, &n).is_some_and(|v| v <= x))
+    cond(&format!("{name} <= {x}"), move |cx| {
+        cx.var_f64(cx.reactor, &n).is_some_and(|v| v <= x)
+    })
 }
 pub fn var_between(name: &str, lo: f64, hi: f64) -> Cond {
     let n = name.to_string();
-    cond(&format!("{lo} <= {name} <= {hi}"), move |cx| cx.var_f64(cx.reactor, &n).is_some_and(|v| v >= lo && v <= hi))
+    cond(&format!("{lo} <= {name} <= {hi}"), move |cx| {
+        cx.var_f64(cx.reactor, &n)
+            .is_some_and(|v| v >= lo && v <= hi)
+    })
 }
 /// An event record occurred: a system event (`script_failed`,
 /// `device_unavailable`, ...) or a script event derived from the records
@@ -286,11 +371,15 @@ pub fn var_between(name: &str, lo: f64, hi: f64) -> Cond {
 /// window starts at the expectation; in `never` / `always` it is the time
 /// since the previous observation.
 pub fn event(name: &str) -> Cond {
-    Cond::Event { reactor: 0, name: name.to_string() }
+    Cond::Event {
+        reactor: 0,
+        name: name.to_string(),
+    }
 }
 pub fn run_joined() -> Cond {
     cond("run joined", |cx| {
-        cx.reactor_obs(cx.reactor).is_some_and(|o| o.status.run_state == chibio_api::control::RunState::Joined)
+        cx.reactor_obs(cx.reactor)
+            .is_some_and(|o| o.status.run_state == chibio_api::control::RunState::Joined)
     })
 }
 pub fn script_is(name: &str, is: ScriptIs) -> Cond {
@@ -313,13 +402,17 @@ pub fn script_is(name: &str, is: ScriptIs) -> Cond {
 /// The true (simulator) vial temperature is within `[lo, hi]` °C.
 pub fn truth_temp_between(lo: f64, hi: f64) -> Cond {
     cond(&format!("true temperature in [{lo}, {hi}]"), move |cx| {
-        cx.reactor_obs(cx.reactor).and_then(|o| o.truth.as_ref()).is_some_and(|t| t.temp_c >= lo && t.temp_c <= hi)
+        cx.reactor_obs(cx.reactor)
+            .and_then(|o| o.truth.as_ref())
+            .is_some_and(|t| t.temp_c >= lo && t.temp_c <= hi)
     })
 }
 /// The true culture density is within `[lo, hi]`.
 pub fn truth_od_between(lo: f64, hi: f64) -> Cond {
     cond(&format!("true OD in [{lo}, {hi}]"), move |cx| {
-        cx.reactor_obs(cx.reactor).and_then(|o| o.truth.as_ref()).is_some_and(|t| t.od >= lo && t.od <= hi)
+        cx.reactor_obs(cx.reactor)
+            .and_then(|o| o.truth.as_ref())
+            .is_some_and(|t| t.od >= lo && t.od <= hi)
     })
 }
 /// A raw resource (`heater`, `stir`, `uv`, `laser`, `led_a`, `pump1`, ...) is
@@ -327,7 +420,9 @@ pub fn truth_od_between(lo: f64, hi: f64) -> Cond {
 pub fn truth_off(resource: &str) -> Cond {
     let n = resource.to_string();
     cond(&format!("{resource} is off (truth)"), move |cx| {
-        cx.reactor_obs(cx.reactor).and_then(|o| o.truth.as_ref()).is_some_and(|t| t.is_off(&n))
+        cx.reactor_obs(cx.reactor)
+            .and_then(|o| o.truth.as_ref())
+            .is_some_and(|t| t.is_off(&n))
     })
 }
 pub fn truth_pump_on(p: PumpId) -> Cond {
@@ -392,15 +487,24 @@ pub struct Allow {
 
 /// Error logs of scripts whose message contains `text` are expected.
 pub fn log_errors(text: &str) -> Allow {
-    Allow { event: Some("script_log".into()), contains: Some(text.to_string()) }
+    Allow {
+        event: Some("script_log".into()),
+        contains: Some(text.to_string()),
+    }
 }
 /// Handler errors / script failures containing `text` are expected.
 pub fn script_errors(text: &str) -> Allow {
-    Allow { event: None, contains: Some(text.to_string()) }
+    Allow {
+        event: None,
+        contains: Some(text.to_string()),
+    }
 }
 /// An event of this name is expected, whatever its data.
 pub fn allow_event(name: &str) -> Allow {
-    Allow { event: Some(name.to_string()), contains: None }
+    Allow {
+        event: Some(name.to_string()),
+        contains: None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -446,7 +550,13 @@ pub struct CheckConfig {
 
 impl Default for CheckConfig {
     fn default() -> Self {
-        CheckConfig { grace_s: 2.0, zero_within_s: 2.0, cycle_period_s: 60.0, cycle_tol_s: 2.0, recovery_window_s: 900.0 }
+        CheckConfig {
+            grace_s: 2.0,
+            zero_within_s: 2.0,
+            cycle_period_s: 60.0,
+            cycle_tol_s: 2.0,
+            recovery_window_s: 900.0,
+        }
     }
 }
 
@@ -479,6 +589,10 @@ pub struct Scenario {
     pub check_interval: Duration,
     /// Coordinator's HAL poll interval.
     pub poll: Duration,
+    /// Run the HAL's watchdog and the simulator's power model (the reactors
+    /// lose power when the HAL stops toggling): needed for the HAL's
+    /// controlled power cycle. In-process rig only; slower.
+    pub watchdog_power_model: bool,
 }
 
 impl Scenario {
@@ -502,6 +616,7 @@ impl Scenario {
             check: CheckConfig::default(),
             check_interval: secs(1.0),
             poll: secs(2.0),
+            watchdog_power_model: false,
         }
     }
 
@@ -576,7 +691,11 @@ impl Scenario {
     }
     /// V8: an extra range for a variable.
     pub fn bound(mut self, name: &str, lo: f64, hi: f64) -> Self {
-        self.bounds.push(Bound { name: name.to_string(), lo, hi });
+        self.bounds.push(Bound {
+            name: name.to_string(),
+            lo,
+            hi,
+        });
         self
     }
     pub fn check_config(mut self, c: CheckConfig) -> Self {
@@ -589,6 +708,11 @@ impl Scenario {
     }
     pub fn poll(mut self, d: Duration) -> Self {
         self.poll = d;
+        self
+    }
+    /// Runs the HAL's watchdog with the simulator's power model.
+    pub fn watchdog_power_model(mut self, on: bool) -> Self {
+        self.watchdog_power_model = on;
         self
     }
 }

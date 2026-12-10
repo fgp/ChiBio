@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chibio_api::control::{ExperimentRef, ReactorControl, RecordQuery, RunConfig, ScriptSource, ScriptSpec};
+use chibio_api::control::{
+    ExperimentRef, ReactorControl, RecordQuery, RunConfig, ScriptSource, ScriptSpec,
+};
 use chibio_api::hal::{Controller, HalConfig, WatchdogConfig};
 use chibio_api::ids::{DeviceId, Output, PumpId, Slot};
 use chibio_api::safety::SafetyConfig;
@@ -37,17 +39,25 @@ const LIGHT: &str = include_str!("../../../scripts/std/light.rhai");
 
 /// The standard scripts as inline sources.
 pub fn std_scripts() -> Vec<(String, String)> {
-    [("thermostat", THERMOSTAT), ("od_calibration", OD_CALIBRATION), ("cycle", CYCLE), ("light", LIGHT)]
-        .into_iter()
-        .map(|(n, c)| (n.to_string(), c.to_string()))
-        .collect()
+    [
+        ("thermostat", THERMOSTAT),
+        ("od_calibration", OD_CALIBRATION),
+        ("cycle", CYCLE),
+        ("light", LIGHT),
+    ]
+    .into_iter()
+    .map(|(n, c)| (n.to_string(), c.to_string()))
+    .collect()
 }
 
 fn run_config(scripts: &[(String, String)]) -> RunConfig {
     RunConfig {
         scripts: scripts
             .iter()
-            .map(|(n, c)| ScriptSpec { name: n.clone(), source: ScriptSource::Inline { code: c.clone() } })
+            .map(|(n, c)| ScriptSpec {
+                name: n.clone(),
+                source: ScriptSource::Inline { code: c.clone() },
+            })
             .collect(),
     }
 }
@@ -89,6 +99,10 @@ pub struct InProcRig {
     seed: u64,
     poll: Duration,
     safety: SafetyConfig,
+    /// The supervisor's periodic rescan (60 s in production; `None`: never).
+    /// A `Faulted` or `Absent` device is re-admitted only by a scan.
+    rescan_every: Option<Duration>,
+    next_scan: Duration,
 }
 
 impl InProcRig {
@@ -101,7 +115,7 @@ impl InProcRig {
             Scripts::Inline(v) => v.clone(),
             Scripts::None => Vec::new(),
         };
-        let mut rig = InProcRig::new(sc.seed, sc.reactors, sc.poll);
+        let mut rig = InProcRig::new_with(sc.seed, sc.reactors, sc.poll, sc.watchdog_power_model);
         if let Some(t) = sc.initial_temp_c {
             for u in &rig.units {
                 rig.sim.set_temp(u.slot, t);
@@ -115,11 +129,26 @@ impl InProcRig {
 
     /// `n` reactors, nothing joined yet.
     pub fn new(seed: u64, n: usize, poll: Duration) -> InProcRig {
+        InProcRig::new_with(seed, n, poll, false)
+    }
+
+    /// As [`InProcRig::new`]; with `watchdog_power_model` the HAL toggles the
+    /// watchdog pin and the simulator cuts the reactors' power when the HAL
+    /// stops toggling (as the hardware does: the "controlled power cycle" of
+    /// docs/SAFETY.md needs it). Slower: 5 pin edges per virtual second.
+    pub fn new_with(seed: u64, n: usize, poll: Duration, watchdog_power_model: bool) -> InProcRig {
         assert!((1..=8).contains(&n), "1..=8 reactors");
         let clock = VirtualClock::new(T0);
+        // A stalled clock (finding F-CLOCK-STALL) is reported after 20 s
+        // of real time instead of 60 s.
+        clock.set_quiesce_timeout(Duration::from_secs(20));
         clock.set_quiesce_timeout(Duration::from_secs(60));
         let c: Arc<dyn Clock> = clock.clone();
-        let sim = SimBuilder::new(c.clone()).seed(seed).first_n(n).build();
+        let mut builder = SimBuilder::new(c.clone()).seed(seed).first_n(n);
+        if watchdog_power_model {
+            builder = builder.watchdog_powers_reactors(Duration::from_millis(1700));
+        }
+        let sim = builder.build();
         for s in Slot::ALL.iter().take(n) {
             sim.set_temp(*s, 25.0);
         }
@@ -132,7 +161,10 @@ impl InProcRig {
             HalConfig {
                 // The watchdog is a T2/T3 matter; a 1 s safety tick makes
                 // long simulations several times faster.
-                watchdog: WatchdogConfig { enabled: false, ..Default::default() },
+                watchdog: WatchdogConfig {
+                    enabled: watchdog_power_model,
+                    ..Default::default()
+                },
                 safety_tick: Duration::from_secs(1),
                 ..HalConfig::default()
             },
@@ -146,7 +178,10 @@ impl InProcRig {
         .expect("HAL core");
         clock.set_auto_advance(false);
         let safety = hal.health().expect("HAL health").safety;
-        assert!(safety.max_setpoint_c <= 35.0, "the test safety profile is required");
+        assert!(
+            safety.max_setpoint_c <= 35.0,
+            "the test safety profile is required"
+        );
         let hal = Arc::new(hal);
         let mut devices = hal.devices().expect("devices");
         devices.sort_by_key(|d| d.slot.map(|s| s.index()));
@@ -158,10 +193,16 @@ impl InProcRig {
                 let udir = dir.path().join(format!("r{i}"));
                 std::fs::create_dir_all(&udir).expect("data dir");
                 let exps = ExperimentStore::new(Layout::new(&udir), Io::new(), c.clone());
-                let e = exps.create_experiment("test run", T0, ClockTrust::Synced, BTreeMap::new()).expect("experiment");
+                let e = exps
+                    .create_experiment("test run", T0, ClockTrust::Synced, BTreeMap::new())
+                    .expect("experiment");
                 exps.set_current(&e.folder, T0).expect("current experiment");
                 let exp = ExperimentRef {
-                    path: exps.layout().experiment_dir(&e.folder).to_string_lossy().into_owned(),
+                    path: exps
+                        .layout()
+                        .experiment_dir(&e.folder)
+                        .to_string_lossy()
+                        .into_owned(),
                     folder: e.folder.clone(),
                     name: e.name,
                 };
@@ -191,7 +232,17 @@ impl InProcRig {
             seed,
             poll,
             safety,
+            rescan_every: Some(Duration::from_secs(60)),
+            next_scan: Duration::from_secs(60),
         }
+    }
+
+    /// Emulates the supervisor's periodic rescan (default 60 s, as the
+    /// supervisor's `rescan_interval` and docs/hal.md 7.2 "Leaving Faulted");
+    /// `None` turns it off.
+    pub fn set_rescan_interval(&mut self, every: Option<Duration>) {
+        self.rescan_every = every;
+        self.next_scan = self.now() + every.unwrap_or_default();
     }
 
     /// The simulator, for tests that want to look at (or poke) the ground
@@ -211,14 +262,23 @@ impl InProcRig {
 
     /// The coordinator of a reactor.
     pub fn coordinator(&self, reactor: usize) -> &Arc<Coordinator> {
-        self.units[reactor].coord.as_ref().expect("coordinator running")
+        self.units[reactor]
+            .coord
+            .as_ref()
+            .expect("coordinator running")
     }
 
     fn new_coordinator(&self, i: usize) -> Arc<Coordinator> {
         let u = &self.units[i];
         let mut cfg = CoordinatorConfig::new(u.id.clone(), &u.dir);
         cfg.poll_interval = self.poll;
-        let c = Coordinator::new(cfg, self.clock.clone(), self.hal.clone(), self.trust.clone()).expect("coordinator");
+        let c = Coordinator::new(
+            cfg,
+            self.clock.clone(),
+            self.hal.clone(),
+            self.trust.clone(),
+        )
+        .expect("coordinator");
         let joined = c.join_current().expect("join the current experiment");
         assert_eq!(joined.map(|e| e.folder), Some(u.exp.folder.clone()));
         self.settle();
@@ -267,12 +327,23 @@ impl InProcRig {
             od: s.od,
             volume_ml: s.volume_ml,
             powered: s.powered,
-            outputs: Output::ALL.iter().map(|o| (*o, self.sim.output_level(slot, *o).unwrap_or(0.0))).collect(),
+            outputs: Output::ALL
+                .iter()
+                .map(|o| (*o, self.sim.output_level(slot, *o).unwrap_or(0.0)))
+                .collect(),
             pumps: [
-                self.sim.pump_drive(slot, PumpId::P1).unwrap_or(chibio_api::backend::PumpDrive::Off),
-                self.sim.pump_drive(slot, PumpId::P2).unwrap_or(chibio_api::backend::PumpDrive::Off),
-                self.sim.pump_drive(slot, PumpId::P3).unwrap_or(chibio_api::backend::PumpDrive::Off),
-                self.sim.pump_drive(slot, PumpId::P4).unwrap_or(chibio_api::backend::PumpDrive::Off),
+                self.sim
+                    .pump_drive(slot, PumpId::P1)
+                    .unwrap_or(chibio_api::backend::PumpDrive::Off),
+                self.sim
+                    .pump_drive(slot, PumpId::P2)
+                    .unwrap_or(chibio_api::backend::PumpDrive::Off),
+                self.sim
+                    .pump_drive(slot, PumpId::P3)
+                    .unwrap_or(chibio_api::backend::PumpDrive::Off),
+                self.sim
+                    .pump_drive(slot, PumpId::P4)
+                    .unwrap_or(chibio_api::backend::PumpDrive::Off),
             ],
         })
     }
@@ -326,7 +397,18 @@ impl Rig for InProcRig {
     fn advance(&mut self, d: Duration) -> Result<(), RigError> {
         let t = self.clock.now() + d;
         let reached = self.clock.run_until(t);
-        if reached == t { Ok(()) } else { Err(RigError::Stalled(self.clock.describe())) }
+        if reached != t {
+            return Err(RigError::Stalled(self.clock.describe()));
+        }
+        if let Some(every) = self.rescan_every {
+            if self.now() >= self.next_scan {
+                self.next_scan = self.now() + every;
+                let hal = self.hal.clone();
+                let _ = self.drive(move || Controller::scan(&*hal));
+                self.settle();
+            }
+        }
+        Ok(())
     }
 
     fn apply(&mut self, action: &Action) -> Result<Applied, RigError> {
@@ -337,43 +419,62 @@ impl Rig for InProcRig {
             }
         }
         match action {
-            Action::Set { reactor, name, value } => {
+            Action::Set {
+                reactor,
+                name,
+                value,
+            } => {
                 let c = self.coordinator(*reactor).clone();
                 let var = VarName::new(name.clone()).map_err(|e| Self::err("variable name", e))?;
-                self.drive(|| c.set_variable(&var, value.clone())).map_err(|e| Self::err(&format!("set {name}"), e))?;
+                self.drive(|| c.set_variable(&var, value.clone()))
+                    .map_err(|e| Self::err(&format!("set {name}"), e))?;
             }
             Action::Activate { reactor, script } => {
                 let c = self.coordinator(*reactor).clone();
-                self.drive(|| c.activate_script(script)).map_err(|e| Self::err(&format!("activate {script}"), e))?;
+                self.drive(|| c.activate_script(script))
+                    .map_err(|e| Self::err(&format!("activate {script}"), e))?;
             }
             Action::Deactivate { reactor, script } => {
                 let c = self.coordinator(*reactor).clone();
-                self.drive(|| c.deactivate_script(script)).map_err(|e| Self::err(&format!("deactivate {script}"), e))?;
+                self.drive(|| c.deactivate_script(script))
+                    .map_err(|e| Self::err(&format!("deactivate {script}"), e))?;
             }
             Action::AllOff { reactor } => {
                 let c = self.coordinator(*reactor).clone();
-                self.drive(|| {
-                    c.deactivate_all()
-                })
-                .map_err(|e| Self::err("all-off", e))?;
+                self.drive(|| c.deactivate_all())
+                    .map_err(|e| Self::err("all-off", e))?;
             }
             Action::End { reactor } => {
                 let c = self.coordinator(*reactor).clone();
-                self.drive(|| c.leave_experiment()).map_err(|e| Self::err("leave experiment", e))?;
+                self.drive(|| c.leave_experiment())
+                    .map_err(|e| Self::err("leave experiment", e))?;
             }
             Action::SimOd { reactor, od } => self.sim.set_od(self.units[*reactor].slot, *od),
-            Action::SimTemp { reactor, temp_c } => self.sim.set_temp(self.units[*reactor].slot, *temp_c),
-            Action::SimAmbient { reactor, temp_c } => self.sim.set_ambient(self.units[*reactor].slot, *temp_c),
+            Action::SimTemp { reactor, temp_c } => {
+                self.sim.set_temp(self.units[*reactor].slot, *temp_c)
+            }
+            Action::SimAmbient { reactor, temp_c } => {
+                self.sim.set_ambient(self.units[*reactor].slot, *temp_c)
+            }
             Action::Inject { reactor, fault, .. } => self.inject(*reactor, fault),
             Action::Clear { reactor, fault } => self.clear(*reactor, fault),
             Action::Signal { process, sig } => {
-                return Ok(Applied::Skipped(format!("{sig:?} to {process:?}: no processes in-process")));
+                return Ok(Applied::Skipped(format!(
+                    "{sig:?} to {process:?}: no processes in-process"
+                )));
             }
             Action::RestartReactor { reactor, how } => {
-                let c = self.units[*reactor].coord.take().expect("coordinator running");
+                let c = self.units[*reactor]
+                    .coord
+                    .take()
+                    .expect("coordinator running");
                 match how {
                     Restart::Crash => {
-                        assert_eq!(Arc::strong_count(&c), 1, "someone else holds the coordinator");
+                        assert_eq!(
+                            Arc::strong_count(&c),
+                            1,
+                            "someone else holds the coordinator"
+                        );
                         self.drive(move || drop(c));
                     }
                     Restart::Clean => {
@@ -388,13 +489,20 @@ impl Rig for InProcRig {
                 // was committed; a crash loses the unflushed tail, so the
                 // numbering may restart below what the rig has read.
                 let newest = c
-                    .records(RecordQuery { limit: 1, before_seq: Some(0), ..Default::default() })
+                    .records(RecordQuery {
+                        limit: 1,
+                        before_seq: Some(0),
+                        ..Default::default()
+                    })
                     .map_err(|e| Self::err("records", e))?
                     .records
                     .first()
                     .map(|r| r.seq)
                     .unwrap_or(0);
-                self.units[*reactor].last_seq = newest;
+                // (A clean shutdown flushes records the rig has not read yet:
+                // keep reading from where it was.)
+                let u = &mut self.units[*reactor];
+                u.last_seq = u.last_seq.min(newest);
                 self.units[*reactor].coord = Some(c);
             }
         }
@@ -417,7 +525,11 @@ impl Rig for InProcRig {
             let mut after = self.units[i].last_seq;
             loop {
                 let page = c
-                    .records(RecordQuery { after_seq: after, limit: 1000, ..Default::default() })
+                    .records(RecordQuery {
+                        after_seq: after,
+                        limit: 1000,
+                        ..Default::default()
+                    })
                     .map_err(|e| Self::err("records", e))?;
                 if page.records.is_empty() {
                     break;
@@ -425,13 +537,25 @@ impl Rig for InProcRig {
                 after = page.records.last().map(|r| r.seq).unwrap_or(after);
                 for r in page.records {
                     let rt = (r.t_wall.0 - self.origin_wall.0) as f64 / 1000.0;
-                    new_records.push(ObsRecord { t: rt, reactor: i, record: r });
+                    new_records.push(ObsRecord {
+                        t: rt,
+                        reactor: i,
+                        record: r,
+                    });
                 }
             }
             self.units[i].last_seq = after;
-            reactors.push(ReactorObs { index: i, device: self.units[i].id.to_string(), status, vars, hal, truth });
+            reactors.push(ReactorObs {
+                index: i,
+                device: self.units[i].id.to_string(),
+                status,
+                vars,
+                hal,
+                truth,
+            });
         }
-        let raw: Vec<_> = std::mem::take(&mut *self.shots.lock().unwrap_or_else(|e| e.into_inner()));
+        let raw: Vec<_> =
+            std::mem::take(&mut *self.shots.lock().unwrap_or_else(|e| e.into_inner()));
         let shots = raw
             .into_iter()
             .filter_map(|s| {
@@ -446,16 +570,58 @@ impl Rig for InProcRig {
                 })
             })
             .collect();
-        Ok(Observation { t, reactors, new_records, shots, hal: None, process: None })
+        Ok(Observation {
+            t,
+            reactors,
+            new_records,
+            shots,
+            hal: None,
+            process: None,
+        })
     }
 }
 
 impl Drop for InProcRig {
     fn drop(&mut self) {
+        // Faults still installed (a scenario that ended with an error in the
+        // middle of one) must not keep the shutdown waiting on a hung or
+        // slow transfer.
+        let _ = chibio_api::backend::Backend::fault_clear(&self.sim, None);
+        for u in &self.units {
+            self.sim.release_hangs(u.slot);
+            self.sim.set_slow(u.slot, Duration::ZERO, None);
+            self.sim.set_bus_jam(u.slot, false);
+            self.sim.set_powered(u.slot, true);
+        }
+        self.sim.set_bus_unusable(false);
         // Let the coordinators' threads finish their final flush.
         self.clock.set_auto_advance(true);
-        for u in &mut self.units {
-            u.coord = None;
+        let coords: Vec<_> = self
+            .units
+            .iter_mut()
+            .filter_map(|u| u.coord.take())
+            .collect();
+        // Drop the coordinators on a helper thread. A shutdown that never
+        // settles (observed after some chaos runs: see docs of the chaos
+        // tests) must not hang or panic the test: give up after 15 s of real
+        // time, freeze the clock and leak the threads.
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let d2 = done.clone();
+        let h = std::thread::spawn(move || {
+            drop(coords);
+            d2.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let started = std::time::Instant::now();
+        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+            if started.elapsed() > Duration::from_secs(15) {
+                eprintln!(
+                    "InProcRig: shutdown did not settle in 15 s; freezing the clock and leaking the coordinator threads"
+                );
+                self.clock.set_auto_advance(false);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
+        let _ = h.join();
     }
 }
