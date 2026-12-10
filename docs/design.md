@@ -176,7 +176,7 @@ which one it has.
 
 The socket directory `<dir>` is the `--socket-dir` argument, else
 `$CHIBIO_SOCKET_DIR`, else `/tmp/chibio`. The systemd unit uses
-`/run/chibio`. The supervisor passes its directory to its children.
+`/run/chibio`, which is also the default of `chibioctl`. The supervisor passes its directory to its children.
 
 A server creates the directory (mode 0700) if it is missing and binds the
 socket with mode 0600. If a socket file exists, the server first tries to

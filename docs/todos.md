@@ -514,8 +514,7 @@ Found while the documents were rewritten; none affects behaviour.
   `ExperimentInfo.db_path` and the module doc of `chibio-store-read` say
   that `chibio-web` opens the database (it never does).
 * `chibioctl reactor join --std` help says thermostat + cycle; the standard
-  set also has `od_calibration`. `chibioctl`'s default socket directory is
-  `/tmp/chibio`, the units use `/run/chibio`.
+  set also has `od_calibration`.
 * `deploy/chibio-web.service` says the web service talks only to the
   supervisor's socket; it also uses the reactor sockets.
 * Dead branches: the invalid-LED warning in `scripts/std/light.rhai:74-77`

@@ -422,13 +422,12 @@ only it can do (section 3.4).
 ### 3.1 Basics
 
 ```sh
-chibioctl --socket-dir /run/chibio status
+chibioctl status
 ```
 
 * `--socket-dir DIR` (or the environment variable `CHIBIO_SOCKET_DIR`):
-  where the programs' sockets are. The systemd units use `/run/chibio`; the
-  default without either is `/tmp/chibio`, so on the device set
-  `export CHIBIO_SOCKET_DIR=/run/chibio` once per shell.
+  where the programs' sockets are. The default is
+  `/run/chibio`, which the systemd units use.
 * `--json`: machine-readable output for any command that prints a result.
 * `--no-test-limits`: see section 3.5.
 * `--help` after any command lists its options.

@@ -218,6 +218,7 @@ the simulator is the one of the device: run `thermostat` + `od_calibration`
 25 min from a cold start in all), then **inoculate**, then activate the cycle:
 
 ```sh
+export CHIBIO_SOCKET_DIR=/tmp/chibio   # chibioctl's default is /run/chibio
 chibioctl sim inoculate M0 0.1     # true OD of the simulated vial (0 to 10)
 ```
 This calls `HalAdmin::sim_set_od` on the HAL, which only the simulator
@@ -261,7 +262,7 @@ demos) use `--sim-initial-od 0.05` (`ReactorConfig::initial_od`).
   NTP correction after a user confirmation is logged as `clock_discrepancy`.
 
 `chibioctl` (any machine with access to the socket directory; `--socket-dir`,
-`--json`):
+default `/run/chibio`; `--json`):
 
 ```
 chibioctl status | reactors | health | rescan

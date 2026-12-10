@@ -50,6 +50,7 @@ computer, no hardware needed:
 cargo build --bins
 target/debug/chibio-supervisor --backend sim --sim-reactors M0,M2 \
     --socket-dir /tmp/chibio --data-dir /tmp/chibio-data --script-dir scripts
+export CHIBIO_SOCKET_DIR=/tmp/chibio
 target/debug/chibioctl experiment create "my first experiment"
 target/debug/chibioctl reactor M0 join --std
 ```

@@ -37,12 +37,17 @@ pub use service::{
 /// Resolves the socket directory: `explicit` (a `--socket-dir` argument) if
 /// given, else `$CHIBIO_SOCKET_DIR`, else [`DEV_SOCKET_DIR`].
 pub fn socket_dir(explicit: Option<&Path>) -> PathBuf {
+    socket_dir_or(explicit, DEV_SOCKET_DIR)
+}
+
+/// [`socket_dir`] with another default than [`DEV_SOCKET_DIR`].
+pub fn socket_dir_or(explicit: Option<&Path>, default: &str) -> PathBuf {
     if let Some(p) = explicit {
         return p.to_path_buf();
     }
     match std::env::var_os(SOCKET_DIR_ENV) {
         Some(v) if !v.is_empty() => PathBuf::from(v),
-        _ => PathBuf::from(DEV_SOCKET_DIR),
+        _ => PathBuf::from(default),
     }
 }
 
@@ -52,6 +57,8 @@ pub fn socket_dir(explicit: Option<&Path>) -> PathBuf {
 
 /// Default socket directory during development.
 pub const DEV_SOCKET_DIR: &str = "/tmp/chibio";
+/// Socket directory of the systemd units, and `chibioctl`'s default.
+pub const SERVICE_SOCKET_DIR: &str = "/run/chibio";
 /// Environment variable overriding the socket directory for every binary.
 pub const SOCKET_DIR_ENV: &str = "CHIBIO_SOCKET_DIR";
 

@@ -33,7 +33,7 @@ use clap::{Parser, Subcommand};
 #[derive(Parser)]
 #[command(name = "chibioctl", version, about = "Chi.Bio command-line tool")]
 struct Cli {
-    /// Socket directory (default: $CHIBIO_SOCKET_DIR or /tmp/chibio).
+    /// Socket directory (default: $CHIBIO_SOCKET_DIR or /run/chibio).
     #[arg(long, global = true)]
     socket_dir: Option<PathBuf>,
     /// Machine-readable JSON output.
@@ -519,7 +519,7 @@ fn main() {
 
 fn run(cli: Cli) -> Result<bool> {
     let ctx = Ctx {
-        socket_dir: chibio_rpc::socket_dir(cli.socket_dir.as_deref()),
+        socket_dir: chibio_rpc::socket_dir_or(cli.socket_dir.as_deref(), chibio_rpc::SERVICE_SOCKET_DIR),
         json: cli.json,
         limits: !cli.no_test_limits,
     };
