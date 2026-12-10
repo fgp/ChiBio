@@ -143,6 +143,7 @@ impl InProcRig {
         // docs) is reported after 60 s of real time (debug builds are slow).
         clock.set_quiesce_timeout(Duration::from_secs(60));
         let c: Arc<dyn Clock> = clock.clone();
+        init_test_log(&clock);
         let mut builder = SimBuilder::new(c.clone()).seed(seed).first_n(n);
         if watchdog_power_model {
             builder = builder.watchdog_powers_reactors(Duration::from_millis(1700));
@@ -623,4 +624,32 @@ impl Drop for InProcRig {
         }
         let _ = h.join();
     }
+}
+
+/// Diagnostics: with `CHIBIO_TEST_LOG=<filter>` set, the HAL, simulator and
+/// control logs go to stderr, stamped with the virtual time (seconds since
+/// the clock origin) of the first rig created in this process.
+fn init_test_log(clock: &Arc<VirtualClock>) {
+    use std::sync::OnceLock;
+    static CLOCK: OnceLock<Arc<VirtualClock>> = OnceLock::new();
+    let Ok(filter) = std::env::var("CHIBIO_TEST_LOG") else {
+        return;
+    };
+    if CLOCK.set(clock.clone()).is_err() {
+        return;
+    }
+    struct VTime;
+    impl tracing_subscriber::fmt::time::FormatTime for VTime {
+        fn format_time(&self, w: &mut tracing_subscriber::fmt::format::Writer<'_>) -> std::fmt::Result {
+            match CLOCK.get() {
+                Some(c) => write!(w, "v{:9.3}", c.now().since_origin().as_secs_f64()),
+                None => write!(w, "v?"),
+            }
+        }
+    }
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+        .with_timer(VTime)
+        .with_writer(std::io::stderr)
+        .try_init();
 }
