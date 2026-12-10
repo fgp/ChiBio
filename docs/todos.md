@@ -186,6 +186,21 @@ generic controller panel of that script (which also makes
 `od_calibration.stir_level` settable), or let scripts declare such a layout
 in their metadata. (Post-merge review, 2026-12-10.)
 
+### Web UI: show the true OD in the calibration result
+The "Calibration of this experiment" frame of the Calibration tab
+(`Result` in `web/app/reactor/calibration.js`) shows only the zero. It
+should also show the true OD that corresponds to the raw value.
+
+That OD must be copied when the calibration is accepted: changing
+`od_calibration.true_od` later must have no effect on it. The zero is
+already fixed at that time (`persist.zero`), but the OD and the mean raw
+reading go only into the record, and the only OD variable is the option
+itself, so showing that would be wrong. Needed in
+`scripts/std/od_calibration.rhai`: export the accepted raw reading and true
+OD, and persist them like `zero`, so that they survive a restart. Note that
+for a true OD other than 0 the zero is not the raw reading that was taken.
+(User, 2026-12-10.)
+
 ### Web UI: say why the calibration waits
 `od_calibration` waits for `thermostat.thermalized` and so waits forever
 when the thermostat is off (`scripts/std/od_calibration.rhai`, header); the
