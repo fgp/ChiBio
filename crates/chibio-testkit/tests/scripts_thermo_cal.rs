@@ -540,3 +540,263 @@ fn th5_external_thermometer_faults_and_the_mpc_term() {
     let p7 = in_phase(66.0, 72.0);
     assert!(p7.iter().all(|m| num(m, "v.heater.duty") == 0.0));
 }
+
+// ---------------------------------------------------------------------------
+// TH6: every sensor fails / the HAL call fails
+// ---------------------------------------------------------------------------
+
+fn all_sensors_fail(kind: FailKind) -> Fault {
+    Fault::FailAll { kind, only: Some(OpKind::ReadTemperature) }
+}
+
+#[test]
+fn th6_a_short_outage_of_the_whole_call_costs_two_runs_only() {
+    // `read_temperatures()` throws (no `try` in the script): a failed run, the script survives
+    // while the failures are not 3 in a row. Control resumes by itself.
+    for kind in [FailKind::Bus, FailKind::Timeout] {
+        let base = thermo(&format!("th6-short-outage-{kind:?}"), 30.0);
+        let rig = InProcRig::for_scenario(&base);
+        let (c_state, st) = state_tap(&rig, "thermostat");
+        let (c_err, errs) = tap(|cx| events_named(cx, "script_error"));
+        let sc = base
+            .at(Duration::ZERO, always(c_state))
+            .at(Duration::ZERO, always(c_err))
+            .at(Duration::ZERO, always(script_is("thermostat", ScriptIs::Active)))
+            .allow(script_errors("read_temperatures"))
+            // two runs (930 s, 960 s) fall into the outage
+            .at(secs(925.0), inject(all_sensors_fail(kind), for_(secs(55.0))))
+            .at(secs(925.0), expect_within(mins(30.0), var_true("thermostat.thermalized")))
+            .run_for(mins(35.0));
+        let r = go(&sc, rig);
+        r.assert_ok();
+        let n = errs.lock().unwrap().last().map(|x| x.1).unwrap();
+        assert_eq!(n, 2, "{kind:?}: two failed runs");
+        let s = rel(&st);
+        let good = good_runs(&s);
+        assert!(good.iter().filter(|(t, _)| *t > 1000.0).count() > 20, "regulating again after the outage");
+        check_formula(&good);
+    }
+}
+
+#[test]
+fn th6_three_failed_runs_fail_the_script_and_release_the_heater() {
+    // Documents W2 (FAULT-TEST-PLAN §9): 3 failed runs in a row (90 s) make the script `Failed`; it
+    // does not come back when the HAL recovers. What must hold meanwhile is the safety side: the
+    // heater is released (really off) at once. When W2 is fixed this test is replaced by the
+    // ignored one below.
+    let r = thermo("th6-three-failed-runs", 30.0)
+        .allow(script_errors("read_temperatures"))
+        .allow(allow_event("script_failed"))
+        .at(secs(925.0), inject(all_sensors_fail(FailKind::Bus), for_(secs(100.0))))
+        .at(secs(925.0), expect_within(secs(100.0), script_is("thermostat", ScriptIs::Failed)))
+        .at(secs(1000.0), expect_within(secs(5.0), truth_off("heater")))
+        .during(secs(1010.0)..mins(30.0), always(truth_off("heater")))
+        .run_for(mins(30.0))
+        .run_in_proc();
+    r.assert_ok();
+}
+
+#[test]
+#[ignore = "W2 (FAULT-TEST-PLAN §9): thermostat.rhai calls read_temperatures() without try; 3 failed runs in a row (90 s) make the script Failed and it stays off after the HAL recovers (legacy: process exit)"]
+fn th6_an_outage_of_the_whole_call_is_a_blind_run() {
+    let r = thermo("th6-w2-blind-run", 30.0)
+        .at(Duration::ZERO, always(script_is("thermostat", ScriptIs::Active)))
+        .at(secs(925.0), inject(all_sensors_fail(FailKind::Bus), for_(secs(100.0))))
+        .at(secs(1025.0), expect_within(mins(30.0), var_true("thermostat.thermalized")))
+        .run_for(mins(40.0))
+        .run_in_proc();
+    r.assert_ok();
+}
+
+// ---------------------------------------------------------------------------
+// TH7: deactivate / activate at awkward moments
+// ---------------------------------------------------------------------------
+
+fn no_leases() -> Cond {
+    cond("the HAL holds no leases", |cx| cx.reactor_obs(0).and_then(|o| o.hal.as_ref()).is_some_and(|h| h.leases.is_empty()))
+}
+
+#[test]
+fn th7_deactivation_while_heating_switches_the_heater_off_at_once() {
+    // Cold vial, target 35: full duty. Deactivation: heater really off within a second, the
+    // lease released, `heater.duty` 0, and it stays off.
+    let r = Scenario::new("th7-deactivate-while-heating")
+        .scripts(Scripts::Std)
+        .initial_temp(26.0)
+        .set("thermostat.target", 35.0)
+        .active(&["thermostat"])
+        .at(secs(10.0), expect_within(secs(40.0), duty_gt(0.9)))
+        .at(secs(60.0), expect_within(secs(1.0), cond("heater on", |cx| !cx.reactor_obs(0).unwrap().truth.as_ref().unwrap().is_off("heater"))))
+        .at(secs(70.0), deactivate("thermostat"))
+        .at(secs(70.0), expect_within(secs(2.0), truth_off("heater").and(no_leases()).and(var_le("heater.duty", 0.0))))
+        .during(secs(73.0)..mins(10.0), always(truth_off("heater").and(var_le("heater.duty", 0.0))))
+        .run_for(mins(10.0))
+        .run_in_proc();
+    r.assert_ok();
+}
+
+#[test]
+fn th7_activation_while_hot_does_not_heat() {
+    // Vial 7 C above the target: the first run gives duty 0 (the integral starts at 0).
+    let r = Scenario::new("th7-activate-while-hot")
+        .scripts(Scripts::Std)
+        .initial_temp(35.0)
+        .set("thermostat.target", 28.0)
+        .active(&["thermostat"])
+        // (the vial cools about 1.4 C/min: it stays above the target for the whole window)
+        .during(Duration::ZERO..mins(4.0), always(var_le("heater.duty", 0.0).and(truth_off("heater"))))
+        .during(Duration::ZERO..mins(4.0), always(truth_temp_between(28.2, 40.0)))
+        .during(Duration::ZERO..mins(4.0), never(var_true("thermostat.thermalized")))
+        .run_for(mins(4.0))
+        .run_in_proc();
+    r.assert_ok();
+}
+
+#[test]
+fn th7_a_quick_off_on_continues_with_the_old_integral() {
+    let base = thermo("th7-quick-off-on", 30.0);
+    let rig = InProcRig::for_scenario(&base);
+    let (c_state, st) = state_tap(&rig, "thermostat");
+    let sc = base
+        .at(Duration::ZERO, always(c_state))
+        .at(secs(1190.0), expect_within(secs(5.0), var_true("thermostat.thermalized")))
+        // off, then on again 5 s later (within one period)
+        .at(mins(20.0), deactivate("thermostat"))
+        .at(mins(20.0), expect_within(secs(2.0), truth_off("heater").and(no_leases())))
+        .at(secs(1205.0), activate("thermostat"))
+        // not thermalized again before the hold time (state is reset, only persist survives)
+        .during(secs(1205.0 + 35.0)..secs(1205.0 + 295.0), never(var_true("thermostat.thermalized")))
+        .at(secs(1205.0), expect_within(mins(10.0), var_true("thermostat.thermalized")))
+        .run_for(mins(35.0));
+    let r = go(&sc, rig);
+    let s = rel(&st);
+    r.assert_ok();
+    let i0 = num(at_or_before(&s, 1199.0), "integral");
+    assert!(i0 > 0.05, "precondition: a wound-up integral, got {i0}");
+    // The first run after the re-activation (within one period): the old integral continues (the
+    // set-point is unchanged, so no reset).
+    let i1 = num(at_or_before(&s, 1205.0 + 35.0), "integral");
+    assert!((i1 - i0).abs() < 0.1, "the integral continues: {i0} -> {i1}");
+    assert_eq!(num(at_or_before(&s, 1205.0 + 35.0), "last_target"), 30.0);
+}
+
+// ---------------------------------------------------------------------------
+// TH8: over-temperature trip of the HAL interlock while the script is healthy
+// ---------------------------------------------------------------------------
+
+fn heater_locked() -> Cond {
+    cond("heater lock set", |cx| cx.reactor_obs(0).and_then(|o| o.hal.as_ref()).is_some_and(|h| h.heater_lock.is_some()))
+}
+
+#[test]
+fn th8_overtemperature_trip_locks_the_heater_and_heating_resumes_after_it_clears() {
+    // The vial is heated to 38 C by magic while the script heats (target 35): the HAL's interlock
+    // locks the heater, the script stays healthy, and heating resumes by itself when the lock
+    // clears (below cut-off - margin).
+    let r = thermo("th8-overtemp-trip", 33.0)
+        .set("thermostat.target", 35.0)
+        .waive(Inv::V1) // the 38 C is put there by the scenario
+        .at(Duration::ZERO, always(script_is("thermostat", ScriptIs::Active)))
+        .at(secs(90.0), expect_within(secs(1.0), duty_gt(0.1).and(truth_off("heater").negate())))
+        .at(secs(90.0), sim_temp(38.0))
+        .at(secs(90.0), expect_within(secs(15.0), event("heater_locked")))
+        .at(secs(90.0), expect_within(secs(15.0), heater_locked().and(truth_off("heater"))))
+        // locked: the heater stays off, whatever the script writes
+        .during(secs(105.0)..secs(150.0), always(truth_off("heater")))
+        // the vial cools; the lock clears and the script's duty is applied again, no user action
+        .at(secs(150.0), expect_within(mins(15.0), event("heater_unlocked")))
+        .at(secs(150.0), expect_within(mins(20.0), heater_locked().negate().and(truth_off("heater").negate())))
+        .run_for(mins(25.0))
+        .run_in_proc();
+    r.assert_ok();
+}
+
+// ---------------------------------------------------------------------------
+// TH9: reactor restart (clean stop / crash)
+// ---------------------------------------------------------------------------
+//
+// The in-process rig restarts the coordinator instantly (no downtime), so this
+// covers the state handling: `persist` AND `state` survive a restart
+// (controlscripts.md §6: "`state` is not lost at a restart"; the plan row's
+// "state resets" does not hold), the exports with `persist: false` start from
+// their defaults, and the first run after the restart reads afresh. Downtimes
+// of 10 s / 10 min / 2 h and the clock trust are T2/T3 matters (not covered).
+
+/// A scenario for the second half of a restart test: nothing to set up, the
+/// rig keeps its state (scripts active, vial temperature, faults).
+fn after_restart(name: &str) -> Scenario {
+    Scenario::new(name).scripts(Scripts::Std)
+}
+
+#[test]
+fn th9_restart_mid_heating_keeps_persist_and_state() {
+    for how in [Restart::Crash, Restart::Clean] {
+        let base = thermo(&format!("th9-restart-{how:?}-1"), 30.0).run_for(mins(10.0));
+        let mut rig = InProcRig::for_scenario(&base);
+        let (c_state, st) = state_tap(&rig, "thermostat");
+        let first = base.at(Duration::ZERO, always(c_state)).at(mins(8.0), expect_within(mins(2.0), var_true("thermostat.thermalized")));
+        first.run(&mut rig).assert_ok();
+        let before = rel(&st).last().unwrap().1.clone();
+        let i_before = num(&before, "integral");
+        assert!(i_before > 0.05, "precondition: a wound-up integral, got {i_before}");
+        assert!(num(&before, "in_since") >= 0.0, "precondition: the hold has started");
+
+        rig.apply(&restart_reactor(how)).unwrap();
+
+        let (c_state, st) = state_tap(&rig, "thermostat");
+        let second = after_restart(&format!("th9-restart-{how:?}-2"))
+            .at(Duration::ZERO, always(c_state))
+            .at(Duration::ZERO, always(script_is("thermostat", ScriptIs::Active)))
+            // the restored script drives the heater again within a period
+            .at(Duration::ZERO, expect_within(secs(40.0), duty_gt(0.0).and(truth_off("heater").negate())))
+            // the exports (persist: false) start from the default; the first run sets
+            // `thermalized` again: the hold time had been running (state survived)
+            .at(secs(40.0), expect_within(secs(5.0), var_true("thermostat.thermalized")))
+            .run_for(mins(12.0));
+        second.run(&mut rig).assert_ok();
+        let s = rel(&st);
+        let after = at_or_before(&s, 45.0);
+        assert!((num(after, "integral") - i_before).abs() < 0.1, "{how:?}: integral {i_before} -> {}", num(after, "integral"));
+        assert_eq!(num(after, "last_target"), 30.0);
+        assert_eq!(num(after, "in_since"), num(&before, "in_since"), "{how:?}: the hold start survives the restart");
+        // regulating on fresh readings from the first run
+        let good = good_runs(&s);
+        assert!(good.len() > 10);
+        check_formula(&good);
+    }
+}
+
+#[test]
+fn th9_restart_during_a_blind_phase_continues_the_decay() {
+    // IR fails from 925 s; the integral decays 0.02 per run. Crash after 4 blind runs: the blind
+    // counters survive (state), so the decay continues where it stopped, and regulation resumes
+    // with the decayed integral when the sensor is back.
+    let base = thermo("th9-restart-blind-1", 30.0).run_for(secs(1045.0));
+    let mut rig = InProcRig::for_scenario(&base);
+    let (c_state, st) = state_tap(&rig, "thermostat");
+    let first = base.at(Duration::ZERO, always(c_state)).at(secs(925.0), inject(ir_fault(SensorFault::Fail(FailKind::Bus)), None));
+    first.run(&mut rig).assert_ok();
+    let s1 = rel(&st);
+    let i_start = num(at_or_before(&s1, 924.0), "integral");
+    assert!(i_start > 0.12, "precondition: a wound-up integral, got {i_start}");
+    assert_eq!(num(&s1.last().unwrap().1, "faults"), 4.0);
+
+    rig.apply(&restart_reactor(Restart::Crash)).unwrap();
+
+    let (c_state, st) = state_tap(&rig, "thermostat");
+    let second = after_restart("th9-restart-blind-2")
+        .at(Duration::ZERO, always(c_state))
+        .at(Duration::ZERO, always(script_is("thermostat", ScriptIs::Active)))
+        .at(secs(100.0), clear(ir_fault(SensorFault::Fail(FailKind::Bus))))
+        .at(secs(100.0), expect_within(mins(25.0), var_true("thermostat.thermalized")))
+        .run_for(mins(30.0));
+    second.run(&mut rig).assert_ok();
+    let s = rel(&st);
+    let blind: Vec<_> = s.iter().filter(|(t, m)| *t < 100.0 && num(m, "faults") >= 1.0).collect();
+    assert!(blind.iter().any(|(_, m)| num(m, "faults") >= 6.0), "blind runs continue to count after the restart");
+    for (t, m) in &blind {
+        let want = (i_start - 0.02 * num(m, "faults")).max(0.0);
+        assert!((num(m, "v.heater.duty") - want).abs() < 1e-9, "t={t}: duty {} (want {want}, {} blind runs)", num(m, "v.heater.duty"), num(m, "faults"));
+    }
+    check_formula(&good_runs(&s));
+}
