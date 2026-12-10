@@ -174,3 +174,22 @@ unless a crate is named. (Post-merge review, 2026-12-10.)
 * Test-only accessors in production code: `Store::declare`, `contains`,
   `setpoint_cap`; `ScriptHost::is_running`, `active_scripts`;
   `MemoryRecorder`; `DbReader::{segments, run_config, last_seq}`.
+
+## CI: full simulated run with turbidostat and two zigzags
+`scripts/ci/sim-smoke.sh` only runs the thermostat and checks that variables
+update, records appear and the experiment exports. The run the user wants in
+CI: thermostat on, wait until the temperature is close to the target,
+`chibioctl sim inoculate`, activate `cycle` with turbidostat and zigzag, and
+check on accelerated time that the control loop works for two zigzags (OD
+rises to the upper zigzag target, dilution brings it down, twice). It does
+not fit the CI budget (1-2 min) today: the stack runs on the system clock
+only, and `od_calibration` first waits for `thermostat.thermalized` (300 s
+hold within 0.5 °C) and then ~10 readings, so the start alone takes over
+5 minutes; the cycle then runs once a minute. What is missing: either time
+acceleration for the whole stack (supervisor, HAL and reactors on a shared
+`VirtualClock`), or `chibioctl script test` options to start from a
+calibrated, inoculated vial (`--initial-od`, a way to set
+`od_calibration.zero` / `calibrated`) so the cycle's turbidostat and zigzag
+can be asserted in-process on virtual time (hours in seconds), as the
+`standard_experiment_*` tests do in `chibio-control`. (CI session,
+2026-12-10.)
