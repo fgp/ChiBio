@@ -1060,3 +1060,280 @@ fn cy14_directions_and_volumes() {
     }
     assert!(p1_at[0] < p1_at[1], "a small culture needs a smaller pump rate for the same dilution: {p1_at:?}");
 }
+
+// ---------------------------------------------------------------------------
+// CY15: zigzag
+// ---------------------------------------------------------------------------
+
+/// The cycle numbers (`cycle.cycles`) with the growth-rate value of each sample.
+fn growth_by_cycle(tap: &Tap) -> Vec<(i64, f64, f64)> {
+    tap.samples().iter().map(|x| (tap.n_of(x), tap.snap_at(x.t + 0.01).f("cycle.growth_rate"), x.f("growth_rate"))).collect()
+}
+
+#[test]
+fn cy15_zigzag_toggled_in_a_running_experiment() {
+    let tap = Tap::default();
+    let r = base("cy15-zigzag-toggled", &tap)
+        .od(0.47)
+        .at(secs(600.0), set("cycle.zigzag", true))
+        .at(secs(1300.0), set("cycle.zigzag", false))
+        .at(secs(1700.0), set("cycle.zigzag", true))
+        .bound("pump1.rate", 0.0, 0.02)
+        .run_for(mins(34.0))
+        .run_in_proc();
+    r.assert_ok();
+    let s = tap.samples();
+    // The exported set-point never shows the swapped zigzag target (5.0 / centre - 1.5 zig).
+    assert!(s.iter().all(|x| x.f("od_target") == 0.5), "od_target leaked");
+    let g = growth_by_cycle(&tap);
+    // Switching zigzag on (cycle 11 at t = 600) starts a growth phase: the estimate waits 5 cycles after
+    // the switch point and cycle > 6.
+    assert!(g.iter().filter(|(n, _, _)| *n <= 15).all(|(_, v, _)| *v == 2.0), "{g:?}");
+    // The recorded growth rate is 0 while zigzag is off (legacy: value x Zigzag.ON), the export keeps its value.
+    for (x, (n, v, rec)) in s.iter().zip(&g) {
+        let on = (x.t > 610.0 && x.t < 1300.0) || x.t > 1710.0;
+        let off = x.t < 600.0 || (x.t > 1310.0 && x.t < 1700.0);
+        if on {
+            assert_eq!(rec, v, "cycle {n}");
+        }
+        if off {
+            assert_eq!(*rec, 0.0, "cycle {n}: growth rate recorded while zigzag is off");
+        }
+    }
+    // Turbidostat regulation resumes when it is switched off in the middle of a phase.
+    assert!(s.iter().filter(|x| x.t > 1310.0 && x.t < 1700.0).all(|x| x.p1() <= 0.02 && x.p1() >= 0.0));
+}
+
+#[test]
+fn cy15_zigzag_width_zero_and_large() {
+    // Width 0: the band collapses to the centre: bang-bang around it, no error, finite.
+    let tap = Tap::default();
+    let r = base("cy15-zigzag-width-0", &tap).od(0.47).set("cycle.zigzag", true).set("cycle.zigzag_width", 0.0).bound("pump1.rate", 0.0, 0.02).run_for(mins(30.0)).run_in_proc();
+    r.assert_ok();
+    let s = tap.samples();
+    assert!(s.iter().all(|x| x.od().is_finite() && x.f("growth_rate").is_finite() && x.f("od_target") == 0.5));
+    assert!(s.iter().any(|x| x.p1() == 0.0) && s.iter().any(|x| x.p1() > 0.0), "both phases occur");
+    // Width 1.0: OD never goes below centre - 1 or above centre + 1 (centre 0.5): it stays in the growth phase
+    // for ever: pump 1 never pumps, the OD just grows.
+    let tap = Tap::default();
+    let r = base("cy15-zigzag-width-1", &tap).od(0.5).set("cycle.zigzag", true).set("cycle.zigzag_width", 1.0).run_for(mins(12.0)).run_in_proc();
+    r.assert_ok();
+    let s = tap.samples();
+    assert!(s.iter().all(|x| x.p1() == 0.0), "no dilution: the target stays at 5.0");
+    assert!(s.last().unwrap().od() > 0.58, "the OD grows past the usual band: {}", s.last().unwrap().od());
+}
+
+#[test]
+fn cy15_centre_changed_in_the_middle_of_a_phase() {
+    let tap = Tap::default();
+    let r = base("cy15-centre-changed", &tap)
+        .od(0.47)
+        .set("cycle.zigzag", true)
+        .at(secs(400.0), set("cycle.od_target", 0.7))
+        .at(secs(1200.0), set("cycle.od_target", 0.5))
+        .bound("pump1.rate", 0.0, 0.02)
+        .run_for(mins(32.0))
+        .run_in_proc();
+    r.assert_ok();
+    let s = tap.samples();
+    assert!(s.iter().all(|x| x.f("od_target") == 0.5 || x.f("od_target") == 0.7), "{:?}", s.iter().map(|x| x.f("od_target")).collect::<Vec<_>>());
+    // With the centre at 0.7 the upper threshold is 0.74: the culture grows past the old one (0.54).
+    let hi = s.iter().filter(|x| x.t > 410.0 && x.t < 1200.0).map(|x| x.od()).fold(0.0, f64::max);
+    assert!(hi > 0.6, "{hi}");
+    // Back at 0.5 the OD is above the band: dilution.
+    assert!(s.iter().filter(|x| x.t > 1250.0).any(|x| x.p1() > 0.0));
+}
+
+#[test]
+fn cy15_restart_in_the_dilution_phase_keeps_diluting() {
+    // The culture starts above the upper band: dilution from the first cycles. A restart in the middle of
+    // it must not forget the phase (`persist.zz_target`): pump 1 goes on pumping at once.
+    for how in [Restart::Crash, Restart::Clean] {
+        let tap = Tap::default();
+        let mut sc = base(&format!("cy15-restart-{how:?}-in-dilution"), &tap).od(0.7).set("cycle.zigzag", true);
+        if how == Restart::Clean {
+            sc = sc.waive(Inv::V9); // testkit: see CY3
+        }
+        let r = sc.at(secs(400.0), restart_reactor(how)).bound("pump1.rate", 0.0, 0.02).run_for(mins(14.0)).run_in_proc();
+        r.assert_ok();
+        let s = tap.samples();
+        let after: Vec<&Samp> = s.iter().filter(|x| x.t > 405.0).take(4).collect();
+        assert!(after.len() == 4 && after.iter().all(|x| (x.p1() - 0.02).abs() < 1e-9), "{how:?}: {:?}", after.iter().map(|x| (x.t, x.od(), x.p1())).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn cy15_od_at_or_below_zero_during_zigzag() {
+    // A dead laser (OD 0) while zigzag runs: ln() is never taken of 0 (legacy e36bc48), the estimate stays finite.
+    let tap = Tap::default();
+    let r = base("cy15-od-zero", &tap)
+        .od(0.47)
+        .set("cycle.zigzag", true)
+        .at(secs(500.0), inject(Fault::Spectrum(SpectrumFault::Stuck(0)), None::<For>))
+        .waive(Inv::V10)
+        .run_for(mins(16.0))
+        .run_in_proc();
+    r.assert_ok();
+    let s = tap.samples();
+    let late: Vec<&Samp> = s.iter().filter(|x| x.t > 520.0).collect();
+    assert!(late.len() >= 5 && late.iter().all(|x| x.od() == 0.0));
+    assert!(s.iter().all(|x| x.f("growth_rate").is_finite()));
+    let g: Vec<f64> = late.iter().map(|x| x.f("growth_rate")).collect();
+    assert!(g.windows(2).all(|w| w[0] == w[1]), "no update with OD 0: {g:?}");
+}
+
+// ---------------------------------------------------------------------------
+// CY16: the growth-rate estimate
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cy16_blank_vial_gives_a_finite_estimate() {
+    // True OD 0: the readings are noise around 0 (positive and negative); only positive pairs update the
+    // estimate. Whatever it does, it stays finite and the script does not fail.
+    let tap = Tap::default();
+    let r = base("cy16-blank", &tap).od(0.0).set("cycle.zigzag", true).run_for(mins(25.0)).run_in_proc();
+    r.assert_ok();
+    let s = tap.samples();
+    assert!(s.len() >= 20 && s.iter().all(|x| x.f("growth_rate").is_finite() && x.od().is_finite()));
+    assert!(s.iter().all(|x| x.p1() == 0.0), "OD around 0: no dilution");
+}
+
+#[test]
+fn cy16_washout_pulls_the_estimate_down_and_keeps_it_finite() {
+    // Chemostat with pump 1 at 0.02 dilutes faster than the culture grows; zigzag stays in its growth phase
+    // (the OD is below the band), so the estimator sees a shrinking OD: its value falls from 2.0.
+    let tap = Tap::default();
+    let r = base("cy16-washout", &tap)
+        .od(0.2)
+        .set("cycle.zigzag", true)
+        .set("cycle.mode", "chemostat")
+        .set("cycle.chemostat_p1", 0.02)
+        .run_for(mins(32.0))
+        .run_in_proc();
+    r.assert_ok();
+    let g: Vec<f64> = tap.samples().iter().map(|x| x.f("growth_rate")).collect();
+    assert!(g.iter().all(|v| v.is_finite()));
+    assert!(g[0] == 2.0 && *g.last().unwrap() < 0.6, "falls from 2.0 towards the (negative) net rate: {g:?}");
+    let ods: Vec<f64> = tap.samples().iter().map(|x| x.od()).collect();
+    assert!(ods.last().unwrap() < &(ods[0] * 0.8), "the culture is washing out: {ods:?}");
+}
+
+#[test]
+fn cy16_no_update_in_the_first_cycle_after_a_long_gap() {
+    // Deactivated for > 3 periods: the first cycle after the re-activation has no usable time step: the
+    // estimate is skipped (and pump 1 is 0); the next one updates again.
+    let tap = Tap::default();
+    // (OD 0.40: a long growth phase, still in it after the gap.)
+    let r = base("cy16-gap", &tap).od(0.40).set("cycle.zigzag", true).at(secs(440.0), deactivate("cycle")).at(secs(700.0), activate("cycle")).run_for(mins(17.0)).run_in_proc();
+    r.assert_ok();
+    let g = growth_by_cycle(&tap);
+    let s = tap.samples();
+    let first = s.iter().position(|x| x.t > 700.0).unwrap();
+    assert_eq!(g[first].1, g[first - 1].1, "estimate unchanged in the first cycle after the gap: {g:?}");
+    assert!(g[first + 1].1 != g[first].1, "and updated in the next one: {g:?}");
+}
+
+// ---------------------------------------------------------------------------
+// CY17: fluorescence measurements
+// ---------------------------------------------------------------------------
+
+fn fp_base(name: &str, tap: &Tap) -> Scenario {
+    base(name, tap).od(0.5)
+}
+
+fn led_off_between_cycles(tap: &Tap, led: chibio_api::ids::Led, what: &str) {
+    for s in tap.samples() {
+        for x in tap.snaps().iter().filter(|x| x.t > s.t + 2.0 && x.t < s.t + 20.0) {
+            assert!(x.level(Output::Led(led)) < 1e-9, "{what}: LED {led:?} on at t={:.1} after the measurement at {:.1}", x.t, s.t);
+        }
+    }
+}
+
+#[test]
+fn cy17_one_fp_enabled_measures_exports_and_restores_its_led() {
+    let tap = Tap::default();
+    let r = fp_base("cy17-fp1", &tap).set("cycle.fp1_enabled", true).run_for(mins(5.0)).run_in_proc();
+    r.assert_ok();
+    let s = tap.samples();
+    assert!(s.len() >= 4);
+    for x in &s {
+        let (b, e1, e2) = (x.f("fp1_base"), x.f("fp1_emit1"), x.f("fp1_emit2"));
+        assert!(b > 0.0 && b.is_finite() && e1 >= 0.0 && e1.is_finite() && e2 >= 0.0 && e2.is_finite(), "{b} {e1} {e2}");
+        // Disabled FPs: records and exports are 0.
+        for k in ["fp2_base", "fp2_emit1", "fp2_emit2", "fp3_base", "fp3_emit1", "fp3_emit2"] {
+            assert_eq!(x.f(k), 0.0, "{k}");
+        }
+    }
+    let last = tap.snaps().last().unwrap().clone();
+    assert_eq!(last.f("cycle.fp1_base"), s.last().unwrap().f("fp1_base"));
+    assert_eq!(last.f("cycle.fp2_base"), 0.0);
+    led_off_between_cycles(&tap, chibio_api::ids::Led::B, "FP1");
+    // The OD measurement is not disturbed by the extra shots: still the culture's OD.
+    assert!(s.iter().all(|x| (x.od() - 0.5).abs() < 0.15), "{:?}", s.iter().map(|x| x.od()).collect::<Vec<_>>());
+}
+
+#[test]
+fn cy17_three_fps_and_toggling_mid_run() {
+    let tap = Tap::default();
+    let r = fp_base("cy17-three-fps", &tap)
+        .set("cycle.fp1_enabled", true)
+        .set("cycle.fp2_enabled", true)
+        .set("cycle.fp3_enabled", true)
+        .at(secs(250.0), set("cycle.fp2_enabled", false))
+        .at(secs(430.0), set("cycle.fp2_enabled", true))
+        .run_for(mins(10.0))
+        .run_in_proc();
+    r.assert_ok();
+    let s = tap.samples();
+    let mut last_fp2 = 0.0;
+    for x in &s {
+        assert!(x.f("fp1_base") > 0.0 && x.f("fp3_base") > 0.0, "t={:.0}", x.t);
+        if x.t < 250.0 || x.t > 440.0 {
+            assert!(x.f("fp2_base") > 0.0, "t={:.0}: FP2 enabled", x.t);
+            last_fp2 = x.f("fp2_base");
+        } else if x.t > 260.0 && x.t < 430.0 {
+            // Disabled: the record is 0, the export keeps its last value (no measurement).
+            assert_eq!(x.f("fp2_base"), 0.0, "t={:.0}", x.t);
+            assert_eq!(tap.snap_at(x.t + 0.01).f("cycle.fp2_base"), last_fp2, "t={:.0}: export unchanged", x.t);
+        }
+    }
+    for led in [chibio_api::ids::Led::B, chibio_api::ids::Led::D, chibio_api::ids::Led::E] {
+        led_off_between_cycles(&tap, led, "three FPs");
+    }
+}
+
+#[test]
+fn cy17_emit2_off_gain_and_odd_readings() {
+    // "OFF" emit band: no second emission, no error. Gain 0 and 10, a dead (0) and a saturated spectrometer:
+    // finite values, no division error (a base of 0 gives raw emission counts), the cycle goes on.
+    for (name, gain, fault) in [
+        ("gain-0", 0, None),
+        ("gain-10", 10, None),
+        ("dead", 10, Some(SpectrumFault::Stuck(0))),
+        ("saturated", 10, Some(SpectrumFault::Saturated)),
+    ] {
+        let tap = Tap::default();
+        let mut sc = fp_base(&format!("cy17-{name}"), &tap)
+            .set("cycle.fp1_enabled", true)
+            .set("cycle.fp1_emit2_band", "OFF")
+            .set("cycle.fp1_gain", gain as i64)
+            .waive(Inv::V10);
+        if let Some(f) = fault {
+            sc = sc.at(secs(100.0), inject(Fault::Spectrum(f), None::<For>)).waive(Inv::V8);
+        }
+        let r = sc.run_for(mins(6.0)).run_in_proc();
+        r.assert_ok();
+        let s = tap.samples();
+        assert!(s.len() >= 5, "{name}: the cycle goes on");
+        for x in &s {
+            for k in ["fp1_base", "fp1_emit1", "fp1_emit2"] {
+                assert!(x.f(k).is_finite(), "{name}: {k}");
+            }
+            assert_eq!(x.f("fp1_emit2"), 0.0, "{name}: emit2 band OFF");
+        }
+        if name == "dead" {
+            let late = s.iter().filter(|x| x.t > 130.0).collect::<Vec<_>>();
+            assert!(late.iter().all(|x| x.f("fp1_base") == 0.0 && x.f("fp1_emit1") == 0.0), "base 0: raw (zero) emission, no division");
+        }
+    }
+}
