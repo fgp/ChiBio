@@ -169,8 +169,6 @@ pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
             ..sensor(&format!("hw.temp.{n}"), "°C", d)
         });
     }
-    v.push(sensor("hw.temp.age", "s", "age of the newest IR value"));
-    v.push(sensor("hw.od.raw", "", "last raw laser reading of measure_od_raw"));
     v.push(VarMeta {
         description: Some("device ID".into()),
         ..meta(

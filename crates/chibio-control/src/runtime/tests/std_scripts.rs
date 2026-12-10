@@ -415,7 +415,7 @@ fn sim(physics: PhysicsParams, initial_od: f64, seed: u64) -> Sim {
     );
     let adt = ad.spawn();
     let rec = MemoryRecorder::new();
-    let hw = Hardware::new(reactor, store.clone(), c.clone(), ad);
+    let hw = Hardware::new(reactor, c.clone(), ad);
     let host = ScriptHost::new(
         RuntimeEnv::new(store.clone(), c, health)
             .with_hardware(hw)

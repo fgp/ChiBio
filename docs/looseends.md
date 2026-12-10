@@ -196,8 +196,7 @@ re-applied once.
 
 ### Lock edges added after the lock inventory was written
 Reactor process: `adapters.st -> view` (leaf, what `status()` reads);
-`sampler -> Store` (+ hooks): `hw.temp.age` is written under the sampler lock,
-so `sampler` is not a leaf; `host.op -> host.inner`; `host.inner -> Store`
+`host.op -> host.inner`; `host.inner -> Store`
 in `stop` and `start`; `Slot.timers -> ctx.state` (a handler's commit and
 its `after` timers, and `snapshot`, are one critical section). Supervisor: `Coalescer.last`
 replaces `scan_op` at the same rank; `end_experiment` holds `current`

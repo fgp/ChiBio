@@ -405,7 +405,7 @@ fn boot_epoch_seen_by_info_or_spectrum_also_reapplies() {
     h.step();
     // Spectrum observer path.
     let m =
-        Measure::new(h.reactor.clone(), h.store.clone(), h.clock.clone()).with_epoch_observer({
+        Measure::new(h.reactor.clone(), h.clock.clone()).with_epoch_observer({
             let ad = h.ad.clone();
             Arc::new(move |e| ad.observe_boot_epoch(e))
         });
@@ -537,8 +537,6 @@ fn sampler_refreshes_every_10s_and_on_demand() {
     h.advance(9.0);
     h.ad.step();
     assert_eq!(reads(&h), 0);
-    // Not refreshed yet; age grows.
-    assert_eq!(h.store.get("hw.temp.age").unwrap(), Value::Float(9.0));
     h.reactor.set_temps(Temperatures {
         internal: Some(30.0),
         external: None,
@@ -554,7 +552,6 @@ fn sampler_refreshes_every_10s_and_on_demand() {
         Value::Float(24.0),
         "a failed sensor keeps its last value"
     );
-    assert_eq!(h.store.get("hw.temp.age").unwrap(), Value::Float(0.0));
     // On demand.
     h.reactor.set_temps(Temperatures {
         internal: Some(30.0),
@@ -566,17 +563,6 @@ fn sampler_refreshes_every_10s_and_on_demand() {
     assert_eq!(t.ir, Some(32.5));
     assert_eq!(h.store.get("hw.temp.ir").unwrap(), Value::Float(32.5));
     assert_eq!(h.store.get("hw.temp.external").unwrap(), Value::Float(29.0));
-    // A glitch-filtered IR value does not make the age fresh.
-    h.advance(5.0);
-    h.reactor.set_temps(Temperatures {
-        internal: Some(30.0),
-        external: Some(29.0),
-        ir: Some(32.5),
-        ir_glitch: true,
-    });
-    h.ad.read_temperatures().unwrap();
-    h.ad.step();
-    assert_eq!(h.store.get("hw.temp.age").unwrap(), Value::Float(5.0));
     // A failed read keeps values and is reported.
     h.reactor.fail_next(
         "read_temperatures",
@@ -654,7 +640,7 @@ fn adapter_thread_applies_and_releases_on_stop() {
 // ---- measurement functions --------------------------------------------------------
 
 fn measure(h: &H) -> Measure {
-    Measure::new(h.reactor.clone(), h.store.clone(), h.clock.clone())
+    Measure::new(h.reactor.clone(), h.clock.clone())
 }
 
 #[test]
@@ -680,13 +666,11 @@ fn measure_spectrum_requests() {
 }
 
 #[test]
-fn measure_od_raw_returns_the_mean_raw_reading() {
+fn measure_od_readings_protocol() {
     let h = harness();
     let m = measure(&h);
     h.reactor.set_spectrum_fn(|_| vec![32500]);
-    let raw = m.measure_od_raw(4).unwrap();
-    assert_eq!(raw, 32500.0);
-    assert_eq!(h.store.get("hw.od.raw").unwrap(), Value::Float(32500.0));
+    assert_eq!(m.measure_od_readings(4, None).unwrap(), vec![32500.0; 4]);
     let calls = h.reactor.take_calls();
     assert_eq!(calls.len(), 4);
     match &calls[0] {
@@ -703,14 +687,6 @@ fn measure_od_raw_returns_the_mean_raw_reading() {
     }
     // 0.25 s between readings, measured on the clock: 3 pauses.
     assert!((h.clock.secs() - 0.75).abs() < 1e-9);
-    // The mean of varying readings (no zero applied).
-    let n = std::sync::atomic::AtomicU16::new(0);
-    h.reactor.set_spectrum_fn(move |_| {
-        vec![1000 + 100 * n.fetch_add(1, std::sync::atomic::Ordering::SeqCst)]
-    });
-    assert_eq!(m.measure_od_raw(3).unwrap(), 1100.0);
-    // n is validated.
-    assert!(m.measure_od_raw(0).is_err() && m.measure_od_raw(17).is_err());
     // HAL errors propagate.
     h.reactor.fail_next(
         "measure_spectrum",
@@ -718,7 +694,7 @@ fn measure_od_raw_returns_the_mean_raw_reading() {
             message: "x".into(),
         },
     );
-    assert!(matches!(m.measure_od_raw(1), Err(HalError::Bus { .. })));
+    assert!(matches!(m.measure_od_readings(1, None), Err(HalError::Bus { .. })));
 }
 
 #[test]
@@ -863,6 +839,5 @@ fn measure_od_readings_returns_the_single_readings() {
         vec![1000 + 100 * n.fetch_add(1, std::sync::atomic::Ordering::SeqCst)]
     });
     assert_eq!(m.measure_od_readings(3, None).unwrap(), vec![1000.0, 1100.0, 1200.0]);
-    assert_eq!(h.store.get("hw.od.raw").unwrap(), Value::Float(1100.0));
     assert!(m.measure_od_readings(0, None).is_err() && m.measure_od_readings(17, None).is_err());
 }

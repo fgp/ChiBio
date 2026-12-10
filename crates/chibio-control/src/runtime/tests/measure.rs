@@ -69,7 +69,6 @@ fn every_part_is_delivered() {
     for k in ["now", "time"] {
         assert!((v(k).as_f64().unwrap() - 0.25).abs() < 1e-6, "{k} {:?}", v(k));
     }
-    assert_eq!(h.f("hw.od.raw"), 6500.0);
     // The legacy order: OD, FP (by name), then the spectra.
     let lights: Vec<Vec<(Output, f64)>> = h
         .reactor

@@ -1,4 +1,4 @@
-//! Concurrency regressions of the raw adapters (including `hw.temp.age`).
+//! Concurrency regressions of the raw adapters.
 
 use super::*;
 
@@ -88,41 +88,4 @@ fn release_retries_are_bounded() {
         h.advance(2.5);
     }
     assert_eq!(releases, MAX_RELEASE_ATTEMPTS as usize);
-}
-
-/// `hw.temp.age` written by the adapter step and by an on-demand reading
-/// never ends up stale-high: the store always agrees with the sampler. (A
-/// stress test: it can only fail, not be forced to.)
-#[test]
-fn temp_age_is_never_overtaken_by_a_stale_write() {
-    let h = harness();
-    h.step();
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    std::thread::scope(|s| {
-        s.spawn(|| {
-            // The adapter thread: time moves on, the age is recomputed.
-            while !stop.load(Ordering::SeqCst) {
-                h.advance(2.0);
-                h.ad.update_age(h.clock.now());
-            }
-        });
-        // Stops the other thread even if an assertion below panics.
-        struct Stop<'a>(&'a std::sync::atomic::AtomicBool);
-        impl Drop for Stop<'_> {
-            fn drop(&mut self) {
-                self.0.store(true, Ordering::SeqCst);
-            }
-        }
-        let _stop = Stop(&stop);
-        for _ in 0..5000 {
-            // An API reading: the age drops to zero.
-            h.ad.read_temperatures().unwrap();
-            // Whenever the sampler lock is free, the store agrees with it.
-            let s = h.ad.sampler.lock().unwrap();
-            let Value::Float(age) = h.store.get("hw.temp.age").unwrap() else {
-                panic!("hw.temp.age is not a float")
-            };
-            assert_eq!(age, s.last_age, "the store disagrees with the sampler");
-        }
-    });
 }

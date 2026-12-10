@@ -100,7 +100,7 @@ pub mod deadlines {
     use super::Duration;
     /// Every call without a longer group below.
     pub const DEFAULT: Duration = Duration::from_secs(30);
-    /// `ReactorControl::measure` (`measure_od_raw(n)` takes
+    /// `ReactorControl::measure` (an OD measurement takes
     /// n × ≈ 1.4 s).
     pub const MEASURE: Duration = Duration::from_secs(60);
     /// `scan`, `reset_fault`, `reprobe_slot`, `rescan`.

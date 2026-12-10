@@ -1,20 +1,19 @@
 //! The measurements of one reactor (docs/controlscripts.md, "Measurements"):
-//! `measure_spectrum`, `measure_od_raw(n)` (the raw laser reading; the OD
+//! `measure_spectrum`, `measure_od_readings(n)` (raw laser readings; the OD
 //! formula lives in the scripts), `measure_fp`. Plain
 //! Rust, no Rhai: the script runtime's measurement threads and the manual
 //! measurements call them.
 //!
 //! All of them are atomic HAL `measure_spectrum` calls: they need no lease and
 //! never see another owner's lights (`exclusive_optics` whenever they supply
-//! illumination). `measure_od_raw` waits 0.25 s between readings **on the
+//! illumination). `measure_od_readings` waits 0.25 s between readings **on the
 //! [`Clock`]** (so virtual time works). They block the calling thread only.
 //!
 //! Decisions:
 //! * `measure_spectrum` without illumination does *not* set `exclusive_optics`
 //!   (it measures whatever light is on); with illumination it always does.
-//! * `measure_od_raw` returns the mean raw count (and sets `hw.od.raw`); it
-//!   applies no zero (docs/controlscripts.md, "`od`"). `measure_od_readings` returns
-//!   the single readings (the `od` script averages the per-reading ODs, as legacy).
+//! * `measure_od_readings` returns the single raw readings and applies no zero
+//!   (the `od` script averages the per-reading ODs, as legacy).
 //! * `measure_fp` defaults to LED level 0.1 (legacy), 255 steps.
 
 use std::sync::Arc;
@@ -22,10 +21,7 @@ use std::time::Duration;
 
 use chibio_api::hal::{HalError, HalResult, OutputLevel, Reactor, Spectrum, SpectrumRequest};
 use chibio_api::ids::{Band, Output};
-use chibio_api::vars::Value;
 use chibio_clock::{Clock, Signal};
-
-use crate::store::{Store, Writer};
 
 /// Laser level used for OD readings.
 pub const OD_LASER_LEVEL: f64 = 0.5;
@@ -41,16 +37,14 @@ pub const FP_DEFAULT_LEVEL: f64 = 0.1;
 /// The measurement functions of one reactor.
 pub struct Measure {
     reactor: Arc<dyn Reactor>,
-    store: Arc<Store>,
     clock: Arc<dyn Clock>,
     epoch_observer: Option<Arc<dyn Fn(u64) + Send + Sync>>,
 }
 
 impl Measure {
-    pub fn new(reactor: Arc<dyn Reactor>, store: Arc<Store>, clock: Arc<dyn Clock>) -> Self {
+    pub fn new(reactor: Arc<dyn Reactor>, clock: Arc<dyn Clock>) -> Self {
         Measure {
             reactor,
-            store,
             clock,
             epoch_observer: None,
         }
@@ -88,14 +82,14 @@ impl Measure {
 
     /// `measure_od_readings(n)`, `1 ≤ n ≤ 16`: the raw `CLEAR` counts of `n`
     /// laser readings in order (legacy protocol: laser 0.5, gain 1, 255
-    /// steps, 0.25 s apart). Sets `hw.od.raw` to their mean; applies no zero.
+    /// steps, 0.25 s apart); applies no zero.
     /// (Legacy converts each reading to an OD and averages the ODs, so the
     /// callers that want an OD need the single readings.) Once `cancel` is
     /// raised no further reading is taken: an error.
     pub fn measure_od_readings(&self, n: u32, cancel: Option<&Signal>) -> HalResult<Vec<f64>> {
         if !(1..=16).contains(&n) {
             return Err(HalError::invalid(format!(
-                "measure_od_raw: n = {n} not in 1..=16"
+                "measure_od_readings: n = {n} not in 1..=16"
             )));
         }
         let illum = [OutputLevel::new(Output::Laser650, OD_LASER_LEVEL)];
@@ -110,17 +104,7 @@ impl Measure {
             let s = self.measure_spectrum(&[Band::Clear], OD_GAIN, MEASURE_STEPS, &illum)?;
             readings.push(f64::from(s.get(Band::Clear).unwrap_or(0)));
         }
-        let raw = readings.iter().sum::<f64>() / f64::from(n);
-        let _ = self
-            .store
-            .write("hw.od.raw", Value::Float(raw), Writer::Runtime);
         Ok(readings)
-    }
-
-    /// `measure_od_raw(n)`: the mean of [`Self::measure_od_readings`].
-    pub fn measure_od_raw(&self, n: u32) -> HalResult<f64> {
-        let r = self.measure_od_readings(n, None)?;
-        Ok(r.iter().sum::<f64>() / r.len() as f64)
     }
 
     /// `measure_fp(led, bands, gain[, level])`: the counts of the 1 to 3

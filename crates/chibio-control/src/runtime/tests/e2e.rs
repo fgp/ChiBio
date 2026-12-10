@@ -105,7 +105,7 @@ fn sim() -> Sim {
     );
     let adt = ad.spawn();
     let rec = MemoryRecorder::new();
-    let hw = Hardware::new(reactor, store.clone(), c.clone(), ad);
+    let hw = Hardware::new(reactor, c.clone(), ad);
     let host = ScriptHost::new(
         RuntimeEnv::new(store.clone(), c, health)
             .with_hardware(hw)

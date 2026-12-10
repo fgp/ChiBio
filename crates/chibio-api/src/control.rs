@@ -530,8 +530,7 @@ fn od_readings() -> u32 {
 pub enum MeasureRequest {
     Temperatures,
     Spectrum { request: SpectrumRequest },
-    /// `measure_od_raw(n)` (docs/controlscripts.md, "Measurements"), converted to OD when the
-    /// experiment has a calibration. `n` defaults to
+    /// The mean of `n` raw laser readings (docs/controlscripts.md, "Measurements"). `n` defaults to
     /// [`OD_READINGS`] (legacy `runExperiment` averages 4 readings) when
     /// left out of the JSON.
     Od {

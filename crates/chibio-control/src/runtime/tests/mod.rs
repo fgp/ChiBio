@@ -101,7 +101,7 @@ pub(super) fn harness_full(
     );
     ad.read_temperatures().unwrap(); // first sample: hw.temp.* readable
     let rec = MemoryRecorder::new();
-    let hw = Hardware::new(reactor.clone(), store.clone(), c.clone(), ad.clone());
+    let hw = Hardware::new(reactor.clone(), c.clone(), ad.clone());
     let adapters = ad.clone();
     let wrapped = wrap(rec.clone(), c.clone());
     let wedged: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();

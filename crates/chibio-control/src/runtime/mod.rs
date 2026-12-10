@@ -140,12 +140,11 @@ impl Hardware {
     /// adapters (so a power loss seen by a measurement triggers a re-apply).
     pub fn new(
         reactor: Arc<dyn Reactor>,
-        store: Arc<Store>,
         clock: Arc<dyn Clock>,
         adapters: Arc<RawAdapters>,
     ) -> Arc<Hardware> {
         let a = adapters.clone();
-        let measure = Measure::new(reactor.clone(), store, clock)
+        let measure = Measure::new(reactor.clone(), clock)
             .with_epoch_observer(Arc::new(move |e| a.observe_boot_epoch(e)));
         Arc::new(Hardware {
             measure,

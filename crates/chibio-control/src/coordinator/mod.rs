@@ -388,7 +388,6 @@ impl Coordinator {
         );
         let hw = Hardware::new(
             reactor.clone(),
-            store.clone(),
             clock.clone(),
             adapters.clone(),
         );

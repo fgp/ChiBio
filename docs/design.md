@@ -760,7 +760,7 @@ script threads, API threads, the adapters and the recorder.
 |---|---|---|
 | `raw` | `hw.heater.duty`, `hw.stir.level`, `hw.pump1.dir`, `hw.led_a.level`, `hw.uv.level`, `hw.laser.level` | the owner of the resource namespace |
 | `raw_config` | `hw.led_v.scale` | the owner of the resource namespace |
-| `sensor` | `hw.temp.ir`, `hw.temp.internal`, `hw.temp.external`, `hw.temp.age` | the runtime |
+| `sensor` | `hw.temp.ir`, `hw.temp.internal`, `hw.temp.external` | the runtime |
 | `info` | `hw.id`, `hw.slot`, `hw.boot_epoch` | the runtime |
 | `exported` | `thermostat.target`, `od.value` | the declaring script; the API if `writable` |
 | `option` | `turbidostat.target` | the API only; read-only for the script |
@@ -847,8 +847,7 @@ failed with an unknown outcome is retried a few times, so a deactivated
 script's outputs do not stay on until the lease expires.
 
 **Sensors.** Every 10 s the adapter thread reads the three thermometers
-into `hw.temp.*` (a sensor that failed keeps its last value; `hw.temp.age` is
-the age of the last good IR value) and refreshes `hw.id`, `hw.slot`, … from the HAL's
+into `hw.temp.*` (a sensor that failed keeps its last value) and refreshes `hw.id`, `hw.slot`, … from the HAL's
 `info`.
 
 **Measurements are functions, not variables**, because each is one atomic

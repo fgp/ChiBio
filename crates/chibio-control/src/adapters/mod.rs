@@ -69,11 +69,8 @@
 //! # Sensors
 //! The sampler reads the temperatures every 10 s (and on demand through
 //! [`RawAdapters::read_temperatures`]) into `hw.temp.internal/external/ir`
-//! (a sensor that failed keeps its last value) and `hw.temp.age` (seconds since
-//! the last good IR value; a glitch-filtered IR value does not count as
-//! fresh; before the first good value the age counts from adapter start). It
-//! also refreshes `hw.slot`, `hw.led_version`, `hw.boot_epoch`
-//! from `info()`.
+//! (a sensor that failed keeps its last value). It also refreshes `hw.slot`,
+//! `hw.led_version`, `hw.boot_epoch` from `info()`.
 //!
 //! Measurement functions live in [`measure`], the standard variable
 //! declarations in [`vars`].
@@ -306,8 +303,6 @@ struct View {
 
 struct Sampler {
     next_sample: MonoTime,
-    last_ir: MonoTime,
-    last_age: f64,
 }
 
 struct Desired {
@@ -428,8 +423,6 @@ impl RawAdapters {
             view: Mutex::new(View::default()),
             sampler: Mutex::new(Sampler {
                 next_sample: now,
-                last_ir: now,
-                last_age: 0.0,
             }),
         })
     }
@@ -538,7 +531,6 @@ impl RawAdapters {
         let res = self.reactor.read_temperatures();
         match &res {
             Ok(t) => {
-                let now = self.clock.now();
                 for (name, v) in [
                     ("hw.temp.internal", t.internal),
                     ("hw.temp.external", t.external),
@@ -547,16 +539,6 @@ impl RawAdapters {
                     if let Some(x) = v {
                         let _ = self.store.write(name, Value::Float(x), Writer::Runtime);
                     }
-                }
-                if t.ir.is_some() && !t.ir_glitch {
-                    // Under the sampler lock, so a concurrent `update_age`
-                    // cannot write an older age after this one.
-                    let mut s = self.sampler.lock().unwrap_or_else(|e| e.into_inner());
-                    s.last_ir = now;
-                    s.last_age = 0.0;
-                    let _ = self
-                        .store
-                        .write("hw.temp.age", Value::Float(0.0), Writer::Runtime);
                 }
                 self.clear_err("sampler");
             }
@@ -588,20 +570,6 @@ impl RawAdapters {
             Err(e) => {
                 self.set_err("info", e.to_string());
             }
-        }
-    }
-
-    fn update_age(&self, now: MonoTime) {
-        // The write is under the sampler lock (order: sampler → store, never
-        // the reverse), so it cannot overtake a fresher `hw.temp.age = 0` from
-        // `read_temperatures`.
-        let mut s = self.sampler.lock().unwrap_or_else(|e| e.into_inner());
-        let age = now.saturating_duration_since(s.last_ir).as_secs_f64();
-        if (age - s.last_age).abs() >= 1.0 {
-            s.last_age = age;
-            let _ = self
-                .store
-                .write("hw.temp.age", Value::Float(age), Writer::Runtime);
         }
     }
 
@@ -786,7 +754,6 @@ impl RawAdapters {
                 .unwrap_or_else(|e| e.into_inner())
                 .next_sample = now + self.cfg.sample_interval;
         }
-        self.update_age(now);
 
         let mut st = self.lock_st();
         let failed = self.apply(&mut st, now);

@@ -445,7 +445,6 @@ before the local is declared.
 |---|---|---|
 | `hw.heater`, `hw.stir`, `hw.uv`, `hw.laser`, `hw.led_a` … `hw.led_i`, `hw.led_v`, `hw.pump1` … `hw.pump4` | raw actuator resources | the owning script, or a manual-control session, or nobody |
 | `hw.temp` | temperature sensors | the runtime |
-| `hw.od` | the last raw OD reading | the runtime |
 | `hw.id`, `hw.slot`, … | device information | the runtime |
 | `<script>` | the exports and options of each attached script | that script (exports), the other scripts (writable exports), the API (options, writable exports) |
 | `persist`, `state` | the running script's private memory (section 6) | the script |
@@ -513,8 +512,6 @@ listed in [looseends.md](looseends.md), "Control deviations from legacy".
 | `hw.temp.internal` | float, °C | yes | thermometer on the reactor board |
 | `hw.temp.external` | float, °C | yes | thermometer on the control board, one for all reactors (docs/hal.md 1.2); it says nothing about the reactor, the medium or the room |
 | `hw.temp.ir` | float, °C | yes | IR thermometer aimed at the culture; the temperature the thermostat regulates |
-| `hw.temp.age` | float, s | no | seconds since the last good IR value |
-| `hw.od.raw` | float | no | the mean raw laser reading of the last OD measurement |
 | `hw.id` | string | no | the device ID |
 | `hw.slot` | string | no | `"M0"` … `"M7"`; changes if the reactor is moved to another port |
 | `hw.led_version` | int | no | LED board version |
@@ -524,8 +521,7 @@ All of these are read-only for scripts. The temperatures are refreshed
 every 10 s by the runtime and by each measurement of the temperatures. Reading
 `hw.temp.internal`, `hw.temp.external` or `hw.temp.ir` before its first successful
 sample is a script error; a sensor that fails later keeps its last value
-(check `hw.temp.age`, or measure the temperatures, which reports a missing
-reading as `()`).
+(measuring the temperatures reports a missing reading as `()`).
 
 The OD zero is not a device variable: it is measured per experiment by the
 `od` script and exported as `od.zero` (section 10).
@@ -596,7 +592,7 @@ The request has these parts, all optional, at least one:
 
 | Part of the request | In the result | Meaning |
 |---|---|---|
-| `od: n` | `od`: array of float | `n` (1 to 16) raw laser readings, 0.25 s apart, each: laser at 0.5, band `CLEAR`, gain 1, 255 integration steps, all other lights off (the legacy `MeasureOD` protocol). Also sets `hw.od.raw` to their mean |
+| `od: n` | `od`: array of float | `n` (1 to 16) raw laser readings, 0.25 s apart, each: laser at 0.5, band `CLEAR`, gain 1, 255 integration steps, all other lights off (the legacy `MeasureOD` protocol) |
 | `temperatures: true` | `temperatures`: `#{ internal, external, ir, ir_glitch }` | a fresh reading of the thermometers. A sensor that did not answer is `()`. `ir_glitch` is true when the HAL's glitch filter replaced an IR reading above 100 °C by the previous value. Also updates `hw.temp.*` |
 | `fp: #{ name: #{ led, bands, gain, level }, .. }` | `fp.<name>`: array of float | legacy `MeasureFP`, any number of them under names of your choice: `led` (`"LEDA"` … `"LEDI"`, `"LASER650"`) at `level` in [0, 1] (optional, default 0.1), `bands`: 1 to 3, `gain`: the AS7341 gain index 0 to 10, 255 steps. The counts, in the order of `bands`. (Legacy divides the emission bands by a base band, usually `CLEAR`; the scripts do that) |
 | `spectra: #{ name: #{ bands, gain, steps, light }, .. }` | `spectra.<name>`: counts by band, `#{ nm510: 1234, CLEAR: 5678 }` | readings of the spectrometer. `bands`: array of `"nm410"`, `"nm440"`, `"nm470"`, `"nm510"`, `"nm550"`, `"nm583"`, `"nm620"`, `"nm670"`, `"CLEAR"`, `"NIR"`, `"DARK"`; `steps`: integration steps, up to 255. `light` (optional) maps outputs to levels, `#{ LEDD: 0.1 }`: all other lights are switched off for the reading and restored afterwards. Without it, whatever light is on stays on |

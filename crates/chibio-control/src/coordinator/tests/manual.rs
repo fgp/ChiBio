@@ -150,7 +150,7 @@ fn raw_variables_are_rejected_by_set_variable_and_others_by_manual_set() {
     ));
     assert_eq!(c.store().owner_of("stir"), Some(Owner::None));
     // Not raw: manual_set points back to set_variable.
-    match c.manual_set(&session("a"), &name("hw.od.raw"), Value::Float(1.0)) {
+    match c.manual_set(&session("a"), &name("hw.temp.internal"), Value::Float(1.0)) {
         Err(ControlError::InvalidArgument { message }) => assert!(message.contains("set_variable")),
         r => panic!("{r:?}"),
     }

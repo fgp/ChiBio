@@ -205,7 +205,6 @@ impl FakeReactor {
             ("hw.temp.internal", 30.5),
             ("hw.temp.external", 21.0),
             ("hw.temp.ir", 36.25),
-            ("hw.od.raw", 42000.0),
         ] {
             r.force(n, Value::Float(v));
         }
@@ -232,7 +231,7 @@ impl FakeReactor {
         st.started_once = false;
         st.configured = None;
         drop(st);
-        for (n, v) in [("hw.temp.internal", 30.5), ("hw.temp.external", 21.0), ("hw.temp.ir", 36.25), ("hw.od.raw", 42000.0)] {
+        for (n, v) in [("hw.temp.internal", 30.5), ("hw.temp.external", 21.0), ("hw.temp.ir", 36.25)] {
             self.force(n, Value::Float(v));
         }
     }
