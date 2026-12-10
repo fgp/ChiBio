@@ -24,6 +24,8 @@ with IR 35 °C, external 40 °C and pump 1 at its clamp 0.02 the term is
 −0.25, about twice the steady duty (0.13), so the heater would switch off
 while pumping. Not measured on the device with pumping; compare with legacy
 on `legacy` before changing anything.
+The sensor is on the control board (docs/hal.md 1.2), so it says nothing
+about the reactor. **Decided (user, 2026-12-10): don't use it.** Not done yet.
 (Thermostat convergence test, 2026-12-10; code re-checked 2026-12-10.)
 
 ### Chemostat: with `chemostat_p1` above about 0.65 inflow exceeds outflow
