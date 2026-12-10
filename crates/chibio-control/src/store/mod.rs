@@ -581,6 +581,7 @@ impl Store {
                 VarKind::Option => {
                     return Err(ro("an option and read-only for the script".into()));
                 }
+                VarKind::Event => return Err(ro("an event".into())),
                 VarKind::Sensor => return Err(ro("a sensor".into())),
                 VarKind::Info => return Err(ro("device information".into())),
             },
@@ -613,6 +614,7 @@ impl Store {
                 }
             },
             Writer::Api => match meta.kind {
+                VarKind::Event => return Err(ro("an event".into())),
                 VarKind::Sensor => return Err(ro("a sensor".into())),
                 VarKind::Info => return Err(ro("device information".into())),
                 VarKind::Raw | VarKind::RawConfig => {

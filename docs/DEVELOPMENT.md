@@ -223,9 +223,9 @@ Options: `--backend real|sim`, `--hal-config <hal.toml>`, `--socket-dir`, `--dat
 
 **Simulated vials start blank** (OD 0, medium only; logistic growth from 0
 stays 0), as a real vial does when the zero is calibrated. The workflow on
-the simulator is the one of the device: run `thermostat`, `chemostat` and `od`
-(which calibrates, for at least 20 min after the thermostat reports
-`thermalized`), then **inoculate**, then activate the turbidostat:
+the simulator is the one of the device: run `thermostat`, `chemostat` and
+`od`, trigger `od.calibrate` (it takes at least 20 min after the thermostat
+reports `thermalized`), then **inoculate**, then activate the turbidostat:
 
 ```sh
 export CHIBIO_SOCKET_DIR=/tmp/chibio   # chibioctl's default is /run/chibio

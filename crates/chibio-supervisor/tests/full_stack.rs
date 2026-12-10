@@ -357,6 +357,7 @@ fn calibrate(r: &ReactorClient) {
     set(r, "od.tolerance", Value::Float(0.2));
     r.activate_script("chemostat").unwrap();
     r.activate_script("od").unwrap();
+    set(r, "od.calibrate", Value::Bool(true));
     wait_calibrated(r);
 }
 

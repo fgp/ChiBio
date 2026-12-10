@@ -55,7 +55,7 @@ fn the_library_lists_every_script_with_its_declarations() {
             assert!(m.label.is_some() && m.group.is_some(), "{}: label/group missing", m.name);
         }
         assert!(s.options.iter().all(|m| m.writable && m.kind == chibio_api::vars::VarKind::Option));
-        assert!(s.exports.iter().all(|m| m.kind == chibio_api::vars::VarKind::Exported));
+        assert!(s.exports.iter().all(|m| m.kind != chibio_api::vars::VarKind::Option));
     }
     let var = |s: &str, v: &str| {
         let n = format!("{s}.{v}");
@@ -65,7 +65,7 @@ fn the_library_lists_every_script_with_its_declarations() {
     assert_eq!(led.ty, VarType::String);
     assert!(led.choices.contains(&Value::from("LEDD")));
     assert!(var("od", "window").advanced);
-    assert!(!var("od", "medium_od").advanced);
+    assert!(!var("od", "true_od").advanced);
     assert_eq!(var("thermostat", "target").unit.as_deref(), Some("°C"));
     assert!(var("chemostat", "pump1_rate").writable);
     // Every string option of the standard scripts with a fixed vocabulary has choices.

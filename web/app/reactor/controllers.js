@@ -90,11 +90,21 @@ function groupsOf(r, s, advanced, lib) {
   return out;
 }
 
+/** The button of an exported event; it works while the script is on. */
+function EventButton({ r, m }) {
+  const on = (r.status?.scripts || []).some((s) => m.owner === `script:${s.name}` && isActive(s));
+  return html`<div class="ct-event"><${Action} disabled=${!on} title=${on ? '' : 'Switch this on first'} done=${`${m.label || m.name}: started`}
+      run=${() => put(`/reactors/${rid(r)}/variables/${m.name}`, { value: true })}>${m.label || m.name}<//>
+    <span class="ct-help muted">${m.description}</span></div>`;
+}
+
 function Group({ r, g }) {
-  const fields = g.items.filter((m) => m.writable);
+  const buttons = g.items.filter((m) => m.kind === 'event');
+  const fields = g.items.filter((m) => m.writable && m.kind !== 'event');
   const rows = g.items.filter((m) => !m.writable).map((m) => [m.label || m.name, readout(m, val(r, m.name))]).filter((x) => x[1] != null);
   return html`<div class="ct-group"><h4>${g.title}</h4>
     ${fields.length > 0 && html`<div class="ct-fields">${fields.map((m) => html`<${Field} key=${m.name} r=${r} name=${m.name} />`)}</div>`}
+    ${buttons.map((m) => html`<${EventButton} key=${m.name} r=${r} m=${m} />`)}
     ${rows.length > 0 && html`<${KV} rows=${rows} />`}</div>`;
 }
 

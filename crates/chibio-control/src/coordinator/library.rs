@@ -81,8 +81,8 @@ fn walk(dir: &Path, rel: &Path, depth: usize, out: &mut Vec<(PathBuf, PathBuf)>)
     }
 }
 
-fn of_kind(info: &ScriptInfo, kind: VarKind) -> Vec<VarMeta> {
-    info.decl.vars.iter().filter(|m| m.kind == kind).cloned().collect()
+fn vars_of(info: &ScriptInfo, options: bool) -> Vec<VarMeta> {
+    info.decl.vars.iter().filter(|m| (m.kind == VarKind::Option) == options).cloned().collect()
 }
 
 impl Inner {
@@ -127,8 +127,8 @@ impl Inner {
                     entry.standard = d.standard;
                     entry.needs = d.needs.clone();
                     entry.owns = d.owns.clone();
-                    entry.options = of_kind(&info, VarKind::Option);
-                    entry.exports = of_kind(&info, VarKind::Exported);
+                    entry.options = vars_of(&info, true);
+                    entry.exports = vars_of(&info, false);
                 }
                 Err(e) => entry.error = Some(e),
             }

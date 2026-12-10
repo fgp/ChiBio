@@ -328,3 +328,36 @@ fn updated_names_an_existing_variable() {
         assert!(e.contains(want), "{src}: {e}");
     }
 }
+
+/// An exported event (a button): reaches every active script that subscribes
+/// to it, with no variable behind it; refused while its script is off.
+#[test]
+fn exported_events_are_published_when_pressed() {
+    let h = harness();
+    h.run(&[
+        (
+            "a",
+            r#"export("go", #{ type: "event", label: "Go" });
+               on(event("a.go"), "handle_go"); state.n = 0;
+               fn handle_go(info) { state.n += 1; }"#,
+        ),
+        (
+            "b",
+            r#"on(event("a.go"), "handle_go"); on(every(60.0), "press"); state.source = "";
+               fn handle_go(info) { state.source = info.source; }
+               fn press(info) { a.go = true; }"#,
+        ),
+    ]);
+    h.adv(0.0);
+    assert!(h.errors("b")[0].contains("an event"), "{:?}", h.errors("b"));
+    let go = h.store.meta("a.go").unwrap();
+    assert!(go.kind == chibio_api::vars::VarKind::Event && go.writable && !go.persist);
+    assert!(h.store.write("a.go", Value::Bool(true), Writer::Api).is_err(), "not a variable");
+    h.host.press("a", "go").unwrap();
+    h.host.press("a", "go").unwrap();
+    h.adv(0.0);
+    assert_eq!(h.state("a")["n"], 2);
+    assert_eq!(h.state("b")["source"], "a");
+    h.host.deactivate("a", "user").unwrap();
+    assert!(matches!(h.host.press("a", "go"), Err(chibio_api::control::ControlError::InvalidState { .. })));
+}

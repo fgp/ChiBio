@@ -118,6 +118,18 @@ visible to the web UI, `chibioctl` and all scripts of the reactor.
 * An **option** is a user parameter (`turbidostat.target`, `chemostat.stir_level`). The API
   can always write it; **the script cannot** (an attempt is an error).
 
+* An export with `type: "event"` is not a variable but an **event** of the
+  script that the user triggers: the web UI shows a button,
+  `chibioctl reactor M0 set od.calibrate true` does the same. Scripts
+  subscribe to it as to any other event (section 3.1). It can only be
+  triggered while its script is active. Only `label`, `group`,
+  `description` and `advanced` go with it:
+
+  ```rhai
+  export("calibrate", #{ type: "event", label: "Calibrate" });
+  on(event("od.calibrate"), "handle_calibrate");
+  ```
+
 There are no per-run initial values. A variable starts at its `default`
 (or, after a restart, at its saved value); the user sets options while the
 script is inactive or active, and the script reads the current value each
@@ -127,7 +139,8 @@ time it needs it.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `default` | float, int, bool or string | **required** | the initial value; it also fixes the variable's type |
+| `type` | `"variable"` or `"event"` | `"variable"` | exports only: a variable, or an event that the user triggers (see above) |
+| `default` | float, int, bool or string | **required** (except for an event) | the initial value; it also fixes the variable's type |
 | `unit` | string | none | display unit (`"°C"`, `"s"`, `"OD"`); also used in range error messages |
 | `min`, `max` | number | none | inclusive range, numbers only; enforced on every write |
 | `writable` | bool | export: `false`; option: always `true` | the API may write it, and for an export every script |
@@ -213,16 +226,17 @@ stand out from helpers. The runtime does not enforce this.
 | `on(released("<name>"), h)` | top level only | `h` runs when a condition of this script is released (section 3.6) |
 | `on(activate, h)` | top level only | not an event: `h` is the activation check (section 8) |
 
-Named events come from two places:
+Named events come from three places:
 
 | Origin | Call | Time of the event |
 |---|---|---|
 | a script | `emit("name")`, `emit("name", args..)` | the start of the run |
 | a script | `emit_after(d, "name")`, `emit_after(d, "name", args..)`, 0 ≤ `d` ≤ 86 400 | the start of the run plus `d` |
 | the end of a timed action | `pump_run(.., #{ done: "name" })`, `pulse(.., #{ done: "name" })`, with `args: [..]` if wanted (section 5) | when the HAL stopped the action |
+| the user | the button of an `export("name", #{ type: "event" })` (section 2.1) | when it is pressed |
 
-In all three cases the event is called `<script>.<name>` after the script
-that made the call. `name` matches `[a-z][a-z0-9_]{0,31}`; `failed` and
+In all cases the event is called `<script>.<name>` after the script that
+made the call or the export. `name` matches `[a-z][a-z0-9_]{0,31}`; `failed` and
 `stopped` are reserved. `emit` and `emit_after` are available in handlers
 only. There is no way to cancel an event or a one-shot.
 
@@ -1276,8 +1290,8 @@ flowchart LR
 | `fluorescence` | | `chemostat` | `chemostat.settled` |
 
 A normal experiment: the user sets `thermostat.target`, fills the vial with
-medium and activates `thermostat`, `chemostat` and `od`. `od` waits for the
-temperature and calibrates. Once `od.calibrated` is true, the user
+medium, activates `thermostat`, `chemostat` and `od`, and presses `od`'s
+button Calibrate. `od` waits for the temperature and calibrates. Once `od.calibrated` is true, the user
 inoculates and activates `turbidostat`. For a chemostat the user sets
 `chemostat.pump1_rate` and `pump2_rate` instead.
 
@@ -1344,17 +1358,21 @@ Measures the OD whenever the culture has settled (4 readings, as legacy),
 and sets `od.value` to the mean of their ODs. Other scripts subscribe to its
 updates. A failed measurement is logged, and `od.value` is not updated.
 
-It **calibrates first**, once per experiment, with the medium in the vial,
-before the inoculation: once the thermostat reports `thermalized`, it
-collects raw readings, one per minute. When the last `window` readings agree
-(the standard error of their mean, and their drift over the window, are both
-at most `tolerance`), the zero is computed from their mean, so that the
-medium reads as `medium_od`. Until then there is no OD. If the temperature
-leaves the target, it starts over. There is no recalibration.
+It must be **calibrated first**, with a known OD in the vial: usually the
+medium, before the inoculation. The user sets `true_od` and triggers
+`od.calibrate` (a button). Once the thermostat reports `thermalized`, the
+script collects raw readings, one per minute. When the last `window`
+readings agree (the standard error of their mean, and their drift over the
+window, are both at most `tolerance`), the zero is computed from their mean,
+so that the vial reads as `true_od`. Until then there is no OD, and the
+turbidostat does not pump. If the temperature leaves the target, it starts
+over. Switching `od` off cancels a calibration; the last zero, if there is
+one, then stays. A calibration can be repeated at any time.
 
 | Variable | Kind | Default | Meaning |
 |---|---|---|---|
-| `medium_od` | option | 0 | the OD that the medium should read as; used by the calibration only |
+| `true_od` | option | 0 | the OD of what is in the vial; used by the calibration only |
+| `calibrate` | event | | starts the calibration |
 | `tolerance` | option | 0.01 OD | how well the readings must agree |
 | `window` | option | 20 | how many readings must agree |
 | `value` | export, recorded | 0 | the OD |
@@ -1363,7 +1381,7 @@ leaves the target, it starts over. There is no recalibration.
 | `readings`, `error`, `drift` | exports | | the progress of the calibration |
 
 Each measurement adds a row with `od.raw`, the mean raw reading; the end of
-the calibration one with `od.zero` and `od.medium_od`.
+the calibration one with `od.zero` and `od.true_od`.
 
 | Deviation from legacy | Reason |
 |---|---|
@@ -1461,8 +1479,8 @@ and the alerts. With the global `--json` flag the result is one JSON
 document. The exit code is 1 if any run failed (`script_error`), if a script's last
 run was still failed at the end, or if the simulation stalled.
 
-Every script is activated at the start, and the vial is blank: with the
-standard scripts the run begins with the OD calibration, which takes about
+Every script is activated at the start, and the vial is blank. With the
+standard scripts add `--init od.calibrate=true`; the calibration takes about
 40 minutes from a cold start.
 
 **The full stack on the simulator.** `chibio-supervisor` can run the whole

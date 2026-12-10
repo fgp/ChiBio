@@ -764,6 +764,7 @@ script threads, API threads, the adapters and the recorder.
 | `info` | `hw.id`, `hw.slot`, `hw.boot_epoch` | the runtime |
 | `exported` | `thermostat.target`, `od.value` | the declaring script; the API if `writable` |
 | `option` | `turbidostat.target` | the API only; read-only for the script |
+| `event` | `od.calibrate` | the API: writing `true` publishes the event, nothing is stored |
 
 The raw resources, the sensors and the device information are all in the
 namespace `hw`; it and the raw resources are fixed (`RAW_RESOURCES`, `RESERVED_NAMESPACES` in `chibio-api`); every

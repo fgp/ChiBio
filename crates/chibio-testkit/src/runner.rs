@@ -106,6 +106,7 @@ impl Runner<'_> {
                 for s in ["thermostat", "chemostat", "od"] {
                     self.apply(&crate::scenario::activate(s).on(r))?;
                 }
+                self.apply(&crate::scenario::set("od.calibrate", true).on(r))?;
             }
             let t_start = self.secs();
             loop {

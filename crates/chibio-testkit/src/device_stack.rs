@@ -484,6 +484,7 @@ impl StackDeviceRig {
                 crate::scenario::activate("thermostat"),
                 crate::scenario::activate("chemostat"),
                 crate::scenario::activate("od"),
+                crate::scenario::set("od.calibrate", true),
             ] {
                 self.apply(&a.on(r))?;
             }

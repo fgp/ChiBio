@@ -87,6 +87,19 @@ impl ReactorControl for Coordinator {
 
     fn set_variable(&self, name: &VarName, value: Value) -> ControlResult<Value> {
         let i = &self.inner;
+        if let (Ok(m), Some((script, event))) = (i.store.meta(name.as_str()), name.as_str().split_once('.'))
+            && m.kind == chibio_api::vars::VarKind::Event
+        {
+            if value != Value::Bool(true) {
+                return Err(ControlError::InvalidArgument {
+                    message: format!("{name} is an event: write true to trigger it"),
+                });
+            }
+            i.host.press(script, event)?;
+            i.sink.event("manual", events::VARIABLE_SET, json!({"name": name, "value": value}));
+            i.sink.mark_dirty();
+            return Ok(value);
+        }
         let old = i.store.get(name.as_str()).ok();
         let stored = i.store.write(name.as_str(), value, Writer::Api)?;
         i.sink.event(

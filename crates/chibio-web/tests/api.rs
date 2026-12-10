@@ -444,7 +444,7 @@ async fn library_and_validation() {
     assert_eq!(od["path"], "std/od.rhai");
     assert_eq!(od["needs"], json!(["chemostat", "thermostat"]));
     let declared = |k: &str| od[k].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-    assert!(declared("options").contains(&"od.medium_od".to_string()), "{:?}", declared("options"));
+    assert!(declared("options").contains(&"od.true_od".to_string()), "{:?}", declared("options"));
     assert!(declared("exports").contains(&"od.value".to_string()), "{:?}", declared("exports"));
 
     let v = format!("/api/v2/reactors/{A}/validate");

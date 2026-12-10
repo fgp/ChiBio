@@ -1,14 +1,17 @@
 // std/od.rhai: measures the OD.
 //
-// It must be calibrated first, once per experiment, with the medium in the vial,
-// before the inoculation. This starts by itself: once the temperature is right,
-// it collects raw readings until they have settled.
+// It must be calibrated first: with a known OD in the vial, usually the medium
+// before the inoculation, enter that OD and press Calibrate. Once the temperature
+// is right, it collects raw readings until they have settled. Switching the script
+// off cancels a calibration; the last one then stays.
 
 describe(#{ title: "OD", standard: true,
-            description: "Calibrates with the medium, then measures the OD whenever the culture has settled." });
+            description: "Measures the OD whenever the culture has settled. Calibrate it first." });
 needs(["chemostat", "thermostat"]);
-option("medium_od", #{ default: 0.0, min: 0.0, max: 10.0, unit: "OD", label: "OD of the medium", group: "Calibration", precision: 3,
-                       description: "what the medium reads as; used by the calibration only" });
+option("true_od",   #{ default: 0.0, min: 0.0, max: 10.0, unit: "OD", label: "True OD in the vial", group: "Calibration", precision: 3,
+                       description: "used by the calibration only" });
+export("calibrate",  #{ type: "event", label: "Calibrate", group: "Calibration",
+                        description: "takes 20 minutes or more; set the true OD first" });
 option("tolerance", #{ default: 0.01, min: 0.0001, max: 1.0, unit: "OD", label: "Settling tolerance", group: "Calibration", precision: 4, advanced: true });
 option("window",    #{ default: 20, min: 3, max: 200, label: "Readings that must agree", group: "Calibration", advanced: true });
 export("value",      #{ default: 0.0, unit: "OD", record: true, label: "OD", group: "OD", plot: "OD", overview: true, precision: 3 });
@@ -25,16 +28,35 @@ const CAL_B = 1.833;                    // legacy LASERb
 const ZERO_MAX = 100000.0;              // as in legacy
 const LN10 = 2.302585092994046;
 
+on(event("od.calibrate"), "handle_calibrate");
 on(event("chemostat.settled"), "handle_settled");
 
+state.calibrating = false;
 state.raws = [];                         // the last raw readings of the calibration
 state.times = [];
 
+fn handle_calibrate(info) {
+    state.calibrating = true;
+    od.calibrated = false;
+    restart();
+    od.status = "calibration: starting";
+}
+
+fn restart() {
+    state.raws = [];
+    state.times = [];
+    od.readings = 0;
+}
+
 fn handle_settled(info) {
-    if !od.calibrated && !thermostat.thermalized {
-        state.raws = [];
-        state.times = [];
-        od.readings = 0;
+    if !state.calibrating {
+        od.calibrated = od.zero > 0.0;
+        if !od.calibrated {
+            od.status = "not calibrated: set the true OD and press Calibrate";
+            return;
+        }
+    } else if !thermostat.thermalized {
+        restart();
         od.status = "calibration: waiting for the temperature (is the thermostat on?)";
         return;
     }
@@ -49,11 +71,11 @@ fn handle_readings(info, result) {
         return;
     }
     record(#{ raw: mean(result.od) });
-    if od.calibrated {
+    if state.calibrating {
+        calibrate(result.od);
+    } else {
         od.status = "measuring";
         od.value = od_of(result.od, od.zero);
-    } else {
-        calibrate(result.od);
     }
 }
 
@@ -74,7 +96,7 @@ fn calibrate(readings) {
     }
 
     // The error of the mean, and the drift over the window, as ODs.
-    let zero = zero_of(raw, od.medium_od);
+    let zero = zero_of(raw, od.true_od);
     let values = [];
     for x in state.raws { values.push(od_of([x], zero)); }
     let fit = fit_line(state.times, values);
@@ -89,8 +111,9 @@ fn calibrate(readings) {
     } else {
         od.zero = zero;
         od.calibrated = true;
+        state.calibrating = false;
         od.status = "calibrated";
-        record(#{ zero: zero, medium_od: od.medium_od });
+        record(#{ zero: zero, true_od: od.true_od });
     }
 }
 

@@ -230,6 +230,10 @@ pub enum VarKind {
     /// Declared by a script with `option`: written only by the API (always
     /// writable there); read-only for the script.
     Option,
+    /// Declared by a script with `export(.., #{ type: "event" })`: no variable,
+    /// but a button. Writing `true` through the API publishes the event of
+    /// this name, if the script is active; nothing is stored.
+    Event,
 }
 
 /// Who may write a variable now.

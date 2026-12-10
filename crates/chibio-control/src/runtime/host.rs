@@ -739,6 +739,21 @@ impl ScriptHost {
             .collect()
     }
 
+    /// Publishes the exported event `<script>.<event>` (the user pressed its
+    /// button). Like every event it waits while the runtime is paused.
+    pub fn press(&self, script: &str, event: &str) -> ControlResult<()> {
+        // (Deactivation takes `inner`, too: the script stays active meanwhile.)
+        let g = lock(&self.inner);
+        let active = g.running && g.slots.iter().any(|s| s.info.name == script && s.is_active());
+        if !active {
+            return Err(ControlError::InvalidState {
+                message: format!("the script '{script}' is switched off"),
+            });
+        }
+        publish(&g.slots, &format!("{script}.{event}"), self.env.timeline.exp_now(), &[]);
+        Ok(())
+    }
+
     /// The active scripts, in declaration order.
     pub fn active_scripts(&self) -> Vec<String> {
         lock(&self.inner)

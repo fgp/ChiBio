@@ -65,6 +65,10 @@ impl Run {
         self.c.store().write(name, v, crate::store::Writer::Runtime).unwrap();
     }
 
+    fn calibrate(&self) {
+        self.c.set_variable(&chibio_api::vars::VarName::new("od.calibrate").unwrap(), Value::Bool(true)).unwrap();
+    }
+
     fn is(&self, name: &str) -> bool {
         self.c.store().get(name).unwrap() == Value::Bool(true)
     }
@@ -288,13 +292,16 @@ fn nextgen_chemostat_no_medium_without_a_reading() {
     r.rig.stop(&r.c); // (not `finish`: the turbidostat warns that no OD comes)
 }
 
-/// The calibration: waits for the temperature, then for the readings to settle. Until then
+/// The calibration, once the button is pressed: waits for the temperature, then for the readings to settle. Until then
 /// there is no OD and no pumping.
 #[test]
 fn nextgen_od_calibrates_first() {
     let r = Run::uncalibrated(CHEMOSTAT, 0.0, 0.5);
     r.rig.sim.set_temp(Slot::M0, 25.0);
     let status = || r.c.store().get("od.status").unwrap().to_string();
+    r.rig.run_for(120.0);
+    assert!(status().contains("not calibrated"), "{}", status());
+    r.calibrate();
     let mut minutes = 0;
     while !r.is("thermostat.thermalized") {
         r.rig.run_for(60.0);
@@ -327,23 +334,36 @@ fn nextgen_od_calibrates_first() {
     let on = |p| r.rig.sim.pump_on_total_s(Slot::M0, p).unwrap();
     assert_eq!((on(PumpId::P1), on(PumpId::P2)), (0.0, 0.0));
 
-    // Once only: neither the temperature nor the medium's OD matters any more.
+    // Neither the temperature nor the true OD matters any more.
     r.rig.sim.set_od(Slot::M0, 0.3);
-    r.set("od.medium_od", Value::Float(1.0));
+    r.set("od.true_od", Value::Float(1.0));
     r.rig.sim.set_temp(Slot::M0, 30.0);
     r.c.deactivate_script("od").unwrap();
+    assert!(matches!(
+        r.c.set_variable(&chibio_api::vars::VarName::new("od.calibrate").unwrap(), Value::Bool(true)),
+        Err(chibio_api::control::ControlError::InvalidState { .. })
+    ));
     r.c.activate_script("od").unwrap();
     r.rig.run_for(180.0);
     assert!((r.var("od.value") - r.od()).abs() < 0.02, "{} vs {}", r.var("od.value"), r.od());
+    // Another calibration; switching the script off cancels it.
+    r.calibrate();
+    r.rig.run_for(90.0);
+    assert!(!r.is("od.calibrated") && status().contains("calibration:"), "{}", status());
+    r.c.deactivate_script("od").unwrap();
+    r.c.activate_script("od").unwrap();
+    r.rig.run_for(180.0);
+    assert!(r.is("od.calibrated"));
     assert_eq!(r.var("od.zero"), zero);
     r.finish();
 }
 
-/// While the readings drift there is no calibration; and the OD of the medium counts.
+/// While the readings drift there is no calibration; and the true OD counts.
 #[test]
 fn nextgen_od_calibration_waits_for_the_drift_to_end() {
     let r = Run::uncalibrated(CHEMOSTAT, 0.0, 0.5);
-    r.set("od.medium_od", Value::Float(0.1));
+    r.set("od.true_od", Value::Float(0.1));
+    r.calibrate();
     let mut od = 0.2;
     let mut warm = 0;
     for _ in 0..90 {

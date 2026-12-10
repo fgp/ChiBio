@@ -458,7 +458,7 @@ const SAMPLED: [&str; 3] = ["internal", "external", "ir"];
 
 /// Whether `hw.<s>` is a group of variables.
 fn is_device_group(s: &str) -> bool {
-    matches!(s, "temp" | "od") || RAW_RESOURCES.iter().any(|(n, _)| *n == s)
+    s == "temp" || RAW_RESOURCES.iter().any(|(n, _)| *n == s)
 }
 
 fn ns_get(h: &mut NsHandle, key: &str) -> RResult<Dynamic> {
@@ -555,8 +555,28 @@ fn meta_from_map(script: &str, name: &str, m: &Map, option: bool) -> Result<VarM
     }
     let full = format!("{script}.{name}");
     let bad = |m: String| format!("{what} '{full}': {m}");
+    let event = match m.get("type") {
+        None => false,
+        Some(_) if option => return Err(bad("'type' is for exports only".into())),
+        Some(t) => match t.clone().into_string().as_deref() {
+            Ok("variable") => false,
+            Ok("event") => true,
+            _ => return Err(bad("'type' must be \"variable\" or \"event\"".into())),
+        },
+    };
+    if event {
+        if RESERVED_EVENTS.contains(&name) {
+            return Err(bad(format!("'{name}' is reserved for the runtime")));
+        }
+        for k in m.keys() {
+            if !["type", "description", "label", "group", "advanced"].contains(&k.as_str()) {
+                return Err(bad(format!("'{k}' does not go with an event")));
+            }
+        }
+    }
     for k in m.keys() {
         if ![
+            "type",
             "default",
             "unit",
             "min",
@@ -607,8 +627,10 @@ fn meta_from_map(script: &str, name: &str, m: &Map, option: bool) -> Result<VarM
         Some("temperature_setpoint") => Some(VarRole::TemperatureSetpoint),
         Some(r) => return Err(bad(format!("unknown role '{r}'"))),
     };
+    let no = Dynamic::from_bool(false);
     let d = m
         .get("default")
+        .or(event.then_some(&no))
         .ok_or_else(|| bad("'default' is required".into()))?;
     let mut default = dynamic_to_value(d).ok_or_else(|| {
         bad(format!(
@@ -668,13 +690,17 @@ fn meta_from_map(script: &str, name: &str, m: &Map, option: bool) -> Result<VarM
     if plot.is_some() && !matches!(ty, VarType::Float | VarType::Int) {
         return Err(bad("'plot' is only allowed for numbers".into()));
     }
-    let writable = get_bool("writable", option)?;
+    let writable = get_bool("writable", option || event)?;
     if option && !writable {
         return Err(bad("options are always writable".into()));
     }
     Ok(VarMeta {
         name: VarName::from_parts(script, name).map_err(|e| bad(e.to_string()))?,
-        kind: if option { VarKind::Option } else { VarKind::Exported },
+        kind: match (option, event) {
+            (true, _) => VarKind::Option,
+            (_, true) => VarKind::Event,
+            _ => VarKind::Exported,
+        },
         ty,
         unit: get_str("unit")?,
         min,
@@ -682,7 +708,7 @@ fn meta_from_map(script: &str, name: &str, m: &Map, option: bool) -> Result<VarM
         default,
         writable,
         record: get_bool("record", false)?,
-        persist: get_bool("persist", true)?,
+        persist: get_bool("persist", !event)?,
         role,
         owner: Owner::Script(script.to_string()),
         description: get_str("description")?,
@@ -707,6 +733,9 @@ fn declare_var(ctx: &ScriptCtx, name: &str, meta: &Map, option: bool) -> RResult
     let mut d = lock(&ctx.decl);
     if d.vars.iter().any(|v| v.name == m.name) {
         return Err(rt(format!("'{}' is declared twice", m.name)));
+    }
+    if m.kind == VarKind::Event && d.conditions.iter().any(|c| c == name) {
+        return Err(rt(format!("'{}' is a condition already", m.name)));
     }
     d.vars.push(m);
     Ok(())
@@ -961,6 +990,10 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
         let mut d = lock(&c.decl);
         if d.conditions.iter().any(|n| n == name) {
             return Err(rt(format!("condition(\"{name}\") is declared twice")));
+        }
+        let full = format!("{}.{name}", c.name);
+        if d.vars.iter().any(|v| v.kind == VarKind::Event && v.name.as_str() == full) {
+            return Err(rt(format!("condition(\"{name}\"): '{full}' is an exported event already")));
         }
         d.conditions.push(name.to_string());
         Ok(())

@@ -61,8 +61,8 @@ web interface. The standard ones are:
 
 * *Thermostat*: keeps the culture at a temperature (heater).
 * *Chemostat*: stirs, and once a minute pumps at the given rates.
-* *OD*: calibrates the optical density (OD) with the medium, then measures
-  it once a minute.
+* *OD*: measures the optical density (OD) once a minute, after its
+  calibration.
 * *Turbidostat*: keeps the OD at a target by setting the chemostat's pump
   rates.
 * *Fluorescence* and *Legacy control*: optional (section 4).
@@ -88,7 +88,7 @@ automatically about 10 seconds after you close the page (section 7).
 
 **Calibration.** Optical density is computed from a raw laser reading and a
 *zero*: the raw reading of a vial that holds only medium. The OD
-controller finds that zero by itself when it is switched on. Each experiment
+controller finds that zero when you press *Calibrate*. Each experiment
 starts uncalibrated, and there is no OD until the calibration is done.
 
 **Run state, device state, process state.** Three independent things are
@@ -119,7 +119,7 @@ the heater off and refuses to heat again until the temperature has dropped
 flowchart TD
     A[New experiment] --> B[Add each reactor<br/>Setup tab: choose scripts]
     B --> C[Fill vial with blank medium<br/>switch Thermostat on]
-    C --> D[Switch Chemostat and OD on:<br/>OD calibrates]
+    C --> D[Switch Chemostat and OD on,<br/>press Calibrate]
     D --> E{Calibrated?}
     E -- no, wait --> E
     E -- yes --> F[Inoculate the vial<br/>switch Turbidostat on]
@@ -234,20 +234,22 @@ has a name field per reactor.
 ### 2.6 Calibrating the OD
 
 The calibration finds the zero of the OD scale for this reactor in this
-experiment. The OD controller does it by itself, once per experiment, with
-the vial and the medium you will use.
+experiment. Do it with the vial and the medium you will use.
 
-1. Fill the vial with sterile medium. (If you use a medium of known OD,
-   enter it under *OD of the medium* of the OD controller.) Put the vial in.
+1. Fill the vial with sterile medium and put it in.
 2. On the **Controllers** tab set the Thermostat's *Target temperature*, and
    switch Thermostat, Chemostat and OD on.
-3. Wait until the OD controller shows *Calibrated*. Its *Status* says what it
+3. If what is in the vial does not have the OD 0, enter its OD under *True OD
+   in the vial* of the OD controller. Press **Calibrate**.
+4. Wait until the OD controller shows *Calibrated*. Its *Status* says what it
    is waiting for: first the temperature (within 0.5 C of the target for 5
    minutes), then 20 readings, one per minute, that agree within 0.01 OD.
    That takes at least 20 minutes after the temperature has settled.
-4. Inoculate the vial.
+5. Inoculate the vial.
 
-To calibrate again, start a new experiment.
+Switch the OD controller off to cancel a calibration. You can calibrate again
+at any time, with the true OD of what is in the vial then; the turbidostat
+does not pump meanwhile.
 
 ### 2.7 Controllers tab: switching controllers on and setting options
 
@@ -496,7 +498,8 @@ chibioctl reactor M0 join                  # thermostat, chemostat, od, turbidos
 chibioctl reactor M0 set thermostat.target 35
 chibioctl reactor M0 activate thermostat
 chibioctl reactor M0 activate chemostat
-chibioctl reactor M0 activate od           # calibrates with the medium
+chibioctl reactor M0 activate od
+chibioctl reactor M0 set od.calibrate true # calibrates with the medium
 chibioctl reactor M0 vars --prefix od      # wait for calibrated: true, then inoculate
 chibioctl reactor M0 set turbidostat.target 0.6
 chibioctl reactor M0 activate turbidostat
@@ -601,9 +604,9 @@ runs.
 
 ### 4.4 OD
 
-Calibrates (section 2.6), then measures the OD every minute (the mean of 4
-laser readings). Needs the chemostat and the thermostat. Options: *OD of the
-medium* (default 0), and in *Advanced*: *Settling tolerance* (0.01) and
+Measures the OD every minute (the mean of 4 laser readings), once it is
+calibrated (button *Calibrate*, section 2.6). Needs the chemostat and the
+thermostat. Options: *True OD in the vial* (default 0), and in *Advanced*: *Settling tolerance* (0.01) and
 *Readings that must agree* (20). The result of the calibration lives for the
 whole experiment, including restarts.
 
@@ -879,7 +882,7 @@ updated only between experiments.
 | Reactor `absent` / `paused` | It is unplugged or lost power. Reconnect; it resumes by itself. |
 | "Not in the experiment" | The reactor has not been added: Setup tab. |
 | Cannot add a reactor / validation error | Read the red messages on the Setup tab: a script that does not load, or a missing dependency (for example OD needs the chemostat). |
-| No OD, or the turbidostat does not pump | See the *Status* of the OD controller: it is off, or still calibrating (section 2.6). |
+| No OD, or the turbidostat does not pump | See the *Status* of the OD controller: it is off, not calibrated, or still calibrating (section 2.6). |
 | OD status "waiting for the temperature" | The thermostat is off, or the temperature has not settled. Switch the thermostat on. |
 | A controller shows "the last run failed" | Read the message in the banner (and the alerts). The controller keeps running and tries again at its next event; fix the cause, or switch it off. |
 | Manual control greyed out | The output belongs to a controller: switch it off on the Controllers tab. Or the live connection is down. |

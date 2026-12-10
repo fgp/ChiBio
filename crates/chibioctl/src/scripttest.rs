@@ -150,11 +150,18 @@ pub fn run(o: Options) -> Result<bool> {
     // Join, set the options while the scripts are inactive, switch them on.
     let started = (|| {
         coord.join(config)?;
-        for (k, v) in &o.init {
+        // (Events, e.g. `--init od.calibrate=true`, only reach active scripts.)
+        let vars = coord.variables()?.vars;
+        let is_event =
+            |k: &VarName| vars.iter().any(|v| v.meta.name == *k && v.meta.kind == chibio_api::vars::VarKind::Event);
+        for (k, v) in o.init.iter().filter(|(k, _)| !is_event(k)) {
             coord.set_variable(k, v.clone())?;
         }
         for n in &names {
             coord.activate_script(n)?;
+        }
+        for (k, v) in o.init.iter().filter(|(k, _)| is_event(k)) {
+            coord.set_variable(k, v.clone())?;
         }
         Ok::<(), chibio_api::control::ControlError>(())
     })();
