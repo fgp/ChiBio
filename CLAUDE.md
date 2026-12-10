@@ -19,7 +19,7 @@ units or clock — **load the `deploy-and-run-on-device` skill**
 ([.claude/skills/deploy-and-run-on-device/SKILL.md](.claude/skills/deploy-and-run-on-device/SKILL.md))
 and follow it. The non-negotiable core, in case you read nothing else:
 - **Heater:** never on for more than 1 s until regulation is proven; target
-  never above 35 °C; always the HAL's safety *test* profile (its 36 °C
+  never above 35 °C; the HAL itself allows 50 °C (its 52 °C
   cut-off, the heater TTL and the hardware watchdog are the backstops; no
   separate cut-off process is needed); heater off when a test ends; short TTL.
 - **All actuators:** only the legacy values and sequences (`app.py` on

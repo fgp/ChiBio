@@ -56,7 +56,7 @@ fn tick(ev) {
 }
 "#;
 
-/// Thermostat (test profile: target ≤ 35 °C) with a 1 s heater TTL-safe
+/// Thermostat (target ≤ 35 °C) with a 1 s heater TTL-safe
 /// output written every 30 s.
 pub(super) const THERMOSTAT: &str = r#"
 export("target", #{ unit: "°C", min: 0.0, max: 50.0, default: 33.0, writable: true,
@@ -120,7 +120,7 @@ fn test_dir() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
-/// The HAL configuration of the tests: test safety profile; the watchdog
+/// The HAL configuration of the tests: the watchdog
 /// (not under test here) off and a 1 s safety tick, which makes long
 /// simulations several times faster.
 fn hal_config() -> HalConfig {
@@ -171,11 +171,6 @@ impl Rig {
         )
         .expect("HAL core");
         clock.set_auto_advance(false);
-        let safety = hal.health().unwrap().safety;
-        assert!(
-            safety.max_setpoint_c <= 35.0,
-            "the test profile is required"
-        );
         let id = hal.devices().unwrap()[0].device_id.clone();
         let dir = test_dir();
         let exps = ExperimentStore::new(Layout::new(dir.path()), Io::new(), c);

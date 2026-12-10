@@ -23,7 +23,7 @@ struct H {
 
 fn harness() -> H {
     let clock = TestClock::new();
-    let safety = SafetyConfig::test();
+    let safety = SafetyConfig::default();
     let store = Store::new(clock.clone(), &safety);
     declare_standard(
         &store,
@@ -635,7 +635,7 @@ fn sampler_refreshes_every_10s_and_on_demand() {
 fn adapter_thread_applies_and_releases_on_stop() {
     // Real clock, real thread.
     let clock = SystemClock::shared();
-    let safety = SafetyConfig::test();
+    let safety = SafetyConfig::default();
     let store = Store::new(clock.clone(), &safety);
     declare_standard(
         &store,
@@ -825,7 +825,7 @@ fn measure_fp() {
 #[test]
 fn an_expired_manual_session_is_not_kept_alive_without_a_reaper() {
     let clock = TestClock::new();
-    let safety = SafetyConfig::test();
+    let safety = SafetyConfig::default();
     let store = Store::new(clock.clone(), &safety);
     declare_standard(
         &store,

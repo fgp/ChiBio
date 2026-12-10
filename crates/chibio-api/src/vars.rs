@@ -188,7 +188,7 @@ pub enum VarRole {
     /// A temperature setpoint (°C). The store clamps the declared `min`/`max`
     /// into `[safety.min_setpoint_c, safety.max_setpoint_c]` (as reported by
     /// the HAL's health) and rejects writes outside it, from scripts and from
-    /// the API alike (docs/hal.md, "Safety profiles"). Must be a `Float`.
+    /// the API alike (docs/hal.md, "Safety limits"). Must be a `Float`.
     TemperatureSetpoint,
 }
 

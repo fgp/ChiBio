@@ -73,7 +73,7 @@ enum Cmd {
         #[arg(long, default_value_t = 5.0)]
         off_secs: f64,
     },
-    /// Run `HalCore<RealBackend>` (test safety profile; the core drives the
+    /// Run `HalCore<RealBackend>` (the core drives the
     /// watchdog): scan, temperatures, leases, a laser measurement, stirrer
     /// spin-up, a 1 s pump run, a heater pulse with a 1 s TTL, envelope
     /// rejections, on the first `--slots` entry (default M0).
@@ -499,22 +499,15 @@ fn jam(be: &Arc<RealBackend>, slots: &[Slot], off_secs: f64, st: &Stats, wd: &Wa
 fn core_test(be: Arc<RealBackend>, slot: Slot) -> Result<()> {
     use chibio_api::hal::{Controller, HalConfig, HalError, OutputLevel, ReactorState, SpectrumRequest};
     use chibio_api::ids::{Direction, Resource};
-    use chibio_api::safety::SafetyProfile;
     use chibio_hal_core::{HalCore, HalCoreOptions};
 
     let cfg = HalConfig::default();
-    if cfg.safety.profile != SafetyProfile::Test {
-        bail!("refusing to run: safety profile is not Test");
-    }
     let t0 = Instant::now();
     let core = HalCore::start(be.clone(), chibio_clock::SystemClock::shared(), cfg, HalCoreOptions::default())
         .map_err(|e| anyhow::anyhow!("HalCore::start: {e}"))?;
     println!("core started in {:.2} s", t0.elapsed().as_secs_f64());
     let res = (|| -> Result<()> {
         let health = core.health().map_err(|e| anyhow::anyhow!("{e}"))?;
-        if health.safety.profile != SafetyProfile::Test {
-            bail!("HAL health reports profile {:?}: refusing to heat", health.safety.profile);
-        }
         println!("health: healthy={} bus={:?} watchdog={:?}", health.healthy, health.bus.state, health.watchdog);
         let devices = core.devices().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut target = None;
@@ -564,11 +557,11 @@ fn core_test(be: Arc<RealBackend>, slot: Slot) -> Result<()> {
         std::thread::sleep(Duration::from_millis(1500));
         println!("pump after 1.5 s: {:?}", r.info().map(|i| i.pumps));
 
-        // Envelope: HEAT needs a TTL, ≤ 30 s in the test profile, duty ≤ 1.
+        // Envelope: HEAT needs a TTL ≤ 120 s, duty ≤ 1.
         println!("HEAT without TTL: {:?}", r.set_outputs(lease, &[OutputLevel::new(Output::Heat, 0.3)], None));
         println!(
-            "HEAT TTL 60 s: {:?}",
-            r.set_outputs(lease, &[OutputLevel::new(Output::Heat, 0.3)], Some(Duration::from_secs(60)))
+            "HEAT TTL 180 s: {:?}",
+            r.set_outputs(lease, &[OutputLevel::new(Output::Heat, 0.3)], Some(Duration::from_secs(180)))
         );
         println!("HEAT 1.5: {:?}", r.set_outputs(lease, &[OutputLevel::new(Output::Heat, 1.5)], Some(Duration::from_secs(1))));
 

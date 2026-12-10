@@ -690,7 +690,7 @@ impl<B: Backend> HalCore<B> {
         opts: HalCoreOptions,
     ) -> HalResult<Self> {
         validate_config(&cfg, &opts)?;
-        tracing::info!(profile = ?cfg.safety.profile, safety = ?cfg.safety, backend = ?backend.kind(), "HAL core starting");
+        tracing::info!(safety = ?cfg.safety, backend = ?backend.kind(), "HAL core starting");
         let slots = backend.slots();
         let mut backends = Vec::new();
         let mut execs = BTreeMap::new();

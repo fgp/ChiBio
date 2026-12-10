@@ -15,7 +15,7 @@ Contents:
 1. [Role and structure](#1-role-and-structure)
 2. [Interface](#2-interface)
 3. [Leases and TTLs](#3-leases-and-ttls)
-4. [Safety profiles and actuator envelope](#4-safety-profiles-and-actuator-envelope)
+4. [Safety limits and actuator envelope](#4-safety-limits-and-actuator-envelope)
 5. [Thermal interlock](#5-thermal-interlock)
 6. [Atomic measurements](#6-atomic-measurements)
 7. [Faults and recovery](#7-faults-and-recovery)
@@ -95,7 +95,7 @@ with a pump board.
 
 | Crate | Contents |
 |---|---|
-| `chibio-api` | The contracts: `hal.rs` (traits `Controller`, `Reactor`, `HalAdmin`, DTOs, `HalError`, `HalConfig`), `safety.rs` (`SafetyConfig`, profiles, hard limits, legacy constants), `backend.rs` (`Backend`, `SlotBackend`, `BackendError`), `ids.rs` (`DeviceId`, `Slot`, `Output`, `PumpId`, `Resource`, `Band`) |
+| `chibio-api` | The contracts: `hal.rs` (traits `Controller`, `Reactor`, `HalAdmin`, DTOs, `HalError`, `HalConfig`), `safety.rs` (`SafetyConfig`, hard limits, legacy constants), `backend.rs` (`Backend`, `SlotBackend`, `BackendError`), `ids.rs` (`DeviceId`, `Slot`, `Output`, `PumpId`, `Resource`, `Band`) |
 | `chibio-hal-core` | The one implementation of everything above the chips, generic over a backend: `HalCore<B: Backend>`. Routing, scans, executors, leases, TTLs, envelope, interlock, fault state machine, watchdog policy |
 | `chibio-hal` | The real backend (Linux I2C and GPIO, multiplexed bus, chip drivers), `FakeBus` for host tests, the server (`HalCore` behind the RPC socket) and the binaries `chibio-hal`, `chibio-hal-client`, `chibio-hal-diag` |
 | `chibio-sim` | The simulator backend: physics on a clock and fault injection |
@@ -254,7 +254,7 @@ resources, `expires_in`), `outputs` (the non-zero ones: level,
 `devices()`), `at`.
 
 `HalHealth`: `backend` (`real`/`sim`), `version`, `started_at`, `uptime`,
-`safety` (the active `SafetyConfig` including the profile), `healthy` (the
+`safety` (the active `SafetyConfig`), `healthy` (the
 watchdog gate, section 8), `bus` (`state` = `ok`/`degraded`/`fault`,
 `mux_resets`, `transient_errors`, `failed_bursts`, `unusable_since`,
 `last_error`), `watchdog` (`enabled`, `kicking`, `kicks`,
@@ -496,7 +496,7 @@ out, the HAL sets that output to 0. The lease stays.
 
 | Output | TTL |
 |---|---|
-| `HEAT > 0` | **mandatory**, at most `max_heat_ttl` (120 s; test profile 30 s) |
+| `HEAT > 0` | **mandatory**, at most `max_heat_ttl` (120 s) |
 | `UV > 0` | **mandatory**, at most `max_uv_ttl` (120 s) |
 | LEDs, `LASER650`, `STIR` | optional, uncapped |
 | Pumps | no steady state at all: only `run_pump` with a duration of at most `max_pump_run` (300 s) |
@@ -531,42 +531,36 @@ Add up to 250 ms for the safety tick plus the executor latency of section
 
 ---
 
-## 4. Safety profiles and actuator envelope
+## 4. Safety limits and actuator envelope
 
-### 4.1 Safety profiles
+### 4.1 Safety limits
 
-`SafetyConfig` is the `[safety]` table of the HAL configuration file. There
-are two profiles. **The default everywhere is `test`**: a HAL started
-without `--config` runs it. The production profile is selected only by a
-configuration file that says `profile = "production"`.
+`SafetyConfig` is the `[safety]` table of the HAL configuration file.
 
-| Field | `production` | `test` | Hard limit |
-|---|---|---|---|
-| `min_setpoint_c` | 0 | 0 | ≥ 0, < `max_setpoint_c` |
-| `max_setpoint_c` (the cap) | 50 | **35** | ≤ 50; test ≤ 35 |
-| `heater_cutoff_c` | 52 | **36** | > cap, ≤ cap + 2, ≤ 52; test ≤ 36 |
-| `cutoff_clear_margin_c` | 2 | 2 | > 0 |
-| `interlock_read_interval` | 2 s | 2 s | (0, 2 s] |
-| `overtemp_reads` | 3 | 3 | ≥ 1 |
-| `max_heater_duty` | 1.0 | 1.0 | (0, 1] |
-| `max_stir` | 1.0 | 1.0 | (0, 1] |
-| `max_pump_run` | 300 s | 300 s | (0, 300 s] |
-| `max_pulse` | 3600 s | 3600 s | (0, 86 400 s] |
-| `max_heat_ttl` | 120 s | **30 s** | (0, 120 s]; test ≤ 30 s |
-| `max_uv_ttl` | 120 s | 120 s | (0, 120 s] |
-| `default_lease` / `min_lease` / `max_lease` | 30 / 1 / 120 s | same | `0 < min ≤ default ≤ max ≤ 120 s` |
-| `powercycle_off_s` | 3 s | 3 s | (0, 30 s] |
+| Field | Default | Hard limit |
+|---|---|---|
+| `min_setpoint_c` | 0 | ≥ 0, < `max_setpoint_c` |
+| `max_setpoint_c` (the cap) | 50 | ≤ 50 |
+| `heater_cutoff_c` | 52 | > cap, ≤ cap + 2, ≤ 52 |
+| `cutoff_clear_margin_c` | 2 | > 0 |
+| `interlock_read_interval` | 2 s | (0, 2 s] |
+| `overtemp_reads` | 3 | ≥ 1 |
+| `max_heater_duty` | 1.0 | (0, 1] |
+| `max_stir` | 1.0 | (0, 1] |
+| `max_pump_run` | 300 s | (0, 300 s] |
+| `max_pulse` | 3600 s | (0, 86 400 s] |
+| `max_heat_ttl` | 120 s | (0, 120 s] |
+| `max_uv_ttl` | 120 s | (0, 120 s] |
+| `default_lease` / `min_lease` / `max_lease` | 30 / 1 / 120 s | `0 < min ≤ default ≤ max ≤ 120 s` |
+| `powercycle_off_s` | 3 s | (0, 30 s] |
 
-* A file may set only some fields; the others come from the defaults of
-  the chosen profile. Unknown keys are errors.
+* A file may set only some fields; the others keep their defaults.
+  Unknown keys are errors.
 * A configuration can only be tighter than the hard limits. The HAL
   validates it at start-up and **refuses to start** with an invalid one.
-* The 0–50 °C range is the legacy thermostat range. The test profile exists
-  so that the device can run unsupervised during development and testing:
-  it cannot heat a culture above 36 °C.
-* The HAL logs the active profile at start-up and reports the whole
-  configuration in `HalHealth::safety`. Heating tests check
-  `health().safety.profile == test` and refuse to run otherwise.
+* The 0–50 °C range is the legacy thermostat range.
+* The HAL logs the configuration at start-up and reports it in
+  `HalHealth::safety`.
 
 The other top-level keys of the configuration file (`HalConfig`; durations
 in seconds):
@@ -583,11 +577,10 @@ in seconds):
 | `[watchdog]` `enabled`, `high`, `low`, `boot_wait` | true, 0.05, 0.15, 2 | section 8 |
 
 ```toml
-# hal.toml: a tightened test profile
+# hal.toml: tightened limits
 fault_after_failures = 5
 
 [safety]
-profile = "test"
 max_setpoint_c = 32.0
 heater_cutoff_c = 33.0
 ```
@@ -723,7 +716,7 @@ fault the device.
 ### 5.4 Clearing
 
 * The lock clears as soon as a good read is below `heater_cutoff_c −
-  cutoff_clear_margin_c` (34 °C in the test profile, 50 °C in production).
+  cutoff_clear_margin_c` (50 °C by default).
 * There is no latch: however often the interlock trips, it clears this way.
 * `HalAdmin::reset_heater_lock` is rarely needed. It takes a fresh reading
   and clears the lock if the clearing condition holds; otherwise it fails
@@ -1112,7 +1105,7 @@ escalates, or states which path is responsible.
 
 | Situation | What may stay on | Bound |
 |---|---|---|
-| Client dies or hangs (stops renewing) | heater, UV | the TTL: ≤ 120 s, test profile ≤ 30 s; 30 s with the reactor process |
+| Client dies or hangs (stops renewing) | heater, UV | the TTL: ≤ 120 s; 30 s with the reactor process |
 | | pump | its current run, ≤ 300 s |
 | | pulse | its end or the lease expiry, whichever is sooner |
 | | LEDs, laser, stirrer | lease expiry: ≤ 120 s; 30 s with the reactor process |
@@ -1476,7 +1469,7 @@ How to run the server and the tools, with all options, is in
 ### 11.1 `chibio-hal`
 
 The server. `--backend real|sim` (default `real`), `--config <hal.toml>`
-(without it: defaults, test profile), `--socket-dir` (else
+(without it: the defaults), `--socket-dir` (else
 `$CHIBIO_SOCKET_DIR`, else `/tmp/chibio`), `--log-level`. Simulator
 options: `--sim-reactors M0,M2` (optionally `M0=<device-id>`),
 `--sim-seed`, `--sim-initial-temp`, `--sim-initial-od`,
@@ -1528,7 +1521,7 @@ held for some seconds, then off and released), `pump`, `all-off`,
 device for a given time; prints error counts and latency).
 
 It enforces conservative test limits by itself, whatever the HAL would
-allow: heater only if the HAL runs the test profile, duty ≤ 0.3 and TTL ≤
+allow: heater duty ≤ 0.3 and TTL ≤
 1 s with its own IR cut-off at 35 °C; stirrer, LEDs and laser ≤ 0.5; pumps
 ≤ 2 s; no UV.
 

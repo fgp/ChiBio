@@ -85,7 +85,7 @@ async fn set_variable_and_error_mapping() {
 
     let (st, e) = s.put(&url("temp.ir"), json!({"value": 20.0})).await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::FORBIDDEN, "read_only"));
-    let (st, e) = s.put(&url("thermostat.target"), json!({"value": 40.0})).await;
+    let (st, e) = s.put(&url("thermostat.target"), json!({"value": 60.0})).await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::BAD_REQUEST, "out_of_range"));
     let (st, e) = s.put(&url("thermostat.target"), json!({"value": "warm"})).await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::BAD_REQUEST, "type_mismatch"));

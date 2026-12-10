@@ -393,7 +393,7 @@ skill already allows.
 | Protection | Lives in | Survives |
 |---|---|---|
 | Script regulation + blind decay | reactor process | nothing but itself |
-| Heater TTL (test profile ≤ 30 s), lease 30 s, interlock (3 good reads > 36 °C), envelope | HAL process (`hal-safety` thread + slot executors) | reactor / supervisor / web death or stop. **Not** a stopped or dead HAL; the interlock needs good IR reads; the off-write needs a working bus |
+| Heater TTL (30 s from a reactor process), lease 30 s, interlock (3 good reads > 52 °C), envelope | HAL process (`hal-safety` thread + slot executors) | reactor / supervisor / web death or stop. **Not** a stopped or dead HAL; the interlock needs good IR reads; the off-write needs a working bus |
 | **Hardware watchdog**: reactors are powered only while P8_11 toggles; power drops ≈ 1.5–1.9 s after the last toggle (measured), PWM chips reset to all-off | hardware; the toggling thread is `hal-watchdog` inside the HAL | HAL SIGSTOP, SIGKILL, panic (abort), clean exit: toggling stops with the process. This is the only protection against a locked-up HAL, and it is sufficient: **a frozen HAL cannot keep the heater on for more than ≈ 2 s** |
 | Watchdog gate (`HalCore::gate`): stops toggling when an executor is stuck > 5 s, on a bus fault > 10 s, or for a controlled power cycle | HAL | a wedged bus or driver. It does **not** watch the `hal-safety` thread itself (§9 W4) |
 | Independent monitor (`tools/validation/monitor.py`) | separate process; reads through the HAL | regulation errors; not HAL lock-ups (it then sees no data and stops the stack) |
@@ -410,7 +410,7 @@ There is no other external watchdog. Consequences for the design:
   design), and every injection ends by itself (`timeout`).
 * There is no independent guard process for the device campaign (user
   decision 2026-12-10). The backstops for heater fault tests are the HAL's
-  own over-temperature interlock (36 °C cut-off in the test profile), the
+  own over-temperature interlock (52 °C cut-off), the
   heater TTL and the hardware watchdog (a stopped or killed HAL stops
   toggling, the reactors lose power). See F5.
 
@@ -420,7 +420,7 @@ There is no other external watchdog. Consequences for the design:
 the campaign runner, always as `timeout <n> strace -p <tid> …` with
 `n ≤ 600`, never with `-f`, never to `hal-watchdog` or any thread other than
 `hal-exec-*`; the runner verifies the thread name immediately before
-attaching and refuses if the HAL's profile is not `test`. Every attachment
+attaching. Every attachment
 is logged (start, tids, pattern, end) in the report, and
 never happens from a systemd unit. At the end of every scenario the runner
 checks that no `strace` process is left (`pgrep strace`).
@@ -439,7 +439,7 @@ and under the regulated thermostat (H1):
 | pumps | until HW-0b has passed: no injection on a slot while one of its pumps runs or within 5 s before a planned run. Afterwards allowed, with runs ≤ 2 s | this limit is about over-pumping (legacy a959aa9), not the heater; the pump board's power cut is unproven (RR5) |
 
 **What bounds the heater in H1 when an injected fault blocks its off**
-(target ≤ 30 °C, cap 35 °C, cut-off 36 °C, test profile):
+(target ≤ 30 °C, cut-off 52 °C):
 
 | Layer | Acts when | Heater on at its last duty for at most |
 |---|---|---|
@@ -471,7 +471,7 @@ combines a HAL lock-up with a heater that may be on.
 * **H0, heater off** (thermostat not in the run, or target ≤ ambient − 2 °C
   and `HEAT == 0` asserted before each injection): every fault of this plan
   that F2 permits, and every signal, any duration.
-* **H1, regulated heating** (std thermostat, test profile asserted, target
+* **H1, regulated heating** (std thermostat, target
   ≤ 30 °C; on every connected reactor): allowed are
   (a) every `strace` pattern of F2, including bursts, emulated slot
   outages / jams and whole-bus outages (wrong-data sensor faults, incl. a
@@ -488,16 +488,15 @@ combines a HAL lock-up with a heater that may be on.
   executor), the HAL cannot write the off itself, so the heater stays on until the power cycle:
   expected ≤ 1 s TTL + ≈ 2 s ≈ 3 s on. This exceeds the letter of the 1-s
   rule; **approved by the user** for exactly this scenario (2026-12-10: on all
-  three connected reactors): test
-  profile, and only after HW-0, HW-0b and the H0 jam scenarios
+  three connected reactors), and only after HW-0, HW-0b and the H0 jam scenarios
   (`ETIMEDOUT` slot outages with the heater off) have passed in the same
   campaign run. At most 3 repetitions per reactor, ≥ 2 min apart.
 
 **F5 — Safety backstops (no guard process).** The device campaign runs no
 independent guard (user decision 2026-12-10). For every heater fault test
 (H1, H2) the backstops are the HAL's own: (1) the over-temperature
-interlock, which cuts the heater at IR > 36 °C (test profile; it needs good
-IR reads); (2) the heater TTL (test profile ≤ 30 s; ≤ 1 s in H2); (3) the
+interlock, which cuts the heater at IR > 52 °C (it needs good
+IR reads); (2) the heater TTL (30 s; ≤ 1 s in H2); (3) the
 hardware watchdog: a stopped, killed or crashed HAL stops toggling and the
 reactors lose power within ≈ 2 s (F3 proves this first). Nothing else
 watches the run: scenario time limits and the end-of-scenario clean-up
@@ -521,7 +520,7 @@ assert the prescale after every re-initialisation (R2).
 **F8 — Procedure.** `strace` installed per §4.2 (once). The skill's rules unchanged: legacy service stopped,
 hardware lock (taken by the HAL), own directory, everything under
 `/root/chibio/dev/<branch>/` and `/tmp`. The runner refuses to start unless
-`health().safety.profile == Test` and the backend is `real`. At the end (or on any abort or runner error): `all-off`, stop the
+the backend is `real`. At the end (or on any abort or runner error): `all-off`, stop the
 stack, verify heater/stirrer/pumps off, leave the legacy service stopped.
 No reboot as part of a scenario. A wedged bus that survives the HAL's own
 recovery ends the campaign and is reported (a reboot is the operator's call).

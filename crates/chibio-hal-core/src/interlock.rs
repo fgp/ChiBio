@@ -196,6 +196,10 @@ fn clearing_condition(cfg: &SafetyConfig, v: f64) -> bool {
 mod tests {
     use super::*;
 
+    fn cfg() -> SafetyConfig {
+        SafetyConfig { max_setpoint_c: 35.0, heater_cutoff_c: 36.0, ..Default::default() }
+    }
+
     fn t() -> InterlockTuning {
         InterlockTuning {
             locked_read_window: Duration::from_secs(600),
@@ -219,7 +223,7 @@ mod tests {
 
     #[test]
     fn three_in_a_row_trip_and_clear() {
-        let c = SafetyConfig::test();
+        let c = cfg();
         let mut i = Interlock::default();
         assert!(!i.on_read(&c, Some(36.5), at(0.0), W, true).1);
         assert!(!i.on_read(&c, Some(36.5), at(2.0), W, true).1);
@@ -234,7 +238,7 @@ mod tests {
 
     #[test]
     fn no_trip_without_good_reads_for_a_long_time() {
-        let c = SafetyConfig::test();
+        let c = cfg();
         let mut i = Interlock::default();
         i.on_read(&c, Some(25.0), at(0.0), W, true);
         for k in 1..=30 {
@@ -246,7 +250,7 @@ mod tests {
 
     #[test]
     fn reset_and_non_counting_reads() {
-        let c = SafetyConfig::test();
+        let c = cfg();
         let mut i = Interlock::default();
         i.on_read(&c, Some(37.0), at(0.0), W, true);
         i.on_read(&c, Some(37.0), at(2.0), W, true);
@@ -266,7 +270,7 @@ mod tests {
 
     #[test]
     fn no_latch_after_many_trips() {
-        let c = SafetyConfig::test();
+        let c = cfg();
         let mut i = Interlock::default();
         for k in 0..6 {
             let base = k as f64 * 60.0;
@@ -281,7 +285,7 @@ mod tests {
 
     #[test]
     fn admin_reset() {
-        let c = SafetyConfig::test();
+        let c = cfg();
         let mut i = Interlock::default();
         for j in 0..3 {
             i.on_read(&c, Some(37.0), at(j as f64), W, true);
@@ -297,7 +301,7 @@ mod tests {
 
     #[test]
     fn read_due_rules() {
-        let c = SafetyConfig::test();
+        let c = cfg();
         let mut i = Interlock::default();
         assert!(!i.read_due(&c, &t(), at(0.0), false));
         assert!(i.read_due(&c, &t(), at(0.0), true));
@@ -315,7 +319,7 @@ mod tests {
 
     #[test]
     fn pre_heat_check() {
-        let c = SafetyConfig::test();
+        let c = cfg();
         let mut i = Interlock::default();
         i.on_read(&c, Some(36.5), at(0.0), W, false);
         i.on_read(&c, Some(36.5), at(1.0), W, false);

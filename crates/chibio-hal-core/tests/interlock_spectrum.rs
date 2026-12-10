@@ -1,12 +1,12 @@
 //! Thermal interlock, IR glitch filter and atomic spectrum measurements
-//! (docs/hal.md, "Thermal interlock" and "Atomic measurements"). Every heating test checks the test profile.
+//! (docs/hal.md, "Thermal interlock" and "Atomic measurements").
 
 mod common;
 
 use std::time::Duration;
 
 use chibio_api::hal::{Controller, HalAdmin, HalError, OutputLevel, Reactor, SpectrumRequest};
-use chibio_api::safety::{HeaterLockReason, SafetyProfile};
+use chibio_api::safety::HeaterLockReason;
 use chibio_api::{Band, Led, Output, Resource, Slot};
 use common::*;
 
@@ -22,11 +22,6 @@ fn heat_rig(ir: f64) -> (Rig, std::sync::Arc<dyn Reactor>, chibio_api::LeaseId) 
     let mut m = MockReactor::new(ID0);
     m.ir = Ok(ir);
     let r = rig(vec![(Slot::M0, m)]);
-    assert_eq!(
-        r.hal.health().unwrap().safety.profile,
-        SafetyProfile::Test,
-        "heating tests need the test profile"
-    );
     let rx = r.hal.reactor(&id(ID0));
     let g = rx
         .acquire(

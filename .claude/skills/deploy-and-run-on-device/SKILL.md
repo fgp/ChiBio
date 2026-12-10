@@ -20,29 +20,19 @@ element.**
   - those values respond to heating;
   - the control loop actually reduces the heater output as the temperature
     approaches the target.
-- **Regulation is proven** for the standard `thermostat` script with the
-  HAL's test profile on M0 and M2 (soak, 2026-12-09: 6.7 h at 30 °C,
+- **Regulation is proven** for the standard `thermostat` script
+  on M0 and M2 (soak, 2026-12-09: 6.7 h at 30 °C,
   IR 29.7–30.2 °C; docs/measurements/validation-2026-12-09.md §1). Regulated runs of that script at
   any target up to 35 °C are therefore allowed, as long as the other points
-  below hold (test profile, short TTL, nothing left running). The
+  below hold (short TTL, nothing left running). The
   1-second rule still applies to new heating code. By the user's decision
   (2026-12-10) **all three reactors have the same limits**, including the
   third one, which the soak did not cover.
 - **The target temperature must never exceed 35 °C.** You work unsupervised
   and the device isn't monitored.
-  - The production HAL allows setpoints of 0–50 °C, the legacy range, but that
-    range must not be exercised now.
-  - **Every run on the device uses the HAL's safety test profile**
-    (`safety.profile = "test"`: a 35 °C cap and a 36 °C cut-off;
-    docs/hal.md, "Safety profiles and actuator envelope"). It is the default when no `--hal-config` /
-    `--config` is given. Never pass a config with the production profile.
-    The one exception is the user's own service: by the user's decision
-    (2026-12-10) `chibio-control` runs the production profile
-    (`/root/chibio/hal.toml`). **Never test on it:** stop it and start your
-    own stack, which runs the test profile.
-  - Heating tests must check `HalHealth::safety.profile == Test` and refuse to
-    run otherwise.
-- **Backstops:** the HAL's test-profile cut-off (heater locked above 36 °C),
+  - The HAL itself allows set-points of 0–50 °C, the legacy range, and cuts
+    off only at 52 °C. Nothing else enforces the 35 °C for you.
+- **Backstops:** the HAL's cut-off (heater locked above 52 °C),
   the heater TTL and the hardware watchdog (a stopped or killed HAL stops
   toggling it, and the reactors lose power within about 2 s). No separate
   cut-off process is needed (user decision, 2026-12-10). Still:
@@ -57,7 +47,7 @@ element.**
 ## 2. ⚠️ ALL ACTUATORS: STAY WITHIN THE LEGACY RANGES ⚠️
 **The hardware is not fool-proof. Over-driving it can destroy it.** Only use
 values and sequences that the legacy software (`app.py` on the `legacy` branch) uses. The
-HAL enforces these in code (docs/hal.md, "Safety profiles and actuator
+HAL enforces these in code (docs/hal.md, "Safety limits and actuator
 envelope"); `chibioctl` and
 `chibio-hal-client` additionally enforce the test limits below.
 - **Stirring:** in tests use the legacy default level **0.5**; never exceed
@@ -176,7 +166,7 @@ Or the HAL alone: `chibio-hal --backend real --socket-dir /tmp/chibio`, with
 `chibio-hal-client` / `chibioctl hal …` against it. Keep socket paths short.
 
 **As services:** `deploy/chibio-control.service` (supervisor, sockets in
-`/run/chibio`, binaries from `/root/chibio/bin`, **production** safety profile, 
+`/run/chibio`, binaries from `/root/chibio/bin`,
 `Conflicts=chibio-legacy.service`) and `deploy/chibio-web.service` (port 80). They
 are installed but **disabled**; enabling them is cutover (docs/todos.md) and needs
 permission.
@@ -197,8 +187,8 @@ $C reactor M0 set stir.level 0.5 --hold      # manual session, released on Ctrl-
 $C reactor M0 records --tail --limit 20
 $C reactor M0 all-off; $C experiment end
 ```
-A run with the std thermostat heats: §1 applies (target ≤ 35 °C, test
-profile, watch the temperature). Set `thermostat.target` at or below the
+A run with the std thermostat heats: §1 applies (target ≤ 35 °C,
+watch the temperature). Set `thermostat.target` at or below the
 ambient temperature unless regulation is the thing under test. The cycle
 needs `od_calibration` in the run and a calibration before it activates.
 

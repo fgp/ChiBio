@@ -10,7 +10,6 @@ use chibio_api::hal::{
     Controller, FaultReason, HalAdmin, HalError, OutputLevel, Reactor, ReactorInfo, ReactorState, SpectrumRequest,
 };
 use chibio_api::ids::{Band, Direction, Led, Output, PumpId, Resource, Slot};
-use chibio_api::safety::SafetyProfile;
 use chibio_hal::server::{self, SimOptions};
 use chibio_rpc::client::HalClient;
 use chibio_rpc::hal_socket;
@@ -88,8 +87,7 @@ fn devices_scan_health_and_reads() {
 
     let health = client.health().unwrap();
     assert!(health.healthy);
-    assert_eq!(health.safety.profile, SafetyProfile::Test, "the default is the test profile");
-    assert_eq!(health.safety.max_setpoint_c, 35.0);
+    assert_eq!(health.safety.max_setpoint_c, 50.0);
     assert_eq!(health.backend, chibio_api::hal::BackendKind::Sim);
 
     let scan = client.scan().unwrap();
@@ -159,9 +157,13 @@ fn leases_ttl_and_pumps() {
 }
 
 #[test]
-fn heater_interlock_cuts_off_at_36_in_the_test_profile() {
-    // Starts at 35.6 °C; heating at full duty crosses 36 °C within ≈ 10 s.
-    let hal = Hal::spawn(&["--sim-initial-temp", "35.6"]);
+fn heater_interlock_cuts_off() {
+    // Starts at 35.6 °C; heating at full duty crosses the configured 36 °C
+    // within ≈ 10 s.
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("hal.toml");
+    std::fs::write(&cfg, "[safety]\nmax_setpoint_c = 35.0\nheater_cutoff_c = 36.0\n").unwrap();
+    let hal = Hal::spawn(&["--config", cfg.to_str().unwrap(), "--sim-initial-temp", "35.6"]);
     let client = hal.wait_ready();
     let id = ready(&client, Slot::M0).device_id;
     let r = client.device(&id);
@@ -320,8 +322,8 @@ fn invalid_configs_are_refused() {
         assert!(!hal_socket(sock.path()).exists());
         status
     };
-    // A setpoint cap above the test-profile limit (35 °C).
-    let bad = write("bad.toml", "[safety]\nprofile = \"test\"\nmax_setpoint_c = 50.0\n");
+    // A setpoint cap above the hard limit (50 °C).
+    let bad = write("bad.toml", "[safety]\nmax_setpoint_c = 55.0\n");
     assert_eq!(run(&bad).code(), Some(1));
     // Unknown key, syntax error, missing file.
     assert_eq!(run(&write("unknown.toml", "bogus = 1\n")).code(), Some(1));
@@ -330,15 +332,13 @@ fn invalid_configs_are_refused() {
 }
 
 #[test]
-fn production_profile_from_a_config_file() {
+fn safety_limits_from_a_config_file() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = dir.path().join("hal.toml");
-    std::fs::write(&cfg, "[safety]\nprofile = \"production\"\nmax_setpoint_c = 50.0\nheater_cutoff_c = 52.0\n").unwrap();
+    std::fs::write(&cfg, "[safety]\nmax_setpoint_c = 40.0\nheater_cutoff_c = 42.0\n").unwrap();
     let hal = Hal::spawn(&["--config", cfg.to_str().unwrap()]);
-    let client = hal.wait_ready();
-    let h = client.health().unwrap();
-    assert_eq!(h.safety.profile, SafetyProfile::Production);
-    assert_eq!(h.safety.max_setpoint_c, 50.0);
+    let h = hal.wait_ready().health().unwrap();
+    assert_eq!((h.safety.max_setpoint_c, h.safety.heater_cutoff_c), (40.0, 42.0));
 }
 
 #[test]

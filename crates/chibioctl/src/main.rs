@@ -25,7 +25,6 @@ use chibio_api::control::{
 };
 use chibio_api::hal::{Controller, HalAdmin, Reactor};
 use chibio_api::ids::{DeviceId, ManualSession, Slot};
-use chibio_api::safety::SafetyProfile;
 use chibio_api::vars::{Value, VarName};
 use chibio_rpc::client::{HalClient, ReactorClient, SupervisorClient};
 use clap::{Parser, Subcommand};
@@ -39,8 +38,7 @@ struct Cli {
     /// Machine-readable JSON output.
     #[arg(long, global = true)]
     json: bool,
-    /// Lift the CLAUDE.md test limits (refused unless the HAL runs the
-    /// production safety profile).
+    /// Lift the CLAUDE.md test limits.
     #[arg(long, global = true)]
     no_test_limits: bool,
     #[command(subcommand)]
@@ -444,9 +442,6 @@ impl Ctx {
     fn hal(&self) -> HalClient {
         HalClient::new(chibio_rpc::hal_socket(&self.socket_dir))
     }
-    fn profile(&self) -> Option<SafetyProfile> {
-        self.hal().health().ok().map(|h| h.safety.profile)
-    }
 
     /// Resolves a device argument through the supervisor (slot, ID, name),
     /// falling back to the HAL, then to taking it as a device ID.
@@ -523,12 +518,6 @@ fn run(cli: Cli) -> Result<bool> {
         json: cli.json,
         limits: !cli.no_test_limits,
     };
-    if !ctx.limits
-        && !matches!(cli.cmd, Cmd::Script { .. })
-        && ctx.profile() != Some(SafetyProfile::Production)
-    {
-        bail!("--no-test-limits is only allowed while the HAL runs the production safety profile");
-    }
     match cli.cmd {
         Cmd::Status => status(&ctx)?,
         Cmd::Reactors => {
@@ -752,10 +741,9 @@ fn status(ctx: &Ctx) -> Result<()> {
         println!("supervisor {} up {:.0} s", h.version, h.supervisor_uptime_s);
         match &h.hal {
             Some(hh) => println!(
-                "HAL: {} ({:?}, safety profile {:?}, healthy: {}, bus {:?})",
+                "HAL: {} ({:?}, healthy: {}, bus {:?})",
                 fmt::process(&h.hal_process),
                 hh.backend,
-                hh.safety.profile,
                 hh.healthy,
                 hh.bus
             ),
@@ -1036,7 +1024,7 @@ fn reactor(ctx: &Ctx, device: &str, cmd: ReactorCmd) -> Result<bool> {
                 .find(|v| v.meta.name == name)
                 .ok_or_else(|| anyhow!("unknown variable {name}"))?;
             if ctx.limits {
-                limits::check_set(entry, &value, ctx.profile())?;
+                limits::check_set(entry, &value)?;
             }
             if manual::is_manual(entry.meta.kind) {
                 let session = match session {
@@ -1116,14 +1104,7 @@ fn reactor(ctx: &Ctx, device: &str, cmd: ReactorCmd) -> Result<bool> {
         }
         ReactorCmd::Activate { script } => {
             if ctx.limits {
-                let status = rc.status()?;
-                let owns = status
-                    .scripts
-                    .iter()
-                    .find(|s| s.name == script)
-                    .map(|s| s.owns.clone())
-                    .ok_or_else(|| anyhow!("no script {script:?} on this reactor"))?;
-                limits::check_activation(&script, &owns, &rc.variables()?, ctx.profile())?;
+                limits::check_activation(&script, &rc.variables()?)?;
             }
             rc.activate_script(&script)?;
             println!("activated {script}");

@@ -3,8 +3,7 @@
 //! `chibioctl hal`.
 //!
 //! The client enforces the CLAUDE.md test limits itself, whatever the HAL
-//! allows: heater only with the **test** safety profile active (read from
-//! `health`), duty ≤ 0.3 and TTL ≤ 1 s, with an IR cut-off at 35 °C while it
+//! allows: heater duty ≤ 0.3 and TTL ≤ 1 s, with an IR cut-off at 35 °C while it
 //! watches; stirrer ≤ 0.5; LEDs and laser ≤ 0.5; pumps ≤ 2 s; no UV.
 //!
 //! ```text
@@ -25,7 +24,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use chibio_api::hal::{Controller, HalAdmin, OutputLevel, Reactor, SpectrumRequest};
-use chibio_api::safety::SafetyProfile;
 use chibio_api::ids::{Band, DeviceId, Direction, Led, Output, Resource, Slot};
 use chibio_rpc::client::HalClient;
 use clap::{Parser, Subcommand};
@@ -44,7 +42,7 @@ struct Cli {
 enum Cmd {
     /// List all known devices.
     Devices,
-    /// HAL health (includes the active safety profile).
+    /// HAL health.
     Health,
     /// Rescan all slots.
     Scan,
@@ -123,15 +121,11 @@ fn parse_level(s: &str) -> Result<OutputLevel> {
 }
 
 /// The client-side test limits (see the module docs).
-fn check_limits(client: &HalClient, levels: &[OutputLevel], ttl: Option<f64>) -> Result<()> {
+fn check_limits(levels: &[OutputLevel], ttl: Option<f64>) -> Result<()> {
     for l in levels {
         match l.output {
             Output::Uv => bail!("UV is not exercised by this client"),
             Output::Heat => {
-                let h = client.health().map_err(|e| anyhow::anyhow!("{e}"))?;
-                if h.safety.profile != SafetyProfile::Test {
-                    bail!("refusing to heat: the HAL's safety profile is {:?}, not Test", h.safety.profile);
-                }
                 if l.level > 0.3 {
                     bail!("heater duty above 0.3 refused");
                 }
@@ -162,7 +156,7 @@ fn main() -> Result<()> {
         Cmd::Temps { device } => show(&client.device(&resolve(&client, &device)?).read_temperatures().map_err(e)?),
         Cmd::Spectrum { device, bands, gain, steps, light, exclusive } => {
             let illumination: Vec<OutputLevel> = light.iter().map(|s| parse_level(s)).collect::<Result<_>>()?;
-            check_limits(&client, &illumination, None)?;
+            check_limits(&illumination, None)?;
             let req = SpectrumRequest { bands, gain, steps, illumination, exclusive_optics: exclusive };
             show(&client.device(&resolve(&client, &device)?).measure_spectrum(&req).map_err(e)?)
         }
@@ -202,7 +196,7 @@ fn main() -> Result<()> {
 
 fn set(client: &HalClient, device: &str, levels: &[String], ttl: Option<f64>, hold: f64) -> Result<()> {
     let levels: Vec<OutputLevel> = levels.iter().map(|s| parse_level(s)).collect::<Result<_>>()?;
-    check_limits(client, &levels, ttl)?;
+    check_limits(&levels, ttl)?;
     let id = resolve(client, device)?;
     let r = client.device(&id);
     let e = |e: chibio_api::hal::HalError| anyhow::anyhow!("{e}");

@@ -39,8 +39,7 @@ use crate::backend::{LinuxConfig, RealBackend};
 use crate::bus::BusConfig;
 use crate::hwlock::{HW_LOCK_PATH, HwLock, legacy_running};
 
-/// Reads and validates the HAL configuration. `None` → the default, which is
-/// the **test** safety profile. An unreadable, unparsable (unknown keys are
+/// Reads and validates the HAL configuration. `None` → the defaults. An unreadable, unparsable (unknown keys are
 /// errors) or invalid file is an error: the HAL refuses to start.
 pub fn load_config(path: Option<&Path>) -> Result<HalConfig> {
     let cfg = match path {
@@ -181,7 +180,6 @@ fn start_core<B: Backend>(
     tracing::info!(
         version,
         backend = ?backend.kind(),
-        profile = ?cfg.safety.profile,
         socket = %socket.display(),
         "chibio-hal starting"
     );

@@ -110,9 +110,7 @@ are only powered while the watchdog GPIO toggles — must run with the HAL's
 watchdog (or an equivalent toggler) active. Hardware tests should be
 `#[ignore]`d by default so a plain `cargo test` never touches the bus.
 
-Heating tests: see CLAUDE.md. They must check `HalHealth::safety.profile ==
-Test` and refuse to run otherwise; the default `SafetyConfig` is the test
-profile.
+Heating tests: see CLAUDE.md.
 
 ### The device fault campaign (docs/FAULT-TEST-PLAN.md §6.3)
 
@@ -144,14 +142,13 @@ systemctl stop chibio-legacy
 /root/chibio/dev/<branch>/bin/chibio-hal --backend real --socket-dir /tmp/chibio
 ```
 Options: `--backend real|sim` (default `real`), `--config <hal.toml>` (a
-`HalConfig`: `[safety]`, `[watchdog]`, …; **without it the test safety
-profile is active**; an unreadable, unknown-key or invalid file makes the HAL
+`HalConfig`: `[safety]`, `[watchdog]`, …; an unreadable, unknown-key or invalid file makes the HAL
 refuse to start), `--socket-dir` (else `$CHIBIO_SOCKET_DIR`, else
 `/tmp/chibio`), `--log-level` / `RUST_LOG`. Sim only: `--sim-reactors
 M0,M2` (optionally `M0=<device-id>`), `--sim-seed`, `--sim-initial-temp`,
 `--sim-initial-od` (default 0), `--sim-nominal-latency`,
 `--sim-watchdog-powers-reactors`. Logs go to stderr
-(journald); the active safety profile is logged at start. The socket
+(journald); the active safety limits are logged at start. The socket
 `<dir>/hal.sock` appears only once the HAL is ready (watchdog running, boot
 wait done, initial scan done).
 
@@ -172,7 +169,7 @@ LASER650=0.5 | set M0 LEDA=0.1 --hold 2 | set M0 HEAT=0.3 --ttl 1 --hold 3 |
 pump M0 P1 forward 1.5 | all-off M0 | all-off-everywhere | reprobe M2 |
 reset-fault M0 | stress --secs 300 M0 M2`.
 A device is a slot name or a device ID. The client itself enforces the
-CLAUDE.md test limits (heater only with the test profile, ≤ 0.3 duty and
+CLAUDE.md test limits (heater ≤ 0.3 duty and
 ≤ 1 s TTL with an IR cut-off; stirrer, LEDs, laser ≤ 0.5; pumps ≤ 2 s; no UV).
 `chibio-hal-diag` (`probe`, `outputs`, `stress`, `jam`, `core`,
 `emergency-off`) exercises the real backend directly, under the lock and
@@ -199,8 +196,7 @@ D=/root/chibio/dev/<branch>
 $D/bin/chibio-supervisor --backend real --socket-dir /tmp/chibio \
     --data-dir $D/data --script-dir $D/scripts
 ```
-Options: `--backend real|sim`, `--hal-config <hal.toml>` (without it: the
-test safety profile), `--socket-dir`, `--data-dir` (env `CHIBIO_DATA_DIR`),
+Options: `--backend real|sim`, `--hal-config <hal.toml>`, `--socket-dir`, `--data-dir` (env `CHIBIO_DATA_DIR`),
 `--bin-dir`, `--script-dir` (passed to the reactors; default
 `<data-dir>/scripts`), `--ntp-flag` (default
 `/run/systemd/timesync/synchronized`), `--no-timedatectl`,
@@ -289,10 +285,8 @@ chibioctl script test <file.rhai> --sim 30m [--lib std/light.rhai] [--init VAR=V
 [usermanual.md](usermanual.md), "chibioctl".
 `<dev>` is a slot (`M0`), a device ID or a readable name. `chibioctl`
 enforces the CLAUDE.md test limits itself: no direct heater, pump or UV
-writes; stirrer/LED/laser ≤ 0.5; temperature set-points ≤ 35 °C and only
-with the HAL's test profile; activating a script that owns the heater needs
-every temperature set-point ≤ 35 (set it first with `reactor set`). `--no-test-limits` is refused unless the
-HAL runs the production profile. `script test` runs the whole reactor
+writes; stirrer/LED/laser ≤ 0.5; temperature set-points ≤ 35 °C; activating a script needs
+its temperature set-point ≤ 35 (set it first with `reactor set`). `--no-test-limits` lifts them. `script test` runs the whole reactor
 runtime on an in-process simulator and virtual clock (hours in seconds) and
 exits 1 if a run failed or a script logged errors. At present a script that
 needs `cycle` cannot be tested this way, and `--with-std` does not work

@@ -243,7 +243,6 @@ fn rules_in_front_of_a_live_target() {
     let p = Probe::start(20);
     let cx = chibio_testkit::strace::Context {
         class: chibio_testkit::strace::HeaterClass::H0,
-        profile_test: true,
         backend_real: true,
         heat_off_asserted: true,
         h1: vec![],
@@ -322,7 +321,7 @@ fn campaign_cfg(report: &Path, mode: Mode, only: &str) -> Config {
 }
 
 #[test]
-fn campaign_refuses_the_production_profile_and_the_wrong_backend() {
+fn campaign_refuses_the_wrong_backend() {
     let hal = SimHal::start(&[]);
     let rep = tempfile::tempdir().unwrap();
     let mut rig = RpcRig::new(hal.sock_dir());
@@ -332,17 +331,6 @@ fn campaign_refuses_the_production_profile_and_the_wrong_backend() {
     assert!(matches!(e, Abort::Refused(_)), "{e}");
     // device-sim fits the backend.
     assert!(c.preflight(Set::DeviceSim).is_ok());
-    drop(hal);
-
-    // The production profile is refused whatever else holds.
-    let cfgdir = tempfile::tempdir().unwrap();
-    let cfg = cfgdir.path().join("hal.toml");
-    std::fs::write(&cfg, "[safety]\nprofile = \"production\"\n").unwrap();
-    let hal = SimHal::start(&["--config", cfg.to_str().unwrap()]);
-    let mut rig = RpcRig::new(hal.sock_dir());
-    let mut c = Campaign::new(campaign_cfg(rep.path(), Mode::Execute, "x"), &mut rig);
-    let e = c.preflight(Set::DeviceSim).unwrap_err().to_string();
-    assert!(e.contains("Production") || e.contains("not Test"), "{e}");
 }
 
 #[test]

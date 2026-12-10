@@ -145,7 +145,6 @@ use chibio_api::data::{
 };
 use chibio_api::hal::{Controller, LedVersion, Reactor, ReactorInfo, ReactorState};
 use chibio_api::ids::DeviceId;
-use chibio_api::safety::SafetyConfig;
 use chibio_api::time::ClockTrust;
 use chibio_api::vars::{Owner, Value, VarKind, VarName};
 use chibio_clock::{Clock, EpochMs, MonoTime, Signal};
@@ -341,7 +340,7 @@ pub struct Coordinator {
 }
 
 impl Coordinator {
-    /// Builds the store (safety from the HAL's health, test profile if the HAL
+    /// Builds the store (safety from the HAL's health, the defaults if the HAL
     /// is unreachable), adapters, runtime and sink, and starts the adapter and
     /// maintenance threads. Does not join an experiment.
     pub fn new(
@@ -354,7 +353,7 @@ impl Coordinator {
         let reactor = hal.reactor(&device);
         let health0 = hal.health().ok();
         let hal_started = health0.as_ref().map(|h| h.started_at);
-        let safety = health0.map(|h| h.safety).unwrap_or_else(SafetyConfig::test);
+        let safety = health0.map(|h| h.safety).unwrap_or_default();
         let info = reactor.info().ok();
         let store = Store::new(clock.clone(), &safety);
         declare_standard(

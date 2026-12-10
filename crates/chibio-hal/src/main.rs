@@ -33,7 +33,7 @@ struct Cli {
     #[arg(long, value_enum, default_value = "real")]
     backend: BackendArg,
     /// HAL configuration (TOML, `HalConfig`, including `[safety]`). Without
-    /// it the defaults apply: the **test** safety profile.
+    /// it the defaults apply.
     #[arg(long)]
     config: Option<PathBuf>,
     /// Socket directory (default `$CHIBIO_SOCKET_DIR` or `/tmp/chibio`).

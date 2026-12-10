@@ -42,9 +42,8 @@
 # one exception the user permitted, see install_strace_remote); the legacy
 # service is stopped and left stopped; the HAL takes /tmp/chibio-hw.lock
 # itself (so this script only checks that it is free, and never wraps the HAL
-# in flock); the HAL runs the test safety profile (the default, no config is
-# passed); nothing is rebooted. There is no separate watchdog process: the backstops
-# are the HAL's own over-temperature interlock (36 degC in the test profile),
+# in flock); nothing is rebooted. There is no separate watchdog process: the backstops
+# are the HAL's own over-temperature interlock (52 degC),
 # the heater TTL and the hardware watchdog (plan §5).
 #
 # Sourcing this file only defines the functions.
@@ -225,9 +224,8 @@ stage_start() {
     fi
     remote start "$DEST" "$SOCK" "$backend_args" <<'EOF'
 set -eu
-D=$1; S=$2; BACKEND=$3
+D=$1; S=$2; shift 2; BACKEND="$*"   # ssh splits the arguments into words
 mkdir -p "$S" "$D/run" "$D/logs"
-# No --hal-config: the HAL runs the test safety profile.
 nohup setsid "$D/bin/chibio-supervisor" $BACKEND --socket-dir "$S" --data-dir "$D/data" --script-dir "$D/scripts" \
     > "$D/logs/supervisor.log" 2>&1 < /dev/null &
 echo $! > "$D/run/supervisor.pid"

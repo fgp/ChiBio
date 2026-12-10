@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 use chibio_api::hal::{
     Controller, FaultReason, HalAdmin, HalError, OutputLevel, ReactorState, SlotContent,
 };
-use chibio_api::safety::SafetyProfile;
 use chibio_api::{Output, Resource, Slot};
 use common::*;
 
@@ -32,7 +31,6 @@ fn two() -> Rig {
         (Slot::M0, MockReactor::new(ID0)),
         (Slot::M1, MockReactor::new(ID1)),
     ]);
-    assert_eq!(r.hal.health().unwrap().safety.profile, SafetyProfile::Test);
     r.w().wd_trip = Some(ms(150));
     r
 }

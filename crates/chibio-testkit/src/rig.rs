@@ -69,7 +69,7 @@ pub trait Rig {
     fn tier(&self) -> Tier;
     fn seed(&self) -> u64;
     fn reactors(&self) -> usize;
-    /// The HAL's safety configuration (the test profile).
+    /// The HAL's safety configuration.
     fn safety(&self) -> SafetyConfig;
     /// Time since the rig started (virtual in T1, real in T2/T3).
     fn now(&self) -> Duration;

@@ -43,8 +43,7 @@ struct Args {
     /// HAL backend (passed to `chibio-hal`).
     #[arg(long, value_enum, default_value = "real")]
     backend: BackendArg,
-    /// HAL configuration file (`chibio-hal --config`); without it the HAL
-    /// runs the test safety profile.
+    /// HAL configuration file (`chibio-hal --config`).
     #[arg(long)]
     hal_config: Option<PathBuf>,
     /// Socket directory (default: $CHIBIO_SOCKET_DIR or /tmp/chibio).

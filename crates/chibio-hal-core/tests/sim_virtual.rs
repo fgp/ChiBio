@@ -1,5 +1,5 @@
 //! The key scenarios against `HalCore<SimBackend>` on a `VirtualClock`
-//! (docs/hal.md, "The simulator"): real thermal dynamics, the default (test-profile)
+//! (docs/hal.md, "The simulator"): real thermal dynamics, a low
 //! configuration and legacy timings, simulated time only.
 //!
 //! Time is frozen between `run()` calls (auto-advance off); the test thread
@@ -12,7 +12,7 @@ use chibio_api::hal::{
     Controller, FaultReason, HalAdmin, HalConfig, HalError, OutputLevel, Reactor, ReactorState,
     SlotContent,
 };
-use chibio_api::safety::{HeaterLockReason, SafetyProfile};
+use chibio_api::safety::{HeaterLockReason, SafetyConfig};
 use chibio_api::{DeviceId, LeaseId, Led, Output, Resource, Slot};
 use chibio_clock::{Clock, EpochMs, VirtualClock};
 use chibio_hal_core::{HalCore, HalCoreOptions};
@@ -48,17 +48,15 @@ impl VRig {
         let hal = HalCore::start(
             Arc::new(sim.clone()),
             clock.clone(),
-            HalConfig::default(),
+            HalConfig {
+                safety: SafetyConfig { max_setpoint_c: 35.0, heater_cutoff_c: 36.0, ..Default::default() },
+                ..HalConfig::default()
+            },
             HalCoreOptions::default(),
         )
         .expect("start");
         clock.set_auto_advance(false);
         let h = hal.health().unwrap();
-        assert_eq!(
-            h.safety.profile,
-            SafetyProfile::Test,
-            "heating tests need the test profile"
-        );
         assert!(h.healthy);
         VRig { clock, sim, hal }
     }

@@ -481,7 +481,6 @@ impl Supervisor {
                     tracing::info!(
                         pid,
                         backend = ?health.backend,
-                        safety = ?health.safety.profile,
                         "chibio-hal ready"
                     );
                     if health.version != VERSION {

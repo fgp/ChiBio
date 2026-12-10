@@ -132,7 +132,7 @@ fn bounds_and_ground_truth_violations_are_caught() {
     // vial above the cut-off by magic (the simulator's ground truth).
     let r = std_cycle("deliberate-violations")
         .bound("cycle.od", 0.0, 0.05)
-        .at(mins(3.0), sim_temp(40.0))
+        .at(mins(3.0), sim_temp(55.0))
         .run_for(mins(4.0))
         .run_in_proc();
     assert_eq!(r.result, Outcome::Fail);

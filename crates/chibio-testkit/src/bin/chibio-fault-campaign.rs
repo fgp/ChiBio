@@ -7,8 +7,7 @@
 //! chibio-fault-campaign --set device-h0,device-h1 --execute --report-dir R
 //! ```
 //!
-//! It refuses to run unless the HAL reports the test safety profile (and the
-//! backend the set needs). Exit status: 0 all scenarios passed, 1 some failed,
+//! It refuses to run unless the HAL runs the backend the set needs. Exit status: 0 all scenarios passed, 1 some failed,
 //! 2 refused (a rule of F8 does not hold).
 //!
 //! With `--execute` every scenario runs on its own stack, started and stopped

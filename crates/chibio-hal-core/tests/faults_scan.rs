@@ -63,8 +63,8 @@ fn startup_toggles_watchdog_and_waits_before_scanning() {
 #[test]
 fn invalid_config_refuses_to_start() {
     let mut cfg = fast_config();
-    cfg.safety.max_setpoint_c = 40.0;
-    cfg.safety.heater_cutoff_c = 41.0;
+    cfg.safety.max_setpoint_c = 55.0;
+    cfg.safety.heater_cutoff_c = 56.0;
     let clock = SystemClock::shared();
     let be = MockBackend::new(clock.clone(), Slot::ALL.to_vec());
     assert!(matches!(

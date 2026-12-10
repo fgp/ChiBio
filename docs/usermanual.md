@@ -402,15 +402,14 @@ The System page is for the health of the device itself.
 
 | Card | Shows |
 |---|---|
-| HAL | Backend (real hardware or simulator), version, *Safety profile* (a yellow "TEST safety profile" badge for the reduced test limits), set-point limits, heater cut-off, maximum heater duty and stirring, bus state and error counters, *Watchdog* (kicking or not) and uptime. |
+| HAL | Backend (real hardware or simulator), version, set-point limits, heater cut-off, maximum heater duty and stirring, bus state and error counters, *Watchdog* (kicking or not) and uptime. |
 | Clock | Device time, NTP state, last confirmation and a **Confirm time** button. |
 | Slots | For each slot: empty, a device ID (with the reactor's name), "duplicate ID" or "unidentified". A "stuck" badge means a hardware operation does not return. |
 | Processes | HAL and reactor processes with their state (`running`, `starting`, `restarting (attempt n, in x s)`, `stopped`) and a **Restart** button per reactor. A restart stops that reactor's running scripts and restores them afterwards. |
 | Actions | **Rescan slots** (up to 35 s, finds newly plugged-in reactors; the device is also rescanned every minute by itself), **Reset fault** for each faulted reactor and **Reset heater lock** for each locked reactor (section 7). |
 | Versions | Supervisor and HAL versions and uptime. |
 
-Banners at the top say when the HAL is down or when the test safety profile
-is active.
+Banners at the top say when the HAL is down.
 
 ## 3. chibioctl
 
@@ -556,10 +555,8 @@ chibioctl export
 
 Unless it is told otherwise, `chibioctl` itself refuses a few things when
 it drives outputs: no direct write to `heater.*`, `pump*` or `uv.*`; no
-temperature set-point above 35 C; no stirrer, LED or laser level above 0.5;
-and no activation of a heater-owning script outside the test profile.
-`--no-test-limits` lifts these, and is refused unless the HAL runs the
-production safety profile (as the installed service does, section 7).
+temperature set-point above 35 C; no stirrer, LED or laser level above 0.5.
+`--no-test-limits` lifts these.
 
 ## 4. Control scripts in brief
 
@@ -605,7 +602,7 @@ target in about 7 minutes and to be at target after about 15 to 20 minutes.
 
 | Option | Meaning |
 |---|---|
-| Target temperature | Culture temperature, default 37 C, range 0 to 50 C; the safety limit (section 7) caps it, 35 C in the test profile. |
+| Target temperature | Culture temperature, default 37 C, range 0 to 50 C; the safety limit (section 7) caps it. |
 
 If the IR sensor gives no usable reading, the heater power decays to zero
 over at most 25 minutes rather than staying on.
@@ -807,22 +804,18 @@ step is logged; data is not changed.
 ## 7. Safety behaviour the user should know
 
 The hardware layer (the HAL) enforces the limits whatever a script or user
-asks. Details are in [hal.md](hal.md), "Safety profiles and actuator
+asks. Details are in [hal.md](hal.md), "Safety limits and actuator
 envelope" and "Thermal interlock".
 
-**Temperature limit.** The temperature target cannot be set above the
-profile's cap, in the web interface, `chibioctl` or scripts alike. The
-installed service starts the HAL in the *production* safety profile (cap
-50 C, cut-off 52 C), selected by its configuration file
-`/root/chibio/hal.toml`. Without a configuration file the HAL runs the
-*test* profile (cap 35 C, cut-off 36 C; the System page shows "TEST safety
-profile").
+**Temperature limit.** The temperature target cannot be set above 50 C, in
+the web interface, `chibioctl` or scripts alike. The heater cut-off is at
+52 C. A HAL configuration file can lower both.
 
 **Over-temperature and the heater lock.** While the heater is on, the HAL
 reads the IR temperature every 2 seconds. If three consecutive good readings
 exceed the cut-off, the heater is switched off at once and *locked*: any
 request to heat is refused. The lock clears by itself once the temperature
-has fallen 2 C below the cut-off (50 C in production, 34 C in the test profile). If you need to
+has fallen 2 C below the cut-off (50 C). If you need to
 clear it earlier, use **Reset heater lock** on the System page
 (or `chibioctl hal reset-heater-lock DEV`): it takes a fresh reading and
 clears the lock only if the temperature allows; otherwise it changes nothing.
@@ -830,7 +823,7 @@ Find the cause (a stuck heater, a missing vial, a broken sensor) before
 resetting. Restarting the HAL forgets the lock.
 
 **The heater must keep being asked for.** A heater setting expires after at
-most 30 seconds (test profile; 120 s production) unless it is renewed, and
+most 30 seconds unless it is renewed, and
 the reactor process renews it only while the controller is healthy. If the
 process, the controller or the device connection dies, the heater switches
 itself off.

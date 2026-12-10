@@ -13,7 +13,7 @@
 //! | [`hal`] | HAL DTOs, `HalError`, `HalConfig`, traits `Controller`, `Reactor`, `HalAdmin` | docs/hal.md, "Interface" |
 //! | [`fault`] | simulator-only fault injection: `FaultSpec`, `Schedule`, `SimSnapshot` | docs/hal.md, "Interface"; docs/FAULT-TEST-PLAN.md |
 //! | [`backend`] | `Backend` / `SlotBackend`: what real hardware and the simulator provide to `chibio-hal-core` | docs/hal.md, "The backend traits" |
-//! | [`safety`] | `SafetyConfig` (profiles `test` (default) and `production`), legacy constants, heater lock | docs/hal.md, "Safety profiles and actuator envelope" |
+//! | [`safety`] | `SafetyConfig`, legacy constants, heater lock | docs/hal.md, "Safety limits and actuator envelope" |
 //! | [`vars`] | variable names, values, metadata, owners, snapshots | docs/design.md, "The variable store"; docs/controlscripts.md, "Device variables" |
 //! | [`control`] | `ReactorControl`, `ControlService`, their DTOs, `ControlError` | docs/design.md, "Supervisor", "Reactor process" |
 //! | [`data`] | records, checkpoint, experiment metadata | docs/design.md, "Experiments and data" |

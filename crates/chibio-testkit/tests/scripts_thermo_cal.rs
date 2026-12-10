@@ -158,8 +158,8 @@ fn th1_rejected_targets_leave_the_old_value() {
     let sc = thermo("th1-rejected-targets", 30.0).at(Duration::ZERO, always(var_eq("thermostat.target", 30.0))).run_for(mins(3.0));
     let mut rig = InProcRig::for_scenario(&sc);
     rig.apply(&set("thermostat.target", 30.0)).unwrap();
-    // The cap of the (test) safety profile is 35; the store's own range is 0..50.
-    for bad in [35.5, 36.0, 50.0, 1000.0, -0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+    // The cap is 50.
+    for bad in [50.5, 1000.0, -0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let e = rig.apply(&set("thermostat.target", bad));
         assert!(e.is_err(), "target {bad} must be rejected, got {e:?}");
     }
@@ -172,7 +172,7 @@ fn th1_rejected_targets_leave_the_old_value() {
 
 #[test]
 fn th1_target_edges_cap_zero_and_below_ambient() {
-    // Target walks 30 -> 35 (the cap) -> 0 -> 20 (below the ambient 25) -> 35.
+    // Target walks 30 -> 35 -> 0 -> 20 (below the ambient 25) -> 35.
     let r = thermo("th1-target-edges", 30.0)
         .at(Duration::ZERO, never(truth_temp_between(36.0, 200.0)))
         .at(mins(1.0), set("thermostat.target", 35.0))
@@ -462,7 +462,7 @@ fn th5_external_thermometer_faults_and_the_mpc_term() {
     let sc = phase(30.0, 40.0, Some(SensorFault::Fixed(0.0)), sc);
     let sc = phase(40.0, 50.0, Some(SensorFault::Fixed(-5.0)), sc);
     let sc = phase(50.0, 60.0, Some(SensorFault::Fixed(40.0)), sc);
-    let sc = phase(66.0, 72.0, Some(SensorFault::Fixed(40.0)), sc).waive(Inv::V1) // the heater at full duty (rate 1.0) may overshoot; not what this row checks
+    let sc = phase(66.0, 72.0, Some(SensorFault::Fixed(60.0)), sc).waive(Inv::V1) // the heater at full duty (rate 1.0) may overshoot; not what this row checks
         .waive(Inv::V3) // rate 1.0 runs the pump for 302 s against a limit of 301 s (reported to FT-5 cycle, not this row)
         .run_for(mins(72.0));
     go(&sc, rig).assert_ok();
@@ -491,7 +491,7 @@ fn th5_external_thermometer_faults_and_the_mpc_term() {
     let p5 = in_phase(50.0, 60.0);
     assert!(!p5.is_empty() && p5.iter().any(|m| num(m, "v.heater.duty") == 0.0), "duty 0 at times with a 40 C external reading");
     assert!(p5.iter().all(|m| num(m, "v.heater.duty") <= duty_bounds(m, false).1 + 0.02));
-    // Chemostat (rate 1.0): +12.5 with the right reading: full duty; with 40 C: 0.
+    // Chemostat (rate 1.0): +12.5 with the right reading: full duty; with 60 C: 0.
     let p6 = in_phase(60.0, 66.0);
     assert!(p6.iter().all(|m| num(m, "v.heater.duty") == 1.0), "full duty at rate 1.0: {:?}", p6.iter().map(|m| num(m, "v.heater.duty")).collect::<Vec<_>>());
     let p7 = in_phase(66.0, 72.0);
@@ -637,15 +637,15 @@ fn heater_locked() -> Cond {
 
 #[test]
 fn th8_overtemperature_trip_locks_the_heater_and_heating_resumes_after_it_clears() {
-    // The vial is heated to 38 C by magic while the script heats (target 35): the HAL's interlock
+    // The vial is heated to 58 C by magic while the script heats (target 35): the HAL's interlock
     // locks the heater, the script stays healthy, and heating resumes by itself when the lock
     // clears (below cut-off - margin).
     let r = thermo("th8-overtemp-trip", 33.0)
         .set("thermostat.target", 35.0)
-        .waive(Inv::V1) // the 38 C is put there by the scenario
+        .waive(Inv::V1) // the 58 C is put there by the scenario
         .at(Duration::ZERO, always(script_is("thermostat", ScriptIs::Active)))
         .at(secs(90.0), expect_within(secs(1.0), duty_gt(0.1).and(truth_off("heater").negate())))
-        .at(secs(90.0), sim_temp(38.0))
+        .at(secs(90.0), sim_temp(58.0))
         .at(secs(90.0), expect_within(secs(15.0), event("heater_locked")))
         .at(secs(90.0), expect_within(secs(15.0), heater_locked().and(truth_off("heater"))))
         // locked: the heater stays off, whatever the script writes

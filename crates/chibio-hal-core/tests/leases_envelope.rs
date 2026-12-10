@@ -1,5 +1,5 @@
 //! Leases, TTLs, pumps, the actuator envelope and the stirrer spin-up
-//! (docs/hal.md, "Leases and TTLs" and "Safety profiles and actuator envelope").
+//! (docs/hal.md, "Leases and TTLs" and "Safety limits and actuator envelope").
 
 mod common;
 
@@ -207,8 +207,8 @@ fn heat_and_uv_need_capped_ttl() {
     };
     assert!(bad(&[lv(Output::Heat, 0.1)], None));
     assert!(
-        bad(&[lv(Output::Heat, 0.1)], Some(Duration::from_secs(31))),
-        "test profile caps the heater TTL at 30 s"
+        bad(&[lv(Output::Heat, 0.1)], Some(Duration::from_secs(121))),
+        "the heater TTL is capped"
     );
     assert!(bad(&[lv(Output::Uv, 0.1)], None));
     assert!(bad(&[lv(Output::Uv, 0.1)], Some(Duration::from_secs(121))));

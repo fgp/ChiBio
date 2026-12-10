@@ -414,7 +414,7 @@ impl StackRig {
             start: Instant::now(),
             origin_wall: 0,
             devices: Vec::new(),
-            safety: SafetyConfig::test(),
+            safety: SafetyConfig::default(),
             reactors_obs: Vec::new(),
             reactors_ctl: Vec::new(),
             caches: Vec::new(),
@@ -482,7 +482,6 @@ impl StackRig {
         let o = &self.opts;
         let mut a: Vec<String> = Vec::new();
         if o.real_backend {
-            // No --hal-config: the HAL runs the test safety profile.
             a.extend(["--backend".into(), "real".into()]);
         } else {
             a.extend(["--backend".into(), "sim".into(), "--sim-seed".into(), o.seed.to_string()]);

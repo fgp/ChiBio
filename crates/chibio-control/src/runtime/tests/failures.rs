@@ -195,7 +195,7 @@ fn call_depth_and_collection_limits() {
 fn wedged_native_call_is_reported_then_the_process_restarts() {
     use chibio_clock::SystemClock;
     let clock = SystemClock::shared();
-    let safety = SafetyConfig::test();
+    let safety = SafetyConfig::default();
     let store = Store::new(clock.clone(), &safety);
     declare_standard(
         &store,

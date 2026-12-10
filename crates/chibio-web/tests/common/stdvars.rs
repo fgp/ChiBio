@@ -38,7 +38,7 @@ pub const STD_SCRIPTS: &[(&str, &str)] = &[
 /// A script host without hardware (it only validates).
 pub fn host() -> ScriptHost {
     let clock: Arc<dyn Clock> = VirtualClock::new(EpochMs(1_800_000_000_000));
-    let safety = SafetyConfig::test();
+    let safety = SafetyConfig::default();
     let store = Store::new(clock.clone(), &safety);
     declare_standard(
         &store,
@@ -113,10 +113,10 @@ pub fn all_decls() -> &'static BTreeMap<String, Decl> {
     })
 }
 
-/// The standard (non-script) variables of a reactor process (test safety profile).
+/// The standard (non-script) variables of a reactor process.
 pub fn standard() -> Vec<VarMeta> {
     standard_vars(
-        &SafetyConfig::test(),
+        &SafetyConfig::default(),
         &DeviceFacts { id: "dev".into(), slot: "M0".into(), led_version: 2, boot_epoch: 1 },
     )
 }
@@ -126,7 +126,7 @@ pub fn standard() -> Vec<VarMeta> {
 /// exports and options. Setpoint maxima are capped like the store does.
 pub fn metas(config: &RunConfig) -> Result<Vec<VarMeta>, chibio_api::control::ControlError> {
     let decls = validate(config)?;
-    let cap = SafetyConfig::test().max_setpoint_c;
+    let cap = SafetyConfig::default().max_setpoint_c;
     let mut out = standard();
     for m in &mut out {
         if matches!(m.kind, VarKind::Raw | VarKind::RawConfig) {

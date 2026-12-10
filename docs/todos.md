@@ -19,10 +19,10 @@ The procedure is not written down yet;
 it belongs in docs/usermanual.md, "System setup notes". (Refactoring plan
 §8, 2026-12-09.)
 
-### Production safety profile: exercise it on the device
-The service uses it since 2026-12-10 (the user's decision;
-`deploy/hal.toml`), but set-points above 35 °C have not been exercised.
-They need the user present.
+### Exercise set-points above 35 °C on the device
+The limits are the legacy ones (cap 50 °C, cut-off 52 °C) since 2026-12-10,
+but set-points above 35 °C have not been exercised. They need the user
+present.
 
 ### Device tests that need the user
 Still open from the on-device validation
@@ -218,7 +218,8 @@ show "no data for N s" and set the connection to lost after a few seconds
 
 ### Web UI: features planned and not built
 From the feature list of the UI redesign, checked against `web/app/`:
-* export of all reactors in one download (zip);
+* download of all data of an experiment as one zip file (User,
+  2026-12-10);
 * bulk actions on several reactor cards (add, switch a controller,
   calibrate, all off, set a value), including calibrating several reactors
   at once;

@@ -27,7 +27,6 @@ use std::time::{Duration, Instant};
 
 use chibio_api::hal::{Controller, HalHealth, Reactor as _, ReactorState};
 use chibio_api::ids::Output;
-use chibio_api::safety::SafetyProfile;
 use chibio_rpc::client::HalClient;
 
 use crate::invariants::FaultLogEntry;
@@ -436,7 +435,7 @@ pub enum HookOutcome {
 pub trait DeviceRig {
     /// The rig starts and stops a stack per scenario (in its set-up hook and
     /// [`DeviceRig::finish`]): there is nothing to check before the first
-    /// scenario, the rig checks profile and backend at every start.
+    /// scenario, the rig checks the backend at every start.
     fn manages_stack(&self) -> bool {
         false
     }
@@ -652,17 +651,14 @@ impl<'a> Campaign<'a> {
         self.log.push(s);
     }
 
-    /// F8, at the start of a set: test profile, the right backend. A rig that
+    /// F8, at the start of a set: the right backend. A rig that
     /// starts a stack per scenario checks this at every start instead (`None`).
     pub fn preflight(&mut self, set: Set) -> Result<Option<HalHealth>, Abort> {
         if self.rig.manages_stack() {
-            self.say(format!("{}: the rig starts a stack per scenario and checks profile and backend at each start", set.name()));
+            self.say(format!("{}: the rig starts a stack per scenario and checks the backend at each start", set.name()));
             return Ok(None);
         }
         let h = self.rig.health().map_err(|e| Abort::Refused(format!("cannot read HalHealth: {e}")))?;
-        if h.safety.profile != SafetyProfile::Test {
-            return Err(Abort::Refused(format!("the HAL's safety profile is {:?}, not Test", h.safety.profile)));
-        }
         let real = h.backend == chibio_api::hal::BackendKind::Real;
         if real != set.backend_real() && self.cfg.mode == Mode::DryRun {
             self.say(format!("note: {} needs the {} backend; this dry run plans against a {:?} HAL", set.name(), if set.backend_real() { "real" } else { "sim" }, h.backend));
@@ -910,7 +906,6 @@ impl<'a> Campaign<'a> {
         }
         let cx = Context {
             class: sc.class,
-            profile_test: health.safety.profile == SafetyProfile::Test,
             backend_real: health.backend == chibio_api::hal::BackendKind::Real,
             heat_off_asserted: obs.iter().all(|o| o.duty == 0.0),
             h1: obs
@@ -1065,7 +1060,6 @@ mod tests {
                             .collect();
                         let cx = Context {
                             class: s.class,
-                            profile_test: true,
                             backend_real: true,
                                             heat_off_asserted: true,
                             h1: threads.iter().map(|t| H1Obs { slot: t.slot.clone(), target_c: 30.0, ir_c: Some(29.5), ir_age_s: Some(0.5), heater_locked: false, heater_duty: 0.1 }).collect(),

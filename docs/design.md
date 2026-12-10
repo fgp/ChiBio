@@ -149,7 +149,7 @@ which one it has.
 | Concern | Owner | Others |
 |---|---|---|
 | I2C bus, GPIO, watchdog pin | `chibio-hal` | nobody else opens the devices; a file lock (`/tmp/chibio-hw.lock`) and a check for a running legacy program guard against a second user |
-| Limits on outputs (heater cut-off, duty and level caps, longest pump run, TTLs), the safety profile | `chibio-hal` (`SafetyConfig`, from its configuration file) | the reactor process reads it from the HAL's `health` and derives the set-point cap and the ranges of the raw variables from it |
+| Limits on outputs (heater cut-off, duty and level caps, longest pump run, TTLs) | `chibio-hal` (`SafetyConfig`, from its configuration file) | the reactor process reads it from the HAL's `health` and derives the set-point cap and the ranges of the raw variables from it |
 | Which slot a device is in | `chibio-hal` (scan) | everybody else addresses reactors by device ID |
 | Who may drive an actuator now | the reactor's variable store (owner per resource) | mirrored into HAL leases by the adapters; the HAL enforces the lease |
 | Desired values of actuators, sensor values, script variables | the reactor's variable store | scripts and API calls read and write through it; the UI shows snapshots |
@@ -799,7 +799,7 @@ exclusive:
 its range clamped into `[min_setpoint_c, max_setpoint_c]` of the HAL's
 safety configuration, whatever the declaring script says, for scripts and
 the API alike. The reactor process reads the configuration from the HAL's
-`health`; until it has reached the HAL it assumes the test profile (35 °C).
+`health`; until it has reached the HAL it assumes the default (50 °C).
 The ranges of the raw variables are derived from the same configuration.
 
 **Change hooks.** A subscriber is called after every change of a value or
@@ -1873,7 +1873,7 @@ it knows about the experiment.
 | 1 | Hardware watchdog | the reactors' power supply | Reactors are powered only while the HAL toggles the watchdog pin. A dead or stuck HAL means all outputs off within about 2 s |
 | 2 | HAL: watchdog gating | `chibio-hal` | The HAL stops toggling when it cannot do its job: an executor stuck in a bus call, or an unusable bus. A panic in a HAL thread aborts the process |
 | 3 | HAL: interlock and envelope | `chibio-hal` | Heater off and locked when the vial is too hot or its temperature cannot be read; hard caps on duty, levels and the length of pump runs and pulses; the legacy sequences (stirrer spin-up, PWM frequencies) |
-| 4 | HAL: leases and TTLs | `chibio-hal` | Every output belongs to a lease that must be renewed (30 s); heater and UV additionally carry a TTL (at most 120 s; 30 s in the test profile); pump runs and pulses are timed by the HAL. An output whose client disappears switches off by itself |
+| 4 | HAL: leases and TTLs | `chibio-hal` | Every output belongs to a lease that must be renewed (30 s); heater and UV additionally carry a TTL (at most 120 s); pump runs and pulses are timed by the HAL. An output whose client disappears switches off by itself |
 | 5 | HAL: fault isolation | `chibio-hal` | A reactor that misbehaves on the bus becomes `Faulted` and is switched off; the others continue |
 | 6 | Supervisor | `chibio-supervisor` | Restarts dead and hung processes; force-releases the leases of a dead reactor process |
 | 7 | Reactor process: store and adapters | `chibio-reactor` | Set-point cap; exclusive ownership; type and range checks on every write; outputs renewed only for healthy owners; dead-man switch for manual control |
@@ -1881,25 +1881,19 @@ it knows about the experiment.
 | 9 | Scripts | `scripts/` | The control algorithms, with the legacy program's own guards (for example the thermostat's handling of implausible readings) |
 
 Layers 1 to 5 are described in [hal.md](hal.md): "Watchdog", "Thermal
-interlock", "Safety profiles and actuator envelope", "Leases and TTLs",
+interlock", "Safety limits and actuator envelope", "Leases and TTLs",
 "Faults and recovery". Their key property is that they hold **whatever the
 software above does**: a wrong script, a crashed reactor process, a hung
 RPC or a closed browser cannot keep an output on.
 
-### 10.2 Safety profiles
+### 10.2 Safety limits
 
-The HAL's `SafetyConfig` has two profiles. **`test` is the default** and
-is what runs unless a HAL configuration file selects `production`.
-
-| | `test` | `production` |
-|---|---|---|
-| highest temperature set-point | 35 °C | 50 °C |
-| heater cut-off (IR temperature) | 36 °C | 52 °C |
-| longest heater TTL | 30 s | 120 s |
-
-A configuration file can only tighten the limits; the HAL refuses to start
-with an invalid one. The active profile is logged at start and reported in
-`health`, from where the reactor process takes the set-point cap.
+The HAL's `SafetyConfig`, by default the legacy ranges: highest
+temperature set-point 50 °C, heater cut-off at an IR temperature of 52 °C,
+longest heater TTL 120 s. A configuration file can only tighten the
+limits; the HAL refuses to start with an invalid one. They are logged at
+start and reported in `health`, from where the reactor process takes the
+set-point cap.
 
 ### 10.3 Above the HAL
 
@@ -2076,7 +2070,7 @@ an `await`; the semaphores of the two lanes are never nested.
 ### 11.4 Timing constants
 
 The constants that matter across components. Values in the safety
-configuration are the defaults of both profiles unless noted.
+configuration are the defaults unless noted.
 
 | Constant | Value | Where | Purpose |
 |---|---|---|---|
@@ -2204,8 +2198,7 @@ NACKs, bus jams, power loss. Because it sits *below* the HAL core,
 simulated runs exercise the real leases, TTLs, interlock and envelope.
 
 **Rules for tests that heat** on real hardware are part of the device
-rules: the test profile only (the test checks `health().safety.profile`
-and refuses otherwise), targets at most 35 °C, an own hard cut-off.
+rules: targets at most 35 °C, an own hard cut-off.
 
 ---
 
@@ -2243,7 +2236,7 @@ and refuses otherwise), targets at most 35 °C, an own hard cut-off.
 | After a restart with an untrusted clock: resume at once, assume a zero gap, mark timestamps tentative, correct them later | A culture must not wait for a network time server. Control uses monotonic time; only the timestamps need the wall clock, and they can be corrected when it is known |
 | A confirmed time sets the system clock | One notion of wall time on the device, for logs and data alike, instead of an application-level offset |
 | The hardware watchdog timing is the legacy one | Its trip time is a property of the hardware; the legacy values are known to work |
-| A thermal interlock and an actuator envelope in the HAL, with a mandatory test profile by default | Protection of the hardware and the cultures must not depend on any script being right. The test profile keeps development and testing well below damaging temperatures |
+| A thermal interlock and an actuator envelope in the HAL | Protection of the hardware and the cultures must not depend on any script being right. |
 | Control loops and device handling stay close to the legacy program, including its quirks | The quirks very often fix a real hardware issue. Suspected improvements are collected ([todos.md](todos.md)) rather than applied silently |
 | The UI holds no business logic | One place for every rule (the backend), usable alike from the browser, `chibioctl` and scripts; the UI cannot disagree with the controller about the state |
 | The browser app has no build step | The device and its users have no JavaScript toolchain; a file can be edited and reloaded |

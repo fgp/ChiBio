@@ -178,10 +178,6 @@ impl InProcRig {
         .expect("HAL core");
         clock.set_auto_advance(false);
         let safety = hal.health().expect("HAL health").safety;
-        assert!(
-            safety.max_setpoint_c <= 35.0,
-            "the test safety profile is required"
-        );
         let hal = Arc::new(hal);
         let mut devices = hal.devices().expect("devices");
         devices.sort_by_key(|d| d.slot.map(|s| s.index()));

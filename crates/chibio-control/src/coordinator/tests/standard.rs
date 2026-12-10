@@ -22,13 +22,13 @@ fn standard_experiment_48h() {
     assert!(st.joined);
     assert_eq!(st.segment, Some(0));
 
-    // Simulate in one-hour steps, watching the temperature (test profile).
+    // Simulate in one-hour steps, watching the temperature.
     let mut max_temp: f64 = 0.0;
     for _ in 0..hours as usize {
         rig.run_for(3600.0);
         let t = rig.sim.snapshot(Slot::M0).unwrap().temp_c;
         max_temp = max_temp.max(t);
-        assert!(t < 35.5, "temperature {t} above the test profile");
+        assert!(t < 35.5, "temperature {t} too high");
     }
     assert!(max_temp > 30.0, "the thermostat heated ({max_temp})");
     rig.run_for(10.0); // past the cycle's settling pause

@@ -7,7 +7,7 @@
 //! 2. **Unit checks** of the custom programs' pure functions and loading of
 //!    every script (also in the standard combinations).
 //! 3. **Simulation**: scripts → store → adapters → `HalCore<SimBackend>` on a
-//!    `VirtualClock` (thermostat targets stay <= 35 °C: test profile).
+//!    `VirtualClock`.
 
 use std::collections::HashSet;
 
@@ -64,7 +64,7 @@ impl Pure {
     fn new(name: &str) -> Pure {
         let clock = VirtualClock::new(EpochMs(1_800_000_000_000));
         let cd: Arc<dyn Clock> = clock.clone();
-        let store = Store::new(cd.clone(), &SafetyConfig::test());
+        let store = Store::new(cd.clone(), &SafetyConfig::default());
         let env = Env::new(RuntimeEnv::new(store, cd, HealthRegistry::new()));
         let mut ns: HashSet<String> = chibio_api::RAW_RESOURCES
             .iter()
@@ -286,9 +286,7 @@ impl Rig {
     /// first run (the declared defaults of the script are replaced). The
     /// target is 30 unless changed.
     fn new(integral: f64, last_target: f64) -> Rig {
-        // The production profile: legacy vectors have set-points above the
-        // test profile's 35 deg C cap (the mock reactor heats nothing).
-        let h = harness_full(Limits::default(), true, |rec, _| rec, SafetyConfig::production());
+        let h = harness_full(Limits::default(), true, |rec, _| rec, SafetyConfig::default());
         let code = THERMOSTAT
             .replace("persist.integral = 0.0;", &format!("persist.integral = {integral:?};"))
             .replace("persist.last_target = -1.0;", &format!("persist.last_target = {last_target:?};"));
@@ -709,7 +707,7 @@ fn sim(physics: PhysicsParams, initial_od: f64, seed: u64) -> Sim {
     let hal = HalCore::start(
         Arc::new(sim.clone()),
         c.clone(),
-        HalConfig::default(), // test safety profile
+        HalConfig::default(),
         HalCoreOptions {
                 // The confirmation probes sleep on the clock, and these rigs
                 // scan from the thread that advances virtual time (TIMING-FIX
@@ -723,7 +721,6 @@ fn sim(physics: PhysicsParams, initial_od: f64, seed: u64) -> Sim {
     let reactor = hal.reactor(&id);
     let info = reactor.info().unwrap();
     let safety = hal.health().unwrap().safety;
-    assert!(safety.max_setpoint_c <= 35.0, "the test safety profile is required");
     let store = Store::new(c.clone(), &safety);
     declare_standard(
         &store,
@@ -831,7 +828,6 @@ impl Sim {
 #[test]
 fn standard_experiment_holds_od_and_temperature() {
     let s = sim(PhysicsParams::default(), 0.4, 11);
-    // Test profile: the set-point is also capped at 35 °C by the store.
     s.start(
         &["thermostat", "cycle", "light"],
         &[("thermostat.target", Value::Float(34.0)), ("cycle.od_target", Value::Float(0.5))],
@@ -1429,17 +1425,16 @@ fn thermalized_in_the_simulation() {
 }
 
 /// A fresh simulated reactor (25 C ambient, default physics) reaches
-/// `thermostat.thermalized` at the default target (37, capped to 35 by the
-/// test profile) without any option changes. The approach is not a plateau
+/// `thermostat.thermalized` at a target of 35 without any other option
+/// changes. The approach is not a plateau
 /// but slow: the legacy PI constants (integral 0.0005/s, P 0.25) against a
 /// plant with a 300 s time constant need about 20 min to bring the IR within
 /// 0.5 C (it passes 34.4 C at about 10 min), plus the 300 s hold.
 #[test]
-fn a_fresh_simulation_thermalizes_at_the_default_target() {
+fn a_fresh_simulation_thermalizes() {
     for seed in [1, 5, 9] {
         let s = sim(PhysicsParams::default(), 0.0, seed);
-        s.start_with(&["thermostat"], &[], false);
-        assert_eq!(s.f("thermostat.target"), 35.0);
+        s.start_with(&["thermostat"], &[("thermostat.target", Value::Float(35.0))], false);
         let th = |s: &Sim| s.store.get("thermostat.thermalized").unwrap() == Value::Bool(true);
         s.run_for(600.0);
         assert!(!th(&s), "seed {seed}: thermalized after 10 min");

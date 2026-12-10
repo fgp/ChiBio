@@ -1,5 +1,5 @@
 //! Argument validation: the actuator envelope and request shapes
-//! (docs/hal.md, "Safety profiles and actuator envelope"). Pure functions; nothing is ever clamped.
+//! (docs/hal.md, "Safety limits and actuator envelope"). Pure functions; nothing is ever clamped.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -195,7 +195,7 @@ mod tests {
 
     #[test]
     fn output_levels() {
-        let c = SafetyConfig::test();
+        let c = SafetyConfig::default();
         let s = Some(Duration::from_secs(10));
         assert!(set_outputs(&c, &[ol(Output::Led(Led::A), 0.5)], None).is_ok());
         for bad_level in [-0.1, 1.01, f64::NAN, f64::INFINITY] {
@@ -209,8 +209,8 @@ mod tests {
             "heat needs ttl"
         );
         assert!(
-            set_outputs(&c, &[ol(Output::Heat, 0.5)], Some(Duration::from_secs(31))).is_err(),
-            "test cap 30 s"
+            set_outputs(&c, &[ol(Output::Heat, 0.5)], Some(Duration::from_secs(121))).is_err(),
+            "heat ttl cap"
         );
         assert!(set_outputs(&c, &[ol(Output::Heat, 0.5)], s).is_ok());
         assert!(
@@ -233,7 +233,7 @@ mod tests {
 
     #[test]
     fn leases_and_pumps() {
-        let c = SafetyConfig::test();
+        let c = SafetyConfig::default();
         assert!(holder("").is_err());
         assert!(holder(&"x".repeat(65)).is_err());
         assert!(holder("a\nb").is_err());

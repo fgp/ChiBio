@@ -28,7 +28,7 @@
 //!   script says; the declared range is remembered, so a later
 //!   [`Store::set_safety`] (HAL reconnect) re-derives the effective range.
 //!   Writes outside are rejected with `OutOfRange`. Until the real config is
-//!   known, pass the **test** profile (35 °C cap) to [`Store::new`].
+//!   known, pass `SafetyConfig::default()` to [`Store::new`].
 //! * **Change hooks**: [`Store::subscribe`] registers a callback that gets a
 //!   [`StoreEvent`] after every value or ownership change. Callbacks run on the
 //!   writing thread *after* the store lock is released, so they may call back

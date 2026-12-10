@@ -10,7 +10,7 @@
 //! * builds `timeout <n> strace -p <tid> -P /dev/i2c-2 -e trace=ioctl -o
 //!   /dev/null -e inject=ioctl:...` per thread (never `-f`);
 //! * enforces F1/F2 in code ([`check`]): duration, burst, delay and pattern
-//!   limits, the test profile, the H0/H1/H2 pre-conditions and the
+//!   limits, the H0/H1/H2 pre-conditions and the
 //!   pump rule;
 //! * runs and stops the injectors and verifies that no `strace` is left.
 //!
@@ -257,8 +257,6 @@ pub struct H1Obs {
 #[derive(Clone, Debug)]
 pub struct Context {
     pub class: HeaterClass,
-    /// `HalHealth::safety.profile == Test`.
-    pub profile_test: bool,
     /// `HalHealth::backend == Real` (needed for H1/H2; the host dry run
     /// plans with `false` and does not execute).
     pub backend_real: bool,
@@ -286,9 +284,6 @@ pub struct Plan {
 /// condition holds.
 pub fn check(plan: &Plan, cx: &Context) -> Result<(), Refusal> {
     // F1
-    if !cx.profile_test {
-        return refuse("the HAL's safety profile is not 'test'");
-    }
     if plan.threads.is_empty() {
         return refuse("no thread to attach to");
     }
@@ -736,7 +731,6 @@ mod tests {
     fn cx(class: HeaterClass) -> Context {
         Context {
             class,
-            profile_test: true,
             backend_real: true,
             heat_off_asserted: true,
             h1: vec![H1Obs { slot: "M0".into(), target_c: 30.0, ir_c: Some(29.8), ir_age_s: Some(0.5), heater_locked: false, heater_duty: 0.1 }],
@@ -795,10 +789,8 @@ mod tests {
     #[test]
     fn f1_conditions() {
         let p = plan(Pattern::isolated(Errno::Eremoteio, 5), 10);
-        let mut c = cx(HeaterClass::H0);
+        let c = cx(HeaterClass::H0);
         assert!(check(&p, &c).is_ok());
-        c.profile_test = false;
-        assert!(check(&p, &c).unwrap_err().0.contains("profile"));
         // Never the watchdog thread.
         let bad = Plan { threads: vec![ExecThread { tid: 5, slot: "watchdog".into() }], pattern: p.pattern, secs: 10 };
         assert!(check(&bad, &cx(HeaterClass::H0)).is_err());

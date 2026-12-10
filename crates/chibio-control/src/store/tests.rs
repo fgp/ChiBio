@@ -18,9 +18,14 @@ fn facts() -> DeviceFacts {
     }
 }
 
+/// A configuration with a set-point cap of 35 °C.
+fn cap35() -> SafetyConfig {
+    SafetyConfig { max_setpoint_c: 35.0, heater_cutoff_c: 36.0, ..Default::default() }
+}
+
 fn std_store() -> Arc<Store> {
-    let s = Store::new(TestClock::new(), &SafetyConfig::test());
-    declare_standard(&s, &SafetyConfig::test(), &facts()).unwrap();
+    let s = Store::new(TestClock::new(), &cap35());
+    declare_standard(&s, &cap35(), &facts()).unwrap();
     s
 }
 
@@ -298,7 +303,7 @@ fn led_v_requires_blue_and_lime() {
 
 #[test]
 fn setpoint_cap_is_enforced_regardless_of_declaration() {
-    let s = std_store(); // test profile: cap 35
+    let s = std_store();
     s.declare(target(Some(80.0))).unwrap();
     let m = s.meta("thermostat.target").unwrap();
     assert_eq!((m.min, m.max), (Some(0.0), Some(35.0)));
@@ -352,12 +357,12 @@ fn setpoint_cap_is_enforced_regardless_of_declaration() {
 fn set_safety_rederives_range_and_clamps_values() {
     let s = std_store();
     s.declare(target(Some(80.0))).unwrap();
-    s.set_safety(&SafetyConfig::production());
+    s.set_safety(&SafetyConfig::default());
     assert_eq!(s.meta("thermostat.target").unwrap().max, Some(50.0));
     s.write("thermostat.target", Value::Float(48.0), Writer::Api)
         .unwrap();
-    // Back to the test profile: the effective max drops and the stored value is clamped.
-    s.set_safety(&SafetyConfig::test());
+    // A lower cap: the effective max drops and the stored value is clamped.
+    s.set_safety(&cap35());
     assert_eq!(s.meta("thermostat.target").unwrap().max, Some(35.0));
     assert_eq!(s.get("thermostat.target").unwrap(), Value::Float(35.0));
     assert_eq!(s.setpoint_cap(), (0.0, 35.0));

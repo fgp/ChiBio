@@ -131,7 +131,7 @@ time it needs it.
 | `writable` | bool | export: `false`; option: always `true` | the API may write it |
 | `record` | bool | `false` | the value is part of the sample records (section 5, "Recording") |
 | `persist` | bool | `true` | the value is saved in checkpoints and restored after a restart; with `false` an export also goes back to its default at every deactivation (section 6) |
-| `role` | string | none | only `"temperature_setpoint"`: the variable must be a float, and its range and default are clamped into the HAL's set-point cap (0 to 35 °C in the test safety profile, 0 to 50 °C in production). A write above the cap is rejected, from scripts and from the API alike |
+| `role` | string | none | only `"temperature_setpoint"`: the variable must be a float, and its range and default are clamped into the HAL's set-point cap (0 to 50 °C by default). A write above the cap is rejected, from scripts and from the API alike |
 | `description` | string | none | a sentence for the UI |
 | `label` | string | none | short display name ("OD target"); the UI falls back to the variable's name |
 | `group` | string | none | grouping within the script's panel ("Pumps", "FP 1") |
@@ -398,7 +398,7 @@ equivalents are given for orientation.
 
 All are floats; an int is accepted and converted. The upper limits of
 `heater.duty`, `stir.level` and the pump periods follow the HAL's safety
-profile ([hal.md](hal.md), "Safety profiles and actuator envelope"); the
+limits ([hal.md](hal.md), "Safety limits and actuator envelope"); the
 values above are the defaults. Raw variables are saved in checkpoints and
 re-applied after a restart of the reactor process and after a power loss
 of the reactor board.
@@ -1259,7 +1259,7 @@ for the cooling by incoming medium, every 30 s.
 
 | Variable | Kind | Default | Meaning |
 |---|---|---|---|
-| `target` | export, writable, recorded, role `temperature_setpoint` | 37 °C (clamped to the HAL's cap: 35 in the test profile) | the set-point, 0 to 50 °C |
+| `target` | export, writable, recorded, role `temperature_setpoint` | 37 °C (clamped to the HAL's cap) | the set-point, 0 to 50 °C |
 | `thermalized` | export, `persist: false` | false | the temperature has been at the target for the hold time |
 
 Each run reads the temperatures, then: MPC term `2.5 × (IR − external) ×
@@ -1521,8 +1521,7 @@ chibioctl script test my_ctrl.rhai --sim 6h --lib std/thermostat.rhai \
 
 It runs the complete reactor runtime (variable store, adapters, script
 host, coordinator, storage in a temporary directory) on the simulator
-backend of the HAL with the **test safety profile** (set-points capped at
-35 °C) and a trusted clock. It joins the scripts, applies `--init`,
+backend of the HAL with its default safety limits and a trusted clock. It joins the scripts, applies `--init`,
 activates **every** attached script in the order library scripts, then
 the script under test, runs for the given time and prints the records, the
 state of each script with its last error, the script's exported variables
@@ -1564,8 +1563,7 @@ kinds of test: vectors from `app.py` for its control law, and a simulated
 run for its sequence.
 
 **On the device.** Only after the script behaves on the simulator, and
-only within the rules for the lab hardware: the HAL's test safety profile,
-targets of at most 35 °C, stirring at 0.5, pumps for a few seconds with
+only within the rules for the lab hardware: targets of at most 35 °C, stirring at 0.5, pumps for a few seconds with
 the tubing unconnected ([DEVELOPMENT.md](DEVELOPMENT.md), "Running tests
 on the device"). `chibioctl` enforces these limits for the commands that
 drive outputs.

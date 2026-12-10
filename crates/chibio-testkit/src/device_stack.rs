@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use chibio_api::control::{ReactorControl, RunState};
 use chibio_api::hal::{BackendKind, Controller, HalAdmin, HalHealth, Reactor as _, ReactorState};
 use chibio_api::ids::{DeviceId, Led, Output, Resource};
-use chibio_api::safety::{SafetyConfig, SafetyProfile};
+use chibio_api::safety::{SafetyConfig};
 use chibio_api::vars::Value;
 
 use crate::device::{DeviceRig, DeviceScenario, HeaterObs, HookOutcome};
@@ -412,9 +412,9 @@ impl StackDeviceRig {
         let backend_ok = (h.backend == BackendKind::Real) == real;
         self.checker = Some(Checker::new(st.safety(), waived));
         self.stack = Some(st);
-        // F8: the test profile, and the backend the set needs.
-        if h.safety.profile != SafetyProfile::Test || !backend_ok {
-            return Err(format!("refused: the HAL runs profile {:?} on backend {:?}", h.safety.profile, h.backend));
+        // F8: the backend the set needs.
+        if !backend_ok {
+            return Err(format!("refused: the HAL runs on backend {:?}", h.backend));
         }
         Ok(())
     }

@@ -1,9 +1,6 @@
 # Chi.Bio OS: the control stack (supervisor -> chibio-hal + one chibio-reactor
 # per device). Install to /etc/systemd/system/ (see docs/usermanual.md, "System setup notes").
 #
-# * --hal-config: deploy/hal.toml selects the PRODUCTION safety profile (50 °C
-#   set-point cap, 52 °C cut-off; docs/hal.md, "Safety profiles and actuator
-#   envelope"). If the file is missing, the HAL refuses to start.
 # * KillMode=process: only the supervisor gets the stop signal. It stops its
 #   children itself in order (reactors: final checkpoint; then the HAL:
 #   all-off, watchdog stop). If the supervisor crashes, systemd restarts it and
@@ -22,7 +19,7 @@ Type=simple
 WorkingDirectory=/root/chibio
 Environment=RUST_LOG=info
 Environment=CHIBIO_SOCKET_DIR=/run/chibio
-ExecStart=/root/chibio/bin/chibio-supervisor --backend real --hal-config /root/chibio/hal.toml --socket-dir /run/chibio --data-dir /root/chibio --script-dir /root/chibio/scripts
+ExecStart=/root/chibio/bin/chibio-supervisor --backend real --socket-dir /run/chibio --data-dir /root/chibio --script-dir /root/chibio/scripts
 RuntimeDirectory=chibio
 RuntimeDirectoryPreserve=yes
 KillMode=process

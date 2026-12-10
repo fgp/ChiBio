@@ -34,7 +34,7 @@ fn every_runs_at_start_and_periodically_with_ev_fields() {
     let s = h.state("counter");
     assert_eq!(s["seen"], serde_json::json!([0.0, 10.0, 20.0]));
     assert_eq!(s["last_dt"], 10.0);
-    // temp.ir = 26 (mock), target capped at 35 by the test profile → 30.
+    // temp.ir = 26 (mock), target capped at 35 by the test configuration → 30.
     assert!((h.f("heater.duty") - 0.4).abs() < 1e-9);
     assert_eq!(
         h.store.owner_of("heater"),
@@ -54,7 +54,7 @@ fn api_writes_are_seen_at_the_next_read() {
     h.set_api("counter.target", 28.0);
     h.adv(10.0);
     assert!((h.f("heater.duty") - 0.2).abs() < 1e-9);
-    // Over the safety cap (35 °C in the test profile): rejected for the API.
+    // Over the safety cap (35 °C here): rejected for the API.
     assert!(h.store.write("counter.target", Value::Float(40.0), Writer::Api).is_err());
     // Options are written by the API only.
     h.set_api("counter.mode", "off");

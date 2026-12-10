@@ -498,8 +498,7 @@ pub struct HalHealth {
     pub started_at: EpochMs,
     #[serde(with = "secs")]
     pub uptime: Duration,
-    /// The active safety configuration, including the profile. Heating tests
-    /// must check `safety.profile == Test` and refuse to run otherwise.
+    /// The active safety configuration.
     pub safety: SafetyConfig,
     /// Overall: all executors progressing and the bus not in `Fault`. This is
     /// exactly the watchdog gate.
@@ -540,7 +539,6 @@ impl Default for WatchdogConfig {
 }
 
 /// Configuration of the HAL process (`hal.toml`). Every field has a default;
-/// `HalConfig::default()` uses the **test** safety profile.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct HalConfig {

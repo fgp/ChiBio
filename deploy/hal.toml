@@ -1,7 +1,0 @@
-# HAL configuration of the production service (deploy/chibio-control.service);
-# install as /root/chibio/hal.toml. Keys: docs/hal.md, "Safety profiles and
-# actuator envelope". Agents' tests do not use this file: their stacks run the
-# test profile (the default without a configuration file).
-
-[safety]
-profile = "production"   # set-points up to 50 °C, heater cut-off 52 °C

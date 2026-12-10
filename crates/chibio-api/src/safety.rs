@@ -1,14 +1,10 @@
 //! Hardware-protection configuration: thermal interlock, actuator envelope,
-//! lease/TTL caps (docs/hal.md, "Safety profiles and actuator envelope").
+//! lease/TTL caps (docs/hal.md, "Safety limits and actuator envelope").
 //!
 //! The HAL (`chibio-hal-core`, shared by the real hardware and the simulator)
 //! enforces these values below every script and process. The variable store
 //! enforces the setpoint range for variables with
 //! [`crate::vars::VarRole::TemperatureSetpoint`].
-//!
-//! **The default is the [`SafetyProfile::Test`] profile** (35 °C cap, 36 °C
-//! cut-off). Only the production configuration installed at cutover
-//! selects [`SafetyProfile::Production`].
 //!
 //! A configuration can only be *tighter* than the hard limits in
 //! [`hard_limits`]; [`SafetyConfig::validate`] enforces that, and the HAL
@@ -86,10 +82,6 @@ pub mod hard_limits {
     pub const MAX_CUTOFF_C: f64 = 52.0;
     /// The cut-off is at most this far above the cap.
     pub const MAX_CUTOFF_MARGIN_C: f64 = 2.0;
-    /// Test profile: highest cap.
-    pub const TEST_MAX_SETPOINT_C: f64 = 35.0;
-    /// Test profile: highest cut-off.
-    pub const TEST_MAX_CUTOFF_C: f64 = 36.0;
     /// Longest interlock read interval.
     pub const MAX_INTERLOCK_INTERVAL: Duration = Duration::from_secs(2);
     /// Longest heater / UV TTL.
@@ -102,45 +94,25 @@ pub mod hard_limits {
     pub const MAX_LEASE: Duration = Duration::from_secs(120);
 }
 
-/// Which safety profile is active. Reported in `HalHealth::safety`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SafetyProfile {
-    /// Legacy ranges: setpoints 0–50 °C, cut-off 52 °C. Only for the
-    /// production configuration installed at cutover, and only exercised above
-    /// 35 °C with the user present.
-    Production,
-    /// Mandatory during the implementation: cap 35 °C, cut-off 36 °C, heater
-    /// TTL ≤ 30 s. **The default.**
-    #[default]
-    Test,
-}
-
 /// The HAL's protective envelope. Serialised as the `[safety]` table of the
 /// HAL config file (durations in seconds, as floats).
 ///
-/// Construct with [`SafetyConfig::test`] (= `Default`) or
-/// [`SafetyConfig::production`], optionally tighten fields, then
+/// Start from `Default` (the legacy ranges), optionally tighten fields, then
 /// [`validate`](SafetyConfig::validate).
 ///
-/// **Deserialisation** starts from the defaults of the given `profile`
-/// (default: `test`) and applies only the fields present, then validates; an
-/// invalid configuration fails to deserialise. So `[safety]` with just
-/// `profile = "production"` yields [`SafetyConfig::production`].
+/// **Deserialisation** starts from the defaults, applies the fields present
+/// and validates; an invalid configuration fails to deserialise.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "SafetyConfigFile")]
 pub struct SafetyConfig {
-    /// The active profile.
-    pub profile: SafetyProfile,
-
     // ---- thermal interlock ----
     /// Lowest temperature setpoint (°C) the variable store accepts for
-    /// `role = temperature_setpoint` variables. Production/test: 0.
+    /// `role = temperature_setpoint` variables. Default 0.
     pub min_setpoint_c: f64,
-    /// Highest setpoint (°C), the "cap". Production 50, test 35.
+    /// Highest setpoint (°C), the "cap". Default 50.
     pub max_setpoint_c: f64,
     /// Hard heater cut-off (°C): IR above this switches the heater off and
-    /// locks it. Production 52, test 36.
+    /// locks it. Default 52.
     pub heater_cutoff_c: f64,
     /// After an over-temperature trip, the lock clears once fresh IR readings
     /// are below `heater_cutoff_c - cutoff_clear_margin_c`. Default 2.
@@ -167,7 +139,7 @@ pub struct SafetyConfig {
     /// the HAL's timer). Default 3600 s, hard limit 86 400 s.
     #[serde(with = "secs")]
     pub max_pulse: Duration,
-    /// Longest TTL for `HEAT > 0` (mandatory). Production 120 s, test 30 s.
+    /// Longest TTL for `HEAT > 0` (mandatory). Default 120 s.
     #[serde(with = "secs")]
     pub max_heat_ttl: Duration,
     /// Longest TTL for `UV > 0` (mandatory). Default 120 s.
@@ -195,49 +167,6 @@ pub struct SafetyConfig {
 }
 
 impl SafetyConfig {
-    /// The test profile (the default): cap 35 °C, cut-off 36 °C, heater TTL
-    /// ≤ 30 s; everything else as production.
-    pub fn test() -> Self {
-        SafetyConfig {
-            profile: SafetyProfile::Test,
-            max_setpoint_c: hard_limits::TEST_MAX_SETPOINT_C,
-            heater_cutoff_c: hard_limits::TEST_MAX_CUTOFF_C,
-            max_heat_ttl: Duration::from_secs(30),
-            ..Self::production()
-        }
-    }
-
-    /// The production profile: the legacy ranges.
-    pub fn production() -> Self {
-        SafetyConfig {
-            profile: SafetyProfile::Production,
-            min_setpoint_c: 0.0,
-            max_setpoint_c: 50.0,
-            heater_cutoff_c: 52.0,
-            cutoff_clear_margin_c: 2.0,
-            interlock_read_interval: Duration::from_secs(2),
-            overtemp_reads: 3,
-            max_heater_duty: 1.0,
-            max_stir: 1.0,
-            max_pump_run: Duration::from_secs(300),
-            max_pulse: Duration::from_secs(3600),
-            max_heat_ttl: Duration::from_secs(120),
-            max_uv_ttl: Duration::from_secs(120),
-            default_lease: Duration::from_secs(30),
-            min_lease: Duration::from_secs(1),
-            max_lease: Duration::from_secs(120),
-            powercycle_off_s: Duration::from_secs(3),
-        }
-    }
-
-    /// The defaults of `profile`.
-    pub fn for_profile(profile: SafetyProfile) -> Self {
-        match profile {
-            SafetyProfile::Production => Self::production(),
-            SafetyProfile::Test => Self::test(),
-        }
-    }
-
     /// Checks the configuration against [`hard_limits`] and internal
     /// consistency. Returns every violation found.
     pub fn validate(&self) -> Result<(), Vec<String>> {
@@ -274,12 +203,6 @@ impl SafetyConfig {
                 (self.max_setpoint_c + h::MAX_CUTOFF_MARGIN_C).min(h::MAX_CUTOFF_C)
             ),
         );
-        if self.profile == SafetyProfile::Test {
-            check(
-                self.max_setpoint_c <= h::TEST_MAX_SETPOINT_C && self.heater_cutoff_c <= h::TEST_MAX_CUTOFF_C,
-                "test profile: max_setpoint_c <= 35 and heater_cutoff_c <= 36".into(),
-            );
-        }
         check(self.cutoff_clear_margin_c > 0.0, "cutoff_clear_margin_c must be > 0".into());
         check(
             self.interlock_read_interval > Duration::ZERO && self.interlock_read_interval <= h::MAX_INTERLOCK_INTERVAL,
@@ -303,9 +226,6 @@ impl SafetyConfig {
             self.max_heat_ttl > Duration::ZERO && self.max_heat_ttl <= h::MAX_TTL,
             "max_heat_ttl must be in (0, 120 s]".into(),
         );
-        if self.profile == SafetyProfile::Test {
-            check(self.max_heat_ttl <= Duration::from_secs(30), "test profile: max_heat_ttl <= 30 s".into());
-        }
         check(
             self.max_uv_ttl > Duration::ZERO && self.max_uv_ttl <= h::MAX_TTL,
             "max_uv_ttl must be in (0, 120 s]".into(),
@@ -326,19 +246,34 @@ impl SafetyConfig {
 }
 
 impl Default for SafetyConfig {
-    /// The **test** profile.
+    /// The legacy ranges.
     fn default() -> Self {
-        Self::test()
+        SafetyConfig {
+            min_setpoint_c: 0.0,
+            max_setpoint_c: 50.0,
+            heater_cutoff_c: 52.0,
+            cutoff_clear_margin_c: 2.0,
+            interlock_read_interval: Duration::from_secs(2),
+            overtemp_reads: 3,
+            max_heater_duty: 1.0,
+            max_stir: 1.0,
+            max_pump_run: Duration::from_secs(300),
+            max_pulse: Duration::from_secs(3600),
+            max_heat_ttl: Duration::from_secs(120),
+            max_uv_ttl: Duration::from_secs(120),
+            default_lease: Duration::from_secs(30),
+            min_lease: Duration::from_secs(1),
+            max_lease: Duration::from_secs(120),
+            powercycle_off_s: Duration::from_secs(3),
+        }
     }
 }
 
 /// On-disk form of [`SafetyConfig`]: every field optional, applied on top of
-/// the profile's defaults.
+/// the defaults.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SafetyConfigFile {
-    #[serde(default)]
-    profile: Option<SafetyProfile>,
     min_setpoint_c: Option<f64>,
     max_setpoint_c: Option<f64>,
     heater_cutoff_c: Option<f64>,
@@ -369,7 +304,7 @@ struct SafetyConfigFile {
 impl TryFrom<SafetyConfigFile> for SafetyConfig {
     type Error = String;
     fn try_from(f: SafetyConfigFile) -> Result<Self, String> {
-        let mut c = SafetyConfig::for_profile(f.profile.unwrap_or_default());
+        let mut c = SafetyConfig::default();
         macro_rules! apply {
             ($($field:ident),*) => { $( if let Some(v) = f.$field { c.$field = v; } )* };
         }
@@ -424,19 +359,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_is_test_profile_and_valid() {
-        let d = SafetyConfig::default();
-        assert_eq!(d.profile, SafetyProfile::Test);
-        assert_eq!(d.max_setpoint_c, 35.0);
-        assert_eq!(d.heater_cutoff_c, 36.0);
-        d.validate().unwrap();
-        SafetyConfig::production().validate().unwrap();
-        assert_eq!(SafetyProfile::default(), SafetyProfile::Test);
-    }
-
-    #[test]
-    fn production_values_match_plan() {
-        let p = SafetyConfig::production();
+    fn defaults_are_the_legacy_ranges() {
+        let p = SafetyConfig::default();
+        p.validate().unwrap();
         assert_eq!((p.min_setpoint_c, p.max_setpoint_c, p.heater_cutoff_c), (0.0, 50.0, 52.0));
         assert_eq!(p.max_heat_ttl, Duration::from_secs(120));
         assert_eq!(p.max_pump_run, Duration::from_secs(300));
@@ -446,37 +371,30 @@ mod tests {
 
     #[test]
     fn validation_rejects_loosening() {
-        let mut c = SafetyConfig::test();
-        c.max_setpoint_c = 40.0;
-        c.heater_cutoff_c = 42.0;
-        assert!(c.validate().is_err(), "test profile cannot exceed 35/36");
-        let mut p = SafetyConfig::production();
+        let mut p = SafetyConfig::default();
         p.heater_cutoff_c = 60.0;
         assert!(p.validate().is_err());
-        let mut p = SafetyConfig::production();
+        let mut p = SafetyConfig::default();
         p.max_heater_duty = 1.5;
         assert!(p.validate().is_err());
     }
 
     #[test]
     fn config_round_trips_through_json_in_seconds() {
-        let c = SafetyConfig::test();
+        let c = SafetyConfig::default();
         let j = serde_json::to_value(&c).unwrap();
-        assert_eq!(j["profile"], "test");
-        assert_eq!(j["max_heat_ttl"], 30.0);
+        assert_eq!(j["max_heat_ttl"], 120.0);
         let back: SafetyConfig = serde_json::from_value(j).unwrap();
         assert_eq!(back, c);
     }
 
     #[test]
-    fn partial_config_starts_from_profile_defaults() {
-        let c: SafetyConfig = serde_json::from_str(r#"{"profile": "production"}"#).unwrap();
-        assert_eq!(c, SafetyConfig::production());
+    fn partial_config_starts_from_the_defaults() {
         let c: SafetyConfig = serde_json::from_str(r#"{}"#).unwrap();
-        assert_eq!(c, SafetyConfig::test());
+        assert_eq!(c, SafetyConfig::default());
         let c: SafetyConfig = serde_json::from_str(r#"{"max_setpoint_c": 30.0, "heater_cutoff_c": 31.0}"#).unwrap();
-        assert_eq!((c.profile, c.max_setpoint_c), (SafetyProfile::Test, 30.0));
-        assert!(serde_json::from_str::<SafetyConfig>(r#"{"max_setpoint_c": 40.0}"#).is_err());
+        assert_eq!(c.max_setpoint_c, 30.0);
+        assert!(serde_json::from_str::<SafetyConfig>(r#"{"max_setpoint_c": 55.0}"#).is_err());
         assert!(serde_json::from_str::<SafetyConfig>(r#"{"bogus": 1}"#).is_err());
     }
 
@@ -486,7 +404,7 @@ mod tests {
         assert_eq!(c.max_pulse, Duration::from_secs(7200));
         assert!(serde_json::from_str::<SafetyConfig>(r#"{"max_pulse": 86401.0}"#).is_err());
         assert!(serde_json::from_str::<SafetyConfig>(r#"{"max_pulse": 0.0}"#).is_err());
-        let mut c = SafetyConfig::test();
+        let mut c = SafetyConfig::default();
         c.max_pulse = Duration::from_secs(86_400);
         c.validate().unwrap();
     }

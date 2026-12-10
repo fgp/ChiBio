@@ -62,7 +62,7 @@ fn sim() -> Sim {
     let hal = HalCore::start(
         Arc::new(sim.clone()),
         c.clone(),
-        HalConfig::default(), // test safety profile by default
+        HalConfig::default(),
         HalCoreOptions {
                 // The confirmation probes sleep on the clock, and these rigs
                 // scan from the thread that advances virtual time.
@@ -75,7 +75,6 @@ fn sim() -> Sim {
     let reactor = hal.reactor(&id);
     let info = reactor.info().unwrap();
     let safety = hal.health().unwrap().safety;
-    assert!(safety.max_setpoint_c <= 35.0, "test profile required");
     let store = Store::new(c.clone(), &safety);
     declare_standard(
         &store,
@@ -137,7 +136,7 @@ fn standard_scripts_against_hal_core_and_simulator() {
     super::activate_all(&s.host);
     s.run_for(20.0 * 60.0 + 30.0);
 
-    // The thermostat heats towards 33 °C (≤ 35 °C: test profile).
+    // The thermostat heats towards 33 °C.
     let snap = s.sim.snapshot(Slot::M0).unwrap();
     assert!(snap.temp_c > 27.0 && snap.temp_c < 35.0, "{snap:?}");
     assert!(s.store.get_f64("heater.duty").unwrap() >= 0.0);
