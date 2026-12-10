@@ -1003,6 +1003,53 @@ fn custom_uv_program_and_dosing_run_on_top_of_the_cycle() {
     s.finish();
 }
 
+/// With several FP channels the cycle measures them all before it writes
+/// the results: no "writes take effect only when the handler returns"
+/// warning on every cycle (seen on the device, 2026-12-10), and every
+/// enabled channel gets its values.
+#[test]
+fn cycle_with_three_fp_channels_records_them_without_warnings() {
+    let s = sim(PhysicsParams::default(), 0.4, 15);
+    s.start(
+        &["cycle"],
+        &[
+            ("cycle.mode", Value::String("off".into())),
+            ("cycle.fp1_enabled", Value::Bool(true)),
+            ("cycle.fp2_enabled", Value::Bool(true)),
+            ("cycle.fp3_enabled", Value::Bool(true)),
+        ],
+    );
+    s.run_for(130.0); // two cycles
+    s.assert_healthy();
+    assert!(s.f("cycle.cycles") >= 2.0);
+    let warns: Vec<_> = s
+        .rec
+        .events(chibio_api::data::events::SCRIPT_LOG)
+        .into_iter()
+        .filter(|(_, d)| d["level"] == "warn")
+        .collect();
+    assert!(warns.is_empty(), "warnings: {warns:?}");
+    for k in 1..=3 {
+        assert!(s.f(&format!("cycle.fp{k}_base")) > 0.0, "fp{k}_base not measured");
+    }
+    // The cycle's record carries the FP values of that cycle (they were
+    // missing: `add_fp_fields` changed a copy of the row).
+    let rows: Vec<_> = s
+        .rec
+        .samples()
+        .into_iter()
+        .filter(|(src, v)| src == "cycle" && v.contains_key("cycle.od"))
+        .collect();
+    let last = &rows.last().expect("a cycle record").1;
+    for k in 1..=3 {
+        for f in ["base", "emit1", "emit2"] {
+            let name = format!("cycle.fp{k}_{f}");
+            assert_eq!(last.get(&name), Some(&Value::Float(s.f(&name))), "{name} in {last:?}");
+        }
+    }
+    s.finish();
+}
+
 /// A regulated reactor whose IR thermometer fails (no answer, then garbage):
 /// the thermostat keeps heating with a decaying duty instead of switching
 /// off, never runs away, and resumes normal control when the sensor is back.
