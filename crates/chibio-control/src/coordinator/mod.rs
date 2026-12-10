@@ -62,7 +62,7 @@
 //!     previous segment was not tentative and `wall ≥ last_commit_wall`, the
 //!     real gap is added; otherwise the gap is assumed 0 and the segment is
 //!     tentative, anchored at the checkpoint's `last_commit_wall`
-//!     (`ev.dt_reliable = false` for the first run of each handler). A
+//!     (`info.dt_reliable = false` for the first run of each handler). A
 //!     previous tentative segment becomes `clock_unresolved`.
 //! * While tentative, `t_wall = last_commit_wall + (mono − mono_resume)`.
 //!   When the clock becomes trusted, `G = (wall − (mono − mono_resume)) −

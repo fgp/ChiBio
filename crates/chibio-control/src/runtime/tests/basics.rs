@@ -15,10 +15,10 @@ state.seen = [];
 state.last_dt = 0.0;
 const STEP = 1;
 
-fn tick(ev) {
+fn tick(info) {
     state.count += global::STEP;
-    state.seen.push(ev.now);
-    state.last_dt = ev.dt;
+    state.seen.push(now());
+    state.last_dt = info.dt;
     counter.n = state.count;
     hw.heater.duty = clamp((counter.target - hw.temp.ir) * 0.1, 0.0, 1.0);
 }
@@ -72,11 +72,11 @@ fn helpers_see_state_and_device_variables_and_locals_shadow() {
         state.x = 0.0;
         fn helper(k) { state.x += k; hw.stir.level = 0.5; hw.temp.ir }
         fn shadow() { let hw = #{ temp: #{ ir: 99.0 } }; hw.temp.ir }
-        fn run(ev) {
+        fn run(info) {
             let t = helper(2.0);
             state.ir = 0.0; // undeclared: error after the first statement
         }
-        fn go2(ev) {}
+        fn go2(info) {}
         "#,
     )]);
     // The run failed on the undeclared field → rolled back.
@@ -100,7 +100,7 @@ fn helpers_see_state_and_device_variables_and_locals_shadow() {
         state.b = 0.0;
         fn helper() { state.a = hw.temp.ir; }
         fn shadow() { let hw = #{ temp: #{ ir: 99.0 } }; hw.temp.ir }
-        fn run(ev) { helper(); state.b = shadow(); }
+        fn run(info) { helper(); state.b = shadow(); }
         "#,
     )]);
     assert_eq!(h.state("s")["a"], 26.0);
@@ -129,7 +129,7 @@ fn write_checks_become_script_errors() {
     let src: String = cases
         .iter()
         .enumerate()
-        .map(|(i, (code, _))| format!("fn h{i}(ev) {{ {code} }}\non(after({i}.0), \"h{i}\");\n"))
+        .map(|(i, (code, _))| format!("fn h{i}(info) {{ {code} }}\non(after({i}.0), \"h{i}\");\n"))
         .collect();
     let src = format!(
         "own([\"heater\"]);\noption(\"mode\", #{{ default: \"a\" }});\nstate.n = 0;\nstate.f = 0;\n{src}"
@@ -153,7 +153,7 @@ fn ints_are_accepted_for_floats() {
     h.run(&[(
         "w",
         r#"own(["heater"]); on(every(5.0), "run"); state.f = 0.0;
-           fn run(ev) { hw.heater.duty = 1; state.f = 2; }"#,
+           fn run(info) { hw.heater.duty = 1; state.f = 2; }"#,
     )]);
     assert_eq!(h.get("hw.heater.duty"), Value::Float(1.0));
     assert_eq!(h.state("w")["f"], 2.0);
@@ -168,11 +168,11 @@ fn state_mutation_in_place_and_commit() {
            state.list = [];
            state.m = #{ x: 1 };
            state.c = 0;
-           fn run(ev) {
+           fn run(info) {
                state.list.push(state.c);
                state.m.x = 3;
                state.c += 1;
-               if ev.now == 5.0 { throw "fail second"; }
+               if now() == 5.0 { throw "fail second"; }
            }"#,
     )]);
     h.adv(5.0); // second run throws → rolled back
@@ -181,7 +181,7 @@ fn state_mutation_in_place_and_commit() {
     assert_eq!(s["list"], serde_json::json!([0, 1]));
     assert_eq!(s["m"], serde_json::json!({"x": 3}));
     assert_eq!(s["c"], 2);
-    assert_eq!(h.errors("m"), vec!["fail second (line 9, column 35)".to_string()]);
+    assert_eq!(h.errors("m"), vec!["fail second (line 9, column 34)".to_string()]);
     assert!(h.active("m"));
 }
 
@@ -191,12 +191,12 @@ fn top_level_rules() {
     let bad = [
         ("let x = 1;", "top-level `let` is not allowed (x)"),
         ("sleep(1.0);", "sleep() is not available"),
-        ("measure_od_raw(4);", "measure_od_raw() is not available at the top level"),
+        ("measure(#{ od: 4 }, \"x\");", "measure() is not available at the top level"),
         ("record(#{a: 1});", "record() is not available at the top level"),
         ("hw.heater.duty = 0.5;", "writing 'hw.heater.duty' is not allowed at the top level"),
         ("on(every(1.0), \"nope\");", "handler 'nope' named in on(..) does not exist"),
-        ("fn two(a, b) {} on(every(1.0), \"two\");", "handler 'two' must take exactly one parameter"),
-        ("on(every(0.5), \"x\"); fn x(ev) {}", "every(p): p must be a number ≥ 1"),
+        ("fn two(a, b, c, d, e, f) {} on(every(1.0), \"two\");", "handler 'two' must take the parameter info"),
+        ("on(every(0.5), \"x\"); fn x(info) {}", "every(p): p must be a number ≥ 1"),
         ("own([\"temp\"]);", "'temp' is not a raw resource namespace"),
         ("own([\"led_v\"]);", "owning 'led_v' requires owning 'led_b'"),
         ("export(\"a\", #{ min: 0.0 });", "'default' is required"),
@@ -213,7 +213,7 @@ fn top_level_rules() {
     assert!(h.load(&[("hw", "")]).is_err());
     assert!(h.load(&[("Bad", "")]).is_err());
     // Allowed: const, fn, log, reading device variables.
-    h.load(&[("t", "const A = [1, 2]; log(hw.temp.ir); fn f(ev) {}")])
+    h.load(&[("t", "const A = [1, 2]; log(hw.temp.ir); fn f(info) {}")])
         .unwrap();
 }
 
@@ -253,16 +253,21 @@ fn manual_yields_at_start() {
     assert_eq!(h.f("hw.heater.duty"), 0.0);
 }
 
+/// Limits that let a run block for a while (`test_block`).
+fn slow_runs() -> Limits {
+    Limits { max_run: Duration::from_secs(100), stall: Duration::from_secs(100), ..Limits::default() }
+}
+
 #[test]
 fn missed_runs_execute_once_while_busy() {
-    let h = harness();
+    let h = harness_with(slow_runs(), true);
     h.run(&[(
         "m",
         r#"on(every(10.0), "fast");
            on(every(100.0), "slow");
            state.log = [];
-           fn fast(ev) { state.log.push([ev.now, ev.scheduled, ev.missed, ev.first]); }
-           fn slow(ev) { test_block(35.0); }"#,
+           fn fast(info) { state.log.push([now(), info.scheduled, info.missed, info.first]); }
+           fn slow(info) { test_block(35.0); }"#,
     )]);
     h.adv(45.0);
     let log = h.state("m")["log"].clone();
@@ -275,12 +280,12 @@ fn missed_runs_execute_once_while_busy() {
 }
 
 #[test]
-fn sleep_blocks_only_its_own_script() {
-    let h = harness();
+fn a_long_run_blocks_only_its_own_script() {
+    let h = harness_with(slow_runs(), true);
     h.run(&[
         ("a", r#"on(every(100.0), "run"); state.done = false;
-                 fn run(ev) { test_block(50.0); state.done = true; }"#),
-        ("b", r#"on(every(10.0), "run"); state.n = 0; fn run(ev) { state.n += 1; }"#),
+                 fn run(info) { test_block(50.0); state.done = true; }"#),
+        ("b", r#"on(every(10.0), "run"); state.n = 0; fn run(info) { state.n += 1; }"#),
     ]);
     h.adv(45.0);
     assert_eq!(h.state("b")["n"], 5);
@@ -300,73 +305,46 @@ fn after_one_shots_top_level_and_chained() {
         "c",
         r#"on(after(5.0), "step1");
            state.t = [];
-           fn step1(ev) { state.t.push(ev.now); on(after(3.0), "step2"); }
-           fn step2(ev) { state.t.push(ev.now); if state.t.len() < 4 { on(after(1.0), "step2"); } }"#,
+           fn step1(info) { state.t.push(now()); on(after(3.0), "step2"); }
+           fn step2(info) { state.t.push(now()); if state.t.len() < 4 { on(after(1.0), "step2"); } }"#,
     )]);
     h.adv(20.0);
     assert_eq!(h.state("c")["t"], serde_json::json!([5.0, 8.0, 9.0, 10.0]));
     assert!(h.status("c").timers.is_empty());
     // on(every) inside a handler is an error.
     let h = harness();
-    h.run(&[("c", r#"on(after(0.0), "x"); fn x(ev) { on(every(5.0), "x"); }"#)]);
+    h.run(&[("c", r#"on(after(0.0), "x"); fn x(info) { on(every(5.0), "x"); }"#)]);
     assert!(h.errors("c")[0].contains("only allowed at the top level"));
 }
 
 #[test]
-fn record_log_and_measurements() {
+fn record_and_log() {
     let h = harness();
-    h.reactor.set_spectrum_fn(|r| vec![6500; r.bands.len()]);
     h.run(&[(
         "r",
         r#"on(every(60.0), "run");
-           fn run(ev) {
-               let od = measure_od_raw(2);
-               let s = measure_spectrum(["nm510", "CLEAR"], 1, 255);
-               let fp = measure_fp("LEDD", ["CLEAR", "nm510"], 1);
-               let t = read_temperatures();
-               record(#{ od: od, nm510: s.nm510, ir: t.ir, ratio: fp.emit[0], ok: clock_confirmed() });
+           fn run(info) {
+               record(#{ a: 1.5, ok: clock_confirmed() });
                log_warn("hello");
                print("printed");
            }"#,
     )]);
-    h.adv(1.0); // measure_od_raw waits 0.25 s between readings
-    let s = h.rec.samples();
     assert!(h.errors("r").is_empty(), "{:?}", h.errors("r"));
+    let s = h.rec.samples();
     assert_eq!(s.len(), 1);
-    let v = &s[0].1;
-    // The raw mean of the readings (no zero is applied by the native).
-    assert!((v["r.od"].as_f64().unwrap() - 6500.0).abs() < 1e-9);
-    assert_eq!(v["r.nm510"], Value::Int(6500));
-    assert_eq!(v["r.ir"], Value::Float(26.0));
-    assert_eq!(v["r.ratio"], Value::Float(1.0));
-    assert_eq!(v["r.ok"], Value::Bool(true));
-    assert_eq!(h.f("hw.od.raw"), 6500.0);
+    assert_eq!(s[0].1["r.a"], Value::Float(1.5));
+    assert_eq!(s[0].1["r.ok"], Value::Bool(true));
     let logs = h.rec.events(chibio_api::data::events::SCRIPT_LOG);
     assert_eq!(logs.len(), 1);
     assert_eq!(logs[0].1["message"], "hello");
-    // measure_od_raw waited 0.25 s on the clock between its two readings.
-    assert!((h.status("r").last_run.unwrap().duration_s - 0.25).abs() < 1e-9);
     assert_eq!(h.rec.runs("r").len(), 1);
 }
 
-#[test]
-fn hal_errors_are_script_errors() {
-    let h = harness();
-    h.reactor.fail_next(
-        "measure_spectrum",
-        chibio_api::hal::HalError::Timeout {
-            message: "x".into(),
-        },
-    );
-    h.run(&[("r", r#"on(every(60.0), "run"); fn run(ev) { measure_od_raw(1); }"#)]);
-    let e = h.errors("r");
-    assert!(e[0].contains("measure_od_raw: HAL"), "{e:?}");
-}
 
 #[test]
 fn now_and_shift_of_experiment_time() {
     let h = harness();
-    h.load(&[("t", r#"on(every(10.0), "run"); state.n = []; fn run(ev) { state.n.push(now()); }"#)])
+    h.load(&[("t", r#"on(every(10.0), "run"); state.n = []; fn run(info) { state.n.push(now()); }"#)])
         .unwrap();
     h.host
         .start(StartOptions {
@@ -386,7 +364,7 @@ fn now_and_shift_of_experiment_time() {
 #[test]
 fn pause_and_resume() {
     let h = harness();
-    h.run(&[("p", r#"on(every(10.0), "run"); state.m = []; fn run(ev) { state.m.push(ev.missed); }"#)]);
+    h.run(&[("p", r#"on(every(10.0), "run"); state.m = []; fn run(info) { state.m.push(info.missed); }"#)]);
     h.host.pause();
     h.adv(35.0);
     assert_eq!(h.state("p")["m"], serde_json::json!([0]));
@@ -405,13 +383,13 @@ fn run_effects_apply_at_return() {
         r#"own(["stir", "heater"]);
            on(every(100.0), "run");
            state.seen = 0.0;
-           fn run(ev) {
+           fn run(info) {
                hw.stir.level = 0.3;
                hw.heater.duty = 0.1;
                state.seen = hw.stir.level;      // reads its own write
                record(#{ x: 1 });
-               test_block(10.0);
-               if ev.first { return; }
+               test_block(8.0);
+               if info.first { return; }
                hw.stir.level = 0.9;
                throw "fail";
            }"#,
@@ -434,30 +412,14 @@ fn run_effects_apply_at_return() {
 }
 
 #[test]
-fn sleep_is_not_available_and_writes_before_a_measurement_warn() {
+fn sleep_is_not_available() {
     let h = harness();
     h.run(&[(
         "s",
-        r#"on(every(100.0), "run"); fn run(ev) { sleep(1.0); }"#,
+        r#"on(every(100.0), "run"); fn run(info) { sleep(1.0); }"#,
     )]);
     h.adv(1.0);
     assert!(h.errors("s")[0].contains("sleep() is not available"), "{:?}", h.errors("s"));
-
-    let h = harness();
-    h.run(&[(
-        "m",
-        r#"own(["stir"]); export("od", #{ default: 0.0 });
-           on(every(100.0), "run");
-           fn run(ev) { hw.stir.level = 0.0; m.od = measure_od_raw(1); }"#,
-    )]);
-    h.adv(5.0);
-    let warns: Vec<_> = h
-        .rec
-        .events(chibio_api::data::events::SCRIPT_LOG)
-        .into_iter()
-        .filter(|(s, d)| s == "m" && d["message"].as_str().unwrap().contains("measure_od_raw() after hw.stir.level"))
-        .collect();
-    assert_eq!(warns.len(), 1, "{:?}", h.rec.events(chibio_api::data::events::SCRIPT_LOG));
 }
 
 /// Presentation metadata and choices in `export` / `option`, and

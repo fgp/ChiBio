@@ -51,7 +51,7 @@ pub const HOLD_SCRIPT: &str = r#"
 describe(#{ title: "FT-9 hold", description: "Stirrer 0.5 and LEDA 0.1 (device campaign, heater class H0)" });
 own(["stir", "led_a"]);
 on(every(10.0), "handle_tick");
-fn handle_tick(ev) {
+fn handle_tick(info) {
     hw.stir.level = 0.5;
     hw.led_a.level = 0.1;
 }

@@ -1,20 +1,25 @@
 //! Time events of one script (docs/controlscripts.md, "Events and handlers"):
 //! `every` timers on a `t0 + k·p` grid, `after` one-shots, the missed-run
-//! rule and the `ev` values. All times are experiment time (seconds).
+//! rule and the `info` values. All times are experiment time (seconds).
 //!
 //! Named events delivered to this script (docs/controlscripts.md, "Event sources") queue here too, as
 //! one-shots due at the event's time and tagged with its name, so timers and
-//! events run in one time order and persist the same way.
+//! events run in one time order and persist the same way. So do the results of
+//! measurements, with their data; they are not persisted.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use chibio_api::control::TimerStatus;
 use chibio_api::data::TimerState;
+use chibio_clock::Signal;
+use serde_json::Value as Json;
+
+use super::measure::Measured;
 
 /// Float slack when comparing times.
 pub(crate) const EPS: f64 = 1e-6;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct Timer {
     pub handler: String,
     /// `Some` for `every`, `None` for an `after` one-shot.
@@ -24,13 +29,16 @@ pub(crate) struct Timer {
     pub seq: u64,
     /// A delivered named event (its full name); `None` for a timer.
     pub event: Option<String>,
+    /// The handler's arguments after `info`.
+    pub args: Vec<Json>,
+    /// The result of a measurement: the arguments of its handler.
+    pub measured: Option<Measured>,
 }
 
-/// What a due timer turns into (the fields of `ev`).
-#[derive(Clone, Debug, PartialEq)]
+/// What a due timer turns into (the fields of `info`).
+#[derive(Clone, Debug)]
 pub(crate) struct Fire {
     pub handler: String,
-    pub period: Option<f64>,
     pub now: f64,
     pub scheduled: f64,
     pub dt: f64,
@@ -39,28 +47,64 @@ pub(crate) struct Fire {
     pub dt_reliable: bool,
     /// A named event (full name); then `scheduled` is the event's time.
     pub event: Option<String>,
+    pub args: Vec<Json>,
+    /// The result of a measurement; `scheduled` is when it ended.
+    pub measured: Option<Measured>,
 }
 
 /// The timers of one script plus per-handler run history.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Timers {
     pub timers: Vec<Timer>,
     /// Start time of each handler's previous run.
     pub last_run: BTreeMap<String, f64>,
     /// Handlers whose next run spans a resume with an unconfirmed clock.
     pub unreliable: BTreeSet<String>,
+    /// The measurement in flight for each handler: the signal that cancels
+    /// it. Raised only with the lock on these timers held.
+    measuring: BTreeMap<String, Signal>,
     next_seq: u64,
 }
 
 impl Timers {
     pub fn add(&mut self, handler: &str, period: Option<f64>, due: f64) {
-        self.push(handler, period, due, None);
+        self.push(handler, period, due, None, None, Vec::new());
+    }
+
+    /// An `after` one-shot that carries arguments.
+    pub fn add_after(&mut self, handler: &str, due: f64, args: Vec<Json>) {
+        self.push(handler, None, due, None, None, args);
     }
 
     /// Queues named event `name` (full name) for `handler`, occurring at
     /// `time`.
-    pub fn add_event(&mut self, handler: &str, name: &str, time: f64) {
-        self.push(handler, None, time, Some(name.to_string()));
+    pub fn add_event(&mut self, handler: &str, name: &str, time: f64, args: Vec<Json>) {
+        self.push(handler, None, time, Some(name.to_string()), None, args);
+    }
+
+    /// A measurement for `handler` starts. It replaces an earlier one: that is
+    /// cancelled, or its result removed if it has not been handled yet.
+    /// Returns the signal that cancels the new one.
+    pub fn start_measuring(&mut self, handler: &str) -> Signal {
+        self.timers.retain(|t| t.measured.is_none() || t.handler != handler);
+        let cancel = Signal::new();
+        if let Some(old) = self.measuring.insert(handler.to_string(), cancel.clone()) {
+            old.raise();
+        }
+        cancel
+    }
+
+    /// The measurement for `handler` has ended at `time` (it was not cancelled).
+    pub fn add_result(&mut self, handler: &str, m: Measured, time: f64) {
+        self.measuring.remove(handler);
+        self.push(handler, None, time, None, Some(m), Vec::new());
+    }
+
+    /// Cancels every measurement in flight.
+    pub fn cancel_measurements(&mut self) {
+        for cancel in std::mem::take(&mut self.measuring).into_values() {
+            cancel.raise();
+        }
     }
 
     /// Number of queued named events.
@@ -80,13 +124,23 @@ impl Timers {
         self.timers.remove(i).event
     }
 
-    fn push(&mut self, handler: &str, period: Option<f64>, due: f64, event: Option<String>) {
+    fn push(
+        &mut self,
+        handler: &str,
+        period: Option<f64>,
+        due: f64,
+        event: Option<String>,
+        measured: Option<Measured>,
+        args: Vec<Json>,
+    ) {
         self.timers.push(Timer {
             handler: handler.to_string(),
             period,
             next_due: due,
             seq: self.next_seq,
             event,
+            args,
+            measured,
         });
         self.next_seq += 1;
     }
@@ -105,17 +159,16 @@ impl Timers {
     }
 
     /// Fires timer `idx` at experiment time `now` (≥ its due time): computes
-    /// `ev`, advances an `every` timer to the next grid point after `now`
+    /// `info`, advances an `every` timer to the next grid point after `now`
     /// (missed due times run once) and removes an `after` timer.
     pub fn fire(&mut self, idx: usize, now: f64) -> Fire {
         let t = self.timers[idx].clone();
         let scheduled = t.next_due;
-        if t.event.is_some() {
-            // A named event: no run history, no missed-run rule.
+        if t.event.is_some() || t.measured.is_some() {
+            // Not a timer: no run history, no missed-run rule.
             self.timers.remove(idx);
             return Fire {
                 handler: t.handler,
-                period: None,
                 now,
                 scheduled,
                 dt: 0.0,
@@ -123,6 +176,8 @@ impl Timers {
                 first: false,
                 dt_reliable: true,
                 event: t.event,
+                args: t.args,
+                measured: t.measured,
             };
         }
         let mut missed = 0i64;
@@ -144,7 +199,6 @@ impl Timers {
         }
         Fire {
             handler: t.handler,
-            period: t.period,
             now,
             scheduled,
             dt: prev.map(|p| (now - p).max(0.0)).unwrap_or(0.0),
@@ -152,6 +206,8 @@ impl Timers {
             first: prev.is_none(),
             dt_reliable,
             event: None,
+            args: t.args,
+            measured: None,
         }
     }
 
@@ -167,9 +223,10 @@ impl Timers {
 
     /// For checkpoints. `last_run_exp_s` is the start of the handler's
     /// previous run. (The run history of a handler without a pending timer,
-    /// e.g. a completed one-shot, is not persisted.)
+    /// e.g. a completed one-shot, is not persisted, nor are the results of
+    /// measurements.)
     pub fn persist(&self) -> Vec<TimerState> {
-        let mut v: Vec<&Timer> = self.timers.iter().collect();
+        let mut v: Vec<&Timer> = self.timers.iter().filter(|t| t.measured.is_none()).collect();
         v.sort_by_key(|t| t.seq);
         v.into_iter()
             .map(|t| TimerState {
@@ -181,6 +238,7 @@ impl Timers {
                 },
                 next_due_exp_s: t.next_due,
                 event: t.event.clone(),
+                args: t.args.clone(),
             })
             .collect()
     }

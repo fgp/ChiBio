@@ -145,7 +145,7 @@ fn inline_script_with_heater_and_pump_passes_v1_to_v3() {
     let script = r#"
         own(["heater", "pump1"]);
         on(every(10.0), "tick");
-        fn tick(ev) {
+        fn tick(info) {
             hw.heater.duty = 0.2;
             pump_run("pump1", 3.0, #{ dir: 1 });
         }

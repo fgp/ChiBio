@@ -146,7 +146,7 @@ pub mod events {
     pub const SCRIPT_LOG: &str = "script_log";
 }
 
-/// A timer of a script, persisted so `ev.dt` / `ev.missed` survive restarts.
+/// A timer of a script, persisted so `info.dt` / `info.missed` survive restarts.
 /// Times are experiment time (`t_exp`, seconds).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TimerState {
@@ -161,6 +161,9 @@ pub struct TimerState {
     /// `next_due_exp_s` (docs/controlscripts.md, "Event sources"); `None` for a timer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event: Option<String>,
+    /// The handler's arguments after `info`: what the one-shot or event carries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<serde_json::Value>,
 }
 
 /// The `run` part of a checkpoint.
@@ -184,7 +187,7 @@ pub struct RunCheckpoint {
     /// Per script: timers.
     pub timers: BTreeMap<String, Vec<TimerState>>,
     /// Per script and handler: experiment time of its last run (also of
-    /// inactive scripts, so `ev.first` / `ev.dt` survive a re-activation).
+    /// inactive scripts, so `info.first` / `info.dt` survive a re-activation).
     pub last_runs: BTreeMap<String, BTreeMap<String, f64>>,
 }
 

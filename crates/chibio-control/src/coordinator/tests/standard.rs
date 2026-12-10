@@ -63,15 +63,16 @@ fn standard_experiment_48h() {
     );
     let thermo = samples(&recs, "thermostat");
     let cycle = samples(&recs, "cycle");
-    let expect_t = (hours * 120.0) as usize;
-    let expect_c = (hours * 60.0) as usize;
+    // A row per handler run: the tick and the measurement's result; the cycle also settles.
+    let expect_t = (hours * 120.0) as usize * 2;
+    let expect_c = (hours * 60.0) as usize * 3;
     assert!(
-        thermo.len().abs_diff(expect_t) <= 2,
+        thermo.len().abs_diff(expect_t) <= 4,
         "{} thermostat samples",
         thermo.len()
     );
     assert!(
-        cycle.len().abs_diff(expect_c) <= 2,
+        cycle.len().abs_diff(expect_c) <= 6,
         "{} cycle samples",
         cycle.len()
     );

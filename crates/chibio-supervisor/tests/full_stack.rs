@@ -37,7 +37,7 @@ const PROBE: &str = r#"
 export("n", #{ default: 0, record: true });
 on(every(1.0), "tick");
 state.n = 0;
-fn tick(ev) { state.n += 1; probe.n = state.n; }
+fn tick(info) { state.n += 1; probe.n = state.n; }
 "#;
 
 /// Stands in for the std thermostat: this test is about kill / restart, not

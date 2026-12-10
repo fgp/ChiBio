@@ -41,7 +41,7 @@ fn c2_step(p) {
     #{ uv: uv, integral: integral }
 }
 
-fn handle_measured(ev) {
+fn handle_measured(info) {
     let r = c2_step(#{ growth: cycle.growth_rate, setpoint: c2.setpoint,
                        kp: c2.kp, ki: c2.ki, integral: persist.integral });
     persist.integral = r.integral;

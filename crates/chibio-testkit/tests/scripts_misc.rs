@@ -43,7 +43,7 @@ own([]);
 option("throw_at", #{ default: 0, min: 0, max: 1000 });
 on(every(5.0), "tick");
 state.n = 0;
-fn tick(ev) {
+fn tick(info) {
     state.n += 1;
     if cycle.throw_at > 0 && state.n >= cycle.throw_at { throw "injected failure"; }
     if state.n == 3 || state.n == 25 { emit("measured"); }
@@ -60,7 +60,7 @@ describe(#{{ title: "Thrower" }});
 own({owns});
 on(every(5.0), "tick");
 state.n = 0;
-fn tick(ev) {{
+fn tick(info) {{
     state.n += 1;
     if state.n > {ok_runs} {{ throw "injected failure"; }}
     {writes}

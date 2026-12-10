@@ -42,8 +42,8 @@ fn shift_is_atomic_with_timer_evaluation() {
     h.run(&[(
         "t",
         r#"on(every(2.0), "run"); state.runs = 0; state.laters = 0; state.missed = 0;
-           fn run(ev) { state.runs += 1; state.missed += ev.missed; on(after(1.0), "later"); }
-           fn later(ev) { state.laters += 1; state.missed += ev.missed; }"#,
+           fn run(info) { state.runs += 1; state.missed += info.missed; on(after(1.0), "later"); }
+           fn later(info) { state.laters += 1; state.missed += info.missed; }"#,
     )]);
     let stop = AtomicBool::new(false);
     thread::scope(|sc| {
@@ -78,8 +78,8 @@ fn snapshot_is_atomic_with_commit_and_after_timers() {
         "t",
         r#"on(every(1.0), "run"); state.n = 0; state.big = [];
            for i in 0..200 { state.big.push(i); }
-           fn run(ev) { state.n += 1; on(after(100000.0), "later"); }
-           fn later(ev) {}"#,
+           fn run(info) { state.n += 1; on(after(100000.0), "later"); }
+           fn later(info) {}"#,
     )]);
     let stop = AtomicBool::new(false);
     thread::scope(|sc| {
@@ -132,10 +132,10 @@ fn commit_with_emit_does_not_deadlock_against_status() {
             (
                 "src",
                 r#"on(every(1.0), "run"); state.n = 0;
-                   fn run(ev) { state.n += 1; emit("a"); emit("b"); emit("c"); }"#,
+                   fn run(info) { state.n += 1; emit("a"); emit("b"); emit("c"); }"#,
             ),
-            ("sub", r#"on(event("src.a"), "h"); state.n = 0; fn h(ev) { state.n += 1; }"#),
-            ("idle", r#"on(every(1000.0), "h"); fn h(ev) {}"#),
+            ("sub", r#"on(event("src.a"), "h"); state.n = 0; fn h(info) { state.n += 1; }"#),
+            ("idle", r#"on(every(1000.0), "h"); fn h(info) {}"#),
         ]);
         let stop = AtomicBool::new(false);
         thread::scope(|sc| {
@@ -158,32 +158,25 @@ fn commit_with_emit_does_not_deadlock_against_status() {
         .expect("deadlock: commits with emit against status() hung (or the run failed)");
 }
 
-const SLOW: &str = r#"on(every(1.0), "run"); fn run(ev) { measure_od_raw(16); }"#;
-const HEATER: &str = r#"own(["heater"]); on(every(1.0), "run"); fn run(ev) { hw.heater.duty = 0.3; }"#;
+const SLOW: &str = r#"on(every(1.0), "run"); fn run(info) { measure(#{ od: 16 }, "done"); } fn done(info, result) {}"#;
+const HEATER: &str = r#"own(["heater"]); on(every(1.0), "run"); fn run(info) { hw.heater.duty = 0.3; }"#;
 
-/// `stop()` releases script B's heater before script A (inside a long
-/// measurement, which needs virtual time to finish) has unwound.
+/// `stop()` does not wait for a measurement (which would need virtual time to
+/// finish), and the measurement's thread ends.
 #[test]
-fn stop_releases_ownership_before_joining_slow_scripts() {
+fn stop_does_not_wait_for_a_measurement() {
     let h = harness();
+    let base = h.clock.participant_count();
     h.run(&[("a", SLOW), ("b", HEATER)]);
     assert_eq!(h.f("hw.heater.duty"), 0.3);
-    thread::scope(|sc| {
-        let _end = OnDrop(|| h.clock.set_auto_advance(true));
-        let stopper = sc.spawn(|| h.host.stop());
-        until("heater released by stop()", || h.f("hw.heater.duty") == 0.0);
-        // Time has not advanced: `a` is still inside its measurement, so the
-        // stop is still joining it.
-        assert!(!stopper.is_finished());
-        assert_eq!(h.store.owner_of("heater"), Some(Owner::None));
-        h.clock.set_auto_advance(true);
-    });
-    assert!(!h.host.is_running());
+    h.host.stop(); // time has not advanced
+    assert_eq!(h.f("hw.heater.duty"), 0.0);
+    assert_eq!(h.store.owner_of("heater"), Some(Owner::None));
+    until("the measurement's thread has ended", || h.clock.participant_count() == base);
 }
 
-/// An activation that arrives while a deactivation is still waiting for the
-/// script's handler (inside a HAL call) must not have its ownership released
-/// by that deactivation.
+/// An activation right after a deactivation, while another script measures,
+/// must not have its ownership released by that deactivation.
 #[test]
 fn activation_during_deactivation_keeps_its_ownership() {
     let h = harness();
@@ -192,7 +185,7 @@ fn activation_during_deactivation_keeps_its_ownership() {
         let _end = OnDrop(|| h.clock.set_auto_advance(true));
         let off = sc.spawn(|| h.host.deactivate("b", "user").unwrap());
         off.join().unwrap();
-        // `a` is inside its measurement and stays so; `b` is off at once.
+        // `a` measures meanwhile; `b` is off at once.
         assert_eq!(h.store.owner_of("heater"), Some(Owner::None));
         h.host.activate("b").unwrap();
         assert_eq!(h.store.owner_of("heater"), Some(Owner::Script("b".into())));
@@ -205,7 +198,7 @@ fn spawn_failure_leaves_no_threads_and_no_ownership() {
     let h = harness();
     h.load(&[
         ("a", HEATER),
-        ("b", r#"own(["stir"]); on(every(1.0), "run"); fn run(ev) { hw.stir.level = 0.5; }"#),
+        ("b", r#"own(["stir"]); on(every(1.0), "run"); fn run(info) { hw.stir.level = 0.5; }"#),
     ])
     .unwrap();
     let base = h.clock.participant_count();
@@ -276,7 +269,7 @@ fn panic_in_a_run_is_contained_and_the_script_stays_active() {
     let h = hooked(|_| panic!("injected script thread panic"));
     h.run(&[
         ("w", HEATER),
-        ("good", r#"on(every(10.0), "run"); state.n = 0; fn run(ev) { state.n += 1; }"#),
+        ("good", r#"on(every(10.0), "run"); state.n = 0; fn run(info) { state.n += 1; }"#),
     ]);
     h.settle();
     assert!(h.errors("w")[0].contains("injected script thread panic"), "{:?}", h.errors("w"));

@@ -46,13 +46,13 @@ export("reliable", #{ default: true, record: true });
 export("first", #{ default: false, record: true });
 on(every(60.0), "tick");
 persist.n = 0;
-fn tick(ev) {
+fn tick(info) {
     persist.n += 1;
     probe.n = persist.n;
-    probe.dt = ev.dt;
-    probe.missed = ev.missed;
-    probe.reliable = ev.dt_reliable;
-    probe.first = ev.first;
+    probe.dt = info.dt;
+    probe.missed = info.missed;
+    probe.reliable = info.dt_reliable;
+    probe.first = info.first;
 }
 "#;
 
@@ -65,8 +65,10 @@ export("temp", #{ unit: "°C", default: 0.0, record: true });
 own(["heater"]);
 on(every(30.0), "control");
 state.integral = 0.0;
-fn control(ev) {
-    let t = read_temperatures();
+fn control(info) { measure(#{ temperatures: true }, "measured"); }
+fn measured(info, result) {
+    if info.error != () { throw info.error; }
+    let t = result.temperatures;
     if t.ir == () { throw "IR thermometer did not answer"; }
     thermostat.temp = t.ir;
     let e = thermostat.target - t.ir;
@@ -83,10 +85,16 @@ export("od", #{ default: 0.0, record: true });
 export("od_target", #{ default: 0.5, min: 0.0, max: 10.0, writable: true, record: true });
 on(every(60.0), "cycle");
 state.cycles = 0;
-fn cycle(ev) {
+fn cycle(info) {
     hw.stir.level = 0.0;
-    test_block(5.0);
-    cycle.od = measure_od_raw(4);
+    on(after(5.0), "settled");
+}
+fn settled(info) { measure(#{ od: 4 }, "measured"); }
+fn measured(info, result) {
+    if info.error != () { throw info.error; }
+    let sum = 0.0;
+    for r in result.od { sum += r; }
+    cycle.od = sum / 4.0;
     hw.pump1.rate = 0.05;
     hw.pump2.rate = 0.27;
     hw.stir.level = 0.5;

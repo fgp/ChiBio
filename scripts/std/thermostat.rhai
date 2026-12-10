@@ -12,11 +12,12 @@
 //   * The MPC pumping factor is `hw.pump1.rate` instead of
 //     `Pump1.target * Pump1.ON * OD.ON` (hw.pump1.rate is 0 when the turbidostat
 //     is off, so the product is the same).
-//   * `read_temperatures()` is used instead of `MeasureTemp(M, 'IR')`.
+//   * `measure` (all temperatures) is used instead of `MeasureTemp(M, 'IR')`: `handle_tick`
+//     starts the reading, `handle_temperatures` does the control step.
 //   * IR sensor faults: legacy kept regulating on the last (stale) value and
 //     took the whole system down after 10 failed bus transfers; here an
 //     unusable reading (no answer, or a glitch the HAL replaced by the
-//     previous value), or a failed `read_temperatures()` call, makes the
+//     previous value), or a reading that fails or does not arrive, makes the
 //     controller fly blind with a decaying integral, and the HAL's device-fault rules handle a dead bus. The
 //     HAL keeps its over-temperature cut-off and the heater TTL.
 //   * New: `thermalized`, judged on an IIR-smoothed IR temperature.
@@ -49,25 +50,39 @@ on(every(PERIOD), "handle_tick");
 
 persist.integral = 0.0;
 persist.last_target = -1.0;
+state.reading = false;       // a reading has been started and has not arrived yet
 state.last_good_t = -1.0;    // experiment time of the last usable reading (< 0: none)
 state.faults = 0;            // consecutive runs without a usable reading
 state.ir_smooth = 0.0;       // the filtered IR temperature (valid once last_good_t >= 0)
 state.in_since = -1.0;       // experiment time since which ir_smooth was within the tolerance (< 0: not)
 
-fn handle_tick(ev) {
-    // Read the IR thermometer. Legacy: `MeasureTemp(M, 'IR')`, app.py:852
-    // (adapted: `read_temperatures()` also refreshes `hw.temp.external`).
-    // A failed call (every sensor, e.g. a bus error) is a blind run like a
-    // missing IR value: the duty decays instead of staying where it was.
-    let t = #{ ir: (), ir_glitch: false };
-    try {
-        t = read_temperatures();
-    } catch (e) {
+// Read the IR thermometer. Legacy: `MeasureTemp(M, 'IR')`, app.py:852
+// (adapted: the reading also refreshes `hw.temp.external`).
+fn handle_tick(info) {
+    // The previous reading has not arrived in a whole period: a blind run, so
+    // that the duty decays instead of staying where it was.
+    if state.reading { control((), false); }
+    state.reading = true;
+    measure(#{ temperatures: true }, "handle_temperatures");
+}
+
+fn handle_temperatures(info, result) {
+    state.reading = false;
+    let t = result.temperatures;
+    if t == () {
+        // All sensors failed, e.g. a bus error: a blind run, like a missing IR value.
         if state.faults == 0 {
-            log_warn(`thermostat: reading the temperatures failed (${e})`);
+            log_warn(`thermostat: reading the temperatures failed (${info.error})`);
         }
+        control((), false);
+    } else {
+        control(t.ir, t.ir_glitch);
     }
-    let ir = t.ir;
+}
+
+// One control step with the IR reading `ir` (() if there is none). `glitch`: the HAL's
+// filter has replaced it.
+fn control(ir, glitch) {
     let have_last = state.last_good_t >= 0.0;
     let age = now() - state.last_good_t;  // since the last usable reading
 
@@ -75,7 +90,7 @@ fn handle_tick(ev) {
     // previous value (legacy app.py:852 and MeasureTemp kept regulating on
     // that stale value; new in the rewrite). No usable reading: the duty is the integral alone,
     // lowered by 0.02 per run (0 within 50 runs, whatever the pumping).
-    if ir == () || t.ir_glitch {
+    if ir == () || glitch {
         // Fly blind: the duty is the integral alone, decaying; no P, no MPC.
         state.faults += 1;
         let was = persist.integral;

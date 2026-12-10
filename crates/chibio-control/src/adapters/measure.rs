@@ -1,7 +1,8 @@
-//! Measurement helper functions (docs/controlscripts.md, "Measurements (blocking)"):
+//! The measurements of one reactor (docs/controlscripts.md, "Measurements"):
 //! `measure_spectrum`, `measure_od_raw(n)` (the raw laser reading; the OD
 //! formula lives in the scripts and in [`od_from_raw`]), `measure_fp`. Plain
-//! Rust, no Rhai: the script runtime wraps them.
+//! Rust, no Rhai: the script runtime's measurement threads and the manual
+//! measurements call them.
 //!
 //! All of them are atomic HAL `measure_spectrum` calls: they need no lease and
 //! never see another owner's lights (`exclusive_optics` whenever they supply
@@ -22,7 +23,7 @@ use std::time::Duration;
 use chibio_api::hal::{HalError, HalResult, OutputLevel, Reactor, Spectrum, SpectrumRequest};
 use chibio_api::ids::{Band, Output};
 use chibio_api::vars::Value;
-use chibio_clock::Clock;
+use chibio_clock::{Clock, Signal};
 
 use crate::store::{Store, Writer};
 
@@ -108,8 +109,9 @@ impl Measure {
     /// laser readings in order (legacy protocol: laser 0.5, gain 1, 255
     /// steps, 0.25 s apart). Sets `hw.od.raw` to their mean; applies no zero.
     /// (Legacy converts each reading to an OD and averages the ODs, so the
-    /// callers that want an OD need the single readings.)
-    pub fn measure_od_readings(&self, n: u32) -> HalResult<Vec<f64>> {
+    /// callers that want an OD need the single readings.) Once `cancel` is
+    /// raised no further reading is taken: an error.
+    pub fn measure_od_readings(&self, n: u32, cancel: Option<&Signal>) -> HalResult<Vec<f64>> {
         if !(1..=16).contains(&n) {
             return Err(HalError::invalid(format!(
                 "measure_od_raw: n = {n} not in 1..=16"
@@ -119,7 +121,10 @@ impl Measure {
         let mut readings = Vec::with_capacity(n as usize);
         for i in 0..n {
             if i > 0 {
-                self.clock.sleep(OD_READING_PAUSE);
+                self.clock.wait_until(Some(self.clock.now() + OD_READING_PAUSE), cancel);
+            }
+            if cancel.is_some_and(Signal::is_raised) {
+                return Err(HalError::invalid("the measurement was cancelled"));
             }
             let s = self.measure_spectrum(&[Band::Clear], OD_GAIN, MEASURE_STEPS, &illum)?;
             readings.push(f64::from(s.get(Band::Clear).unwrap_or(0)));
@@ -133,7 +138,7 @@ impl Measure {
 
     /// `measure_od_raw(n)`: the mean of [`Self::measure_od_readings`].
     pub fn measure_od_raw(&self, n: u32) -> HalResult<f64> {
-        let r = self.measure_od_readings(n)?;
+        let r = self.measure_od_readings(n, None)?;
         Ok(r.iter().sum::<f64>() / r.len() as f64)
     }
 

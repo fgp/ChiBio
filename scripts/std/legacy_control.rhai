@@ -14,10 +14,12 @@
 // `on(after(..), "handle_..")` (`go_on`).
 //
 //   activation -> handle_start            (ExperimentStartStop, app.py:2107)
-//     -> handle_thermostat  (at once)     Thermostat, app.py:839: control step
-//          -> handle_thermostat           after 30 s
+//     -> handle_thermostat  (at once)     Thermostat, app.py:839: reads the temperature
+//          -> handle_temperatures         when it has been read: control step
+//          -> handle_thermostat           30 s later
 //     -> start_cycle        (at once)     runExperiment, app.py:2152: stirrer off
-//          -> handle_settled              after 5 s: measure; then RegulateOD, which
+//          -> handle_settled              after 5 s: measures
+//          -> handle_measured             when measured: RegulateOD, which
 //                                         restarts both pumps; light on; emits `measured`
 //                                         (legacy starts the custom program here)
 //          -> handle_pumped_out           after pump 2's on-time + 0.5 s: stirrer on
@@ -56,7 +58,6 @@
 //     for a changed option. od_target, chemostat_p1 etc. take effect where legacy
 //     reads them, at the next regulation step.
 //   * A change of the stirring level while stirring has no spin-up kick (the HAL's).
-//   * A thermostat step due while the cycle measures runs after it (one queue per script).
 //   * No usable IR reading: heater off (legacy: 10 retries, then it ended the program, which
 //     powers every reactor off).
 //   * Legacy crashes do not: volume >= 1, od_target >= 0, `od_zero` = 0 reads as OD 0,
@@ -182,33 +183,49 @@ state.cycle = 0;               // number of the cycle in progress
 state.cycle_start = 0.0;
 state.od_was_on = false;       // the switches when last looked at
 state.thermostat_was_on = false;
+state.thermostat_reading = false;    // a reading has been started and has not arrived yet
 state.light = "";              // the light that is on now
 
 // ---------------------------------------------------------------------------
 // Thermostat
 // ---------------------------------------------------------------------------
 
-fn handle_thermostat(ev) {
+fn handle_thermostat(info) {
     if now() >= state.thermostat_due - 0.05 { run_thermostat(); }   // else: superseded
 }
 
-// The head and tail of legacy `Thermostat` (app.py:845-849, 906-915): switched off: heater
-// off, the chain ends; else a control step, and again in 30 s.
+// The head of legacy `Thermostat` (app.py:845-852): switched off: heater off, the chain
+// ends; else read the temperature.
 fn run_thermostat() {
     if legacy_control.thermostat_on {
-        thermostat_step();
+        if state.thermostat_reading { hw.heater.duty = 0.0; }    // the last reading was lost
+        state.thermostat_reading = true;
         state.thermostat_due = now() + THERMOSTAT_S;
-        on(after(THERMOSTAT_S), "handle_thermostat");
+        measure(#{ temperatures: true }, "handle_temperatures");
     } else {
         hw.heater.duty = 0.0;
+        state.thermostat_reading = false;
     }
     state.thermostat_was_on = legacy_control.thermostat_on;
 }
 
-// One control step: app.py:851-904.
-fn thermostat_step() {
+// Control step, and again in 30 s (app.py:906-915).
+fn handle_temperatures(info, result) {
+    if !state.thermostat_reading { return; }    // switched off in the meantime
+    state.thermostat_reading = false;
     let current = ();
-    try { current = read_temperatures().ir; } catch (e) { log_warn(`reading the temperatures failed: ${e}`); }
+    if info.error == () {
+        current = result.temperatures.ir;
+    } else {
+        log_warn(`reading the temperatures failed: ${info.error}`);
+    }
+    thermostat_step(current);
+    state.thermostat_due = now() + THERMOSTAT_S;
+    on(after(THERMOSTAT_S), "handle_thermostat");
+}
+
+// One control step: app.py:855-904. `current`: the IR temperature.
+fn thermostat_step(current) {
     if current == () {
         hw.heater.duty = 0.0;     // not in legacy, see the header
         return;
@@ -247,7 +264,7 @@ fn thermostat_step() {
 // The switches of the legacy UI
 // ---------------------------------------------------------------------------
 
-fn handle_tick(ev) {
+fn handle_tick(info) {
     // Thermostat switched: a control step at once, or heater off (SetOutput, app.py:685).
     if legacy_control.thermostat_on != state.thermostat_was_on
        || (legacy_control.thermostat_on && now() > state.thermostat_due + THERMOSTAT_S) {
@@ -326,7 +343,7 @@ fn set_light(led, level) {
 // ---------------------------------------------------------------------------
 
 // Experiment start: thermostat and cycle, app.py:2132-2135.
-fn handle_start(ev) {
+fn handle_start(info) {
     run_thermostat();
     start_cycle();
 }
@@ -354,29 +371,33 @@ fn start_cycle() {
     go_on(SETTLE_S, "handle_settled");
 }
 
-fn handle_settled(ev) {
+fn handle_settled(info) {
     if !is_due("handle_settled") { return; }
-    let n = state.cycle;
-
     // Measure: OD, temperatures, FP. app.py:2181-2193.
-    let readings = [1.0, 1.0, 1.0, 1.0];      // legacy's value of a failed reading
-    try { readings = measure_od_readings(4); } catch (e) { log_warn(`OD measurement failed: ${e}`); }
-    let od_now = mean_od(readings);
-    try {
-        let t = read_temperatures();
-        if t.external != () { persist.external = t.external; }
-    } catch (e) { log_warn(`reading the temperatures failed: ${e}`); }
-    let fps = [];
+    let fp = #{};
     for k in 1..4 {
-        if legacy_control["fp" + k + "_on"] { fps.push(measure_fp_k(k)); }
+        if legacy_control["fp" + k + "_on"] { fp["fp" + k] = fp_request(k); }
     }
+    measure(#{ od: 4, temperatures: true, fp: fp }, "handle_measured");
+    state.step = "handle_measured";
+    state.due = now();
+}
+
+fn handle_measured(info, result) {
+    if !is_due("handle_measured") { return; }
+    let n = state.cycle;
+    if info.error != () { log_warn(`measurement failed: ${info.error}`); }
+    let readings = result.od;
+    if readings == () { readings = [1.0, 1.0, 1.0, 1.0]; }    // legacy's value of a failed reading
+    let od_now = mean_od(readings);
+    let t = result.temperatures;
+    if t != () && t.external != () { persist.external = t.external; }
 
     legacy_control.od = od_now;
     legacy_control.od_raw = readings[3];
-    for f in fps {
-        legacy_control[f.name + "_base"] = f.base;
-        legacy_control[f.name + "_emit1"] = f.emit1;
-        legacy_control[f.name + "_emit2"] = f.emit2;
+    for k in 1..4 {
+        let fp = "fp" + k;
+        if fp in result.fp { export_fp(fp, result.fp[fp]); }
     }
     apply_switches();                         // a switch operated since the last tick
 
@@ -403,7 +424,7 @@ fn handle_settled(ev) {
     go_on(PUMP_PERIOD_S * pumps.p2.abs() + 0.5, "handle_pumped_out");
 }
 
-fn handle_pumped_out(ev) {
+fn handle_pumped_out(info) {
     if !is_due("handle_pumped_out") { return; }
     let level = legacy_control.stir_level;
     hw.stir.level = level;
@@ -418,7 +439,7 @@ fn handle_pumped_out(ev) {
     go_on(max(spin_up, state.cycle_start + CYCLE_S - now()), "handle_cycle_due");
 }
 
-fn handle_cycle_due(ev) {
+fn handle_cycle_due(info) {
     if is_due("handle_cycle_due") { start_cycle(); }
 }
 
@@ -434,17 +455,22 @@ fn mean_od(readings) {
     sum / readings.len()
 }
 
-// One fluorescence measurement: MeasureFP, app.py:1705-1724.
-fn measure_fp_k(k) {
+// The request for one fluorescence measurement: MeasureFP, app.py:1705-1724.
+fn fp_request(k) {
     let fp = "fp" + k;
     let bands = [legacy_control[fp + "_base_band"], legacy_control[fp + "_emit1_band"]];
     let emit2 = legacy_control[fp + "_emit2_band"];
     if emit2 != "OFF" { bands.push(emit2); }
-    let m = #{ base: 1.0, emit: [0.0, 0.0] };  // legacy's value of a failed reading
-    try {
-        m = measure_fp(legacy_control[fp + "_led"], bands, legacy_control[fp + "_gain"], legacy_control[fp + "_level"]);
-    } catch (e) { log_warn(`${fp} measurement failed: ${e}`); }
-    #{ name: fp, base: m.base, emit1: m.emit[0], emit2: if emit2 != "OFF" { m.emit[1] } else { 0.0 } }
+    #{ led: legacy_control[fp + "_led"], bands: bands, gain: legacy_control[fp + "_gain"],
+       level: legacy_control[fp + "_level"] }
+}
+
+// Exports the result `m` of the measurement "fp1", ...
+fn export_fp(fp, m) {
+    if m == () { m = #{ base: 1.0, emit: [0.0, 0.0] }; }    // legacy's value of a failed reading
+    legacy_control[fp + "_base"] = m.base;
+    legacy_control[fp + "_emit1"] = m.emit[0];
+    legacy_control[fp + "_emit2"] = if m.emit.len() > 1 { m.emit[1] } else { 0.0 };   // "OFF"
 }
 
 // The data row of a cycle (csvData, app.py:1809, and the records for plotting).

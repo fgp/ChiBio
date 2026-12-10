@@ -8,7 +8,7 @@ use chibio_api::data::RecordBody;
 const TICKER: &str = r#"
 export("n", #{ default: 0, record: true });
 on(every(2.0), "tick");
-fn tick(ev) { ticker.n += 1; }
+fn tick(info) { ticker.n += 1; }
 "#;
 
 fn q(max_points: u32) -> HistoryQuery {

@@ -45,7 +45,7 @@ fn deactivate_activate_within_one_cycle() {
     assert_eq!(c.status().unwrap().segment, Some(0));
 }
 
-/// A deactivated script keeps its state; reactivated, `ev.dt` covers the
+/// A deactivated script keeps its state; reactivated, `info.dt` covers the
 /// inactive time and `first` stays false.
 #[test]
 fn reactivation_within_experiment() {
@@ -290,7 +290,7 @@ fn deactivate_all_keeps_the_reactor_joined() {
 const OTHER: &str = r#"
 persist.a = 0; state.b = 0;
 on(every(60.0), "t");
-fn t(ev) { persist.a += 1; state.b += 1; }
+fn t(info) { persist.a += 1; state.b += 1; }
 "#;
 
 /// The resume starts the scripts that were active at the last checkpoint,

@@ -9,8 +9,8 @@ option("ok", #{ default: false });
 own(["stir"]);
 on(activate, "check");
 on(every(10.0), "tick");
-fn check(ev) { if !chk.ok { throw "not ready: set ok"; } }
-fn tick(ev) { hw.stir.level = 0.3; }
+fn check(info) { if !chk.ok { throw "not ready: set ok"; } }
+fn tick(info) { hw.stir.level = 0.3; }
 "#;
 
 #[test]
@@ -46,14 +46,13 @@ fn the_activation_check_is_read_only() {
         ("a state write", "state.n = 1;"),
         ("a persist write", "persist.m = 1;"),
         ("emit", "emit(\"hello\");"),
-        ("a measurement", "measure_od_raw(1);"),
-        ("a temperature read", "read_temperatures();"),
+        ("a measurement", "measure(#{ od: 1 }, \"tick\");"),
         ("record", "record(#{ a: 1.0 });"),
     ] {
         let src = format!(
             r#"export("x", #{{ default: 0.0 }}); own(["stir"]); state.n = 0; persist.m = 0;
                on(activate, "check"); on(every(10.0), "tick");
-               fn check(ev) {{ {body} }} fn tick(ev) {{ }}"#
+               fn check(info) {{ {body} }} fn tick(info) {{ }}"#
         );
         let h = harness();
         h.load(&[("c", &src)]).unwrap();
@@ -70,8 +69,8 @@ fn the_activation_check_is_read_only() {
     h.load(&[(
         "c",
         r#"on(activate, "check"); on(every(10.0), "tick");
-           fn check(ev) { let t = now(); let o = hw.temp.ir; }
-           fn tick(ev) { }"#,
+           fn check(info) { let t = now(); let o = hw.temp.ir; }
+           fn tick(info) { }"#,
     )])
     .unwrap();
     h.host.start(StartOptions::default()).unwrap();
@@ -84,8 +83,8 @@ fn the_activation_check_is_read_only() {
 fn resume_does_not_run_the_activation_check() {
     let src = r#"on(activate, "check"); on(every(10.0), "tick");
         persist.n = 0;
-        fn check(ev) { if now() > 50.0 { throw "too late"; } }
-        fn tick(ev) { persist.n += 1; }"#;
+        fn check(info) { if now() > 50.0 { throw "too late"; } }
+        fn tick(info) { persist.n += 1; }"#;
     let h = harness();
     h.load(&[("c", src)]).unwrap();
     h.host.start(StartOptions::default()).unwrap();
@@ -115,7 +114,7 @@ fn self_deactivation_commits_the_run_first() {
     h.run(&[(
         "s",
         r#"own(["stir"]); on(every(10.0), "tick"); persist.n = 0;
-           fn tick(ev) { persist.n += 1; hw.stir.level = 0.4; if persist.n >= 2 { deactivate(); } }"#,
+           fn tick(info) { persist.n += 1; hw.stir.level = 0.4; if persist.n >= 2 { deactivate(); } }"#,
     )]);
     h.adv(25.0);
     assert_eq!(h.state("s")["n"], 2, "the last run's state is committed");
@@ -137,7 +136,7 @@ export("kept", #{ default: 0 });
 persist.p = 0;
 state.s = 0;
 on(every(10.0), "tick");
-fn tick(ev) {
+fn tick(info) {
     persist.p += 1; state.s += 1;
     m.shown = state.s; m.kept = persist.p;
 }
@@ -171,7 +170,7 @@ fn deactivation_keeps_persist_and_resets_state_and_non_persistent_exports() {
     h.run(&[(
         "f",
         r#"state.s = 0; persist.p = 0; on(every(10.0), "tick");
-           fn tick(ev) { persist.p += 1; state.s += 1; if persist.p >= 2 { throw "boom"; } }"#,
+           fn tick(info) { persist.p += 1; state.s += 1; if persist.p >= 2 { throw "boom"; } }"#,
     )]);
     h.adv(70.0);
     assert!(h.failed("f"));
@@ -212,7 +211,7 @@ fn a_name_belongs_to_one_map() {
     // And one map does not see the other's fields.
     h.load(&[(
         "y",
-        r#"state.a = 0; persist.b = 0; on(every(10.0), "t"); fn t(ev) { state.b = 1; }"#,
+        r#"state.a = 0; persist.b = 0; on(every(10.0), "t"); fn t(info) { state.b = 1; }"#,
     )])
     .unwrap();
     h.host.start(StartOptions::default()).unwrap();
@@ -222,14 +221,14 @@ fn a_name_belongs_to_one_map() {
 
 const SRC: &str = r#"
 on(every(60.0), "handle_tick");
-fn handle_tick(ev) { emit("ticked"); emit_after(5.0, "later"); }
+fn handle_tick(info) { emit("ticked"); emit_after(5.0, "later"); }
 "#;
 const SUB: &str = r#"
 on(event("src.ticked"), "handle_ticked");
 on(event("src.later"), "handle_later");
 persist.log = [];
-fn handle_ticked(ev) { persist.log.push("ticked"); }
-fn handle_later(ev)  { persist.log.push("later"); }
+fn handle_ticked(info) { persist.log.push("ticked"); }
+fn handle_later(info)  { persist.log.push("later"); }
 "#;
 
 #[test]
@@ -256,14 +255,15 @@ fn events_for_inactive_scripts_are_dropped() {
 // ---- re-activation after a deactivation (a stale stop must not leak) -------
 
 /// Has an activation check (a runtime call, which fails on a stale stop flag),
-/// a long handler that sleeps, and `persist` bookkeeping.
-const SLEEPER: &str = r#"
+/// a long measurement, and `persist` bookkeeping.
+const MEASURER: &str = r#"
 own(["stir"]);
 persist.done = 0;
 on(activate, "check");
 on(every(10.0), "run");
-fn check(ev) { if hw.stir.level > 5.0 { throw "never"; } }
-fn run(ev) { measure_od_raw(16); persist.done += 1; hw.stir.level = 0.4; }
+fn check(info) { if hw.stir.level > 5.0 { throw "never"; } }
+fn run(info) { measure(#{ od: 16 }, "measured"); }
+fn measured(info, result) { persist.done += 1; hw.stir.level = 0.4; }
 "#;
 
 fn done(h: &H) -> i64 {
@@ -271,17 +271,17 @@ fn done(h: &H) -> i64 {
 }
 
 #[test]
-fn activation_after_a_deactivation_in_the_middle_of_a_run() {
+fn activation_after_a_deactivation_in_the_middle_of_a_measurement() {
     let h = harness();
-    h.load(&[("s", SLEEPER)]).unwrap();
+    h.load(&[("s", MEASURER)]).unwrap();
     h.host.start(StartOptions::default()).unwrap();
     h.activate("s");
     h.adv(1.0); // inside the measurement
-    assert!(matches!(h.status("s").state, ScriptState::InHandler { .. }));
     h.host.deactivate("s", "user").unwrap();
-    h.adv(6.0); // a HAL call needs time to return
-    // The old run has no effects (it was stopped), and the script can be
-    // switched on again at once.
+    h.adv(6.0);
+    // The old measurement is not delivered, and the script can be switched on
+    // again at once.
+    assert_eq!(done(&h), 0);
     assert_eq!(h.store.owner_of("stir"), Some(Owner::None));
     h.activate("s");
     h.adv(35.0);
@@ -293,7 +293,7 @@ fn activation_after_a_deactivation_in_the_middle_of_a_run() {
 #[test]
 fn repeated_on_off_cycles_mid_run() {
     let h = harness();
-    h.load(&[("s", SLEEPER)]).unwrap();
+    h.load(&[("s", MEASURER)]).unwrap();
     h.host.start(StartOptions::default()).unwrap();
     for i in 0..5 {
         h.activate("s");
@@ -313,8 +313,8 @@ fn repeated_on_off_cycles_mid_run() {
 fn deactivate_all_mid_run_then_activate_everything() {
     let h = harness();
     h.load(&[
-        ("s", SLEEPER),
-        ("t", r#"on(every(10.0), "tick"); persist.n = 0; fn tick(ev) { persist.n += 1; }"#),
+        ("s", MEASURER),
+        ("t", r#"on(every(10.0), "tick"); persist.n = 0; fn tick(info) { persist.n += 1; }"#),
     ])
     .unwrap();
     h.host.start(StartOptions::default()).unwrap();
@@ -343,9 +343,9 @@ own(["stir"]);
 persist.late = 0;
 on(activate, "check");
 on(every(20.0), "kick");
-fn check(ev) { let x = hw.stir.level; }
-fn kick(ev) { on(after(5.0), "later"); }
-fn later(ev) { persist.late = 1; hw.stir.level = 0.2; }
+fn check(info) { let x = hw.stir.level; }
+fn kick(info) { on(after(5.0), "later"); }
+fn later(info) { persist.late = 1; hw.stir.level = 0.2; }
 "#;
     h.load(&[("o", one_shot)]).unwrap();
     h.host.start(StartOptions::default()).unwrap();

@@ -9,6 +9,7 @@ mod concurrency;
 mod e2e;
 mod events;
 mod failures;
+mod measure;
 mod regressions;
 mod restore;
 mod std_scripts;

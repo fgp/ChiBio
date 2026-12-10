@@ -30,7 +30,7 @@ const PROBE: &str = r#"
 export("n", #{ default: 0, record: true });
 on(every(1.0), "tick");
 state.n = 0;
-fn tick(ev) { state.n += 1; probe.n = state.n; }
+fn tick(info) { state.n += 1; probe.n = state.n; }
 "#;
 
 fn wait_for(what: &str, mut f: impl FnMut() -> bool) {

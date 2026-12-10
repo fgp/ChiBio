@@ -61,15 +61,6 @@ defaults to true (`runtime/engine.rs:694`). So `light.active`
 off. They are `record: true`, so every later sample row repeats the stale
 value. (UI backend spec review, minor 4, 2026-12-09.)
 
-### `od_calibration` has no time bound on `state.busy`
-`handle_tick` sets `state.busy` and switches the stirrer off, then
-`handle_sample` clears it (`scripts/std/od_calibration.rhai:221-256`). If
-`handle_sample` fails outside its `try` (its effects are then discarded
-and the one-shot is consumed), `busy` stays true and the stirrer at 0 for
-good: the ticks return early and succeed. The cycle bounds the same situation with `MEASURE_MAX_S`. No such
-failure is known today.
-(UI backend review, minor 10, 2026-12-10; re-checked 2026-12-10.)
-
 ### Script warnings do not reach the UI
 `log_warn` / `log_error` write a `script_log` record only
 (`crates/chibio-control/src/runtime/engine.rs:453-466`); alerts are raised
@@ -89,8 +80,7 @@ a timer (`STALL`, `crates/chibio-control/src/runtime/host.rs:153,
 process was frozen for more than 30 s (SIGSTOP, swap storm) the monitor may
 run before the script threads and see every script with a timer due in
 the gap as wedged: an avoidable restart of the process, although the HAL had
-already made everything safe by lease expiry. Handler deadlines have the
-same exposure (as a failed run, which is harmless). Suggested: when the
+already made everything safe by lease expiry. Suggested: when the
 stall limit has passed, wait 1-2 s and call a script wedged only if its
 phase is unchanged (a progress check, not a second timeout).
 (Timing review T26/K9, recommendation 8, 2026-12-09.)

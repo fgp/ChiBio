@@ -461,7 +461,7 @@ fn cy3_reactor_restart_in_each_phase_resumes_without_a_second_pump_out() {
             }
             // `state` and `persist` survive the restart and the clock is confirmed (the rig's trust is
             // `Synced`): the time step is known, regulation goes on at once. (The unreliable-clock path
-            // is the reactor crate's: `ev.dt_reliable`.)
+            // is the reactor crate's: `info.dt_reliable`.)
             let first = s.iter().find(|x| x.t > td + 0.3).expect("a cycle after the restart");
             assert!((first.p1() - 0.02).abs() < 1e-9, "{name}: first cycle after the restart: pump 1 {}", first.p1());
             // A clean restart while pump 2 runs stops the pump and loses its completion: the stirrer

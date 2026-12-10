@@ -911,7 +911,7 @@ fn measure_od_readings_returns_the_single_readings() {
     h.reactor.set_spectrum_fn(move |_| {
         vec![1000 + 100 * n.fetch_add(1, std::sync::atomic::Ordering::SeqCst)]
     });
-    assert_eq!(m.measure_od_readings(3).unwrap(), vec![1000.0, 1100.0, 1200.0]);
+    assert_eq!(m.measure_od_readings(3, None).unwrap(), vec![1000.0, 1100.0, 1200.0]);
     assert_eq!(h.store.get("hw.od.raw").unwrap(), Value::Float(1100.0));
-    assert!(m.measure_od_readings(0).is_err() && m.measure_od_readings(17).is_err());
+    assert!(m.measure_od_readings(0, None).is_err() && m.measure_od_readings(17, None).is_err());
 }

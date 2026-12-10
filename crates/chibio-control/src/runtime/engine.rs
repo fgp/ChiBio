@@ -17,11 +17,8 @@
 //!   and range checks become ordinary script errors).
 //!
 //! # Budgets and stopping
-//! Rhai's own operation limit counts per call; we need "per stretch between
-//! runtime calls", so the progress callback does the accounting itself:
-//! the *blocking* runtime calls (`measure_*`, `read_temperatures`)
-//! reset the operation count. The callback also checks
-//! the stop flag on every operation. Stops, deadlines and budget overruns are
+//! The progress callback, called on every operation, checks the stop flag, the
+//! number of operations and the run's deadline. All three end the run with
 //! `ErrorTerminated`, which `try`/`catch` in a script cannot swallow.
 //!
 //! # Constants
@@ -32,21 +29,18 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use chibio_api::RAW_RESOURCES;
 use chibio_api::control::ControlError;
 use chibio_api::data::events;
-use chibio_api::hal::{HalError, OutputLevel};
 use chibio_api::ids::{Band, Output};
 use chibio_api::vars::{
     DEVICE_NAMESPACE,
     Owner, Value, VarKind, VarMeta, VarName, VarRole, VarType, is_identifier,
 };
-#[cfg(test)]
-use chibio_clock::WaitOutcome;
 use chibio_clock::{MonoTime, Signal};
 use rhai::packages::{
     BasicArrayPackage, BasicMapPackage, BasicMathPackage, BitFieldPackage, CorePackage,
@@ -58,7 +52,8 @@ use rhai::{
 };
 
 use super::Env;
-use super::convert::{dynamic_to_value, num, type_name, value_to_dynamic};
+use super::measure::Request;
+use super::convert::{dynamic_to_json, dynamic_to_value, num, type_name, value_to_dynamic};
 use super::state::{Kind, StateStore};
 
 type RResult<T> = Result<T, Box<EvalAltResult>>;
@@ -101,30 +96,41 @@ pub struct Declarations {
     pub standard: bool,
 }
 
+/// A one-shot or event that a run has asked for.
+pub(crate) struct Later {
+    /// The handler, or the full name of the event.
+    pub name: String,
+    /// From the start of the run.
+    pub delay_s: f64,
+    /// The handler's arguments after `info`.
+    pub args: Vec<serde_json::Value>,
+}
+
 /// Bookkeeping of the handler run in progress.
 #[derive(Default)]
 pub(crate) struct RunInfo {
+    /// When the run started, also in experiment time.
+    pub started: MonoTime,
+    pub exp_now: f64,
     /// Absolute deadline of the run (None: loading / not in a run).
     pub deadline: Option<MonoTime>,
-    /// Its length, for messages.
-    pub deadline_len: Duration,
     pub handler: String,
-    /// `on(after(..))` calls made by this run: `(handler, d, when called)`.
+    /// `on(after(..))` calls made by this run (by handler).
     /// The due experiment time is computed when the run commits, so a time
     /// shift in between cannot make it early.
-    pub pending_after: Vec<(String, f64, MonoTime)>,
+    pub pending_after: Vec<Later>,
     /// Device-variable writes of this run (checked, coerced), in the order
     /// of their last write. Applied all at once when the run commits.
     pub pending_writes: Vec<(String, Value)>,
     /// `record()` rows of this run, written when the run commits.
     pub pending_records: Vec<BTreeMap<String, Value>>,
-    /// `emit` / `emit_after` calls of this run: `(full name, delay s, when
-    /// called)`. Published when the run commits.
-    pub pending_emits: Vec<(String, f64, MonoTime)>,
+    /// `emit` / `emit_after` calls of this run (by full name). Published when
+    /// the run commits.
+    pub pending_emits: Vec<Later>,
     /// `pump_run` / `pulse` calls of this run, issued when it commits.
     pub pending_actions: Vec<ActionReq>,
-    /// The "effects before a blocking call" warning was given in this run.
-    pub warned_blocking: bool,
+    /// `measure` calls of this run, started when it commits.
+    pub pending_measurements: Vec<Request>,
     /// `deactivate()` was called: the script switches itself off when the
     /// run has committed.
     pub deactivate: bool,
@@ -133,11 +139,12 @@ pub(crate) struct RunInfo {
 /// The effects of a handler run, applied together when it commits.
 #[derive(Default)]
 pub(crate) struct RunEffects {
-    pub afters: Vec<(String, f64, MonoTime)>,
+    pub afters: Vec<Later>,
     pub writes: Vec<(String, Value)>,
     pub records: Vec<BTreeMap<String, Value>>,
-    pub emits: Vec<(String, f64, MonoTime)>,
+    pub emits: Vec<Later>,
     pub actions: Vec<ActionReq>,
+    pub measurements: Vec<Request>,
     pub deactivate: bool,
 }
 
@@ -150,6 +157,8 @@ pub(crate) struct ActionReq {
     pub duration: Duration,
     /// The completion event's name (without the script prefix).
     pub done: Option<String>,
+    /// The event's arguments.
+    pub args: Vec<serde_json::Value>,
 }
 
 /// State shared between a script's engine (native functions) and its
@@ -162,9 +171,10 @@ pub(crate) struct ScriptCtx {
     loading: AtomicBool,
     pub decl: Mutex<Declarations>,
     pub state: Mutex<StateStore>,
-    /// Set to stop the script; with `stop_sig` raised.
+    /// Set to stop the script.
     pub stop: AtomicBool,
-    /// Interrupts blocking waits (raised on stop).
+    /// Tests: interrupts `test_block` (raised on stop).
+    #[cfg(test)]
     pub stop_sig: Signal,
     /// Wakes the idle thread (stop, resume, new timers, time shift).
     pub wake: Signal,
@@ -172,10 +182,6 @@ pub(crate) struct ScriptCtx {
     /// hardware, no writes, no events, no `state` changes).
     check_mode: AtomicBool,
     pub run: Mutex<RunInfo>,
-    /// The current run hit its deadline.
-    pub deadline_hit: AtomicBool,
-    last_ops: AtomicU64,
-    ops_base: AtomicU64,
     /// Script function name → arities.
     fns: Mutex<HashMap<String, Vec<usize>>>,
 }
@@ -184,7 +190,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn rt(msg: impl Into<String>) -> Box<EvalAltResult> {
+pub(super) fn rt(msg: impl Into<String>) -> Box<EvalAltResult> {
     EvalAltResult::ErrorRuntime(Dynamic::from(msg.into()), Position::NONE).into()
 }
 
@@ -207,10 +213,6 @@ pub(crate) fn var_error(e: &ControlError) -> String {
     }
 }
 
-fn hal_error(what: &str, e: &HalError) -> Box<EvalAltResult> {
-    rt(format!("{what}: HAL: {e}"))
-}
-
 impl ScriptCtx {
     fn new(name: &str, env: Arc<Env>, namespaces: Arc<HashSet<String>>) -> Self {
         ScriptCtx {
@@ -222,13 +224,11 @@ impl ScriptCtx {
             decl: Mutex::new(Declarations::default()),
             state: Mutex::new(StateStore::new_loading()),
             stop: AtomicBool::new(false),
+            #[cfg(test)]
             stop_sig: Signal::new(),
             wake: Signal::new(),
             check_mode: AtomicBool::new(false),
             run: Mutex::new(RunInfo::default()),
-            deadline_hit: AtomicBool::new(false),
-            last_ops: AtomicU64::new(0),
-            ops_base: AtomicU64::new(0),
             fns: Mutex::new(HashMap::new()),
         }
     }
@@ -244,9 +244,9 @@ impl ScriptCtx {
     /// Clears the stop flag and signals of an earlier activation.
     pub fn reset_for_activation(&self) {
         self.stop.store(false, Ordering::SeqCst);
+        #[cfg(test)]
         self.stop_sig.clear();
         self.wake.clear();
-        self.deadline_hit.store(false, Ordering::SeqCst);
     }
 
     pub fn set_check_mode(&self, on: bool) {
@@ -267,11 +267,26 @@ impl ScriptCtx {
     }
 
     /// Requests a stop: every runtime call and the progress callback fail
-    /// from now on; blocking waits return at once.
+    /// from now on.
     pub fn request_stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
+        #[cfg(test)]
         self.stop_sig.raise();
         self.wake.raise();
+    }
+
+    /// Whether a script function `name` can be a handler: `(info, ..)`.
+    pub fn has_handler(&self, name: &str) -> bool {
+        (1..=1 + MAX_ARGS).any(|n| self.has_fn(name, n))
+    }
+
+    /// The number of arguments to call handler `name` with when it is sent
+    /// `n`: it may take fewer, or more (which are then `()`).
+    pub fn handler_arity(&self, name: &str, n: usize) -> usize {
+        if self.has_fn(name, n) {
+            return n;
+        }
+        (1..=1 + MAX_ARGS).rev().find(|n| self.has_fn(name, *n)).unwrap_or(n)
     }
 
     /// Whether a script function `name` with `arity` parameters exists.
@@ -282,20 +297,19 @@ impl ScriptCtx {
     }
 
     /// Resets the per-run counters at the start of a run (or of loading).
-    pub fn begin_run(&self, handler: &str, deadline: Option<(MonoTime, Duration)>) {
-        self.deadline_hit.store(false, Ordering::SeqCst);
-        self.last_ops.store(0, Ordering::Relaxed);
-        self.ops_base.store(0, Ordering::Relaxed);
+    /// `exp_now`: the experiment time of the run, what `now()` returns.
+    pub fn begin_run(&self, handler: &str, exp_now: f64) {
         let mut r = lock(&self.run);
-        r.deadline = deadline.map(|d| d.0);
-        r.deadline_len = deadline.map(|d| d.1).unwrap_or_default();
+        r.started = self.env.clock.now();
+        r.exp_now = exp_now;
+        r.deadline = Some(r.started + self.env.limits.max_run);
         r.handler = handler.to_string();
         r.pending_after.clear();
         r.pending_writes.clear();
         r.pending_records.clear();
         r.pending_emits.clear();
         r.pending_actions.clear();
-        r.warned_blocking = false;
+        r.pending_measurements.clear();
         r.deactivate = false;
     }
 
@@ -310,6 +324,7 @@ impl ScriptCtx {
             records: std::mem::take(&mut r.pending_records),
             emits: std::mem::take(&mut r.pending_emits),
             actions: std::mem::take(&mut r.pending_actions),
+            measurements: std::mem::take(&mut r.pending_measurements),
             deactivate: std::mem::take(&mut r.deactivate),
         }
     }
@@ -329,43 +344,6 @@ impl ScriptCtx {
         self.log("error", msg);
     }
 
-    /// Before a blocking call: warns (once per run) if the run has effects
-    /// pending, since they take effect only when the handler returns, i.e.
-    /// after this call.
-    fn warn_pending_effects(&self, what: &str) {
-        let pending = {
-            let mut r = lock(&self.run);
-            let p = !r.warned_blocking
-                && (!r.pending_writes.is_empty()
-                    || !r.pending_after.is_empty()
-                    || !r.pending_emits.is_empty()
-                    || !r.pending_actions.is_empty());
-            if p {
-                r.warned_blocking = true;
-            }
-            p.then(|| {
-                r.pending_writes
-                    .iter()
-                    .map(|(n, _)| n.as_str())
-                    .chain(r.pending_after.iter().map(|_| "on(after(..))"))
-                    .chain(r.pending_emits.iter().map(|_| "emit(..)"))
-                    .chain(r.pending_actions.iter().map(|_| "pump_run / pulse(..)"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-        };
-        if let Some(list) = pending {
-            self.log(
-                "warn",
-                &format!(
-                    "{what}() after {list} in the same handler: writes, timers and events take \
-                     effect only when the handler returns, i.e. after {what}(); end the \
-                     handler and continue with on(after(s), ..) instead"
-                ),
-            );
-        }
-    }
-
     fn check_stop(&self) -> RResult<()> {
         if self.stopped() {
             Err(terminated("script stopped"))
@@ -375,29 +353,16 @@ impl ScriptCtx {
     }
 
     /// The current run's deadline message, if it is exceeded.
-    /// Not while the run is paused: the host suspends handler deadlines
-    /// meanwhile and extends them by the length of the pause on resume.
     fn deadline_exceeded(&self) -> Option<String> {
-        if self.env.paused.load(Ordering::SeqCst) {
-            return None;
-        }
         let r = lock(&self.run);
         let d = r.deadline?;
         (self.env.clock.now() >= d).then(|| {
             format!(
-                "handler '{}' exceeded its deadline of {} s",
+                "handler '{}' ran longer than {} s",
                 r.handler,
-                r.deadline_len.as_secs_f64()
+                self.env.limits.max_run.as_secs_f64()
             )
         })
-    }
-
-    fn check_deadline(&self) -> RResult<()> {
-        if let Some(m) = self.deadline_exceeded() {
-            self.deadline_hit.store(true, Ordering::SeqCst);
-            return Err(terminated(m));
-        }
-        Ok(())
     }
 
     /// Entry check of runtime-only functions.
@@ -413,32 +378,23 @@ impl ScriptCtx {
                 "{what}() is not available at the top level (only in functions)"
             )));
         }
-        self.check_deadline()
-    }
-
-    /// After a blocking call: a new budget, and stop / deadline checks.
-    fn after_blocking(&self) -> RResult<()> {
-        self.ops_base
-            .store(self.last_ops.load(Ordering::Relaxed), Ordering::Relaxed);
-        self.check_stop()?;
-        self.check_deadline()
+        match self.deadline_exceeded() {
+            Some(m) => Err(terminated(m)),
+            None => Ok(()),
+        }
     }
 
     fn progress(&self, ops: u64) -> Option<Dynamic> {
-        self.last_ops.store(ops, Ordering::Relaxed);
         if self.stopped() {
             return Some("script stopped".into());
         }
-        let lim = &self.env.limits;
-        let used = ops.saturating_sub(self.ops_base.load(Ordering::Relaxed));
-        if used > lim.max_operations {
-            return Some(
-                format!(
-                    "too many operations ({} without a blocking runtime call)",
-                    lim.max_operations
-                )
-                .into(),
-            );
+        let max = self.env.limits.max_operations;
+        if ops > max {
+            return Some(format!("too many operations (more than {max} in one run)").into());
+        }
+        // (Not on every operation: it takes a lock.)
+        if ops % 1024 == 0 {
+            return self.deadline_exceeded().map(Into::into);
         }
         None
     }
@@ -753,7 +709,46 @@ fn packages() -> &'static [Shared<Module>] {
     })
 }
 
-fn bands_of(a: &Array) -> RResult<Vec<Band>> {
+/// Most arguments of an event or one-shot, and their largest size, serialised
+/// (they are in every checkpoint while they wait).
+pub(crate) const MAX_ARGS: usize = 4;
+pub(crate) const MAX_ARGS_BYTES: usize = 16 * 1024;
+
+/// The arguments of an event or one-shot: plain data, kept as JSON.
+fn event_args(what: &str, args: &[Dynamic]) -> RResult<Vec<serde_json::Value>> {
+    if args.len() > MAX_ARGS {
+        return Err(rt(format!("{what}: at most {MAX_ARGS} arguments")));
+    }
+    let mut out = Vec::new();
+    let mut bytes = 0;
+    for (k, a) in args.iter().enumerate() {
+        let j = dynamic_to_json(a, &format!("argument {}", k + 1)).map_err(|e| rt(format!("{what}: {e}")))?;
+        bytes += j.to_string().len();
+        out.push(j);
+    }
+    if bytes > MAX_ARGS_BYTES {
+        return Err(rt(format!("{what}: the arguments have {bytes} bytes, at most {MAX_ARGS_BYTES} are allowed")));
+    }
+    Ok(out)
+}
+
+/// Registers `$f(&ctx, fixed parameters.., args: Vec<Dynamic>)` as a script
+/// function with 0 to [`MAX_ARGS`] further arguments.
+macro_rules! register_variadic {
+    ($engine:ident, $ctx:ident, $name:literal, $f:expr, $fixed:tt) => {
+        register_variadic!(@one $engine, $ctx, $name, $f, $fixed, ());
+        register_variadic!(@one $engine, $ctx, $name, $f, $fixed, (a));
+        register_variadic!(@one $engine, $ctx, $name, $f, $fixed, (a, b));
+        register_variadic!(@one $engine, $ctx, $name, $f, $fixed, (a, b, d));
+        register_variadic!(@one $engine, $ctx, $name, $f, $fixed, (a, b, d, e));
+    };
+    (@one $engine:ident, $ctx:ident, $name:literal, $f:expr, ($($p:ident: $t:ty),*), ($($a:ident),*)) => {{
+        let c = $ctx.clone();
+        $engine.register_fn($name, move |$($p: $t,)* $($a: Dynamic),*| $f(&c, $($p,)* vec![$($a),*]));
+    }};
+}
+
+pub(super) fn bands_of(a: &Array) -> RResult<Vec<Band>> {
     a.iter()
         .map(|b| {
             let s = b.clone().into_string().map_err(|t| {
@@ -765,7 +760,7 @@ fn bands_of(a: &Array) -> RResult<Vec<Band>> {
         .collect()
 }
 
-fn small_int(d: i64, what: &str) -> RResult<u8> {
+pub(super) fn small_int(d: i64, what: &str) -> RResult<u8> {
     u8::try_from(d).map_err(|_| rt(format!("{what} = {d} out of range")))
 }
 
@@ -919,7 +914,7 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
             ))),
         }
     });
-    fn emit(c: &ScriptCtx, what: &str, d: f64, name: &str) -> RResult<()> {
+    fn emit(c: &ScriptCtx, what: &str, d: f64, name: &str, args: &[Dynamic]) -> RResult<()> {
         c.runtime_call(what)?;
         if !is_identifier(name) {
             return Err(rt(format!(
@@ -934,16 +929,23 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
                 "emit_after(d, ..): d must be in [0, {MAX_EMIT_DELAY_S}], got {d}"
             )));
         }
+        let args = event_args(what, args)?;
         let mut r = lock(&c.run);
         if r.pending_emits.len() >= MAX_EMITS_PER_RUN {
             return Err(rt(format!("more than {MAX_EMITS_PER_RUN} events emitted in one run")));
         }
-        let at = c.env.clock.now();
-        r.pending_emits.push((format!("{}.{name}", c.name), d, at));
+        r.pending_emits.push(Later { name: format!("{}.{name}", c.name), delay_s: d, args });
         Ok(())
     }
-    let c = ctx.clone();
-    engine.register_fn("emit", move |name: &str| emit(&c, "emit", 0.0, name));
+    fn emit_now(c: &ScriptCtx, name: &str, args: Vec<Dynamic>) -> RResult<()> {
+        emit(c, "emit", 0.0, name, &args)
+    }
+    register_variadic!(engine, ctx, "emit", emit_now, (name: &str));
+
+    fn emit_after(c: &ScriptCtx, d: Dynamic, name: &str, args: Vec<Dynamic>) -> RResult<()> {
+        let x = num(&d).ok_or_else(|| rt(format!("emit_after(d, ..): d must be a number, got {d}")))?;
+        emit(c, "emit_after", x, name, &args)
+    }
 
     // ---- timed actions (HAL-timed; docs/controlscripts.md, "Timed actions") ----
     fn action(
@@ -1005,7 +1007,7 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
                 .filter(|x| x.is_finite() && *x > 0.0 && *x <= 1.0)
                 .ok_or_else(|| rt(format!("pulse: level must be in (0, 1], got {v}")))?;
         }
-        let mut done = None;
+        let (mut done, mut args) = (None, None);
         for (k, v) in opts.unwrap_or_default() {
             match (k.as_str(), &mut act) {
                 ("dir", TimedAction::Pump { direction, .. }) => {
@@ -1022,8 +1024,17 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
                     }
                     done = Some(n);
                 }
+                ("args", _) => {
+                    let a = v
+                        .try_cast::<Array>()
+                        .ok_or_else(|| rt(format!("{what}: args must be an array")))?;
+                    args = Some(event_args(what, &a)?);
+                }
                 _ => return Err(rt(format!("{what}: unknown option '{k}'"))),
             }
+        }
+        if args.is_some() && done.is_none() {
+            return Err(rt(format!("{what}: args go with the event done: \"..\"")));
         }
         let mut r = lock(&c.run);
         if r.pending_actions.len() + r.pending_emits.len() >= MAX_EMITS_PER_RUN {
@@ -1034,6 +1045,7 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
             action: act,
             duration: Duration::from_secs_f64(d),
             done,
+            args: args.unwrap_or_default(),
         });
         Ok(())
     }
@@ -1051,15 +1063,13 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
     engine.register_fn("pulse", move |ns: &str, l: Dynamic, s: Dynamic, o: Map| {
         action(&c, "pulse", ns, Some(l), s, Some(o))
     });
-    let c = ctx.clone();
-    engine.register_fn("emit_after", move |d: Dynamic, name: &str| -> RResult<()> {
-        let x = num(&d).ok_or_else(|| rt(format!("emit_after(d, ..): d must be a number, got {d}")))?;
-        emit(&c, "emit_after", x, name)
-    });
-    let c = ctx.clone();
-    engine.register_fn("on", move |ev: EventSpec, handler: &str| -> RResult<()> {
+    register_variadic!(engine, ctx, "emit_after", emit_after, (secs: Dynamic, name: &str));
+    fn on(c: &ScriptCtx, ev: EventSpec, handler: &str, args: Vec<Dynamic>) -> RResult<()> {
         c.check_stop()?;
         if c.is_loading() {
+            if !args.is_empty() {
+                return Err(rt("on(..) with arguments is only allowed in a handler"));
+            }
             let mut d = lock(&c.decl);
             if ev == EventSpec::Activate && d.events.iter().any(|(e, _)| *e == EventSpec::Activate) {
                 return Err(rt("on(activate, ..) is declared twice"));
@@ -1075,17 +1085,18 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
             EventSpec::Every(_) => Err(rt("on(every(..)) is only allowed at the top level")),
             EventSpec::Event(_) => Err(rt("on(event(..)) is only allowed at the top level")),
             EventSpec::After(d) => {
-                if !c.has_fn(handler, 1) {
+                if !c.has_handler(handler) {
                     return Err(rt(format!(
-                        "on(after(..), \"{handler}\"): no function {handler}(ev) with one parameter"
+                        "on(after(..), \"{handler}\"): no function {handler}(info, ..)"
                     )));
                 }
-                let at = c.env.clock.now();
-                lock(&c.run).pending_after.push((handler.to_string(), d, at));
+                let args = event_args("on(after(..))", &args)?;
+                lock(&c.run).pending_after.push(Later { name: handler.to_string(), delay_s: d, args });
                 Ok(())
             }
         }
-    });
+    }
+    register_variadic!(engine, ctx, "on", on, (event: EventSpec, handler: &str));
 
     // ---- logging (also allowed at the top level) ----
     for (f, level) in [("log", "info"), ("log_warn", "warn"), ("log_error", "error")] {
@@ -1115,30 +1126,13 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
     engine.register_fn("sleep", move |_s: i64| no_sleep(&c));
     #[cfg(test)]
     {
-        // Tests only: a blocking call of `secs` (stands in for a long
-        // measurement in deadline / stop tests).
+        // Tests only: a native call that takes `secs` (stands in for one that
+        // hangs). A stop interrupts it.
         fn test_block(c: &ScriptCtx, secs: f64) -> RResult<()> {
             c.runtime_call("test_block")?;
-            let clock = &c.env.clock;
-            let end = clock.now() + Duration::from_secs_f64(secs);
-            loop {
-                // While paused the deadline is suspended (and moves on resume):
-                // look again every second then.
-                let paused = c.env.paused.load(Ordering::SeqCst);
-                let deadline = lock(&c.run).deadline.filter(|_| !paused);
-                let mut target = deadline.map_or(end, |d| d.min(end));
-                if paused {
-                    target = target.min(clock.now() + Duration::from_secs(1));
-                }
-                let outcome = clock.wait_until(Some(target), Some(&c.stop_sig));
-                if outcome == WaitOutcome::Signalled {
-                    return Err(terminated("script stopped"));
-                }
-                c.after_blocking()?;
-                if clock.now() >= end {
-                    return Ok(());
-                }
-            }
+            let end = c.env.clock.now() + Duration::from_secs_f64(secs);
+            c.env.clock.wait_until(Some(end), Some(&c.stop_sig));
+            c.runtime_call("test_block")
         }
         let c = ctx.clone();
         engine.register_fn("test_block", move |s: f64| test_block(&c, s));
@@ -1146,7 +1140,7 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
     let c = ctx.clone();
     engine.register_fn("now", move || -> RResult<f64> {
         c.runtime_call("now")?;
-        Ok(c.env.timeline.exp_now())
+        Ok(lock(&c.run).exp_now)
     });
     let c = ctx.clone();
     engine.register_fn("deactivate", move || -> RResult<()> {
@@ -1158,7 +1152,9 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
     let c = ctx.clone();
     engine.register_fn("wall_now", move || -> RResult<i64> {
         c.runtime_call("wall_now")?;
-        Ok(c.env.clock.wall().0)
+        // As of the start of the run, like `now()`.
+        let elapsed = c.env.clock.now() - lock(&c.run).started;
+        Ok(c.env.clock.wall().0 - elapsed.as_millis() as i64)
     });
     let c = ctx.clone();
     engine.register_fn("clock_confirmed", move || -> RResult<bool> {
@@ -1172,121 +1168,26 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
         }
     });
 
-    // ---- measurements ----
-    let c = ctx.clone();
-    engine.register_fn("measure_od_raw", move |n: i64| -> RResult<f64> {
-        c.runtime_call("measure_od_raw")?;
-        let hw = c.hw()?;
-        c.warn_pending_effects("measure_od_raw");
-        let n = u32::try_from(n).map_err(|_| rt(format!("measure_od_raw: n = {n} not in 1..=16")))?;
-        let r = hw.measure.measure_od_raw(n);
-        c.after_blocking()?;
-        r.map_err(|e| hal_error("measure_od_raw", &e))
-    });
-    let c = ctx.clone();
-    engine.register_fn("measure_od_readings", move |n: i64| -> RResult<Array> {
-        c.runtime_call("measure_od_readings")?;
-        let hw = c.hw()?;
-        c.warn_pending_effects("measure_od_readings");
-        let n = u32::try_from(n)
-            .map_err(|_| rt(format!("measure_od_readings: n = {n} not in 1..=16")))?;
-        let r = hw.measure.measure_od_readings(n);
-        c.after_blocking()?;
-        r.map(|v| v.into_iter().map(Dynamic::from_float).collect())
-            .map_err(|e| hal_error("measure_od_readings", &e))
-    });
-    fn spectrum(
-        c: &ScriptCtx,
-        bands: Array,
-        gain: i64,
-        steps: i64,
-        illum: Option<Map>,
-    ) -> RResult<Map> {
-        c.runtime_call("measure_spectrum")?;
-        let hw = c.hw()?;
-        c.warn_pending_effects("measure_spectrum");
-        let bands = bands_of(&bands)?;
-        let mut levels = Vec::new();
-        for (k, v) in illum.unwrap_or_default() {
-            let o: Output = k
-                .parse()
-                .map_err(|_| rt(format!("unknown illumination output '{k}'")))?;
-            let l = num(&v).ok_or_else(|| rt(format!("illumination {k}: a number expected")))?;
-            levels.push(OutputLevel::new(o, l));
+    // ---- measurements (docs/controlscripts.md, "Measurements") ----
+    fn measure(c: &ScriptCtx, request: Map, handler: &str) -> RResult<()> {
+        c.runtime_call("measure")?;
+        c.hw()?;
+        if !c.has_fn(handler, 2) {
+            return Err(rt(format!(
+                "measure(.., \"{handler}\"): no function {handler}(info, result)"
+            )));
         }
-        let r = hw.measure.measure_spectrum(
-            &bands,
-            small_int(gain, "gain")?,
-            small_int(steps, "steps")?,
-            &levels,
-        );
-        c.after_blocking()?;
-        let s = r.map_err(|e| hal_error("measure_spectrum", &e))?;
-        let mut m = Map::new();
-        for b in bands {
-            m.insert(
-                b.name().into(),
-                Dynamic::from_int(i64::from(s.get(b).unwrap_or(0))),
-            );
+        let req = Request::parse(request, handler)?;
+        let mut r = lock(&c.run);
+        let n = r.pending_measurements.len() + r.pending_actions.len() + r.pending_emits.len();
+        if n >= MAX_EMITS_PER_RUN {
+            return Err(rt(format!("more than {MAX_EMITS_PER_RUN} events / actions in one run")));
         }
-        Ok(m)
+        r.pending_measurements.push(req);
+        Ok(())
     }
     let c = ctx.clone();
-    engine.register_fn("measure_spectrum", move |b: Array, g: i64, s: i64| {
-        spectrum(&c, b, g, s, None)
-    });
-    let c = ctx.clone();
-    engine.register_fn(
-        "measure_spectrum",
-        move |b: Array, g: i64, s: i64, i: Map| spectrum(&c, b, g, s, Some(i)),
-    );
-    fn fp(c: &ScriptCtx, led: &str, bands: Array, gain: i64, level: Option<Dynamic>) -> RResult<Map> {
-        c.runtime_call("measure_fp")?;
-        let hw = c.hw()?;
-        c.warn_pending_effects("measure_fp");
-        let o: Output = led
-            .parse()
-            .map_err(|_| rt(format!("measure_fp: unknown LED '{led}'")))?;
-        let level = match level {
-            None => None,
-            Some(l) => Some(num(&l).ok_or_else(|| rt("measure_fp: level must be a number"))?),
-        };
-        let r = hw
-            .measure
-            .measure_fp(o, &bands_of(&bands)?, small_int(gain, "gain")?, level);
-        c.after_blocking()?;
-        let f = r.map_err(|e| hal_error("measure_fp", &e))?;
-        let mut m = Map::new();
-        m.insert("base".into(), Dynamic::from_float(f.base));
-        m.insert(
-            "emit".into(),
-            Dynamic::from_array(f.emit.into_iter().map(Dynamic::from_float).collect()),
-        );
-        Ok(m)
-    }
-    let c = ctx.clone();
-    engine.register_fn("measure_fp", move |led: &str, b: Array, g: i64| {
-        fp(&c, led, b, g, None)
-    });
-    let c = ctx.clone();
-    engine.register_fn("measure_fp", move |led: &str, b: Array, g: i64, l: Dynamic| {
-        fp(&c, led, b, g, Some(l))
-    });
-    let c = ctx.clone();
-    engine.register_fn("read_temperatures", move || -> RResult<Map> {
-        c.runtime_call("read_temperatures")?;
-        let hw = c.hw()?;
-        c.warn_pending_effects("read_temperatures");
-        let r = hw.adapters.read_temperatures();
-        c.after_blocking()?;
-        let t = r.map_err(|e| hal_error("read_temperatures", &e))?;
-        let mut m = Map::new();
-        for (k, v) in [("internal", t.internal), ("external", t.external), ("ir", t.ir)] {
-            m.insert(k.into(), v.map(Dynamic::from_float).unwrap_or(Dynamic::UNIT));
-        }
-        m.insert("ir_glitch".into(), Dynamic::from_bool(t.ir_glitch));
-        Ok(m)
-    });
+    engine.register_fn("measure", move |r: Map, h: &str| measure(&c, r, h));
 
     // ---- records ----
     let c = ctx.clone();
@@ -1341,8 +1242,10 @@ fn build_engine(ctx: &Arc<ScriptCtx>) -> Engine {
         t => t,
     });
     let lim = &ctx.env.limits;
-    engine.set_max_operations(0); // our own per-stretch accounting (progress)
+    engine.set_max_operations(0); // counted by the progress callback
     engine.set_max_call_levels(lim.max_call_depth);
+    // (Rhai's release defaults; a debug build's are half of these.)
+    engine.set_max_expr_depths(64, 32);
     engine.set_max_string_size(lim.max_string_len);
     engine.set_max_array_size(lim.max_collection_len);
     engine.set_max_map_size(lim.max_collection_len);
@@ -1421,13 +1324,17 @@ impl ScriptError {
     }
 
     pub fn from_panic(p: Box<dyn std::any::Any + Send>) -> Self {
-        let msg = p
-            .downcast_ref::<&str>()
-            .map(|s| s.to_string())
-            .or_else(|| p.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "unknown panic".into());
+        let msg = panic_message(p);
         ScriptError::plain(format!("internal error (panic in a native function): {msg}"))
     }
+}
+
+/// What a caught panic says.
+pub(super) fn panic_message(p: Box<dyn std::any::Any + Send>) -> String {
+    p.downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".into())
 }
 
 // ---------------------------------------------------------------------------
@@ -1446,14 +1353,15 @@ pub(crate) struct Compiled {
 }
 
 impl Compiled {
-    /// Calls `handler(ev)`. Panics are caught.
-    pub fn call(&mut self, handler: &str, ev: Map) -> Result<(), ScriptError> {
+    /// Calls a handler. Panics are caught.
+    /// Calls a handler.
+    pub fn call(&mut self, handler: &str, args: Vec<Dynamic>) -> Result<(), ScriptError> {
         let opts = rhai::CallFnOptions::new()
             .eval_ast(true)
             .rewind_scope(true);
         let (engine, scope, ast) = (&self.engine, &mut self.scope, &self.run_ast);
         match catch_unwind(AssertUnwindSafe(|| {
-            engine.call_fn_with_options::<Dynamic>(opts, scope, ast, handler, (Dynamic::from_map(ev),))
+            engine.call_fn_with_options::<Dynamic>(opts, scope, ast, handler, args)
         })) {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(e)) => Err(ScriptError::from_rhai(&e)),
@@ -1492,7 +1400,7 @@ pub(crate) fn load(
         }
     }
     let mut scope = Scope::new();
-    ctx.begin_run("<top level>", None);
+    ctx.begin_run("<top level>", 0.0);
     match catch_unwind(AssertUnwindSafe(|| engine.run_ast_with_scope(&mut scope, &ast))) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => return Err(ScriptError::from_rhai(&e)),
@@ -1512,9 +1420,9 @@ pub(crate) fn load(
     }
     let decl = lock(&ctx.decl).clone();
     for (_, h) in &decl.events {
-        if !ctx.has_fn(h, 1) {
+        if !ctx.has_handler(h) {
             let msg = if lock(&ctx.fns).contains_key(h) {
-                format!("handler '{h}' must take exactly one parameter (ev)")
+                format!("handler '{h}' must take the parameter info (and at most {MAX_ARGS} more)")
             } else {
                 format!("handler '{h}' named in on(..) does not exist")
             };

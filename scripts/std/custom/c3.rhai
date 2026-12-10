@@ -53,7 +53,7 @@ fn c3_step(p) {
     #{ uv: (1.0 / m) * ((m * u).exp() - 1.0), integral: integral, integral2: integral2 }
 }
 
-fn handle_measured(ev) {
+fn handle_measured(info) {
     let r = c3_step(#{ growth: cycle.growth_rate, setpoint: c3.setpoint, kp: c3.kp,
                        ki: c3.ki, ki2: c3.ki2, integral: persist.integral,
                        integral2: persist.integral2 });

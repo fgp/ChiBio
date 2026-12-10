@@ -24,11 +24,14 @@ use chibio_clock::Signal;
 use rhai::{Dynamic, Map};
 use sha2::{Digest, Sha256};
 
-use super::engine::{Compiled, Declarations, EventSpec, ScriptCtx, ScriptError, load, var_error};
+use super::engine::{
+    Compiled, Declarations, EventSpec, ScriptCtx, ScriptError, load, panic_message, var_error,
+};
+use super::convert::json_to_dynamic;
 use super::timers::{EPS, Fire, Timers};
 use super::{Env, RuntimeEnv};
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -64,7 +67,7 @@ pub struct RestoreData {
     /// activation check.
     pub active: Vec<String>,
     /// Per script and handler: experiment time of its last run (of inactive
-    /// scripts too: `ev.first` / `ev.dt` survive a re-activation).
+    /// scripts too: `info.first` / `info.dt` survive a re-activation).
     pub last_runs: BTreeMap<String, BTreeMap<String, f64>>,
     /// Variable values to restore (persisted exports, options, desired
     /// outputs), written after ownership is taken. Unknown / invalid ones are
@@ -80,7 +83,7 @@ pub struct StartOptions {
     /// Restore (resume after a restart): state, timers, the active set.
     pub restore: Option<RestoreData>,
     /// The resume happened while the clock was unconfirmed: the first run of
-    /// every handler gets `ev.dt_reliable = false` and `ev.missed = 0`.
+    /// every handler gets `info.dt_reliable = false` and `info.missed = 0`.
     pub clock_unconfirmed: bool,
 }
 
@@ -89,27 +92,20 @@ struct SlotStatus {
     last_run: Option<HandlerRun>,
     /// Diagnostic: the last run failed (cleared by the next successful run).
     last_error: Option<ScriptErrorInfo>,
-    /// The current run's failure was reported already (by the monitor, at
-    /// its deadline): the run's end must not report it again.
-    reported: bool,
 }
 
 /// One script of the current run (shared by host, thread and monitor).
-struct Slot {
-    info: ScriptInfo,
-    ctx: Arc<ScriptCtx>,
+pub(super) struct Slot {
+    pub(super) info: ScriptInfo,
+    pub(super) ctx: Arc<ScriptCtx>,
     /// Lock order: `status` may be held while taking `timers`, never the
     /// reverse (an AB-BA deadlock froze the reactor process otherwise).
     /// `ctx.state` and `Timeline.base` may be taken while holding it.
-    timers: Mutex<Timers>,
+    pub(super) timers: Mutex<Timers>,
     status: Mutex<SlotStatus>,
     /// What the script thread is doing, for the monitor's liveness check
     /// Taken alone, never with another lock held.
     phase: Mutex<Phase>,
-    /// The monitor found the script overdue or stalled and marked its owner
-    /// unhealthy (outputs stop being renewed); cleared, with the health,
-    /// when the thread progresses again.
-    suspect: AtomicBool,
     /// The script is switched on. Checked by event delivery **under the
     /// target's `timers` lock** (an atomic, so no lock order is involved):
     /// deactivation clears it first, so no event can arrive after it.
@@ -123,12 +119,11 @@ struct Slot {
 /// The script thread's phase, with the monotonic time it began.
 #[derive(Clone, Copy, Debug)]
 enum Phase {
-    /// Between handlers: must not last longer than [`STALL`].
+    /// In a handler run, or between two: must not last longer than
+    /// `Limits::stall`.
     Busy(chibio_clock::MonoTime),
-    /// In a handler: the handler deadline applies.
-    Handler,
     /// Waiting for a timer due at this time (`None`: for an event, a resume
-    /// or a stop): must wake within [`STALL`] after it.
+    /// or a stop): must wake within `Limits::stall` after it.
     Waiting(Option<chibio_clock::MonoTime>),
     /// The thread ended.
     Ended,
@@ -155,7 +150,7 @@ impl Drop for EndGuard<'_> {
 }
 
 impl Slot {
-    fn is_active(&self) -> bool {
+    pub(super) fn is_active(&self) -> bool {
         self.active.load(Ordering::SeqCst)
     }
 }
@@ -189,8 +184,6 @@ pub struct ScriptHost {
     /// (owner key = script name).
     op: Mutex<()>,
     inner: Mutex<Inner>,
-    /// When the current pause began (`None`: not paused).
-    paused_at: Mutex<Option<chibio_clock::MonoTime>>,
     /// Tests: fail the n-th (0-based) thread spawn of the next `start`.
     #[cfg(test)]
     pub(super) fail_spawn: Mutex<Option<usize>>,
@@ -218,7 +211,6 @@ impl ScriptHost {
             env: Env::new(env),
             op: Mutex::new(()),
             inner: Mutex::new(Inner::default()),
-            paused_at: Mutex::new(None),
             #[cfg(test)]
             fail_spawn: Mutex::new(None),
         }
@@ -363,7 +355,6 @@ impl ScriptHost {
         // State, history, slots: all inactive.
         env.timeline.set(opts.t_exp);
         env.paused.store(false, Ordering::SeqCst);
-        *lock(&self.paused_at) = None;
         let mut slots = Vec::new();
         for (info, c) in compiled {
             let name = info.name.clone();
@@ -404,12 +395,10 @@ impl ScriptHost {
                 ctx: c.ctx.clone(),
                 timers: Mutex::new(timers),
                 phase: Mutex::new(Phase::Waiting(None)),
-                suspect: AtomicBool::new(false),
                 status: Mutex::new(SlotStatus {
                     state: ScriptState::Inactive,
                     last_run: None,
                     last_error: None,
-                    reported: false,
                 }),
                 active: AtomicBool::new(false),
                 compiled: Mutex::new(Some(c)),
@@ -551,8 +540,6 @@ impl ScriptHost {
             let mut st = lock(&slot.status);
             st.state = ScriptState::Idle;
             st.last_error = None;
-            st.reported = false;
-            slot.suspect.store(false, Ordering::SeqCst);
             *lock(&slot.timers) = timers;
             slot.active.store(true, Ordering::SeqCst);
         }
@@ -588,7 +575,7 @@ impl ScriptHost {
                 *lock(&slot.thread) = Some(h);
                 return Err(ControlError::InvalidState {
                     message: format!(
-                        "script '{}' is still stopping (a handler is in a blocking call); try again",
+                        "script '{}' is still stopping (it is in a HAL call); try again",
                         slot.info.name
                     ),
                 });
@@ -613,7 +600,6 @@ impl ScriptHost {
         let first = lock(&slot.timers).last_run.is_empty();
         let f = Fire {
             handler: handler.clone(),
-            period: None,
             now: self.env.timeline.exp_now(),
             scheduled: self.env.timeline.exp_now(),
             dt: 0.0,
@@ -621,11 +607,13 @@ impl ScriptHost {
             first,
             dt_reliable: true,
             event: None,
+            args: Vec::new(),
+            measured: None,
         };
         let ctx = &slot.ctx;
         ctx.set_check_mode(true);
-        ctx.begin_run(&handler, None);
-        let res = c.call(&handler, ev_map(&f));
+        ctx.begin_run(&handler, f.now);
+        let res = c.call(&handler, args_of(ctx, &f));
         let _ = ctx.end_run();
         ctx.set_check_mode(false);
         res.map_err(|e| ControlError::Script {
@@ -725,9 +713,8 @@ impl ScriptHost {
     /// reports the active set as it was (a clean shutdown resumes with it).
     /// Idempotent.
     ///
-    /// A handler inside a HAL call is waited for until the call returns. (On
-    /// a `VirtualClock`, a script inside a measurement needs time to advance:
-    /// stop with auto-advance on.)
+    /// A script thread inside a HAL call (a timed action) is waited for until
+    /// the call returns. Measurements in flight are cancelled, not waited for.
     pub fn stop(&self) {
         let _op = lock(&self.op);
         self.stop_locked();
@@ -753,6 +740,7 @@ impl ScriptHost {
             for s in g.slots.iter() {
                 s.ctx.request_stop();
                 self.env.store.release_all(&s.ctx.owner);
+                lock(&s.timers).cancel_measurements();
                 threads.extend(lock(&s.thread).take());
             }
             (threads, g.monitor.take(), g.slots.clone())
@@ -770,8 +758,7 @@ impl ScriptHost {
         }
     }
 
-    /// Waits until the threads of the inactive scripts have ended (a handler
-    /// inside a HAL call has to return first). For tests and clean shutdowns;
+    /// Waits until the threads of the inactive scripts have ended. For tests and clean shutdowns;
     /// `deactivate` itself never waits.
     #[cfg(test)]
     pub(crate) fn join_inactive(&self) {
@@ -798,33 +785,13 @@ impl ScriptHost {
 
     /// Pauses the run (device faulted / absent, HAL down): no new handler
     /// runs start; a run in progress finishes. State and timers are kept.
-    ///
-    /// Handler deadlines are suspended while paused: a handler blocked on the
-    /// HAL during the outage is not failed for overrunning; on `resume` its
-    /// deadline moves out by the length of the pause.
     pub fn pause(&self) {
-        let mut at = lock(&self.paused_at);
-        if at.is_none() {
-            *at = Some(self.env.clock.now());
-        }
         self.env.paused.store(true, Ordering::SeqCst);
     }
 
-    /// Ends a pause: due handlers run once (`ev.missed` counts the rest).
+    /// Ends a pause: due handlers run once (`info.missed` counts the rest).
     pub fn resume(&self) {
-        let paused_for = lock(&self.paused_at)
-            .take()
-            .map(|t| self.env.clock.now().saturating_duration_since(t));
         let g = lock(&self.inner);
-        // Before `paused` is cleared, so the monitor cannot see a deadline
-        // that passed during the pause.
-        if let Some(d) = paused_for {
-            for s in g.slots.iter() {
-                if let Some(dl) = lock(&s.ctx.run).deadline.as_mut() {
-                    *dl = *dl + d;
-                }
-            }
-        }
         self.env.paused.store(false, Ordering::SeqCst);
         for s in g.slots.iter() {
             s.ctx.wake.raise();
@@ -995,17 +962,17 @@ fn build_timers(
                 }
             }
             for s in saved {
-                if s.period_s.is_none() && c.ctx.has_fn(&s.handler, 1) {
+                if s.period_s.is_none() && c.ctx.has_handler(&s.handler) {
                     match &s.event {
                         // A queued event, still subscribed with this handler.
                         Some(e) => {
                             if c.decl.events.iter().any(|(spec, h)| {
                                 h == &s.handler && matches!(spec, EventSpec::Event(n) if n == e)
                             }) {
-                                t.add_event(&s.handler, e, s.next_due_exp_s);
+                                t.add_event(&s.handler, e, s.next_due_exp_s, s.args.clone());
                             }
                         }
-                        None => t.add(&s.handler, None, s.next_due_exp_s),
+                        None => t.add_after(&s.handler, s.next_due_exp_s, s.args.clone()),
                     }
                 }
             }
@@ -1034,8 +1001,9 @@ fn build_timers(
 
 /// Switches a script off: `active` is cleared first (event delivery checks
 /// it under the `timers` lock), the stop flag ends a running handler,
-/// ownership is released (outputs go safe), pending one-shots, queued events
-/// and the completions of in-flight timed actions are dropped. `state` and
+/// ownership is released (outputs go safe), pending one-shots, queued events,
+/// the completions of in-flight timed actions and the results of measurements
+/// are dropped. `state` and
 /// exports stay. Never waits for the script thread. Returns whether the
 /// script was active.
 fn deactivate_slot(env: &Env, slot: &Slot, by: &str) -> bool {
@@ -1048,7 +1016,9 @@ fn deactivate_slot(env: &Env, slot: &Slot, by: &str) -> bool {
     {
         let mut st = lock(&slot.status);
         st.state = ScriptState::Inactive;
-        lock(&slot.timers).timers.clear();
+        let mut t = lock(&slot.timers);
+        t.timers.clear();
+        t.cancel_measurements();
     }
     if let Some(hw) = &env.hardware {
         let name = &slot.info.name;
@@ -1147,11 +1117,7 @@ fn script_thread(
                     run_handler(&env, &slot, &all, &mut c, f, &monitor)
                 }));
                 if let Err(p) = r {
-                    let msg = p
-                        .downcast_ref::<&str>()
-                        .map(|s| s.to_string())
-                        .or_else(|| p.downcast_ref::<String>().cloned())
-                        .unwrap_or_default();
+                    let msg = panic_message(p);
                     slot.ctx.end_run();
                     lock(&slot.ctx.state).rollback();
                     let e = ScriptError { message: format!("panic in the runtime: {msg}"), line: None, column: None };
@@ -1168,16 +1134,32 @@ fn script_thread(
     *lock(&slot.compiled) = Some(c);
 }
 
-fn ev_map(f: &Fire) -> Map {
+/// The arguments of the handler: `info` and what it was sent, as many as it
+/// takes.
+fn args_of(ctx: &ScriptCtx, f: &Fire) -> Vec<Dynamic> {
+    let mut args = vec![Dynamic::from_map(info_map(f))];
+    match &f.measured {
+        Some(m) => args.push(Dynamic::from_map(m.result.clone())),
+        None => args.extend(f.args.iter().map(json_to_dynamic)),
+    }
+    args.resize(ctx.handler_arity(&f.handler, args.len()), Dynamic::UNIT);
+    args
+}
+
+fn info_map(f: &Fire) -> Map {
     let mut m = Map::new();
     m.insert("handler".into(), Dynamic::from(f.handler.clone()));
-    m.insert("now".into(), Dynamic::from_float(f.now));
+    // When it happened.
+    m.insert("time".into(), Dynamic::from_float(f.scheduled));
+    if let Some(r) = &f.measured {
+        m.insert("error".into(), r.error.clone().map_or(Dynamic::UNIT, Dynamic::from));
+        return m;
+    }
     if let Some(e) = &f.event {
         // A named event (docs/controlscripts.md, "Event sources"): no timer fields.
         let source = e.split_once('.').map_or("", |(s, _)| s);
         m.insert("event".into(), Dynamic::from(e.clone()));
         m.insert("source".into(), Dynamic::from(source.to_string()));
-        m.insert("time".into(), Dynamic::from_float(f.scheduled));
         return m;
     }
     m.insert("scheduled".into(), Dynamic::from_float(f.scheduled));
@@ -1190,7 +1172,13 @@ fn ev_map(f: &Fire) -> Map {
 
 /// Queues event `name` (full name) at experiment time `time` for each of
 /// `target`'s handlers subscribed to it; whether there was one.
-fn deliver_into(t: &mut Timers, target: &Slot, name: &str, time: f64) -> bool {
+fn deliver_into(
+    t: &mut Timers,
+    target: &Slot,
+    name: &str,
+    time: f64,
+    args: &[serde_json::Value],
+) -> bool {
     // Events for an inactive script are dropped (docs/design.md, "Lifecycle of experiments and scripts").
     // The caller holds `target`'s `timers` lock, which deactivation takes
     // after clearing the flag: nothing can arrive after it.
@@ -1208,7 +1196,7 @@ fn deliver_into(t: &mut Timers, target: &Slot, name: &str, time: f64) -> bool {
                     ));
                 }
             }
-            t.add_event(h, name, time);
+            t.add_event(h, name, time, args.to_vec());
             any = true;
         }
     }
@@ -1217,12 +1205,12 @@ fn deliver_into(t: &mut Timers, target: &Slot, name: &str, time: f64) -> bool {
 
 /// Publishes event `name` outside a script's commit (completion events):
 /// each subscriber's queue is updated on its own.
-fn publish(all: &[Arc<Slot>], name: &str, time: f64) {
+fn publish(all: &[Arc<Slot>], name: &str, time: f64, args: &[serde_json::Value]) {
     for target in all {
         if !target.is_active() || target.ctx.stopped() {
             continue;
         }
-        let any = deliver_into(&mut lock(&target.timers), target, name, time);
+        let any = deliver_into(&mut lock(&target.timers), target, name, time, args);
         if any {
             target.ctx.wake.raise();
         }
@@ -1240,6 +1228,7 @@ fn start_actions(env: &Env, slot: &Slot, all: &[Arc<Slot>], actions: Vec<super::
             script: script.clone(),
             ns: a.ns.clone(),
             done: a.done.clone(),
+            args: a.args.clone(),
             requested: a.duration.as_secs_f64(),
         });
         if let Err(e) = hw.adapters.start_action(&slot.ctx.owner, &a.action, a.duration, tag) {
@@ -1247,7 +1236,7 @@ fn start_actions(env: &Env, slot: &Slot, all: &[Arc<Slot>], actions: Vec<super::
             let what = if matches!(a.action, chibio_api::hal::TimedAction::Pump { .. }) { "pump_run" } else { "pulse" };
             slot.ctx.log_error_now(&format!("{what} on {}: {e}", a.ns));
             if let Some(d) = &a.done {
-                publish(all, &format!("{script}.{d}"), env.timeline.exp_now());
+                publish(all, &format!("{script}.{d}"), env.timeline.exp_now(), &a.args);
             }
         }
     }
@@ -1266,7 +1255,7 @@ fn finish_action(all: &[Arc<Slot>], p: &super::PendingAction, reason: &str, ran:
         }
     }
     if let Some(d) = &p.done {
-        publish(all, &format!("{}.{d}", p.script), time);
+        publish(all, &format!("{}.{d}", p.script), time, &p.args);
     }
 }
 
@@ -1328,18 +1317,14 @@ fn completion_thread(env: Arc<Env>, all: Arc<Vec<Arc<Slot>>>, stop: Arc<AtomicBo
 }
 
 fn run_handler(
-    env: &Env,
-    slot: &Slot,
+    env: &Arc<Env>,
+    slot: &Arc<Slot>,
     all: &[Arc<Slot>],
     c: &mut Compiled,
     f: Fire,
     monitor: &Monitor,
 ) {
     let ctx = &slot.ctx;
-    let len = match f.period {
-        Some(p) => Duration::from_secs_f64(p),
-        None => env.limits.after_deadline,
-    };
     let start = env.clock.now();
     let started = env.clock.wall();
     lock(&slot.status).state = ScriptState::InHandler {
@@ -1347,14 +1332,11 @@ fn run_handler(
         since: started,
     };
     lock(&ctx.state).begin();
-    ctx.begin_run(&f.handler, Some((start + len, len)));
-    monitor.sig.raise();
-
-    slot.set_phase(Phase::Handler, monitor);
-    let res = c.call(&f.handler, ev_map(&f));
+    ctx.begin_run(&f.handler, f.now);
+    slot.set_phase(Phase::Busy(start), monitor);
+    let res = c.call(&f.handler, args_of(ctx, &f));
     slot.set_phase(Phase::Busy(env.clock.now()), monitor);
     let effects = ctx.end_run();
-    monitor.sig.raise(); // the run no longer has a deadline
     let self_deactivate = effects.deactivate;
     // A run's effects apply together, and only if it succeeds: the state
     // (checked first), the device-variable writes (all or nothing, one store
@@ -1380,7 +1362,7 @@ fn run_handler(
         // With events to publish, every script's timers are locked (in slot
         // order, as `shift_exp_time` does), so the publication is atomic
         // with this commit for `snapshot`.
-        let me = all.iter().position(|s| std::ptr::eq(&**s, slot));
+        let me = all.iter().position(|s| Arc::ptr_eq(s, slot));
         let publish = !effects.emits.is_empty() && me.is_some();
         let mut ts: Vec<MutexGuard<'_, Timers>> = if publish {
             all.iter().map(|s| lock(&s.timers)).collect()
@@ -1391,16 +1373,17 @@ fn run_handler(
         lock(&ctx.state)
             .commit(env.limits.max_state_bytes)
             .map_err(ScriptError::plain)?;
-        let (exp, mono) = (env.timeline.exp_now(), env.clock.now());
-        for (h, d, at) in effects.afters {
-            ts[own].add(&h, None, exp - (mono - at).as_secs_f64() + d);
+        // One-shots and events count from the start of the run, as `now()` does.
+        let exp = env.timeline.exp_now() - (env.clock.now() - start).as_secs_f64();
+        for a in effects.afters {
+            ts[own].add_after(&a.name, exp + a.delay_s, a.args);
         }
         let mut woken = Vec::new();
         if publish {
-            for (name, d, at) in &effects.emits {
-                let time = exp - (mono - *at).as_secs_f64() + d;
+            for e in &effects.emits {
+                let time = exp + e.delay_s;
                 for (k, target) in all.iter().enumerate() {
-                    if deliver_into(&mut ts[k], target, name, time) {
+                    if deliver_into(&mut ts[k], target, &e.name, time, &e.args) {
                         woken.push(k);
                     }
                 }
@@ -1419,6 +1402,11 @@ fn run_handler(
     if ok && !effects.actions.is_empty() {
         start_actions(env, slot, all, effects.actions);
     }
+    if ok && !self_deactivate {
+        for req in effects.measurements {
+            super::measure::start(env, slot, req);
+        }
+    }
     if ok && self_deactivate {
         // The run's state is committed: now the script switches itself off.
         deactivate_slot(env, slot, "self");
@@ -1433,13 +1421,9 @@ fn run_handler(
         }
         Err(e) => {
             lock(&ctx.state).rollback();
-            if ctx.stopped() && !ctx.deadline_hit.load(Ordering::SeqCst) {
-                // A stop interrupted the run: not a failure.
-            } else {
-                let reported = std::mem::take(&mut lock(&slot.status).reported);
-                if !reported {
-                    report_failure(env, slot, &f.handler, &e);
-                }
+            // (A stop that interrupted the run is not a failure.)
+            if !ctx.stopped() {
+                report_failure(env, slot, &f.handler, &e);
             }
         }
     }
@@ -1452,7 +1436,6 @@ fn run_handler(
     {
         let mut st = lock(&slot.status);
         st.last_run = Some(run.clone());
-        st.reported = false;
         if slot.is_active() {
             st.state = ScriptState::Idle;
         }
@@ -1460,15 +1443,12 @@ fn run_handler(
     env.recorder.run_finished(&slot.info.name, &run);
 }
 
-/// The monitor: watches the script threads. A run over its deadline ends
-/// itself at its next runtime call (see `ScriptCtx::check_deadline`); the
-/// monitor additionally reports it at once, so the UI shows it even while the
-/// thread is blocked in a native call, and marks the owner unhealthy for as
-/// long as the run has not returned (the outputs are then no longer renewed
-/// and the HAL's lease and TTL make them safe; they are re-applied when the
-/// run returns). A thread that cannot be cancelled, i.e. still inside the run
-/// `stall` after its deadline, or without progress outside a handler for
-/// `stall`, is wedged: `Env::wedged` is called (the process restarts).
+/// The monitor: watches the script threads. One without progress for `stall`
+/// (in a handler run, which ends itself much earlier unless it hangs in a
+/// native call; or busy or late for a timer outside of one) is wedged: the
+/// owner is marked unhealthy (its outputs are then no longer renewed and the
+/// HAL's lease and TTL make them safe) and `Env::wedged` is called (the process
+/// restarts).
 fn monitor_thread(
     env: Arc<Env>,
     slots: Arc<Vec<Arc<Slot>>>,
@@ -1495,79 +1475,33 @@ fn monitor_thread(
             if !s.is_active() || s.ctx.stopped() {
                 continue;
             }
-            // The run's deadline (suspended while paused).
-            let mut suspect = false;
-            let mut wedge: Option<String> = None;
-            // Read under the run lock, acted on after it is released
-            // (`status` is never taken inside `run`).
-            let (overdue, handler) = {
-                let r = lock(&s.ctx.run);
-                let paused = env.paused.load(Ordering::SeqCst);
-                let od = r.deadline.filter(|_| !paused).map(|d| {
-                    let msg = format!(
-                        "handler '{}' exceeded its deadline of {} s",
-                        r.handler,
-                        r.deadline_len.as_secs_f64()
-                    );
-                    (d, msg)
-                });
-                (od, r.handler.clone())
-            };
-            if let Some((d, msg)) = overdue {
-                if now >= d {
-                    suspect = true;
-                    s.ctx.deadline_hit.store(true, Ordering::SeqCst);
-                    let first = !std::mem::replace(&mut lock(&s.status).reported, true);
-                    if first {
-                        let e = ScriptError { message: msg.clone(), line: None, column: None };
-                        report_failure(&env, s, &handler, &e);
-                    }
-                    if now >= d + stall {
-                        wedge = Some(format!("{msg} and cannot be terminated"));
-                    } else {
-                        consider(d + stall);
-                    }
-                } else {
-                    consider(d);
-                }
-            }
-            // Liveness of the script thread outside handlers.
             let phase = *lock(&s.phase);
-            let limit = match phase {
-                Phase::Ended => {
-                    wedge.get_or_insert_with(|| "the script thread ended unexpectedly".to_string());
+            let why = match phase {
+                Phase::Waiting(None) => None,
+                Phase::Ended => Some("the script thread ended unexpectedly".to_string()),
+                Phase::Busy(t) | Phase::Waiting(Some(t)) if now < t + stall => {
+                    consider(t + stall);
                     None
                 }
-                Phase::Busy(since) => Some(since + stall),
-                Phase::Waiting(Some(due)) => Some(due + stall),
-                Phase::Waiting(None) | Phase::Handler => None,
+                Phase::Busy(_) | Phase::Waiting(Some(_)) => Some(format!(
+                    "the script thread made no progress for {} s ({phase:?})",
+                    stall.as_secs_f64()
+                )),
             };
-            if let Some(l) = limit {
-                if now >= l {
-                    wedge.get_or_insert_with(|| {
-                        format!("the script thread made no progress for {} s ({phase:?})", stall.as_secs())
-                    });
-                } else {
-                    consider(l);
-                }
-            }
-            if let Some(msg) = wedge {
-                suspect = true;
-                if !wedged[k] {
+            match why {
+                Some(msg) if !wedged[k] => {
                     wedged[k] = true;
+                    let handler = lock(&s.ctx.run).handler.clone();
                     let e = ScriptError { message: format!("script wedged: {msg}"), line: None, column: None };
                     report_failure(&env, s, &handler, &e);
                     env.health.set_healthy(&s.ctx.owner, false);
                     (env.wedged)(&format!("script {}: {msg}", s.info.name));
                 }
-            }
-            if suspect {
-                if !s.suspect.swap(true, Ordering::SeqCst) {
-                    env.health.set_healthy(&s.ctx.owner, false);
+                None if wedged[k] => {
+                    wedged[k] = false;
+                    env.health.set_healthy(&s.ctx.owner, true);
                 }
-            } else if s.suspect.swap(false, Ordering::SeqCst) {
-                wedged[k] = false;
-                env.health.set_healthy(&s.ctx.owner, true);
+                _ => {}
             }
         }
         env.clock.wait_until(earliest, Some(&m.sig));

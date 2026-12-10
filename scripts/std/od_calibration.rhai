@@ -8,7 +8,7 @@
 //      temperatures itself; the thermostat must be active, else the wait
 //      does not finish and the user cancels by deactivating the script),
 //   2. measures like `cycle` does (stirrer off for 5 s, then 4 laser
-//      readings, `measure_od_raw`) every `interval_s`, the stirrer on at
+//      readings) every `interval_s`, the stirrer on at
 //      `stir_level` in between,
 //   3. decides by itself when the readings have settled (below), computes
 //      the `zero` (the raw reading that maps to `true_od` by the legacy
@@ -97,6 +97,7 @@ option("stir_level", #{ min: 0.0, max: 1.0, default: 0.5, label: "Stirring level
 
 const TICK_S = 5.0;
 const SETTLE_S = 5.0;           // stirrer off before a measurement (as in cycle)
+const MEASURE_MAX_S = 60.0;     // a measurement that takes longer is lost
 const READINGS = 4;             // laser readings per measurement (legacy)
 const ZERO_MIN = 0.0;
 const ZERO_MAX = 100000.0;
@@ -106,7 +107,8 @@ on(every(TICK_S), "handle_tick");
 persist.zero = 0.0;
 persist.calibrated = false;
 state.phase = "";               // "" | "waiting" | "measuring"
-state.busy = false;             // a measurement is under way
+state.busy = false;             // a measurement is under way (the stirrer is off)
+state.measuring = false;        // the laser readings have been started
 state.sample_start = 0.0;
 state.next_t = 0.0;
 state.count = 0;                // readings taken since the temperature settled
@@ -201,6 +203,7 @@ fn pct(x) { "" + ((x * 10000.0).round() / 100.0) + " %" }
 fn enter_waiting() {
     state.phase = "waiting";
     state.busy = false;
+    state.measuring = false;
     state.count = 0;
     state.raws = [];
     state.times = [];
@@ -213,8 +216,13 @@ fn enter_waiting() {
     hw.stir.level = od_calibration.stir_level;
 }
 
-fn handle_tick(ev) {
-    if state.busy { return; }
+fn handle_tick(info) {
+    if state.busy {
+        if now() < state.sample_start + SETTLE_S + MEASURE_MAX_S { return; }
+        // The reading never came (e.g. the reactor process was restarted): again.
+        log_warn("od_calibration: a measurement was lost");
+        end_sample();
+    }
     if !thermostat.thermalized {
         if state.phase != "waiting" { enter_waiting(); }
         return;
@@ -235,24 +243,35 @@ fn handle_tick(ev) {
     on(after(SETTLE_S), "handle_sample");
 }
 
-fn handle_sample(ev) {
+fn handle_sample(info) {
+    // Not a leftover of a sample that was given up.
+    if !state.busy || now() < state.sample_start + SETTLE_S - 0.05 { return; }
     if !thermostat.thermalized {      // the temperature left the tolerance: start over
         enter_waiting();
         return;
     }
-    let raw = ();
-    try {
-        raw = measure_od_raw(READINGS);
-    } catch (e) {
-        log_error("od_calibration: measurement failed: " + e);
-        state.busy = false;
-        hw.stir.level = od_calibration.stir_level;
-        state.next_t = state.sample_start + od_calibration.interval_s;
-        return;
-    }
+    state.measuring = true;
+    measure(#{ od: READINGS }, "handle_measured");
+}
+
+// The sample is over: stirrer on, the next one is due an interval after its start.
+fn end_sample() {
     state.busy = false;
+    state.measuring = false;
     hw.stir.level = od_calibration.stir_level;
     state.next_t = state.sample_start + od_calibration.interval_s;
+}
+
+fn handle_measured(info, result) {
+    if !state.measuring { return; }   // the result of a sample that was given up
+    end_sample();
+    if info.error != () {
+        log_error("od_calibration: measurement failed: " + info.error);
+        return;
+    }
+    let sum = 0.0;
+    for r in result.od { sum += r; }
+    let raw = sum / READINGS;
     let n_min = od_calibration.n_min;
     state.raws.push(raw);
     state.times.push(now());

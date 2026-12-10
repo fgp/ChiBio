@@ -14,8 +14,10 @@ export("target", #{ unit: "°C", min: 0.0, max: 50.0, default: 33.0, writable: t
 own(["heater"]);
 on(every(30.0), "control");
 state.integral = 0.0;
-fn control(ev) {
-    let t = read_temperatures();
+fn control(info) { measure(#{ temperatures: true }, "measured"); }
+fn measured(info, result) {
+    if info.error != () { throw info.error; }
+    let t = result.temperatures;
     if t.ir == () { throw "IR thermometer did not answer"; }
     let e = thermostat.target - t.ir;
     let p = if e.abs() < 2.0 { 0.25 * e } else { 0.5 * e };
@@ -30,11 +32,17 @@ export("od", #{ default: 0.0, record: true });
 option("fail", #{ default: false });
 on(every(60.0), "cycle");
 state.cycles = 0;
-fn cycle(ev) {
+fn cycle(info) {
     if cycle.fail { throw "asked to fail"; }
     hw.stir.level = 0.0;
-    test_block(5.0);
-    cycle.od = measure_od_raw(4);
+    on(after(5.0), "settled");
+}
+fn settled(info) { measure(#{ od: 4 }, "measured"); }
+fn measured(info, result) {
+    if info.error != () { throw info.error; }
+    let sum = 0.0;
+    for r in result.od { sum += r; }
+    cycle.od = sum / 4.0;
     record(#{ od: cycle.od });
     hw.pump1.rate = 0.05;
     hw.pump2.rate = 0.27;
@@ -162,7 +170,7 @@ fn standard_scripts_against_hal_core_and_simulator() {
     assert!(s.host.status()[0].last_error.is_none());
     let runs = s.rec.runs("thermostat").len();
     s.run_for(120.0);
-    assert_eq!(s.rec.runs("thermostat").len(), runs + 4);
+    assert_eq!(s.rec.runs("thermostat").len(), runs + 8); // a tick and a result every 30 s
     // The next successful run clears the diagnostic.
     s.store
         .write("cycle.fail", Value::Bool(false), Writer::Api)

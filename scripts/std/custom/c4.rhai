@@ -34,7 +34,7 @@ fn c4_step(p) {
     #{ uv: 0.001 * x.exp() }
 }
 
-fn handle_measured(ev) {
+fn handle_measured(info) {
     let timept = c4.start + persist.n;
     persist.n += 1;
     let r = c4_step(#{ timept: timept, rategain: c4.rategain });

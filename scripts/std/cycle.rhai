@@ -11,11 +11,11 @@
 //                previous pump-out (if stirring is on).
 //              Start: stir off; emit `started`; `handle_settled` after 5 s
 //              (the liquid settles).
-//   `handle_settled`: 1. OD = the mean of the ODs of 4 laser readings, as
-//                 legacy (`measure_od_readings(4)`; `od_from_raw` per
-//                 reading: the experiment's `od_calibration.zero` and
-//                 `hw.od.cal_a` / `hw.od.cal_b`),
-//                 temperatures, FP1..FP3 for the enabled ones
+//   `handle_settled`: measures: 4 laser readings, temperatures, FP1..FP3
+//              for the enabled ones
+//   `handle_measured`: 1. OD = the mean of the ODs of the 4 readings, as
+//                 legacy (`od_from_raw` per reading: the experiment's
+//                 `od_calibration.zero` and `hw.od.cal_a` / `hw.od.cal_b`)
 //              2. regulation (mode turbidostat / chemostat): pump1 / pump2
 //                 rates
 //              3. emit `measured` (the light and custom programs react)
@@ -75,7 +75,7 @@
 // State: cycles, integral, integral2, last_od, have_last, p1_hist, zz_target,
 //   zz_switch; the running cycle: started (its number), ev_dt (time since
 //   the previous cycle's start), ev_dt_reliable, start_t, dt_ok (no
-//   unreliable tick since start_t), cycle_ended, mixed_since (when stirring
+//   unreliable tick since start_t), measuring, cycle_ended, mixed_since (when stirring
 //   resumed), delay_warned.
 //
 // Legacy quirks kept (see tests/fixtures/README.md):
@@ -93,7 +93,7 @@
 //     reliable after a resume) or a large gap (> 3 periods, e.g. downtime),
 //     pump1 is 0 for that cycle and the zigzag growth-rate estimator skips
 //     its update. Integrators are untouched.
-//   * The zigzag growth estimate scales with the real `ev.dt` (3600 / dt)
+//   * The zigzag growth estimate scales with the real `info.dt` (3600 / dt)
 //     instead of a fixed 60 per hour.
 //   * Legacy crashes are fixed: volume <= 0 gives pump1 = 0 (and the option
 //     has min 1); `pastpumping` with fewer than 10 history entries sums what
@@ -210,6 +210,7 @@ state.ev_dt = 0.0;             // time since the previous cycle's start (0: unkn
 state.ev_dt_reliable = false;
 state.start_t = -1.0;          // when the running / last cycle started (-1: none yet)
 state.dt_ok = true;            // no tick with an unreliable dt since start_t
+state.measuring = false;       // the running cycle's measurement has been started
 state.cycle_ended = 0.0;       // expected end of the running cycle (0: ended)
 state.mixed_since = -1.0e9;    // when stirring resumed after the last pump-out
 state.delay_warned = false;    // the due cycle's delay was logged
@@ -342,31 +343,21 @@ fn regulate_od(i) {
 // The cycle
 // ---------------------------------------------------------------------------
 
-// One FP measurement (legacy MeasureFP for FP<k>); a helper to keep nesting
-// shallow. Returns the values to write; nothing is written here.
-fn measure_fp_k(k) {
+// The request for one FP measurement (legacy MeasureFP for FP<k>).
+fn fp_request(k) {
     let p = "fp" + k + "_";
     let e2 = cycle[p + "emit2_band"];
     let bands = [cycle[p + "base_band"], cycle[p + "emit1_band"]];
     if e2 != "OFF" { bands.push(e2); }
-    let r = measure_fp(cycle[p + "led"], bands, cycle[p + "gain"]);
-    #{ p: p, base: r.base, emit1: r.emit[0], emit2: if e2 != "OFF" { r.emit[1] } else { 0.0 } }
+    #{ led: cycle[p + "led"], bands: bands, gain: cycle[p + "gain"] }
 }
 
-// All enabled FP measurements first, then the writes: a write before the
-// next (blocking) measure_fp() would trigger the runtime's "writes take
-// effect only when the handler returns" warning on every cycle with two or
-// more FP channels.
-fn measure_fps() {
-    let results = [];
-    for k in 1..4 {
-        if cycle["fp" + k + "_enabled"] { results.push(measure_fp_k(k)); }
-    }
-    for r in results {
-        cycle[r.p + "base"] = r.base;
-        cycle[r.p + "emit1"] = r.emit1;
-        cycle[r.p + "emit2"] = r.emit2;
-    }
+// Exports the result `m` of FP<k>.
+fn export_fp(k, m) {
+    let p = "fp" + k + "_";
+    cycle[p + "base"] = m.base;
+    cycle[p + "emit1"] = m.emit[0];
+    cycle[p + "emit2"] = if m.emit.len() > 1 { m.emit[1] } else { 0.0 };   // emit2_band "OFF"
 }
 
 fn restore_stir() {
@@ -436,12 +427,12 @@ fn record_cycle(od, p1, p2) {
     record(row);
 }
 
-fn handle_tick(ev) {
-    if !ev.dt_reliable { state.dt_ok = false; }   // a resume with an unknown gap
-    // The current time, not `ev.scheduled`: after a pause or outage the first tick runs once
+fn handle_tick(info) {
+    if !info.dt_reliable { state.dt_ok = false; }   // a resume with an unknown gap
+    // The current time, not `info.scheduled`: after a pause or outage the first tick runs once
     // with its old due time, and a cycle started with that would have `cycle_ended` already in
     // the past and start twice. (Ticks run at most a little late, so the 5 s grid is unaffected.)
-    let t = ev.now;
+    let t = now();
     if state.start_t >= 0.0 && t - state.start_t < PERIOD - TICK_S / 2.0 { return; }   // not due
     let why = "";
     if t < state.cycle_ended {
@@ -459,7 +450,7 @@ fn handle_tick(ev) {
     start_cycle(t);
 }
 
-fn check_calibrated(ev) {
+fn check_calibrated(info) {
     if !od_calibration.calibrated {
         throw "OD not calibrated in this experiment: run the calibration first";
     }
@@ -498,28 +489,40 @@ fn start_cycle(t) {
     state.dt_ok = true;
     state.delay_warned = false;
     state.start_t = t;
+    state.measuring = false;
     state.cycle_ended = t + SETTLE_S + MEASURE_MAX_S + END_SLACK_S;
     emit("started");
     on(after(SETTLE_S), "handle_settled");   // let the liquid settle
 }
 
-fn handle_settled(ev) {
+fn handle_settled(info) {
     // After a pause or an outage, the tick may start a new cycle before the
     // interrupted one's handle_settled runs: that one is out of date.
-    if ev.now < state.start_t + SETTLE_S - 0.5 { return; }
+    if now() < state.start_t + SETTLE_S - 0.5 { return; }
+    let fp = #{};
+    for k in 1..4 {
+        if cycle["fp" + k + "_enabled"] { fp["fp" + k] = fp_request(k); }
+    }
+    // (The temperatures refresh hw.temp.*, which is recorded with every sample.)
+    measure(#{ od: 4, temperatures: true, fp: fp }, "handle_measured");
+    state.measuring = true;
+}
+
+fn handle_measured(info, result) {
+    if !state.measuring { return; }        // the measurement of a cycle that was given up
+    state.measuring = false;
     let n = state.started;
-    let od = 0.0;
-    try {
-        od = od_of_readings(measure_od_readings(4));
-        read_temperatures();   // refreshes hw.temp.* (recorded with every sample)
-        measure_fps();
-    } catch (e) {
-        log_error("cycle " + n + ": measurement failed, pump1 stopped: " + e);
+    if info.error != () {
+        log_error("cycle " + n + ": measurement failed, pump1 stopped: " + info.error);
         hw.pump1.rate = 0.0;
         restore_stir();
         state.cycle_ended = 0.0;
         return;
     }
+    for k in 1..4 {
+        if ("fp" + k) in result.fp { export_fp(k, result.fp["fp" + k]); }
+    }
+    let od = od_of_readings(result.od);
     cycle.od = od;
 
     let p1 = 0.0;
@@ -557,11 +560,11 @@ fn handle_settled(ev) {
     }
 }
 
-fn handle_pumpout_done(ev) {
+fn handle_pumpout_done(info) {
     on(after(0.5), "handle_pumped_out");     // legacy +0.5 s before stirring again
 }
 
-fn handle_pumped_out(ev) {
+fn handle_pumped_out(info) {
     emit("pumped_out");
     if state.started == persist.cycles {       // (not a newer cycle's settle)
         restore_stir();

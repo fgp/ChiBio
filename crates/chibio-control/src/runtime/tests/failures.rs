@@ -3,7 +3,7 @@
 use super::*;
 
 const STEADY: &str = r#"own(["stir"]); on(every(10.0), "run"); state.n = 0;
-fn run(ev) { state.n += 1; hw.stir.level = 0.5; }"#;
+fn run(info) { state.n += 1; hw.stir.level = 0.5; }"#;
 
 /// The script is still active, still owns `ns` and is healthy; its last run
 /// failed with a message containing `want`.
@@ -20,7 +20,7 @@ fn assert_last_run_failed_but_active(h: &H, script: &str, ns: &str, want: &str) 
 fn runaway_script_keeps_running_others_carry_on() {
     let h = harness();
     h.run(&[
-        ("bad", r#"own(["heater"]); on(every(10.0), "run"); fn run(ev) { hw.heater.duty = 0.5; loop {} }"#),
+        ("bad", r#"own(["heater"]); on(every(10.0), "run"); fn run(info) { hw.heater.duty = 0.5; loop {} }"#),
         ("good", STEADY),
     ]);
     assert!(h.errors("bad")[0].contains("too many operations"), "{:?}", h.errors("bad"));
@@ -36,49 +36,33 @@ fn runaway_script_keeps_running_others_carry_on() {
 }
 
 #[test]
-fn hung_handler_is_terminated_at_its_deadline_and_runs_again() {
+fn a_run_that_takes_too_long_fails_and_runs_again() {
     let h = harness();
     h.run(&[
-        ("hung", r#"own(["heater"]); on(every(30.0), "run"); state.x = 0;
-                    fn run(ev) { hw.heater.duty = 0.2; state.x = 1; test_block(3600.0); }"#),
+        ("slow", r#"own(["heater"]); on(every(30.0), "run"); state.x = 0;
+                    fn run(info) { hw.heater.duty = 0.2; state.x = 1; test_block(15.0); }"#),
         ("good", STEADY),
     ]);
-    h.adv(29.0);
-    assert!(!h.failed("hung"));
-    assert!(h.healthy("hung"));
-    h.adv(1.0);
-    assert_last_run_failed_but_active(&h, "hung", "heater", "exceeded its deadline of 30 s");
-    assert_eq!(h.state("hung")["x"], 0); // rolled back
-    assert_eq!(h.state("good")["n"], 4);
+    h.adv(16.0);
+    assert_last_run_failed_but_active(&h, "slow", "heater", "ran longer than 10 s");
+    assert_eq!(h.state("slow")["x"], 0); // rolled back
+    assert_eq!(h.f("hw.heater.duty"), 0.0);
     // Invoked again at its next timer.
-    h.adv(31.0);
-    assert_eq!(h.errors("hung").len(), 2, "{:?}", h.errors("hung"));
-    assert_eq!(h.state("good")["n"], 7);
+    h.adv(30.0);
+    assert_eq!(h.errors("slow").len(), 2, "{:?}", h.errors("slow"));
+    assert_eq!(h.state("good")["n"], 5);
     assert!(h.wedged.lock().unwrap().is_empty());
 }
 
-/// A handler blocked while the run is paused (HAL down) is not failed for
-/// overrunning; its deadline moves out by the length of the pause.
+/// The time limit also ends a run that only computes.
 #[test]
-fn handler_deadlines_are_suspended_while_paused() {
-    let h = harness();
-    h.run(&[(
-        "hung",
-        r#"own(["heater"]); on(every(30.0), "run"); state.x = 0;
-           fn run(ev) { hw.heater.duty = 0.2; state.x = 1; test_block(3600.0); }"#,
-    )]);
-    h.adv(10.0);
-    h.host.pause();
-    h.adv(100.0);
-    assert!(!h.failed("hung"), "{:?}", h.status("hung").last_error);
-    h.host.resume();
-    h.settle();
-    // 20 s of the 30 s were left when the pause began: they run from here.
-    h.adv(19.0);
-    assert!(!h.failed("hung"));
-    h.adv(1.0);
-    assert_last_run_failed_but_active(&h, "hung", "heater", "exceeded its deadline of 30 s");
+fn a_run_that_computes_too_long_fails() {
+    let limits = Limits { max_run: Duration::ZERO, ..Limits::default() };
+    let h = harness_with(limits, true);
+    h.run(&[("w", r#"on(every(10.0), "run"); fn run(info) { loop {} }"#)]);
+    assert!(h.errors("w")[0].contains("ran longer than 0 s"), "{:?}", h.errors("w"));
 }
+
 
 #[test]
 fn try_catch_cannot_swallow_termination() {
@@ -86,9 +70,9 @@ fn try_catch_cannot_swallow_termination() {
     h.run(&[(
         "t",
         r#"on(every(10.0), "run"); state.caught = 0;
-           fn run(ev) { try { test_block(100.0); } catch { state.caught += 1; } state.caught += 10; }"#,
+           fn run(info) { try { test_block(15.0); } catch { state.caught += 1; } state.caught += 10; }"#,
     )]);
-    h.adv(10.0);
+    h.adv(16.0);
     assert!(h.failed("t"));
     assert!(h.active("t"));
     assert_eq!(h.state("t")["caught"], 0);
@@ -99,7 +83,7 @@ fn failing_script_stays_active_and_recovers_with_its_next_good_run() {
     let h = harness();
     h.run(&[
         ("f", r#"own(["pump1"]); option("fail", #{ default: true }); on(every(10.0), "run");
-                 fn run(ev) { hw.pump1.rate = 0.1; if f.fail { throw "boom"; } }"#),
+                 fn run(info) { hw.pump1.rate = 0.1; if f.fail { throw "boom"; } }"#),
         ("good", STEADY),
     ]);
     h.adv(50.0);
@@ -128,23 +112,14 @@ fn failing_script_stays_active_and_recovers_with_its_next_good_run() {
     assert_eq!(h.f("hw.pump1.rate"), 0.1);
 }
 
-#[test]
-fn panics_in_native_functions_are_contained() {
-    let h = harness();
-    h.reactor.set_spectrum_fn(|_| panic!("driver bug"));
-    h.run(&[("p", r#"on(every(10.0), "run"); state.n = 0; fn run(ev) { state.n += 1; measure_od_raw(1); }"#)]);
-    let e = h.errors("p");
-    assert!(e[0].contains("(panic in a native function): driver bug"), "{e:?}");
-    assert_eq!(h.state("p")["n"], 0);
-}
 
 #[test]
-fn stop_interrupts_sleep_and_discards_uncommitted_state() {
+fn stop_interrupts_a_run_and_discards_uncommitted_state() {
     let h = harness();
     h.run(&[(
         "s",
         r#"own(["heater"]); on(every(100.0), "run"); state.n = 0;
-           fn run(ev) { state.n += 1; hw.heater.duty = 0.3; if state.n > 0 { test_block(50.0); } }"#,
+           fn run(info) { state.n += 1; hw.heater.duty = 0.3; if state.n > 0 { test_block(50.0); } }"#,
     )]);
     h.adv(10.0);
     assert_eq!(h.state("s")["n"], 0); // still in the handler
@@ -167,7 +142,7 @@ fn state_size_limit_fails_the_run() {
     h.run(&[(
         "s",
         r#"on(every(10.0), "run"); state.l = [];
-           fn run(ev) { for i in 0..50 { state.l.push(i); } }"#,
+           fn run(info) { for i in 0..50 { state.l.push(i); } }"#,
     )]);
     assert!(h.errors("s")[0].contains("more than the limit of 100"));
     assert_eq!(h.state("s")["l"], serde_json::json!([]));
@@ -177,20 +152,17 @@ fn state_size_limit_fails_the_run() {
 fn call_depth_and_collection_limits() {
     let h = harness();
     h.run(&[
-        ("d", r#"on(every(10.0), "run"); fn r(n) { r(n + 1) } fn run(ev) { r(0); }"#),
-        ("c", r#"on(every(10.0), "run"); fn run(ev) { let a = []; for i in 0..20000 { a.push(i); } }"#),
+        ("d", r#"on(every(10.0), "run"); fn r(n) { r(n + 1) } fn run(info) { r(0); }"#),
+        ("c", r#"on(every(10.0), "run"); fn run(info) { let a = []; for i in 0..20000 { a.push(i); } }"#),
     ]);
     assert!(!h.errors("d").is_empty());
     assert!(!h.errors("c").is_empty());
 }
 
-/// A native call wedged in Rust (here: a HAL call that does not return for
-/// 3 s of real time) overruns the handler's deadline (1 s): the monitor
-/// reports the failure at once and the owner is unhealthy while the thread
-/// is stuck (the outputs are no longer renewed); with a stall limit of 1.5 s
-/// the call cannot be cancelled, which is a wedged script (the process would
-/// restart: the hook). When the call returns the run ends as failed, the
-/// script is still active and healthy again.
+/// A native call that does not return for 3 s of real time, with a stall limit
+/// of 1.5 s: the script is wedged (the process would restart: the hook), its
+/// failure reported, its owner unhealthy (the outputs are no longer renewed).
+/// When the call returns the script is still active and healthy again.
 #[test]
 fn wedged_native_call_is_reported_then_the_process_restarts() {
     use chibio_clock::SystemClock;
@@ -208,58 +180,32 @@ fn wedged_native_call_is_reported_then_the_process_restarts() {
         },
     )
     .unwrap();
-    let reactor = MockReactor::new();
-    reactor.set_spectrum_fn(|r| {
-        std::thread::sleep(Duration::from_secs(3));
-        vec![1; r.bands.len()]
-    });
     let health = HealthRegistry::new();
-    let ad = RawAdapters::new(
-        store.clone(),
-        reactor.clone(),
-        clock.clone(),
-        health.clone(),
-        AdapterConfig::from_safety(&safety),
-    );
-    let hw = Hardware::new(reactor, store.clone(), clock.clone(), ad);
     let wedged: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
     let w2 = wedged.clone();
     let host = ScriptHost::new(
         RuntimeEnv::new(store.clone(), clock, health.clone())
-            .with_hardware(hw)
             .with_limits(Limits { stall: Duration::from_millis(1500), ..Limits::default() })
             .with_wedged(Arc::new(move |what| w2.lock().unwrap().push(what.to_string()))),
     );
     host.load(&[(
         "w".into(),
-        r#"own(["heater"]); on(every(1.0), "run"); fn run(ev) { hw.heater.duty = 0.1; measure_od_raw(1); }"#.into(),
+        r#"own(["heater"]); on(every(1000.0), "run"); fn run(info) { hw.heater.duty = 0.1; test_block(3.0); }"#.into(),
     )])
     .unwrap();
     host.start(StartOptions::default()).unwrap();
     host.activate("w").unwrap();
     let t0 = std::time::Instant::now();
     let owner = Owner::Script("w".into());
-    // The deadline (1 s): reported, owner unhealthy, still active and owning.
-    while host.status()[0].last_error.is_none() {
-        assert!(t0.elapsed() < Duration::from_secs(20), "not reported in time");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(t0.elapsed() >= Duration::from_millis(900));
-    assert!(host.status()[0].last_error.clone().unwrap().message.contains("exceeded its deadline"));
-    while health.is_healthy(&owner) {
-        assert!(t0.elapsed() < Duration::from_secs(20), "owner still healthy");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(store.owner_of("heater"), Some(owner.clone()));
-    if t0.elapsed() < Duration::from_millis(2200) {
-        assert!(wedged.lock().unwrap().is_empty());
-    }
-    // 1.5 s past the deadline: wedged.
     while wedged.lock().unwrap().is_empty() {
         assert!(t0.elapsed() < Duration::from_secs(20), "not wedged in time");
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert!(wedged.lock().unwrap()[0].contains("cannot be terminated"));
+    assert!(t0.elapsed() >= Duration::from_millis(1400));
+    assert!(wedged.lock().unwrap()[0].contains("no progress"));
+    assert!(!health.is_healthy(&owner));
+    assert!(host.status()[0].last_error.clone().unwrap().message.contains("wedged"));
+    assert_eq!(store.owner_of("heater"), Some(owner.clone()));
     // The call returns: the script lives on and is healthy again.
     while !health.is_healthy(&owner) {
         assert!(t0.elapsed() < Duration::from_millis(5000), "never healthy again");
@@ -267,5 +213,6 @@ fn wedged_native_call_is_reported_then_the_process_restarts() {
     }
     assert!(matches!(host.status()[0].state, ScriptState::Idle | ScriptState::InHandler { .. }));
     assert_eq!(store.owner_of("heater"), Some(owner));
-    host.stop(); // waits for the wedged call to return
+    assert_eq!(wedged.lock().unwrap().len(), 1);
+    host.stop();
 }

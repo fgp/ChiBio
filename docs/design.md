@@ -626,9 +626,9 @@ stateDiagram-v2
 **Pause and resume within a process.** A failed poll of the HAL pauses the
 run at once if the connection is refused (the HAL process is gone), and
 after three failed polls in a row otherwise (a timeout does not mean the
-HAL is gone). While paused, handler deadlines are suspended. When the
+HAL is gone). When the
 device is Ready again the run continues: due handlers run once and see the
-gap in `ev.dt` and `ev.missed`. Experiment time runs through a pause. The
+gap in `info.dt` and `info.missed`. Experiment time runs through a pause. The
 events `device_unavailable` and `device_ready` mark it in the data.
 
 **Re-applying outputs.** Every reactor has a `boot_epoch` at the HAL that
@@ -692,7 +692,7 @@ stateDiagram-v2
     InHandler --> Inactive: deactivate, or the script deactivates itself
 ```
 
-A failed run (an error, a deadline overrun) is not a state: the script goes
+A failed run (an error, a limit exceeded) is not a state: the script goes
 back to `Idle`, stays active, and its status carries the diagnostic "last
 run failed" (`ScriptStatus::last_error`) until its next successful run.
 
@@ -854,9 +854,9 @@ the age of the last good IR value) and refreshes `hw.id`, `hw.slot`, … from th
 
 **Measurements are functions, not variables**, because each is one atomic
 HAL operation: `measure_spectrum`, the raw laser reading for the optical
-density, the fluorescence measurement. They run on the calling thread (a
-script thread, or the thread of a manual `measure` call) directly against
-the HAL, need no lease, and never see another owner's light: the HAL
+density, the fluorescence measurement. They run directly against the HAL,
+on a thread of their own (a script's `measure`) or on the thread of a manual
+`measure` call, need no lease, and never see another owner's light: the HAL
 switches the requested illumination on, takes the reading and restores
 the previous levels in one operation ([hal.md](hal.md), "Atomic
 measurements"). A manual measurement of a joined reactor is recorded as a
@@ -884,22 +884,32 @@ The script author's view (the API, the rules, examples) is in
   data only through exported variables and events.
 * **Events.** A handler runs because a timer fired (`every(period)`,
   `after(delay)`), because a named event of this reactor occurred (emitted
-  by a script, or the completion of a HAL-timed action), or as the
-  activation check. Timers run on experiment time. Missed runs execute
+  by a script, or the completion of a HAL-timed action), because a
+  measurement it started has ended, or as the activation check. An event or
+  one-shot can carry arguments (plain data), which are checkpointed with it. Timers run on experiment time. Missed runs execute
   once, not once per missed tick; the handler sees the elapsed time and
   the number of skipped runs.
 * **There is no `sleep`.** A script that must wait (for the culture to
-  settle, for a pump to finish) ends its handler and continues in another
-  one, triggered by a one-shot timer or a completion event. Physical
+  settle, for a measurement, for a pump to finish) ends its handler and
+  continues in another one, triggered by a one-shot timer, the result or a
+  completion event. Physical
   on/off durations that matter (a dose, a light pulse) are timed by the
   HAL, not by the script.
 * **Effects apply when the handler returns.** During a run, writes to
   device variables, changes of private memory, new one-shots, `record()`
-  rows, emitted events and timed actions are collected. If the run
+  rows, emitted events, timed actions and measurements are collected. If the run
   succeeds they are applied together; if it fails or is stopped, none of
   them is. A handler is thus a transaction: there is no half-finished
   control step to recover from, and a handler interrupted by a crash
   simply runs again at its next event.
+* **Measurements** (`measure(request, handler)`). When the run has
+  committed, a short-lived thread (`measure:<script>`) first brings the HAL
+  in line with the store, so that the run's writes precede the measurement,
+  then takes the readings and queues the result for the handler like a
+  one-shot. One cancel signal per handler, raised by a new request for the
+  same handler, a deactivation and a stop, makes the thread drop its result.
+  Nothing waits for these threads. Results are not checkpointed, and like
+  the completions of timed actions they are lost in a restart of the process.
 * **Recording.** After every successful run the runtime writes one sample
   with all variables flagged `record`, and marks the checkpoint dirty.
 * **Private memory.** `persist.*` keeps its values for the whole
@@ -915,26 +925,23 @@ The script author's view (the API, the rules, examples) is in
   starts at a periodic timer.
 
 **Limits and failure handling** (`Limits` in `runtime/mod.rs`; the full
-list is in [controlscripts.md](controlscripts.md), "Limits, deadlines and
-failures"):
+list is in [controlscripts.md](controlscripts.md), "Limits and failures"):
 
 | Guard | Value | Effect |
 |---|---|---|
-| operations between two blocking runtime calls | 1 000 000 | the run fails |
+| operations of one handler run | 1 000 000 | the run fails |
 | call depth, string, array and map sizes, size of the private memory | 32; 64 KiB; 10 000; 256 KiB | the run fails |
-| handler deadline | its period for `every`; 600 s otherwise | the run is terminated and fails |
-| a run still not returned after its deadline, or a thread without progress outside a handler | 30 s (`Limits::stall`) | the script is wedged: the process saves and restarts |
+| duration of a handler run | 10 s (`Limits::max_run`) | the run is terminated and fails |
+| a script thread without progress | 30 s (`Limits::stall`) | the script is wedged: the process saves and restarts |
 
 A failed run is only a diagnostic: `script_error` and an alert are written,
 the status shows "last run failed" until the next successful run, and the
 script stays active (ownership, outputs, memory and timers are untouched;
 nothing is counted; nothing survives a restart). A **monitor thread**
-enforces the deadline and the stall rule from outside, so they hold even
-when the script's thread is stuck in native code: at the deadline it reports
-the failure and marks the owner unhealthy until the run returns (the adapters
-stop renewing; the HAL's lease and TTL make the outputs safe, and they are
-re-applied afterwards). A thread that still cannot be cancelled after the
-stall limit is wedged, and a thread cannot be killed: the reactor process
+enforces the stall rule from outside, so it holds even when the script's
+thread is stuck in native code: it marks the owner unhealthy (the adapters
+stop renewing; the HAL's lease and TTL make the outputs safe). The script
+is then wedged, and a thread cannot be killed: the reactor process
 saves (records, events, a forced checkpoint, without waiting for the wedged
 thread, with bounded waits), releases its leases and exits with code 70; the
 supervisor respawns it and the run resumes from the checkpoint. Other
@@ -1529,7 +1536,7 @@ t_exp = base_exp + (mono_now - mono_base)
 ```
 
 so it advances with the monotonic clock and is not affected by wall-clock
-steps. Script timers and `ev.dt` are kept in experiment time
+steps. Script timers and `info.dt` are kept in experiment time
 (docs/controlscripts.md, "Events and handlers"), and every record carries
 it.
 
@@ -1553,19 +1560,18 @@ At a resume, the checkpoint gives `elapsed_s` and `last_commit_wall`:
 
 The `resume` record carries the gap (null if unknown). With a known gap,
 the downtime is part of experiment time, so the first run of a handler
-sees it in `ev.dt`. With an assumed gap, scripts are started with
-`ev.dt_reliable = false` and `ev.missed = 0` for the first run of every
+sees it in `info.dt`. With an assumed gap, scripts are started with
+`info.dt_reliable = false` and `info.missed = 0` for the first run of every
 handler, the only run whose interval spans the unknown gap.
 
 ### 8.2 Pause, resume and `shift_exp_time`
 
 When the device becomes unavailable (faulted, absent, or the HAL does not
 answer), the coordinator pauses the run: no new handler runs start, a run
-in progress finishes, and handler deadlines are suspended. State and timers
-are kept. Experiment time keeps running, because time is continuous within
+in progress finishes. State and timers are kept. Experiment time keeps running, because time is continuous within
 the process; no segment is opened. A `device_unavailable` record marks the
 pause and a `device_ready` record its end, after which each due handler
-runs once and `ev.missed` counts the periods that passed.
+runs once and `info.missed` counts the periods that passed.
 
 Experiment time is held in two places that must agree: the data sink
 (which stamps records) and the script runtime's timeline (which schedules
@@ -1910,11 +1916,10 @@ enforces the same through leases, so even a bug in the store cannot make
 two clients drive one output.
 
 **Liveness of scripts** (sections 6.5, 6.6). The adapters keep a script's
-outputs alive only while the script is healthy. While a run is over its
-deadline, the outputs are not renewed, so the lease and TTL expire. If the
-thread does not come back within 30 s, the reactor process releases its
-leases and restarts itself. A run that merely fails is only reported; the
-script stays active.
+outputs alive only while the script is healthy. A script whose thread
+stalls is unhealthy: its outputs are no longer renewed, and the lease and TTL
+switch them off; the reactor process releases its leases and restarts
+itself. A run that merely fails is only reported; the script stays active.
 
 **Heater TTL renewal.** The heater is never switched on "until further
 notice". The adapters apply `hw.heater.duty` with a TTL of at most 30 s and
@@ -1943,7 +1948,7 @@ joining it) require a trusted clock.
 | Hazard | Bounded by |
 |---|---|
 | Culture overheated by a wrong set-point or a control bug | set-point cap in the store (7); HAL interlock cut-off (3); duty cap (3) |
-| Heater on while its script hangs | handler deadline and stall rule (8); adapters stop renewing (7); heater TTL and lease (4) |
+| Heater on while its script hangs | run time limit and stall rule (8); adapters stop renewing (7); heater TTL and lease (4) |
 | Heater on while the reactor process is dead | heater TTL ≤ 30 s, lease 30 s (4); `force_release` before the respawn (6) |
 | Heater on while the HAL is dead or stuck | watchdog (1, 2) |
 | Heater on because its transistor has failed short | none in software: the watchdog does not switch the heater's 12 V. Unplug the reactor's 12 V supply |
@@ -1973,7 +1978,7 @@ joining it) require a trusted clock.
 | Process | Threads |
 |---|---|
 | `chibio-hal` | `hal-exec-Mx` (one per slot: runs that slot's jobs in order); `hal-safety` (expiry of leases and TTLs, ends of pump runs and pulses, spin-up steps; never touches the bus); `hal-maint` (bus recovery, re-probes, re-initialisation); `hal-watchdog`; RPC runtime and blocking pool; `chibio-rpc-safety` (one per switch-off request). Details: [hal.md](hal.md), "Threads, executor and locking" |
-| `chibio-reactor` | `coordinator` (maintenance); `adapters`; `script:<name>` (one per active script); `script-monitor`; `script-completions`; RPC runtime (2 workers) and blocking pool (one thread per request in progress); `api-hal` (a short-lived plain thread per lifecycle or measurement call, because those make blocking calls to the HAL); `shutdown` |
+| `chibio-reactor` | `coordinator` (maintenance); `adapters`; `script:<name>` (one per active script); `measure:<name>` (one per measurement in progress); `script-monitor`; `script-completions`; RPC runtime (2 workers) and blocking pool (one thread per request in progress); `api-hal` (a short-lived plain thread per lifecycle or measurement call, because those make blocking calls to the HAL); `shutdown` |
 | `chibio-supervisor` | `sup-hal` (spawns, polls and respawns the HAL); `sup-scan` (scans, device list, new reactor processes); `sup-time` (clock trust every 2 s, newest commit time every 60 s, durability tick); `sup-r-<id>` (one per reactor process: spawn, ping, status, reconciliation); RPC runtime and blocking pool; short-lived scoped threads that call all reactors in parallel at create and end |
 | `chibio-web` | one tokio runtime: request handlers, the poller task, per stream connection a forwarding task and a keep-alive task |
 
@@ -2100,8 +2105,8 @@ configuration are the defaults unless noted.
 | `HAL_POLL_DEADLINE` | 3 s | `chibio-control/src/main.rs` | deadline of those HAL polls |
 | `HAL_POLL_FAILURES` | 3 | `coordinator/mod.rs` | failed polls before a pause (a refused connection pauses at once) |
 | `manual_session_ttl` | 10 s | `CoordinatorConfig` | dead-man switch |
-| handler deadline | period, or 600 s (`after_deadline`) | `runtime/mod.rs` `Limits` | |
-| `stall` | 30 s | same | script thread without progress, or run past its deadline: wedged, the process restarts |
+| `max_run` | 10 s | `runtime/mod.rs` `Limits` | |
+| `stall` | 30 s | same | script thread without progress: wedged, the process restarts |
 | `POLL_WAIT` | 2 s | same | `max_wait` of the completion poller |
 | `flush_interval_s` | 60 s | `storage/mod.rs` `StorageConfig` | commit of records and checkpoint |
 | `wal_checkpoint_interval_s` | 900 s | same, and `--wal-checkpoint-interval` | durability tick |
@@ -2139,7 +2144,7 @@ How they fit together:
 | Event | Effect on hardware | Effect on the experiment | Recovery |
 |---|---|---|---|
 | A script throws, or exceeds a limit | none: the script stays active and keeps the outputs of its last good run | the run's effects are discarded; the script is invoked again at its next event; other scripts continue | `script_error` record and alert; "last run failed" on the status until the next good run |
-| A script hangs | once its run is over its deadline, its outputs go off by lease and TTL | other scripts continue | the outputs are applied again when the run returns; if it does not within 30 s, the reactor process saves, restarts itself and resumes |
+| A script hangs | its outputs go off when the monitor finds it wedged (30 s stall, then the lease and TTL) | other scripts continue | the reactor process saves, restarts itself and resumes |
 | A reactor process crashes | its outputs go off: at the latest by lease (30 s) and heater TTL, in practice at the respawn about 1 s later (`force_release`); HAL-timed pump runs end on time | records and control state since the last commit (≤ 60 s) are lost; other reactors are not affected; manual sessions end | the supervisor respawns it; it resumes from the checkpoint with a new time segment and re-applies the outputs |
 | A reactor process hangs | outputs stay as long as its adapter thread still renews them; otherwise off by lease and TTL | — | the supervisor's ping fails 6 times: SIGTERM, then SIGKILL, then as above |
 | `chibio-hal` crashes or is killed | the watchdog stops: every reactor loses power | every reactor process pauses at its next poll; scripts keep their state | the supervisor respawns the HAL (back-off 1 s to 60 s); it boots, scans and initialises the chips; the reactor processes see a new HAL instance, take new leases, re-apply all outputs and continue |

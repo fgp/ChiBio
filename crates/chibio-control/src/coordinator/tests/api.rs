@@ -11,25 +11,26 @@ use chibio_api::vars::{Owner, VarName};
 const HEAT: &str = r#"
 own(["heater"]);
 on(every(30.0), "c");
-fn c(ev) { hw.heater.duty = 0.1; }
+fn c(info) { hw.heater.duty = 0.1; }
 "#;
 
 const STIRRER: &str = r#"
 own(["stir"]);
 on(every(60.0), "c");
-fn c(ev) { hw.stir.level = 0.5; }
+fn c(info) { hw.stir.level = 0.5; }
 "#;
 
 const SLEEPER: &str = r#"
 export("knob", #{ default: 1.0, min: 0.0, max: 10.0, writable: true, record: true });
 on(every(120.0), "s");
-fn s(ev) { sleeper.knob; test_block(100.0); }
+fn s(info) { sleeper.knob; test_block(100.0); }
 "#;
 
 const MEASURER: &str = r#"
 export("od", #{ default: 0.0, record: true });
 on(every(120.0), "m");
-fn m(ev) { measurer.od = measure_od_raw(16); }
+fn m(info) { measure(#{ od: 16 }, "measured"); }
+fn measured(info, result) { measurer.od = result.od[0]; }
 "#;
 
 fn name(s: &str) -> VarName {
@@ -130,15 +131,14 @@ fn api_calls_do_not_block_while_scripts_sleep_or_measure() {
     let c = rig.coordinator();
     rig.start(&c, &[("sleeper", SLEEPER), ("measurer", MEASURER)]);
     rig.run_for(1.0);
-    // Both scripts are inside a handler now: one sleeping, one between the
+    // One script is inside a (hanging) handler now, the other between the
     // readings of a measurement.
-    let st = c.status().unwrap();
-    for s in &st.scripts {
-        assert!(
-            matches!(s.state, chibio_api::control::ScriptState::InHandler { .. }),
-            "{s:?}"
-        );
-    }
+    let in_handler = |c: &Arc<Coordinator>| {
+        let st = c.status().unwrap();
+        let s = st.scripts.iter().find(|s| s.name == "sleeper").unwrap();
+        matches!(s.state, chibio_api::control::ScriptState::InHandler { .. })
+    };
+    assert!(in_handler(&c));
     let c2 = c.clone();
     quick("status", move || c2.status().unwrap());
     let c2 = c.clone();
@@ -176,14 +176,7 @@ fn api_calls_do_not_block_while_scripts_sleep_or_measure() {
     });
     // No calibration in this experiment: the raw reading only.
     assert!(matches!(od, MeasureResult::Od { raw, od: None } if raw.is_finite()));
-    // The scripts are still in their handlers.
-    assert!(
-        c.status()
-            .unwrap()
-            .scripts
-            .iter()
-            .all(|s| matches!(s.state, chibio_api::control::ScriptState::InHandler { .. }))
-    );
+    assert!(in_handler(&c));
     // Stopping interrupts the sleep at once (time runs for the measurement).
     rig.stop(&c);
     let recs = all_records(&c);
@@ -251,7 +244,7 @@ fn status_reports_the_run() {
 const TICKER: &str = r#"
 export("n", #{ default: 0, record: true });
 on(every(2.0), "tick");
-fn tick(ev) { ticker.n += 1; }
+fn tick(info) { ticker.n += 1; }
 "#;
 
 #[test]

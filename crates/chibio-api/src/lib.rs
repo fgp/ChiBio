@@ -62,7 +62,7 @@ pub use ids::{Band, DeviceId, Direction, LeaseId, Led, ManualSession, Output, Pu
 /// `state`, ...). A script may not use one of these as its name
 /// (docs/controlscripts.md, "Namespaces").
 pub const RESERVED_NAMESPACES: &[&str] = &[
-    vars::DEVICE_NAMESPACE, "state", "persist", "ev", "manual", "runtime", "hal",
+    vars::DEVICE_NAMESPACE, "state", "persist", "info", "manual", "runtime", "hal",
     "global", "experiment",
 ];
 

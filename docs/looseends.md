@@ -119,8 +119,8 @@ fail by being late: a slow cycle printed "Experiment Cycle Time is too
 short!!!" and carried on; a failed measurement produced a fake value or a
 retry; only 20 failed multiplexer attempts ended the process. The rewrite
 protects against death; ways to fail by being late are not required by its
-goals and should be removed where they remain (a handler over its deadline is terminated and only reported; the script
-stays active).
+goals and should be removed where they remain (a handler run over its 10 s, in which it only computes, is terminated and
+only reported; the script stays active).
 (Timing review section 2.6, 2026-12-09.)
 
 ## Timing and concurrency
@@ -211,15 +211,11 @@ re-applies. With the watchdog disabled, a hung or failed all-off at
 shutdown leaves outputs on.
 (Timing fix review item 2; concurrency review section 4.3, 2026-12-09.)
 
-### Pause and handler deadlines
+### Pause
 The run is paused after three failed HAL polls (3 s deadline each, every
 2 s: about 15 s against a hung HAL) or at once on a refused connection.
 Until then handlers keep starting and the adapters keep renewing; the HAL
-bounds the outputs. Handler deadlines are suspended only once paused and
-move out by the length of the pause on resume, so a handler with a period
-below about 15 s that is blocked on a hung HAL can still be failed before
-the pause begins. While paused, a wedged handler is not detected (nothing
-is controlled then, and deactivation still works). A HAL restart inside
+bounds the outputs. A HAL restart inside
 the debounce window (no pause) is still seen through `started_at` and
 re-applied once.
 (Timing fix review M2 and item 5, 2026-12-09.)
@@ -229,8 +225,7 @@ Reactor process: `adapters.st -> view` (leaf, what `status()` reads);
 `sampler -> Store` (+ hooks): `hw.temp.age` is written under the sampler lock,
 so `sampler` is not a leaf; `host.op -> host.inner`; `host.inner -> Store`
 in `stop` and `start`; `Slot.timers -> ctx.state` (a handler's commit and
-its `after` timers, and `snapshot`, are one critical section);
-`paused_at` is taken alone or before `inner`. Supervisor: `Coalescer.last`
+its `after` timers, and `snapshot`, are one critical section). Supervisor: `Coalescer.last`
 replaces `scan_op` at the same rank; `end_experiment` holds `current`
 across its two file writes. HAL: `Exec.state -> heart` (heartbeat), and the
 clock is read under the state lock in the paused-write path. The adapter

@@ -64,7 +64,7 @@ fn c1_step(p) {
     #{ green: green, red: red, integral: integral }
 }
 
-fn handle_measured(ev) {
+fn handle_measured(info) {
     let r = c1_step(#{ gfp: cycle.fp1_emit1, setpoint: c1.setpoint, balance: c1.balance,
                        ki: c1.ki, kp: c1.kp, integral: persist.integral });
     persist.integral = r.integral;

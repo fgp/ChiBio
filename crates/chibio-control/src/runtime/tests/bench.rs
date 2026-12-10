@@ -20,7 +20,7 @@ fn pi(e) {{
     if e.abs() < 2.0 {{ state.integral = clamp(state.integral + 0.0005 * e, 0.0, 1.0); }}
     GAIN * e + state.integral
 }}
-fn control(ev) {{
+fn control(info) {{
     let e = s{i}.target - hw.temp.ir;
     {res}.level = clamp(pi(e) * 0.01, 0.0, 1.0);
     state.hist.push(e);
@@ -80,7 +80,7 @@ fn bench_handler_overhead_and_rss() {
     let t = Instant::now();
     for _ in 0..m {
         comp.ctx.state.lock().unwrap().begin();
-        comp.call("control", rhai::Map::new()).unwrap();
+        comp.call("control", vec![rhai::Map::new().into()]).unwrap();
         comp.ctx.state.lock().unwrap().commit(1 << 20).unwrap();
     }
     let call = t.elapsed().as_secs_f64() * 1e6 / f64::from(m);

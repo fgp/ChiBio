@@ -317,7 +317,7 @@ mod tests {
 export("n", #{ default: 0, record: true });
 on(every(60.0), "tick");
 state.n = 0;
-fn tick(ev) { state.n += 1; probe.n = state.n; }
+fn tick(info) { state.n += 1; probe.n = state.n; }
 "#,
         )
         .unwrap();
@@ -344,7 +344,7 @@ fn tick(ev) { state.n += 1; probe.n = state.n; }
         let f = d.path().join("bad.rhai");
         std::fs::write(
             &f,
-            "on(every(10.0), \"tick\");\nfn tick(ev) { throw \"boom\"; }\n",
+            "on(every(10.0), \"tick\");\nfn tick(info) { throw \"boom\"; }\n",
         )
         .unwrap();
         let ok = run(Options {

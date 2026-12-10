@@ -8,8 +8,8 @@ own(["stir"]);
 on(every(60.0), "cycle");
 state.cycles = 0;
 state.hist = [];
-fn cycle(ev) {
-    state.hist.push([ev.dt, ev.missed, ev.first, ev.dt_reliable]);
+fn cycle(info) {
+    state.hist.push([info.dt, info.missed, info.first, info.dt_reliable]);
     hw.stir.level = 0.0;
     test_block(5.0);
     state.cycles += 1;
@@ -87,7 +87,7 @@ fn restore_drops_undeclared_fields_and_keeps_new_defaults() {
     drop(h);
     let changed = CYCLE
         .replace("state.hist = [];", "state.extra = 7;")
-        .replace("state.hist.push([ev.dt, ev.missed, ev.first, ev.dt_reliable]);", "");
+        .replace("state.hist.push([info.dt, info.missed, info.first, info.dt_reliable]);", "");
     let h = resume(snap, 10.0, false, &changed);
     let s = h.state("cycle");
     assert_eq!(s["cycles"], 1);
@@ -125,8 +125,8 @@ fn stop_and_start_continue_state_and_timers() {
 #[test]
 fn pending_after_one_shots_persist() {
     let src = r#"on(after(0.0), "a"); state.t = [];
-                 fn a(ev) { on(after(100.0), "b"); }
-                 fn b(ev) { state.t.push(ev.now); }"#;
+                 fn a(info) { on(after(100.0), "b"); }
+                 fn b(info) { state.t.push(now()); }"#;
     let h = harness();
     h.run(&[("cycle", src)]);
     h.adv(10.0);
@@ -145,7 +145,7 @@ fn options_set_while_inactive_are_seen_by_the_first_run() {
     h.load(&[(
         "t",
         r#"export("target", #{ default: 30.0, writable: true }); on(every(10.0), "run");
-           state.seen = 0.0; fn run(ev) { state.seen = t.target; }"#,
+           state.seen = 0.0; fn run(info) { state.seen = t.target; }"#,
     )])
     .unwrap();
     h.host.start(StartOptions::default()).unwrap();

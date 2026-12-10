@@ -9,7 +9,7 @@ use chibio_api::vars::{Owner, VarName};
 const HEAT: &str = r#"
 own(["pump1"]);
 on(every(30.0), "c");
-fn c(ev) { hw.pump1.rate = 0.1; }
+fn c(info) { hw.pump1.rate = 0.1; }
 "#;
 
 fn name(s: &str) -> VarName {

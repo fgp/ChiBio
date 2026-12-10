@@ -78,7 +78,7 @@ impl Pure {
     }
 
     fn try_call(&mut self, f: &str, arg: &J) -> Result<J, String> {
-        self.c.ctx.begin_run("test", None); // fresh compute budget
+        self.c.ctx.begin_run("test", 0.0); // fresh time limit
         let opts = CallFnOptions::new().eval_ast(true).rewind_scope(true);
         let r = self.c.engine.call_fn_with_options::<Dynamic>(
             opts,
@@ -1135,14 +1135,14 @@ fn timed_actions_report_their_end() {
         on(event("t.lit"), "handle_lit");
         on(event("t.dosed"), "handle_dosed");
         on(event("t.bad"), "handle_bad");
-        fn handle_tick(ev) {
-            pulse("led_d", 0.2, 3.0, #{ done: "lit" });
+        fn handle_tick(info) {
+            pulse("led_d", 0.2, 3.0, #{ done: "lit", args: ["D"] });
             pump_run("pump3", 2.0, #{ dir: -1, done: "dosed" });
             pulse("uv", 0.5, 5000.0, #{ done: "bad" });   // > max_pulse (3600 s): the HAL rejects it
         }
-        fn handle_lit(ev)   { t.log += "lit@" + ev.time.round() + ";"; }
-        fn handle_dosed(ev) { t.log += "dosed;"; }
-        fn handle_bad(ev)   { t.log += "bad;"; }
+        fn handle_lit(info, data) { t.log += data + "lit@" + info.time.round() + ";"; }
+        fn handle_dosed(info) { t.log += "dosed;"; }
+        fn handle_bad(info)   { t.log += "bad;"; }
     "#;
     s.host.load(&[("t".to_string(), src.to_string())]).unwrap();
     s.host.start(StartOptions::default()).unwrap();
@@ -1156,7 +1156,7 @@ fn timed_actions_report_their_end() {
     s.run_for(4.0);
     assert_eq!(s.sim.output_level(Slot::M0, Output::Led(Led::D)), Some(0.0));
     let log = s.store.get("t.log").unwrap().to_string();
-    assert!(log.contains("lit@4") && log.contains("dosed;"), "{log}");
+    assert!(log.contains("Dlit@4") && log.contains("dosed;"), "{log}");
     assert_eq!(s.sim.pump_drive(Slot::M0, PumpId::P3), Some(PumpDrive::Off));
     // hw.led_d.level stayed 0 throughout: the pulse is the HAL's.
     assert_eq!(s.f("hw.led_d.level"), 0.0);
@@ -1177,7 +1177,7 @@ fn timed_action_arguments_are_checked() {
     ] {
         let h2 = super::harness();
         let src = format!(
-            r#"own(["led_d", "pump1"]); on(every(100.0), "handle_tick"); fn handle_tick(ev) {{ {body} }}"#
+            r#"own(["led_d", "pump1"]); on(every(100.0), "handle_tick"); fn handle_tick(info) {{ {body} }}"#
         );
         h2.run(&[("x", &src)]);
         h2.adv(1.0);
@@ -1201,8 +1201,8 @@ fn a_timed_action_ending_early_warns() {
         export("n", #{ default: 0 });
         on(after(1.0), "handle_tick");
         on(event("t.lit"), "handle_lit");
-        fn handle_tick(ev) { pulse("led_d", 0.2, 10.0, #{ done: "lit" }); }
-        fn handle_lit(ev)  { t.n += 1; }
+        fn handle_tick(info) { pulse("led_d", 0.2, 10.0, #{ done: "lit" }); }
+        fn handle_lit(info)  { t.n += 1; }
     "#,
     )]);
     h.adapters.step(); // takes the lease for t's resources
@@ -1277,7 +1277,7 @@ fn a_cycle_waits_for_the_previous_pump_out() {
 
 /// Review A2: an outage that begins just before a cycle start (here the tick
 /// due at 60 s) must not start the cycle twice. The first tick after the
-/// resume ran with `ev.scheduled` = its old due time, so the cycle's expected
+/// resume ran with `info.scheduled` = its old due time, so the cycle's expected
 /// end was already in the past and the next tick started it again.
 #[test]
 fn a_pause_just_before_a_cycle_start_starts_the_cycle_once() {
@@ -1628,8 +1628,8 @@ fn replay_legacy_control(file: &str) -> (usize, usize) {
             let on = |k: &str| inp[k] == json!(1);
             let mut code = LEGACY_CONTROL.to_string();
             let mut put = |from: &str, to: String| {
-                assert_eq!(code.matches(from).count(), 1, "{from}");
-                code = code.replace(from, &to);
+                assert!(code.contains(from), "{from}");
+                code = code.replacen(from, &to, 1); // (the declaration comes first)
             };
             let array = |k: &str, n: usize| {
                 let a = inp[k].as_array().unwrap();

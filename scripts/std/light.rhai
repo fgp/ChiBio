@@ -73,17 +73,17 @@ fn set_level(ns, v) {
     }
 }
 
-fn handle_measured(ev) {
-    state.off_at = ev.time + MAX_ON_S;
+fn handle_measured(info) {
+    state.off_at = info.time + MAX_ON_S;
     apply();
 }
 
-fn handle_started(ev) {
+fn handle_started(info) {
     state.off_at = 0.0;
     apply();
 }
 
-fn handle_tick(ev) { apply(); }
+fn handle_tick(info) { apply(); }
 
 fn apply() {
     let want = "";

@@ -37,8 +37,8 @@ Rhai itself is documented at <https://rhai.rs/book/>.
   * the **top level**: declarations only, run when the script is loaded;
   * **functions**: handlers, which run on events, and helpers.
 * A script never waits. A handler does a short piece of work and returns;
-  whatever comes later is another handler, started by a timer or an event
-  (section 9, "continuation-passing style").
+  whatever comes later is another handler, started by a timer, an event
+  or the result of a measurement (section 9, "continuation-passing style").
 * Each active script runs on its own thread. Handlers of one script never
   overlap; different scripts run in parallel and talk through exported
   variables and named events.
@@ -54,7 +54,7 @@ export("pulses", #{ default: 0, record: true, label: "Pulses given" });
 persist.pulses = 0;
 on(every(60.0), "handle_tick");
 
-fn handle_tick(ev) {
+fn handle_tick(info) {
     if blink.level > 0.0 { pulse("led_d", blink.level, 10.0); }  // timed by the HAL
     persist.pulses += 1;
     blink.pulses = persist.pulses;
@@ -95,7 +95,7 @@ Rules; a violation is a load error, reported with line and column:
   loading. Only the declarations above, `log`, `log_warn`, `log_error` and
   `clamp` are.
 * Every handler named in `on(..)` must exist and take exactly one
-  parameter (`ev`).
+  parameter (`info`).
 * Declared names match `[a-z][a-z0-9_]{0,31}` and are unique within the
   script. A name is declared either in `persist` or in `state`, not both.
 * `own` accepts only raw resource namespaces (section 4). Owning `led_v`
@@ -183,7 +183,8 @@ ownership is taken at the activation, not at the join; a script and one it
 
 ## 3. Events and handlers
 
-A script runs only in **handlers**: functions with one parameter `ev`,
+A script runs only in **handlers**: functions with the parameter `info`
+(3.2), and after it those for the arguments that come with the event,
 registered with `on(<event>, "<handler>")`.
 
 ```rhai
@@ -203,7 +204,7 @@ stand out from helpers. The runtime does not enforce this.
 |---|---|---|
 | `on(every(p), h)` | top level only | `h` runs every `p` seconds, `p` ≥ 1.0. The first run is due at once when the script is activated; later runs are due at `t0 + k·p`, `t0` being the activation time |
 | `on(after(d), h)` | top level | a one-shot `d` seconds (`d` ≥ 0) after each activation |
-| `on(after(d), h)` | inside a handler | a one-shot `d` seconds after the call, scheduled when the run returns. This is how a sequence continues after a wait |
+| `on(after(d), h)`, `on(after(d), h, args..)` | inside a handler | a one-shot `d` seconds after the start of the run, scheduled when the run returns. This is how a sequence continues after a wait |
 | `on(event("<script>.<name>"), h)` | top level only | `h` runs once for every occurrence of the named event. The full name is required. Any script of the reactor may subscribe to any script's events, including its own; subscribing to a script that is not attached is allowed (the handler never runs) |
 | `on(activate, h)` | top level only | not an event: `h` is the activation check (section 8) |
 
@@ -211,86 +212,111 @@ Named events come from two places:
 
 | Origin | Call | Time of the event |
 |---|---|---|
-| a script | `emit("name")` | the time of the call |
-| a script | `emit_after(d, "name")`, 0 ≤ `d` ≤ 86 400 | the time of the call plus `d` |
-| the end of a timed action | `pump_run(.., #{ done: "name" })`, `pulse(.., #{ done: "name" })` (section 5) | when the HAL stopped the action |
+| a script | `emit("name")`, `emit("name", args..)` | the start of the run |
+| a script | `emit_after(d, "name")`, `emit_after(d, "name", args..)`, 0 ≤ `d` ≤ 86 400 | the start of the run plus `d` |
+| the end of a timed action | `pump_run(.., #{ done: "name" })`, `pulse(.., #{ done: "name" })`, with `args: [..]` if wanted (section 5) | when the HAL stopped the action |
 
 In all three cases the event is called `<script>.<name>` after the script
 that made the call. `name` matches `[a-z][a-z0-9_]{0,31}`; `failed` and
 `stopped` are reserved. `emit` and `emit_after` are available in handlers
 only. There is no way to cancel an event or a one-shot.
 
-**Events carry no data.** An event says that something happened; what
-happened is read from exported variables when the handler runs
-(`cycle.measured` → `cycle.od`, `cycle.cycles`). The values are the
-current ones, not a snapshot from the time of the event: a subscriber that
-may lag checks a counter that the emitter exports (`cycle.cycles`).
+**Events can carry arguments**, and so can one-shots: the handler gets them
+after `info`.
+
+```rhai
+emit("dosed", 30.0, 4);
+fn handle_dosed(info, seconds, dose) { log(`dose ${dose}: ${seconds} s`); }
+```
+
+* At most 4 arguments of plain data, as in `persist` (section 6): numbers,
+  bools, strings, `()`, arrays and maps of those; at most 16 KiB serialised.
+  They are a snapshot from the time of the call, and every subscriber gets
+  its own copy.
+* A handler may take fewer arguments than it is sent (it gets the first
+  ones) or more (those are `()`).
+* They wait with the event, also across a restart of the reactor process.
+
+The standard scripts' events carry none: what happened is read from
+exported variables (`cycle.measured` → `cycle.od`, `cycle.cycles`). Those
+are the current values, not a snapshot: a subscriber that may lag checks a
+counter that the emitter exports (`cycle.cycles`).
 
 Events are scoped to one reactor, and they are not written to the
 experiment's records.
 
-### 3.2 The event argument `ev`
+### 3.2 The argument `info`
+
+Always:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `info.handler` | string | the handler's name |
+| `info.time` | float | when it happened, in experiment time (s): when the timer or one-shot was due, the event occurred or the measurement ended. `now() - info.time` is the delay |
 
 For timers and one-shots (`every`, `after`):
 
 | Field | Type | Meaning |
 |---|---|---|
-| `ev.handler` | string | the handler's name |
-| `ev.now` | float | experiment time at the start of this run (s) |
-| `ev.scheduled` | float | the due time this run was scheduled for (s) |
-| `ev.dt` | float | seconds since the previous run of this handler started; 0.0 on its first run. Includes time during which the script was inactive, the reactor was paused or the process was down |
-| `ev.missed` | int | due times of an `every` timer that were skipped since the previous run |
-| `ev.first` | bool | this handler has never run before in this experiment |
-| `ev.dt_reliable` | bool | `false` only on the first run after a restart of the reactor process made while the wall clock was not yet confirmed: the downtime is then unknown, `dt` assumes it was 0, and `missed` is 0 |
+| `info.scheduled` | float | the due time (the same as `info.time`) |
+| `info.dt` | float | seconds since the previous run of this handler started; 0.0 on its first run. Includes time during which the script was inactive, the reactor was paused or the process was down |
+| `info.missed` | int | due times of an `every` timer that were skipped since the previous run |
+| `info.first` | bool | this handler has never run before in this experiment |
+| `info.dt_reliable` | bool | `false` only on the first run after a restart of the reactor process made while the wall clock was not yet confirmed: the downtime is then unknown, `dt` assumes it was 0, and `missed` is 0 |
 
 For a named event:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `ev.handler` | string | the handler's name |
-| `ev.now` | float | experiment time at the start of this run (s) |
-| `ev.event` | string | the full name, e.g. `"cycle.measured"` |
-| `ev.source` | string | the emitting script |
-| `ev.time` | float | when the event occurred (s); `ev.now - ev.time` is the delivery delay |
+| `info.event` | string | the full name, e.g. `"cycle.measured"` |
+| `info.source` | string | the emitting script |
 
-For the activation check, `ev` has the timer fields with `dt` 0 and
+For a measurement (section 5.2; the result is the next argument):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `info.error` | string or `()` | `()`, or what failed |
+
+For the activation check, `info` has the timer fields with `dt` 0 and
 `missed` 0.
 
 ### 3.3 Timing rules
 
 * All times are **experiment time**: seconds since the reactor joined the
   experiment, continuous across restarts ([design.md](design.md), "Time").
-  `now()` returns it.
-* **One queue per script.** Timers, one-shots and delivered events of a
-  script wait in one queue and run in the order of their times (ties: the
+  `now()` returns it. It stands still during a run: like a run's effects
+  (section 3.4), its time is one point, the start of the run.
+* **One queue per script.** Timers, one-shots, delivered events and
+  results of measurements of a script wait in one queue and run in the order of their times (ties: the
   order of declaration, then of scheduling). A handler is never
   interrupted; whatever becomes due during a run waits.
 * **Timers coalesce, events do not.** An `every` timer that is late (the
   script was busy, the reactor was paused, the process was down) runs
-  **once**; `ev.missed` says how many due times were skipped, and the next
+  **once**; `info.missed` says how many due times were skipped, and the next
   due time is the next point of the `t0 + k·p` grid after now. A named
   event is a discrete fact: each one runs each subscribed handler once.
 * **Late runs.** A one-shot or event whose time has passed runs as soon as
-  the script is free. `ev.scheduled` (or `ev.time`) keeps the intended
-  time, `ev.now` is the real one. Use `ev.now` for decisions about the
+  the script is free. `info.scheduled` (or `info.time`) keeps the intended
+  time, `now()` is the real one. Use `now()` for decisions about the
   present.
 * **Inactive scripts receive nothing.** An event for an inactive
-  script is dropped. At a deactivation the script's pending one-shots and
-  queued events are dropped too, so a freshly activated script never sees
+  script is dropped. At a deactivation the script's pending one-shots,
+  queued events and measurements are dropped too, so a freshly activated script never sees
   anything stale.
 * **Re-activation.** Timers start afresh (`every` handlers due at once).
-  `ev.dt` covers the inactive time, `ev.missed` is 0, and `ev.first` is
+  `info.dt` covers the inactive time, `info.missed` is 0, and `info.first` is
   true only if the handler has never run in this experiment.
 * **Pause** (the device is faulted or absent, or the HAL is down): no new
-  handler run starts; a run in progress finishes. Timers, one-shots and
-  queued events are kept and experiment time goes on. When the pause ends,
-  each due timer runs once (`ev.missed`, `ev.dt`), and due one-shots and
+  handler run starts; a run in progress finishes. Timers, one-shots,
+  queued events and results of measurements are kept and experiment time goes on. When the pause ends,
+  each due timer runs once (`info.missed`, `info.dt`), and due one-shots and
   events run, late.
 * **Restart of the reactor process:** the timers, pending one-shots and
   queued events of the active scripts are part of the checkpoint (section
   6) and continue; what became due in the meantime runs once.
   Completions of timed actions that were in flight are **not** delivered
-  after a restart (the HAL still stops the actions on time).
+  after a restart (the HAL still stops the actions on time), and neither
+  are the results of measurements.
 * **Queue limit:** at most 1000 events wait per script; on overflow the
   oldest is dropped with a warning in the script's log.
 
@@ -304,14 +330,15 @@ A handler run is a transaction. Its **effects** are
 * `record()` rows,
 * events from `emit` / `emit_after`,
 * timed actions from `pump_run` / `pulse`,
+* measurements started with `measure`,
 * `deactivate()`.
 
 They take effect **together, when the handler returns normally**, in this
 order: memory and variable writes (all outputs change in one step),
 one-shots and events, records, then the timed actions in call order, then
-a self-deactivation. A run that ends with an error (a `throw`, a failed
-measurement that is not caught, a deadline, a deactivation in the middle)
-has **no effects at all**. Only log messages are written at once.
+the measurements, then a self-deactivation (no measurement is started in a
+run that deactivates the script). A run that ends with an error (a
+`throw`, the time limit, a deactivation in the middle) has **no effects at all**. Only log messages are written at once.
 
 Consequences:
 
@@ -319,12 +346,10 @@ Consequences:
   value. Other scripts and the hardware see it only after the return.
 * Writes are checked at the line of the write (section 4), so an error
   points at its cause, but the value reaches the hardware at the end.
-* **Measurements first, effects last.** `hw.stir.level = 0.0;` followed by a
-  measurement in the same handler measures *while stirring*, because the
-  write applies after the handler. A step that must take effect before a
-  measurement ends its handler; the measurement goes into the next one.
-  The runtime logs a warning when a handler with pending writes,
-  one-shots, events or actions makes a blocking call.
+* **A measurement comes after the run's writes**, wherever in the handler
+  the call is: `hw.stir.level = 0.0;` and a `measure` in the same handler
+  measure with the stirrer just switched off. (To let the liquid settle,
+  `measure` in a later handler.)
 * Something that must happen even though a step failed is done with
   `try`/`catch` and a normal return (the cycle restores the stirrer and
   stops pump 1 when its measurement fails), not by writing and then
@@ -335,7 +360,7 @@ Consequences:
 A script must not depend on a chain of one-shots and events to keep itself
 running. Links can be lost: a failed run consumes its event without a
 retry, a full queue drops events, a restart of the reactor process loses
-the completions of actions in flight. Therefore something periodic
+the completions of actions and the results of measurements in flight. Therefore something periodic
 (`on(every(..))`) starts each chain, the chain ends, and the next tick
 brings the script back to normal operation whatever happened to the
 previous chain. The cycle starts at its 5 s tick; if pump 2's completion
@@ -372,7 +397,7 @@ before the local is declared.
 | `<script>` | the exports and options of each attached script | that script (exports), the API (options, writable exports) |
 | `persist`, `state` | the running script's private memory (section 6) | the script |
 
-Reserved names, not usable as script names: `hw`, `persist`, `state`, `ev`,
+Reserved names, not usable as script names: `hw`, `persist`, `state`, `info`,
 `manual`, `runtime`, `hal`, `global`, `experiment`.
 
 Every script can **read** every variable of the reactor: the sensors, the
@@ -438,18 +463,18 @@ listed in [looseends.md](looseends.md), "Control deviations from legacy".
 | `hw.temp.ir` | float, °C | yes | IR thermometer aimed at the culture; the temperature the thermostat regulates |
 | `hw.temp.age` | float, s | no | seconds since the last good IR value |
 | `hw.od.cal_a`, `hw.od.cal_b` | float, 0.226 / 1.833 | no | quadratic and linear coefficient of the OD curve (legacy `LASERa`, `LASERb`); written through the API only |
-| `hw.od.raw` | float | no | the mean raw laser reading of the last `measure_od_raw` / `measure_od_readings` |
+| `hw.od.raw` | float | no | the mean raw laser reading of the last OD measurement |
 | `hw.id` | string | no | the device ID |
 | `hw.slot` | string | no | `"M0"` … `"M7"`; changes if the reactor is moved to another port |
 | `hw.led_version` | int | no | LED board version |
 | `hw.boot_epoch` | int | no | counts the re-initialisations of the reactor's chips (power losses) |
 
 All of these are read-only for scripts. The temperatures are refreshed
-every 10 s by the runtime and by each `read_temperatures()` call. Reading
+every 10 s by the runtime and by each measurement of the temperatures. Reading
 `hw.temp.internal`, `hw.temp.external` or `hw.temp.ir` before its first successful
 sample is a script error; a sensor that fails later keeps its last value
-(check `hw.temp.age`, or use the result of `read_temperatures()`, which
-reports a missing reading as `()`).
+(check `hw.temp.age`, or measure the temperatures, which reports a missing
+reading as `()`).
 
 The OD zero is not a device variable: it is measured per experiment by the
 `od_calibration` script and exported as `od_calibration.zero` (section 10).
@@ -474,43 +499,79 @@ and maps belong in `persist` / `state`.
 
 ## 5. Native functions
 
-Available in handlers and in the helpers they call. "Blocking" functions
-talk to the hardware and take time; only the calling script waits.
+Available in handlers and in the helpers they call. None of them waits.
 
 ### 5.1 Time and control
 
 | Function | Returns | Notes |
 |---|---|---|
-| `now()` | float | experiment time in seconds |
-| `wall_now()` | int | wall-clock time, milliseconds since the Unix epoch; provisional while the clock is unconfirmed |
+| `now()` | float | experiment time at the start of this run, in seconds |
+| `wall_now()` | int | wall-clock time at the start of this run, milliseconds since the Unix epoch; provisional while the clock is unconfirmed |
 | `clock_confirmed()` | bool | whether the wall clock is trusted ([design.md](design.md), "Time") |
 | `clamp(x, lo, hi)` | float | `x` limited to [`lo`, `hi`]; requires `lo` ≤ `hi` |
 | `deactivate()` | `()` | the script switches itself off: after this run's effects have been applied, it is deactivated as if by the user |
-| `emit(name)`, `emit_after(d, name)` | `()` | section 3.1 |
-| `on(after(d), handler)` | `()` | section 3.1 |
+| `emit(name)`, `emit(name, args..)`, `emit_after(d, name)`, `emit_after(d, name, args..)` | `()` | section 3.1 |
+| `on(after(d), handler)`, `on(after(d), handler, args..)` | `()` | section 3.1 |
 
 There is **no `sleep`**; calling it is an error that points to
 `on(after(..))`. Rhai's `timestamp()` is not available either: scripts get
 time only from `now()` and `wall_now()`.
 
-### 5.2 Measurements (blocking)
+### 5.2 Measurements
 
-| Function | Returns | Notes |
+`measure(request, handler)` starts a measurement when the run returns
+(section 3.4) and, when it has ended, calls the handler, a function of this
+script with two parameters, `info` and the result:
+
+```rhai
+fn handle_settled(info) {
+    measure(#{
+        od: 4,
+        temperatures: true,
+        fp: #{ fp1: #{ led: "LEDB", bands: ["CLEAR", "nm510"], gain: 10 } },
+    }, "handle_measured");
+}
+
+fn handle_measured(info, result) {
+    if info.error != () { log_error("measurement failed: " + info.error); return; }
+    let readings = result.od;                 // [61234.0, 61198.0, 61240.0, 61187.0]
+    let t = result.temperatures.ir;           // 36.9
+    let ratio = result.fp.fp1.emit[0];
+}
+```
+
+The request has these parts, all optional, at least one:
+
+| Part of the request | In the result | Meaning |
 |---|---|---|
-| `measure_od_readings(n)` | array of float | `n` (1 to 16) raw laser readings, 0.25 s apart, each: laser at 0.5, band `CLEAR`, gain 1, 255 integration steps, all other lights off (the legacy `MeasureOD` protocol). Also sets `hw.od.raw` to their mean. For procedures that convert each reading and average the ODs, as legacy does |
-| `measure_od_raw(n)` | float | the mean of the same `n` readings |
-| `measure_spectrum(bands, gain, steps)` | map | one reading of the spectrometer with whatever light is on. `bands`: array of `"nm410"`, `"nm440"`, `"nm470"`, `"nm510"`, `"nm550"`, `"nm583"`, `"nm620"`, `"nm670"`, `"CLEAR"`, `"NIR"`, `"DARK"`; `gain`: the AS7341 gain index 0 to 10; `steps`: integration steps, up to 255. Returns counts by band: `#{ nm510: 1234, CLEAR: 5678 }` |
-| `measure_spectrum(bands, gain, steps, illumination)` | map | the same with its own light: `illumination` maps outputs to levels, `#{ LEDD: 0.1 }` (`LEDA` … `LEDI`, `LASER650`). All other lights are switched off for the reading and restored afterwards |
-| `measure_fp(led, bands, gain)` | map | legacy `MeasureFP`: `led` (`"LEDA"` … `"LEDI"`, `"LASER650"`) at level 0.1, `bands` = `[base, emit1]` or `[base, emit1, emit2]`, 255 steps. Returns `#{ base: b, emit: [e1/b, e2/b] }`: the base count and the emission ratios (raw counts if `b` is 0) |
-| `measure_fp(led, bands, gain, level)` | map | the same with an explicit LED level in [0, 1] |
-| `read_temperatures()` | map | a fresh reading: `#{ internal, external, ir, ir_glitch }`. A sensor that did not answer is `()`. `ir_glitch` is true when the HAL's glitch filter replaced an IR reading above 100 °C by the previous value. Also updates `hw.temp.*` |
+| `od: n` | `od`: array of float | `n` (1 to 16) raw laser readings, 0.25 s apart, each: laser at 0.5, band `CLEAR`, gain 1, 255 integration steps, all other lights off (the legacy `MeasureOD` protocol). Also sets `hw.od.raw` to their mean |
+| `temperatures: true` | `temperatures`: `#{ internal, external, ir, ir_glitch }` | a fresh reading of the thermometers. A sensor that did not answer is `()`. `ir_glitch` is true when the HAL's glitch filter replaced an IR reading above 100 °C by the previous value. Also updates `hw.temp.*` |
+| `fp: #{ name: #{ led, bands, gain, level }, .. }` | `fp.<name>`: `#{ base, emit }` | legacy `MeasureFP`, any number of them under names of your choice: `led` (`"LEDA"` … `"LEDI"`, `"LASER650"`) at `level` in [0, 1] (optional, default 0.1), `bands` = `[base, emit1]` or `[base, emit1, emit2]`, `gain`: the AS7341 gain index 0 to 10, 255 steps. `base` is the base count, `emit` the array of emission ratios `[e1/base, e2/base]` (raw counts if `base` is 0) |
+| `spectra: #{ name: #{ bands, gain, steps, light }, .. }` | `spectra.<name>`: counts by band, `#{ nm510: 1234, CLEAR: 5678 }` | readings of the spectrometer. `bands`: array of `"nm410"`, `"nm440"`, `"nm470"`, `"nm510"`, `"nm550"`, `"nm583"`, `"nm620"`, `"nm670"`, `"CLEAR"`, `"NIR"`, `"DARK"`; `steps`: integration steps, up to 255. `light` (optional) maps outputs to levels, `#{ LEDD: 0.1 }`: all other lights are switched off for the reading and restored afterwards. Without it, whatever light is on stays on |
 
-Measurements are atomic operations of the HAL
+* **Order.** The parts are measured one after the other, always in the
+  order of the table (OD, temperatures, FP as in legacy; FP and spectra by
+  name), however the request is written.
+* **Failures.** A part that fails is `()` in the result, the others are
+  still measured, and `info.error` says what failed
+  (`"od: HAL ..; fp1: .."`). A wrong request (an unknown key, a value out of
+  range, a handler that does not exist) is an error at the call.
+* **Exactly one result** arrives for each measurement, except that
+  * a new `measure` for the **same handler** replaces the previous one,
+    whose result is dropped (also if it is already waiting). Measurements
+    for different handlers are independent, and may overlap;
+  * a deactivation drops it;
+  * a restart of the reactor process loses it. Guard against that as in
+    section 9.5.
+* During a pause the result waits; a measurement interrupted by a fault
+  or a restart of the HAL ends with an error.
+* The script's other handlers run while it measures.
+
+Each reading is an atomic operation of the HAL
 ([hal.md](hal.md), "Atomic measurements"): a measurement with its own
 illumination never sees another script's light, and no script needs to own
 the laser or an LED to measure with it. An OD measurement of 4 readings
-takes about 4 s. A measurement that fails throws an ordinary error, which
-`try`/`catch` can handle.
+takes about 4 s.
 
 OD is not computed by the runtime. The legacy formula lives in the scripts
 (`cycle`, per reading): `r = log10(zero / raw)`, `od = b·r + a·r²` with
@@ -528,8 +589,8 @@ on(event("cycle.pumpout_done"), "handle_pumpout_done");      // (top level)
 
 | Function | Notes |
 |---|---|
-| `pump_run(ns, seconds)`, `pump_run(ns, seconds, opts)` | `ns`: `"pump1"` … `"pump4"`. `opts`: `dir` (1 forward, the default; −1 reverse), `done` (event name) |
-| `pulse(ns, level, seconds)`, `pulse(ns, level, seconds, opts)` | `ns`: `"led_a"` … `"led_i"`, `"uv"`, `"laser"` (not `led_v`, `stir`, `heater`). `level` in (0, 1]. `opts`: `done` |
+| `pump_run(ns, seconds)`, `pump_run(ns, seconds, opts)` | `ns`: `"pump1"` … `"pump4"`. `opts`: `dir` (1 forward, the default; −1 reverse), `done` (event name), `args` (array: the event's arguments) |
+| `pulse(ns, level, seconds)`, `pulse(ns, level, seconds, opts)` | `ns`: `"led_a"` … `"led_i"`, `"uv"`, `"laser"` (not `led_v`, `stir`, `heater`). `level` in (0, 1]. `opts`: `done`, `args` |
 
 The HAL switches the resource on and, at the deadline, off again. The
 duration therefore does not depend on the script, the runtime or any
@@ -546,7 +607,7 @@ whole reactor process dies in the meantime. This is what replaces
   A failed run starts nothing.
 * A new action on the same resource replaces the running one.
 * `done: "x"`: when the action ends, **for whatever reason**, the event
-  `<script>.x` occurs, with `ev.time` = the time the HAL stopped it.
+  `<script>.x` occurs, with `info.time` = the time the HAL stopped it.
 * An action that ends early (the HAL stopped it, the lease was lost, the
   device faulted or was removed, the HAL restarted) is a warning in the
   script's log, e.g. `pump2 ended early (fault) after 2.1 s of 5.7 s`. One
@@ -646,7 +707,7 @@ The runtime saves, per reactor, in one checkpoint:
 * the set of active scripts;
 * each script's committed `persist` and `state`;
 * the timers, pending one-shots and queued events of the active scripts,
-  and when each handler last ran (for `ev.dt` and `ev.first`);
+  and when each handler last ran (for `info.dt` and `info.first`);
 * the values of all variables with `persist: true`: options, exports, the
   raw outputs and their configuration, the OD curve constants.
 
@@ -673,7 +734,7 @@ the software is not upgraded during an experiment.
 
 ---
 
-## 7. Limits, deadlines and failures
+## 7. Limits and failures
 
 | Limit | Value |
 |---|---|
@@ -681,21 +742,21 @@ the software is not upgraded during an experiment.
 | `every(p)` | `p` ≥ 1.0 s |
 | `emit_after(d, ..)` | 0 ≤ `d` ≤ 86 400 s |
 | `pump_run` / `pulse` duration | (0, 86 400] s; HAL: pump run ≤ 300 s, pulse ≤ 3600 s |
-| `measure_od_raw(n)`, `measure_od_readings(n)` | 1 ≤ `n` ≤ 16 |
-| Events and timed actions issued by one run | 100 |
+| OD readings of one measurement | 1 to 16 |
+| Events, timed actions and measurements issued by one run | 100 |
 | Events waiting in a script's queue | 1000 (the oldest is dropped) |
-| Rhai operations between two blocking calls | 1 000 000 |
+| Rhai operations of one handler run | 1 000 000 |
 | Call depth | 32 |
 | String length | 65 536 characters |
 | Array / map size | 10 000 elements |
 | `persist` + `state`, serialised | 256 KiB |
-| Duration of a handler run, measurements included | `every` handler: its period; one-shot and event handlers: 600 s |
-| Script thread without progress outside a handler | 30 s |
+| Arguments of an event or one-shot | 4; 16 KiB serialised |
+| Duration of a handler run | 10 s |
+| Script thread without progress | 30 s |
 
 **A failed run.** Any error in a handler (a Rhai error, a `throw`, a
-rejected write, an uncaught HAL error from a measurement, an exhausted
-operation budget) and a run terminated at its deadline end that run and
-discard its effects. The runtime writes a `script_error` event with the
+rejected write) and a run over its limit of time or operations end that run
+and discard its effects. The runtime writes a `script_error` event with the
 handler, the message and the line, and raises an alert that the UI shows.
 The event that triggered the run is consumed.
 
@@ -713,21 +774,12 @@ that wants a permanent failed state implements it itself (an option or an
 export it checks, and `deactivate()`); the runtime may later give scripts
 more power over their own activation.
 
-**A run over its deadline.** A handler of an `every` timer must finish
-within its period. The run is terminated (at its next runtime call, or when
-its operation budget is renewed or spent), counted as failed, and the script
-carries on. The monitor reports the failure as soon as the deadline passes,
-so the UI shows it even while the thread is still inside a blocking call.
-For as long as the run has not returned the script's outputs are no longer
-renewed by the adapters (as if its owner were unhealthy: the HAL's lease
-and TTL make them safe) and they are re-applied when it returns.
-
-**A wedged script.** A script thread that cannot be cancelled is *wedged*:
-it is still inside a run 30 s after its deadline (a native call that does
-not return), or it makes no progress for 30 s outside a handler (busy, or
-late for a timer). A wedged script cannot be recovered in this process
-(a thread cannot be killed), so the reactor process restarts itself,
-committing its transactions first:
+**A wedged script.** A script thread that makes no progress for 30 s (in a
+run that hangs in a native call, or late for a timer) is *wedged*. Its
+outputs are no longer renewed by the adapters (as if its owner were
+unhealthy: the HAL's lease and TTL make them safe). A wedged script cannot
+be recovered in this process (a thread cannot be killed), so the reactor
+process restarts itself, committing its transactions first:
 
 1. the failure is reported (`script_error`, alert; the message says the
    script is wedged);
@@ -750,17 +802,12 @@ released because of it. A panic in the runtime itself (outside the native
 functions, whose panics are script errors) ends the run, not the thread: it
 is a failed run.
 
-**What cannot be caught.** A stop (deactivation), a deadline and an
-exhausted operation budget terminate the run; `try`/`catch` does not catch
-them (the run then counts as failed, except after a deactivation). The operation budget is renewed only by blocking calls
-(measurements, `read_temperatures`), not by variable access or logging: a
-handler is meant to be short. Deadlines are suspended while the reactor is
-paused, so a handler blocked on a HAL call during an outage is not failed
-for it.
+**What cannot be caught.** A stop (deactivation) and the limits of time and
+operations terminate the run; `try`/`catch` does not catch them (the run
+then counts as failed, except after a deactivation).
 
-**Deactivation while a handler runs.** A blocking call returns as soon as
-it can, every further runtime call fails, and the run has no effects, even
-if it reaches its end.
+**Deactivation while a handler runs.** Every further runtime call fails, and
+the run has no effects, even if it reaches its end.
 
 **Safety does not depend on scripts.** The limits that protect the
 hardware and the culture are enforced below the scripts: the set-point cap
@@ -791,11 +838,11 @@ Notes on Rhai as configured here:
 stateDiagram-v2
     [*] --> inactive: reactor joins the experiment
     inactive --> idle: activate
-    idle --> in_handler: timer or event due
+    idle --> in_handler: timer, event or result due
     in_handler --> idle: run returns
     idle --> inactive: deactivate
     in_handler --> inactive: deactivate
-    in_handler --> idle: run fails (deadline, error): diagnostic "last run failed"
+    in_handler --> idle: run fails (error, limit): diagnostic "last run failed"
     inactive --> [*]: experiment ends
 ```
 
@@ -847,8 +894,8 @@ cleared by the next successful one or by an activation).
    restored from the checkpoint, and the scripts that were active are
    activated again **without** the activation check. Their outputs are
    re-applied, their timers continue, and what became due during the
-   downtime runs once, with `ev.dt` covering the downtime
-   (`ev.dt_reliable` says whether that is known). A script whose resources
+   downtime runs once, with `info.dt` covering the downtime
+   (`info.dt_reliable` says whether that is known). A script whose resources
    are meanwhile held by another script stays inactive.
 
 ---
@@ -887,7 +934,7 @@ record of twenty fields contains at each point.
 * Use a helper function only where one is needed: for code that is called
   from several places (`restore_stir()` in the cycle is called from the
   normal path and from the error path), or to keep a loop body shallow.
-* Give helpers **plain parameters** (`fn measure_fp_k(k)`,
+* Give helpers **plain parameters** (`fn fp_request(k)`,
   `fn od_of_readings(readings)`), not a map that bundles the inputs, and
   let them read options and memory directly where that is clearer than
   passing them.
@@ -943,15 +990,16 @@ port reviewable line by line, which is how deviations are found.
 
 Legacy code is full of `time.sleep`: switch the stirrer off, sleep 5 s,
 measure, set the pumps, sleep for the pump's on-time, switch the stirrer
-on. A script cannot do that, for two reasons. There is no `sleep`; and a
-handler's writes take effect only when it returns, so "write, wait,
-measure" in one handler would measure before the write is applied.
+on. A script cannot do that: there is no `sleep`, a measurement returns
+nothing at the call, and a handler's writes take effect only when it
+returns.
 
 A sequence with waits is therefore written in **continuation-passing
 style**: each step is a handler that does its work and then names what
 continues the sequence, either
 
-* a one-shot, `on(after(delay), "handle_next")`, for a plain wait; or
+* a one-shot, `on(after(delay), "handle_next")`, for a plain wait;
+* a measurement, `measure(request, "handle_next")`; or
 * an event: the completion of a timed action it starts (`done: "x"`), or a
   named event of another script.
 
@@ -966,7 +1014,7 @@ stirrer off; sleep 5 s; measure OD, temperatures, FP; RegulateOD (pump rates);
 light on; sleep pump 2's on-time + 0.5 s; stirrer on; sleep until 60 s are over
 ```
 
-`cycle.rhai` turns this into five handlers. Abridged (the complete code is
+`cycle.rhai` turns this into six handlers. Abridged (the complete code is
 in the script):
 
 ```rhai
@@ -974,8 +1022,8 @@ on(every(TICK_S), "handle_tick");                         // the chain starts at
 on(event("cycle.pumpout_done"), "handle_pumpout_done");   // pump 2's completion
 
 // Step 0, every 5 s: is a cycle due, and may it start?
-fn handle_tick(ev) {
-    let t = ev.now;
+fn handle_tick(info) {
+    let t = now();
     if state.start_t >= 0.0 && t - state.start_t < PERIOD - TICK_S / 2.0 { return; }
     if t < state.cycle_ended { return; }       // the previous cycle is still running
     // (also: mixed for min_mix_s since the last pump-out; the delay is logged once)
@@ -988,16 +1036,27 @@ fn start_cycle(t) {
     hw.stir.level = 0.0;
     state.started = persist.cycles + 1;        // this cycle's number
     state.start_t = t;
+    state.measuring = false;
     state.cycle_ended = t + SETTLE_S + MEASURE_MAX_S + END_SLACK_S;
     emit("started");
     on(after(SETTLE_S), "handle_settled");
 }
 
-// Step 2: measure (first), regulate, apply the outputs (last), start the pump-out.
-fn handle_settled(ev) {
+// Step 2: measure.
+fn handle_settled(info) {
+    // ... the enabled FP channels -> fp ...
+    measure(#{ od: 4, temperatures: true, fp: fp }, "handle_measured");
+    state.measuring = true;
+}
+
+// Step 3: regulate, apply the outputs, start the pump-out.
+fn handle_measured(info, result) {
+    if !state.measuring { return; }            // the measurement of a cycle that was given up
+    state.measuring = false;
+    // ... on info.error: pump 1 off, stirrer on, the cycle has ended ...
     let n = state.started;
-    let od = od_of_readings(measure_od_readings(4));
-    // ... temperatures, FP, regulation -> p1, p2 ...
+    let od = od_of_readings(result.od);
+    // ... FP exports, regulation -> p1, p2 ...
     hw.pump1.rate = p1;
     cycle.od = od;
     cycle.cycles = n;
@@ -1013,13 +1072,13 @@ fn handle_settled(ev) {
     }
 }
 
-// Step 3: pump 2 has stopped. Legacy waits another 0.5 s before stirring.
-fn handle_pumpout_done(ev) {
+// Step 4: pump 2 has stopped. Legacy waits another 0.5 s before stirring.
+fn handle_pumpout_done(info) {
     on(after(0.5), "handle_pumped_out");
 }
 
-// Step 4: stirrer back on; the cycle has ended.
-fn handle_pumped_out(ev) {
+// Step 5: stirrer back on; the cycle has ended.
+fn handle_pumped_out(info) {
     emit("pumped_out");
     if state.started == persist.cycles {       // not while a newer cycle is settling
         restore_stir();
@@ -1042,6 +1101,7 @@ sequenceDiagram
     Note over C: one-shot after 5 s, liquid settles
     R->>C: handle_settled
     C->>H: OD, temperatures, FP measurements
+    H-->>C: handle_measured, the result
     Note over C: regulation, record row
     C->>H: hw.pump1.rate, pump_run pump2
     C-->>O: cycle.measured
@@ -1058,10 +1118,13 @@ What the example shows:
 
 * **Each handler is one step**, and its last statements say what comes
   next. Reading the handlers in order reads the sequence.
-* **Measurements first, effects last** inside a step (section 3.4).
+* **A measurement is a step boundary**, like a wait: the handler that
+  starts it ends, another one gets the result.
 * **The data for the next step travels in `state`.** `start_cycle` stores
-  the cycle's number and start time; `handle_settled` reads them. Local
-  variables do not survive a handler, and events carry no data. What must
+  the cycle's number and start time; `handle_measured` reads them. Local
+  variables do not survive a handler. (A value only the next step needs can
+  also be passed as an argument of the one-shot or event, section 3.1.) What
+  must
   outlive the activation (the cycle counter, the integrators) is in
   `persist`.
 * **A timed action replaces a sleep.** Legacy slept for pump 2's on-time;
@@ -1069,23 +1132,24 @@ What the example shows:
   waits nor guesses the end, and the dose is exact even if the script is
   busy or dies.
 * **The chain starts at a timer.** `handle_tick` is the only entry point.
-  Nothing in steps 1 to 4 is needed to get the next cycle going.
+  Nothing in steps 1 to 5 is needed to get the next cycle going.
 
 ### 9.5 Guard against stale and lost continuations
 
 Between two steps anything can happen: the reactor is paused for a minute,
 the process restarts, a step fails. The runtime removes the simplest case
-itself: at a **deactivation** all pending one-shots and queued events are
-dropped and `state` is reset, so a re-activated script starts clean and no
+itself: at a **deactivation** all pending one-shots, queued events and
+measurements are dropped and `state` is reset, so a re-activated script starts clean and no
 old continuation arrives. The remaining cases are the script's:
 
 | Case | Guard used by the standard scripts |
 |---|---|
 | A continuation arrives late (after a pause or a restart) and the script has moved on | number the sequence in `state` and check it: `handle_pumped_out` restores the stirrer only if `state.started == persist.cycles`, i.e. no newer cycle has started settling. A cycle that was interrupted keeps its number, so `handle_settled` checks the time instead: it returns if the latest cycle started less than `SETTLE_S` ago |
-| A continuation never arrives (a step failed, a completion was lost in a restart) | record in `state` when the sequence is expected to be over (`state.cycle_ended`, with a bound on each step plus slack) and let the periodic tick start over once that time has passed |
-| A step fails half-way | catch what can fail (`try { measure } catch`), put the outputs into a sane state, mark the sequence as ended and return normally, so that these writes apply |
-| The first tick after a pause carries an old due time | decide on `ev.now`, not `ev.scheduled` (`handle_tick`) |
-| The time since the last step is unknown or huge (`!ev.dt_reliable`, `ev.missed`, a long `ev.dt`) | skip what depends on it: the cycle leaves pump 1 at 0 and skips the growth-rate update when the time since the previous cycle is unknown or above three periods |
+| A continuation never arrives (a step failed, a completion or a result was lost in a restart) | record in `state` when the sequence is expected to be over (`state.cycle_ended`, with a bound on each step plus slack) and let the periodic tick start over once that time has passed |
+| The result of a measurement arrives after the sequence was given up | a flag in `state` that the measurement is wanted (`state.measuring`), checked by its handler |
+| A step fails half-way | check `info.error` of a measurement, catch what else can fail, put the outputs into a sane state, mark the sequence as ended and return normally, so that these writes apply |
+| The first tick after a pause carries an old due time | decide on `now()`, not `info.time` (`handle_tick`) |
+| The time since the last step is unknown or huge (`!info.dt_reliable`, `info.missed`, a long `info.dt`) | skip what depends on it: the cycle leaves pump 1 at 0 and skips the growth-rate update when the time since the previous cycle is unknown or above three periods |
 | An event from another script arrives when its data has moved on | compare a counter the emitter exports (`cycle.cycles`) |
 | Re-entry: the tick comes while a sequence runs | a flag or phase in `state` (`state.busy` in `od_calibration`) |
 
@@ -1169,7 +1233,7 @@ of the hardware or the biology that is not written down anywhere.
 
 **Units and names**
 
-* Times are seconds, experiment time (`now()`, `ev.now`); put `_s` in the
+* Times are seconds, experiment time (`now()`); put `_s` in the
   name of a duration option (`min_mix_s`, `interval_s`) and declare
   `unit: "s"`. Temperatures are °C. Levels and duties are 0 to 1. A pump
   rate is the fraction of its period, signed.
@@ -1195,9 +1259,7 @@ of the hardware or the biology that is not written down anywhere.
 
 * Read options when they are used, never cache them in memory: the user
   may change them at any time.
-* Keep handlers short. A handler of an `every` timer must finish within
-  its period; put a long measurement into a one-shot handler (600 s) and
-  keep the tick trivial, as the cycle does.
+* Keep handlers short: they compute, and start what takes time.
 * Bound every array in `persist` / `state`.
 * Use 0.5 for the stirrer and keep to the legacy values and sequences for
   all actuators.
@@ -1263,7 +1325,7 @@ for the cooling by incoming medium, every 30 s.
 | `target` | export, writable, recorded, role `temperature_setpoint` | 37 °C (clamped to the HAL's cap) | the set-point, 0 to 50 °C |
 | `thermalized` | export, `persist: false` | false | the temperature has been at the target for the hold time |
 
-Each run reads the temperatures, then: MPC term `2.5 × (IR − external) ×
+Each run reads the temperatures (`measure`), and when the reading arrives: MPC term `2.5 × (IR − external) ×
 hw.pump1.rate` (0 while the external reading is 0); P gain 0.25 within ±2 °C
 of the target and 0.5 outside; I gain 0.0005 per second, accumulated only
 within the band, reset on a set-point jump above 2 °C and clamped to
@@ -1281,7 +1343,7 @@ inactive.
 |---|---|
 | The on/off switch (`Thermostat.ON`) is the activation; a deactivated script's heater goes to 0 | script system; replaces the legacy thread hand-over |
 | The MPC pumping factor is `hw.pump1.rate` instead of `Pump1.target × Pump1.ON × OD.ON` | the same value: the rate is 0 when the regulation is off |
-| Without a usable IR reading (no answer, a glitch the HAL replaced by the previous value, or a failed `read_temperatures()`) the duty is the integral alone, lowered by 0.02 per run (0 within 50 runs, 25 min); no P, no MPC. Logged at the first such run and when the duty reaches 0 | legacy regulated on the stale value and exited the whole program after 10 bus errors; here faults are handled by the HAL and the controller degrades in the safe direction |
+| Without a usable IR reading (no answer, a reading that fails or does not arrive within the period, or a glitch the HAL replaced by the previous value) the duty is the integral alone, lowered by 0.02 per run (0 within 50 runs, 25 min); no P, no MPC. Logged at the first such run and when the duty reaches 0 | legacy regulated on the stale value and exited the whole program after 10 bus errors; here faults are handled by the HAL and the controller degrades in the safe direction |
 | `thermalized` and its filter | new; `od_calibration` waits for it |
 | The period is a constant; the duty is the only output | the HAL derives the heater's on/off from the duty |
 
@@ -1314,8 +1376,8 @@ Sequence, on a 5 s tick:
 1. Wait until `thermostat.thermalized` is true. The script reads no
    temperatures itself; if the thermostat is not active, the wait does not
    end and the user cancels by deactivating.
-2. Every `interval_s`: stirrer off, 5 s later 4 laser readings
-   (`measure_od_raw(4)`), stirrer on again. If the temperature leaves the
+2. Every `interval_s`: stirrer off, 5 s later 4 laser readings,
+   stirrer on again. If the temperature leaves the
    tolerance, start over at 1.
 3. The readings have **settled** when the window of the last `n_min`
    readings is full, the standard error of its mean is at most

@@ -7,9 +7,10 @@
 //!   start / stop / pause / restore them, status and committed `state` per
 //!   script, and a [`RestoreData`] snapshot for checkpoints.
 //! * One **thread per script** runs its handlers in due order; handlers of
-//!   one script never overlap. A **monitor thread** fails scripts whose
-//!   handler run exceeds its deadline even when the thread is wedged in
-//!   native code.
+//!   one script never overlap. A **monitor thread** watches that none of them
+//!   gets stuck.
+//! * Handlers never wait. A **measurement** runs on a thread of its own
+//!   (`measure.rs`) and hands its result to a handler.
 //! * Each script has its own Rhai engine (`engine.rs`): limits, the load
 //!   phase, device variables through a resolver + shared handles, `state`.
 //!
@@ -20,21 +21,17 @@
 //! it from the monotonic clock afterwards ([`ScriptHost::t_exp`]); a clock
 //! confirmation shifts it ([`ScriptHost::shift_exp_time`]).
 //!
-//! The "compute between blocking runtime calls" limit uses **real** time
-//! (`std::time::Instant`): it guards the CPU, and virtual time does not move
-//! while a script computes.
-//!
 //! # Liveness
-//! A failed run (error, deadline, budget) is diagnostic only: the script
-//! stays active and its handlers keep being invoked. The monitor reports a
-//! run over its deadline at once and marks the owner unhealthy until the run
-//! returns. A thread that cannot be cancelled is wedged: `RuntimeEnv::wedged`
-//! is called (default: the process exits and is respawned).
+//! A failed run (error, time or operation limit) is diagnostic only: the
+//! script stays active and its handlers keep being invoked. A script thread
+//! that makes no progress is wedged: the monitor marks its owner unhealthy and
+//! calls `RuntimeEnv::wedged` (default: the process exits and is respawned).
 //! Panics in native functions are caught and become script errors.
 
 mod convert;
 mod engine;
 mod host;
+mod measure;
 mod recorder;
 mod state;
 mod timers;
@@ -61,7 +58,7 @@ pub use recorder::{MemoryRecorder, NullRecorder, Recorded, Recorder};
 /// Limits and deadlines (docs/controlscripts.md, "Limits, deadlines and failures").
 #[derive(Clone, Debug, PartialEq)]
 pub struct Limits {
-    /// Rhai operations between two blocking runtime calls.
+    /// Rhai operations of one run.
     pub max_operations: u64,
     pub max_call_depth: usize,
     /// Characters per string.
@@ -70,11 +67,11 @@ pub struct Limits {
     pub max_collection_len: usize,
     /// Serialised size of a script's `state`.
     pub max_state_bytes: usize,
-    /// Deadline of an `after` handler run (an `every` run's is its period).
-    pub after_deadline: Duration,
-    /// How long a script thread may make no progress (a run that cannot be
-    /// terminated after its deadline, or a thread busy or late outside a
-    /// handler) before the script counts as wedged ([`RuntimeEnv::wedged`]).
+    /// How long a handler run may take (handlers only compute).
+    pub max_run: Duration,
+    /// How long a script thread may make no progress (in a handler run, or
+    /// busy or late outside of one) before the script counts as wedged
+    /// ([`RuntimeEnv::wedged`]).
     pub stall: Duration,
     /// Shortest `every(p)`.
     pub min_period_s: f64,
@@ -88,14 +85,14 @@ impl Default for Limits {
             max_string_len: 64 * 1024,
             max_collection_len: 10_000,
             max_state_bytes: 256 * 1024,
-            after_deadline: Duration::from_secs(600),
+            max_run: Duration::from_secs(10),
             stall: Duration::from_secs(30),
             min_period_s: 1.0,
         }
     }
 }
 
-/// What the measurement functions and `read_temperatures()` run against.
+/// What measurements and timed actions run against.
 pub struct Hardware {
     pub measure: Measure,
     pub adapters: Arc<RawAdapters>,
@@ -122,6 +119,8 @@ pub(crate) struct PendingAction {
     pub ns: String,
     /// The event to emit when it ends (`<script>.<done>`).
     pub done: Option<String>,
+    /// The event's arguments.
+    pub args: Vec<serde_json::Value>,
     /// Requested duration (s).
     pub requested: f64,
 }
@@ -162,7 +161,7 @@ pub struct RuntimeEnv {
     pub clock: Arc<dyn Clock>,
     /// The adapters' liveness registry (script owners are marked here).
     pub health: Arc<HealthRegistry>,
-    /// `None`: measurement functions fail with a script error.
+    /// `None`: measurements and timed actions fail with a script error.
     pub hardware: Option<Arc<Hardware>>,
     pub recorder: Arc<dyn Recorder>,
     /// Backs `clock_confirmed()` (the supervisor's trust state, docs/design.md, "Clock trust").

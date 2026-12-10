@@ -795,29 +795,7 @@ impl RawAdapters {
         self.update_age(now);
 
         let mut st = self.lock_st();
-        let mut failed = false;
-        for _ in 0..4 {
-            if self.reapply.swap(false, Ordering::SeqCst) {
-                st.applied.clear();
-                st.pumps.clear();
-            }
-            st.dropped = false;
-            self.reconcile(&mut st, now, &mut failed);
-            self.publish(&st);
-            self.renew(&mut st, now, &mut failed);
-            self.publish(&st);
-            if st.dropped || self.reapply.load(Ordering::SeqCst) {
-                continue;
-            }
-            if let Some(desired) = self.read_desired() {
-                self.apply_outputs(&mut st, &desired, &mut failed);
-                self.apply_pumps(&mut st, &desired, now, &mut failed);
-            }
-            self.publish(&st);
-            if !st.dropped && !self.reapply.load(Ordering::SeqCst) {
-                break;
-            }
-        }
+        let failed = self.apply(&mut st, now);
 
         let mut next = self
             .sampler
@@ -845,6 +823,42 @@ impl RawAdapters {
             next = next.min(now + self.cfg.retry_interval);
         }
         next.max(now)
+    }
+
+    /// Brings the HAL in line with the store now, e.g. before a measurement.
+    pub fn apply_now(&self) {
+        let mut st = self.lock_st();
+        let now = self.clock.now();
+        self.apply(&mut st, now);
+    }
+
+    /// Reconciles the leases and applies the desired outputs. Returns whether
+    /// something failed and is to be tried again.
+    fn apply(&self, st: &mut State, now: MonoTime) -> bool {
+        let mut failed = false;
+        for _ in 0..4 {
+            if self.reapply.swap(false, Ordering::SeqCst) {
+                st.applied.clear();
+                st.pumps.clear();
+            }
+            st.dropped = false;
+            self.reconcile(st, now, &mut failed);
+            self.publish(st);
+            self.renew(st, now, &mut failed);
+            self.publish(st);
+            if st.dropped || self.reapply.load(Ordering::SeqCst) {
+                continue;
+            }
+            if let Some(desired) = self.read_desired() {
+                self.apply_outputs(st, &desired, &mut failed);
+                self.apply_pumps(st, &desired, now, &mut failed);
+            }
+            self.publish(st);
+            if !st.dropped && !self.reapply.load(Ordering::SeqCst) {
+                break;
+            }
+        }
+        failed
     }
 
     /// Releases a lease the adapters no longer want. If the outcome is

@@ -55,7 +55,7 @@ fn dose_step(p) {
 
 // After pump2's on-time of each cycle (legacy: sleep(Pump2Ontime) before
 // the check): count the time point, and dose if one is due.
-fn handle_pumped_out(ev) {
+fn handle_pumped_out(info) {
     persist.timept = (c5.start + persist.n).to_int();
     persist.n += 1;
     c5.timept = persist.timept.to_float();
@@ -70,6 +70,6 @@ fn handle_pumped_out(ev) {
     c5.dose_s = d;
 }
 
-fn handle_dose_done(ev) {
+fn handle_dose_done(info) {
     c5.uv_level = 0.0;
 }
