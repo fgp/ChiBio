@@ -140,7 +140,7 @@ pub trait Invariant: Send {
     fn finish(&mut self, _cx: &Ctx<'_>, _out: &mut Vec<Violation>, _not_evaluated: &mut Vec<String>) {}
 }
 
-/// The default set: V1–V10 and V13.
+/// The default set: V1–V10 and V13; V11 and V12 act only with processes.
 pub fn standard_set() -> Vec<Box<dyn Invariant>> {
     vec![
         Box::new(V1::default()),
@@ -154,6 +154,9 @@ pub fn standard_set() -> Vec<Box<dyn Invariant>> {
         Box::new(V9::default()),
         Box::new(V10::default()),
         Box::new(V13::default()),
+        // Need processes (`Observation::process`); no-ops on in-process rigs.
+        Box::new(crate::stack_invariants::V11::default()),
+        Box::new(crate::stack_invariants::V12::default()),
     ]
 }
 
