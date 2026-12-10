@@ -1,5 +1,8 @@
 //! `StackRig` (tier T2): the real binaries on the simulator, in real time
-//! (docs/FAULT-TEST-PLAN.md §1, §4.3, §6.1; FT-7).
+//! (docs/FAULT-TEST-PLAN.md §1, §4.3, §6.1; FT-7). With
+//! [`StackOptions::real_backend`] the same rig runs the stack on the device's
+//! hardware for the device campaign (T3, `crate::device_stack`); there is no
+//! ground truth then.
 //!
 //! `chibio-supervisor` spawns `chibio-hal --backend sim` and one
 //! `chibio-reactor` per simulated reactor, exactly as on the device, in a
@@ -88,6 +91,11 @@ pub struct StackOptions {
     pub rpc_deadline: Duration,
     /// Extra supervisor arguments.
     pub extra_args: Vec<String>,
+    /// Run the HAL on the real hardware (`--backend real`, the device campaign
+    /// T3) instead of the simulator. The `sim_*` options and `seed` /
+    /// `initial_*` are then ignored; `reactors` is the number of reactors
+    /// the HAL must find.
+    pub real_backend: bool,
 }
 
 impl Default for StackOptions {
@@ -108,6 +116,7 @@ impl Default for StackOptions {
             restart_after: Some(Duration::from_secs(2)),
             rpc_deadline: Duration::from_secs(2),
             extra_args: Vec::new(),
+            real_backend: false,
         }
     }
 }
@@ -291,7 +300,13 @@ impl Drop for Permit {
     }
 }
 
+/// The data root of a stack: in `CHIBIO_STACK_TMP` if set (the device
+/// campaign keeps to its allowed directories), else on `/dev/shm` if there
+/// is one.
 fn temp_dir() -> tempfile::TempDir {
+    if let Some(d) = std::env::var_os("CHIBIO_STACK_TMP") {
+        return tempfile::Builder::new().prefix("cbtk").tempdir_in(d).expect("temporary directory in CHIBIO_STACK_TMP");
+    }
     let shm = Path::new("/dev/shm");
     if shm.is_dir() {
         if let Ok(d) = tempfile::Builder::new().prefix("cbtk").tempdir_in(shm) {
@@ -465,20 +480,26 @@ impl StackRig {
 
     fn supervisor_args(&self) -> Vec<String> {
         let o = &self.opts;
-        let mut a: Vec<String> = vec!["--backend".into(), "sim".into(), "--sim-seed".into(), o.seed.to_string()];
-        let slots: Vec<&str> = ["M0", "M1", "M2", "M3", "M4", "M5", "M6", "M7"].into_iter().take(o.reactors).collect();
-        a.extend(["--sim-reactors".into(), slots.join(",")]);
-        if let Some(t) = o.initial_temp_c {
-            a.extend(["--sim-initial-temp".into(), t.to_string()]);
+        let mut a: Vec<String> = Vec::new();
+        if o.real_backend {
+            // No --hal-config: the HAL runs the test safety profile.
+            a.extend(["--backend".into(), "real".into()]);
+        } else {
+            a.extend(["--backend".into(), "sim".into(), "--sim-seed".into(), o.seed.to_string()]);
+            let slots: Vec<&str> = ["M0", "M1", "M2", "M3", "M4", "M5", "M6", "M7"].into_iter().take(o.reactors).collect();
+            a.extend(["--sim-reactors".into(), slots.join(",")]);
+            if let Some(t) = o.initial_temp_c {
+                a.extend(["--sim-initial-temp".into(), t.to_string()]);
+            }
+            if let Some(od) = o.initial_od {
+                a.extend(["--sim-initial-od".into(), od.to_string()]);
+            }
+            if o.nominal_latency {
+                a.push("--sim-nominal-latency".into());
+            }
+            // Always: a stopped HAL cuts the simulated power as on the device.
+            a.push("--sim-watchdog-powers-reactors".into());
         }
-        if let Some(od) = o.initial_od {
-            a.extend(["--sim-initial-od".into(), od.to_string()]);
-        }
-        if o.nominal_latency {
-            a.push("--sim-nominal-latency".into());
-        }
-        // Always: a stopped HAL cuts the simulated power as on the device.
-        a.push("--sim-watchdog-powers-reactors".into());
         a.extend(["--socket-dir".into(), self.sock.path().display().to_string()]);
         a.extend(["--data-dir".into(), self.data.display().to_string()]);
         a.extend(["--script-dir".into(), repo_scripts().display().to_string()]);
@@ -605,6 +626,74 @@ impl StackRig {
 
     pub fn is_stopped(&self, p: Process) -> bool {
         self.stopped.contains(&process_name(p))
+    }
+
+    /// A HAL client with the short observation deadline.
+    pub fn hal_quick(&self) -> &HalClient {
+        &self.hal
+    }
+
+    /// Stops the stack the way systemd does: SIGCONT to anything the rig
+    /// stopped, SIGTERM to the supervisor (it stops the reactors, then the
+    /// HAL: all-off, watchdog stop) and up to `grace` for it to exit; the
+    /// rest is killed by `Drop`. The process logs are copied to `keep_logs`
+    /// first if given. Returns problems (a supervisor that had to be killed,
+    /// processes of the stack still alive afterwards).
+    pub fn shutdown(mut self, grace: Duration, keep_logs: Option<&Path>) -> Vec<String> {
+        let mut problems = Vec::new();
+        for pid in self.stop_pid.values() {
+            kill(*pid, libc::SIGCONT);
+        }
+        self.stopped.clear();
+        self.stop_pid.clear();
+        self.refresh_pids(false);
+        let pids: Vec<(String, u32)> = self.pids.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        if let Some(c) = &mut self.sup.child {
+            kill(c.id(), libc::SIGTERM);
+            let t0 = Instant::now();
+            loop {
+                match c.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) if t0.elapsed() > grace => {
+                        problems.push(format!("the supervisor did not exit within {} s of SIGTERM: killed", grace.as_secs()));
+                        let _ = c.kill();
+                        let _ = c.wait();
+                        break;
+                    }
+                    Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                    Err(_) => break,
+                }
+            }
+            self.sup.child = None;
+        }
+        if let Some(c) = &mut self.web.child {
+            kill(c.id(), libc::SIGTERM);
+            std::thread::sleep(Duration::from_millis(500));
+            let _ = c.kill();
+            let _ = c.wait();
+            self.web.child = None;
+        }
+        // The children exit after the supervisor; give them a moment.
+        let t0 = Instant::now();
+        while pids.iter().any(|(_, p)| alive(*p)) && t0.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        for (n, p) in &pids {
+            if alive(*p) {
+                problems.push(format!("{n} (pid {p}) still alive after the supervisor exited: killed"));
+                kill(*p, libc::SIGKILL);
+            }
+        }
+        if let Some(dir) = keep_logs {
+            let _ = std::fs::create_dir_all(dir);
+            if let Ok(rd) = std::fs::read_dir(&self.log_dir) {
+                for e in rd.flatten() {
+                    let _ = std::fs::copy(e.path(), dir.join(e.file_name()));
+                }
+            }
+        }
+        self.pids.clear();
+        problems
     }
 
     /// Toggles the NTP flag file (the supervisor re-reads it every few seconds).
@@ -836,8 +925,13 @@ impl StackRig {
     }
 }
 
+/// The script library: `CHIBIO_SCRIPT_DIR`, else the repository's `scripts/`
+/// (the device has no source tree).
 fn repo_scripts() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts")
+    match std::env::var_os("CHIBIO_SCRIPT_DIR") {
+        Some(d) => PathBuf::from(d),
+        None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts"),
+    }
 }
 
 fn wall_ms() -> i64 {
@@ -909,7 +1003,7 @@ pub fn to_spec(device: &DeviceId, f: &Fault) -> FaultSpec {
 
 impl Rig for StackRig {
     fn tier(&self) -> Tier {
-        Tier::T2
+        if self.opts.real_backend { Tier::T3 } else { Tier::T2 }
     }
 
     fn seed(&self) -> u64 {
@@ -1024,7 +1118,8 @@ impl Rig for StackRig {
         for i in 0..n {
             let dev = self.devices[i].clone();
             let (info, snap) = if hal_reachable {
-                (self.hal.device(&dev).info().ok(), self.hal.sim_snapshot(&dev).ok())
+                // The real backend has no ground truth.
+                (self.hal.device(&dev).info().ok(), if self.opts.real_backend { None } else { self.hal.sim_snapshot(&dev).ok() })
             } else {
                 (None, None)
             };

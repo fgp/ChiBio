@@ -11,13 +11,17 @@
 //! backend the set needs). Exit status: 0 all scenarios passed, 1 some failed,
 //! 2 refused (a rule of F8 does not hold).
 //!
-//! The scenario bodies (stack set-up, named hooks and checks) need the
-//! process rig of FT-7: until `StackRig` is wired in (see
-//! `chibio_testkit::device`), they are reported as unwired.
+//! With `--execute` every scenario runs on its own stack, started and stopped
+//! by the runner (`chibio_testkit::device_stack::StackDeviceRig` over
+//! FT-7's `StackRig`): nothing else may drive the bus meanwhile. The binaries
+//! are taken from `--bin-dir` (default: the directory of this executable),
+//! the script library from `--script-dir`. A dry run plans against a HAL
+//! that is already running (`--socket-dir`; every hook unwired).
 
 use std::path::PathBuf;
 
-use chibio_testkit::device::{self, Abort, Campaign, Config, Mode, RpcRig, Set};
+use chibio_testkit::device::{self, Abort, Campaign, Config, DeviceRig, Mode, RpcRig, Set};
+use chibio_testkit::device_stack::{StackDeviceConfig, StackDeviceRig};
 use chibio_testkit::strace::{self, Tools};
 use clap::Parser;
 
@@ -44,9 +48,15 @@ struct Cli {
     /// Where `fault-report.md` / `.jsonl` are written.
     #[arg(long, default_value = "fault-campaign-report")]
     report_dir: PathBuf,
-    /// Only scenarios whose name contains this.
+    /// Only scenarios whose name contains one of these (comma separated).
     #[arg(long)]
     only: Option<String>,
+    /// Directory of the stack's binaries (`--execute`; default: this executable's).
+    #[arg(long)]
+    bin_dir: Option<PathBuf>,
+    /// Script library for the reactors (`--execute`).
+    #[arg(long)]
+    script_dir: Option<PathBuf>,
     /// The file `strace -P` traces (the device's I2C bus).
     #[arg(long, default_value = strace::I2C_PATH)]
     trace_path: PathBuf,
@@ -70,7 +80,7 @@ fn main() {
         return;
     }
     let mode = if cli.execute { Mode::Execute } else { Mode::DryRun };
-    if mode == Mode::Execute {
+    if mode == Mode::Execute && sets.iter().any(|s| s.backend_real()) {
         if let Err(e) = strace::check_strace_installed("strace") {
             eprintln!("refused: {e}");
             std::process::exit(2);
@@ -83,9 +93,35 @@ fn main() {
         report_dir: cli.report_dir.clone(),
         check_all_strace: true,
     };
-    // TODO(FT-7): construct the StackRig adapter here and pass it instead of the RPC-only rig.
-    let mut rig = RpcRig::new(&cli.socket_dir);
-    let mut campaign = Campaign::new(cfg, &mut rig);
+    let mut rpc_rig;
+    let mut stack_rig;
+    let rig: &mut dyn DeviceRig = if mode == Mode::Execute {
+        let sim = sets.contains(&Set::DeviceSim);
+        if sim && sets.len() > 1 {
+            eprintln!("refused: device-sim runs the stack on the simulator: run it separately from the hardware sets");
+            std::process::exit(2);
+        }
+        let bin_dir = cli.bin_dir.clone().or_else(|| std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())));
+        // SAFETY: single-threaded here; `StackRig` reads these when it starts a stack.
+        unsafe {
+            if let Some(d) = &bin_dir {
+                std::env::set_var("CHIBIO_BIN_DIR", d);
+            }
+            if let Some(d) = &cli.script_dir {
+                std::env::set_var("CHIBIO_SCRIPT_DIR", d);
+            }
+            // The stacks' data and logs live under the report directory (not /dev/shm).
+            let tmp = cli.report_dir.join("stacks");
+            let _ = std::fs::create_dir_all(&tmp);
+            std::env::set_var("CHIBIO_STACK_TMP", &tmp);
+        }
+        stack_rig = StackDeviceRig::new(StackDeviceConfig { real: !sim, log_root: cli.report_dir.join("logs") });
+        &mut stack_rig
+    } else {
+        rpc_rig = RpcRig::new(&cli.socket_dir);
+        &mut rpc_rig
+    };
+    let mut campaign = Campaign::new(cfg, rig);
     let res = campaign.run_sets(&sets);
     let report = campaign.report.clone();
     print!("{}", report.to_markdown());

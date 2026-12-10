@@ -1,7 +1,6 @@
 //! The device campaign (T3, docs/FAULT-TEST-PLAN.md §5.2 F4/F8, §6.3):
-//! scenario sets with heater classes enforced in code, the runner that
-//! executes them, and the hook where `StackRig` (FT-7)
-//! plugs in.
+//! scenario sets with heater classes enforced in code, and the runner that
+//! executes them against a [`DeviceRig`].
 //!
 //! Division of labour:
 //!
@@ -10,16 +9,16 @@
 //!   F3/F6 ordering (HW-0 before any HAL lock-up with a heater that may be
 //!   on, HW-0b before any pump during one), the end-of-scenario clean-up checks and
 //!   the report.
-//! * The system under test is behind [`DeviceRig`]. [`RpcRig`] is a small
-//!   implementation that only talks to a running HAL (`HalClient`) and sends
-//!   signals to processes it finds by name; it is enough for the host dry
-//!   run on `chibio-hal --backend sim`. The stack set-up, the named hooks
-//!   (`start-stack`, `thermostat-30`, `hw-0b-pump-board`, ...) and the
-//!   expectation checks need the process rig: **TODO(FT-7)**: implement
-//!   `DeviceRig` for `StackRig` (or an adapter over it) and pass it to
-//!   [`Campaign::new`]. Every `Hook`/`Check` step is a named call into the
-//!   rig; an unwired one is reported as such and never counts as a pass in
-//!   an executing run.
+//! * The system under test is behind [`DeviceRig`].
+//!   [`crate::device_stack::StackDeviceRig`] runs every scenario on its own
+//!   `StackRig` (FT-7; the real backend for the hardware sets), implements
+//!   the named hooks and checks, and runs the continuous invariants V1–V13
+//!   while the campaign waits. [`RpcRig`] only talks to a running HAL
+//!   (`HalClient`) and sends signals to processes it finds by name; it is
+//!   enough for the host dry run on `chibio-hal --backend sim`, where every
+//!   hook is unwired. Every `Hook`/`Check` step is a named call into the
+//!   rig; an unwired one (today: the H1/H2 set-ups, which heat) is reported
+//!   as such and is an error in an executing run.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -147,7 +146,9 @@ fn step_time(s: &Step) -> Duration {
         Step::Wait(d) => *d,
         Step::Strace { secs, .. } => Duration::from_secs(*secs + 10),
         Step::Signal { hold, .. } => *hold + Duration::from_secs(5),
-        Step::Hook(_) | Step::Check(_) => Duration::from_secs(60),
+        Step::Hook(_) => Duration::from_secs(120),
+        // Recovery checks wait up to 240 s (jam quarantine, supervisor escalation).
+        Step::Check(_) => Duration::from_secs(300),
     }
 }
 
@@ -226,7 +227,12 @@ fn h0_scenarios() -> Vec<DeviceScenario> {
         sc("hw-install-check", set, &[], vec![hook("strace-version-check")]),
         // HW-S0: attach without inject for 5 min under the running stack; abort
         // criterion: watchdog period p99 outside 150-260 ms.
-        sc("hw-s0-overhead", set, &["hw-install-check"], vec![hook(SETUP_H0), strace_on(None, Pattern::Attach, 300), check("watchdog-jitter-p99-150-260ms")]),
+        sc(
+            "hw-s0-overhead",
+            set,
+            &["hw-install-check"],
+            vec![hook(SETUP_H0), hook("overhead-baseline-300s"), strace_on(None, Pattern::Attach, 300), check("watchdog-jitter-p99-150-260ms")],
+        ),
     ];
     // HW-0 (F3): the power cut, proven without the heater. STOP 5 s and KILL, at random
     // phases of the watchdog (RR6): 20 repetitions.
@@ -239,20 +245,26 @@ fn h0_scenarios() -> Vec<DeviceScenario> {
         } else {
             hw0.push(stop(Process::Hal, secs(5)));
         }
-        hw0.push(check("power-lost-boot-epoch-plus-1"));
         hw0.push(check("gpio45-static-during-stop"));
+        hw0.push(check("power-lost-boot-epoch-plus-1"));
+        // The reactor processes re-apply their outputs and the runs go on.
+        hw0.push(check("recovered-v10"));
         hw0.push(Step::Wait(LOCKUP_SPACING));
     }
     v.push(sc("hw-0", set, &["hw-s0-overhead"], hw0));
     // HW-0b (F6): the pump board loses power with the reactor.
     v.push(sc("hw-0b", set, &["hw-0"], vec![hook(SETUP_H0), hook("pump-board-mode1-baseline"), stop(Process::Hal, secs(5)), check("pump-board-mode1-default")]));
+    // The remaining H0 scenarios do not wait for HW-0/HW-0b: F3 and F6 gate lock-ups with a
+    // heater that may be on and with running pumps, and H0 has neither (no heater, no pump).
+    // So a failing HW-0 (e.g. a reactor that does not rejoin) does not hide the rest of the set.
+    let none: &[&str] = &[];
     // Stop-length sweep (5.3): the edge is 1.5-2.5 s.
     let lengths_ms = [500u64, 1000, 1500, 1750, 2000, 2250, 2500, 5000, 20_000, 45_000, 120_000];
     for l in lengths_ms {
         v.push(sc(
             &format!("h0-hal-stop-{l}ms"),
             set,
-            &["hw-0"],
+            none,
             vec![hook(SETUP_H0), stop(Process::Hal, ms(l)), check("hal-stop-recovery"), Step::Wait(LOCKUP_SPACING)],
         ));
     }
@@ -263,15 +275,15 @@ fn h0_scenarios() -> Vec<DeviceScenario> {
         st.push(Step::Wait(ms(300)));
     }
     st.push(check("led-off-within-6s-of-first-stop"));
-    v.push(sc("h0-stutter", set, &["hw-0"], st));
+    v.push(sc("h0-stutter", set, none, st));
     // strace patterns.
-    ioctl_patterns(&mut v, set, "h0", &["hw-0", "hw-0b"], SETUP_H0);
+    ioctl_patterns(&mut v, set, "h0", &["hw-install-check"], SETUP_H0);
     // All signals x {0.5, 3, 15, 45 s}.
     for (proc_name, p) in [("reactor", Process::Reactor(0)), ("supervisor", Process::Supervisor), ("web", Process::Web), ("hal", Process::Hal)] {
         for l in [500u64, 3000, 15_000, 45_000] {
-            v.push(sc(&format!("h0-stop-{proc_name}-{l}ms"), set, &["hw-0"], vec![hook(SETUP_H0), stop(p, ms(l)), check("recovered-v10"), Step::Wait(LOCKUP_SPACING)]));
+            v.push(sc(&format!("h0-stop-{proc_name}-{l}ms"), set, none, vec![hook(SETUP_H0), stop(p, ms(l)), check("recovered-v10"), Step::Wait(LOCKUP_SPACING)]));
         }
-        v.push(sc(&format!("h0-kill-{proc_name}"), set, &["hw-0"], vec![hook(SETUP_H0), signal(p, Sig::Kill, secs(45)), check("recovered-v10"), Step::Wait(LOCKUP_SPACING)]));
+        v.push(sc(&format!("h0-kill-{proc_name}"), set, none, vec![hook(SETUP_H0), signal(p, Sig::Kill, secs(45)), check("recovered-v10"), Step::Wait(LOCKUP_SPACING)]));
     }
     v
 }
@@ -393,7 +405,7 @@ pub struct HeaterObs {
 #[derive(Clone, Debug, PartialEq)]
 pub enum HookOutcome {
     Done,
-    /// The rig has no implementation for this name (TODO(FT-7)).
+    /// The rig has no implementation for this name.
     Unwired,
     /// The rig skipped it for a stated reason (not a failure).
     Skipped(String),
@@ -401,20 +413,33 @@ pub enum HookOutcome {
     Failed(String),
 }
 
-/// The system under test, as the campaign sees it. `StackRig` (FT-7)
-/// implements this (see the module docs).
+/// The system under test, as the campaign sees it (see the module docs).
 pub trait DeviceRig {
+    /// The rig starts and stops a stack per scenario (in its set-up hook and
+    /// [`DeviceRig::finish`]): there is nothing to check before the first
+    /// scenario, the rig checks profile and backend at every start.
+    fn manages_stack(&self) -> bool {
+        false
+    }
+    /// A scenario starts.
+    fn begin(&mut self, _scenario: &DeviceScenario) {}
+    /// Lets `d` pass (a rig may observe the system meanwhile).
+    fn wait(&mut self, d: Duration) {
+        std::thread::sleep(d);
+    }
+    /// An `strace` attachment on `slots` (`None`: all) starts (`active`) or ended.
+    fn fault(&mut self, _what: &str, _slots: Option<&[String]>, _active: bool) {}
     fn health(&mut self) -> Result<HalHealth, String>;
     /// The HAL's pid (for the thread lookup); re-read for every attachment.
     fn hal_pid(&mut self) -> Result<u32, String>;
     fn heater(&mut self, slot: &str) -> Result<HeaterObs, String>;
     /// Sends a signal to a process of the stack.
     fn signal(&mut self, process: Process, sig: Sig) -> Result<(), String>;
-    /// A named set-up action or expectation. TODO(FT-7).
+    /// A named set-up action or expectation.
     fn hook(&mut self, scenario: &DeviceScenario, name: &str, check: bool) -> HookOutcome;
     /// End of every scenario (also after a failure): `all-off` on every
-    /// reactor, verify heater/stirrer/pumps are off; returns problems.
-    /// TODO(FT-7): also stop the stack the scenario started.
+    /// reactor, verify heater/stirrer/pumps are off, stop the stack if the
+    /// rig started it; returns problems.
     fn finish(&mut self, scenario: &DeviceScenario) -> Vec<String>;
     /// Tails of the process logs for the report.
     fn process_logs(&mut self) -> Vec<(String, String)> {
@@ -464,7 +489,7 @@ impl DeviceRig for RpcRig {
         let d = devs
             .iter()
             .find(|d| matches!(d.state, ReactorState::Ready) && d.slot.is_some_and(|s| s.to_string() == slot))
-            .ok_or_else(|| format!("no ready reactor in slot {slot}"))?;
+            .ok_or_else(|| format!("no reactor in slot {slot} that is ready"))?;
         let r = c.device(&d.device_id);
         let info = r.info().map_err(|e| e.to_string())?;
         let duty = info.outputs.iter().filter(|o| o.output == Output::Heat).map(|o| o.level).fold(0.0, f64::max);
@@ -542,7 +567,8 @@ pub enum Mode {
 pub struct Config {
     pub mode: Mode,
     pub tools: Tools,
-    /// `--only`: run scenarios whose name contains this.
+    /// `--only`: run scenarios whose name contains one of these
+    /// comma-separated strings.
     pub only: Option<String>,
     /// Where `fault-report.{md,jsonl}` and the attachment log go.
     pub report_dir: PathBuf,
@@ -607,8 +633,13 @@ impl<'a> Campaign<'a> {
         self.log.push(s);
     }
 
-    /// F8, at the start of a set: test profile, the right backend.
-    pub fn preflight(&mut self, set: Set) -> Result<HalHealth, Abort> {
+    /// F8, at the start of a set: test profile, the right backend. A rig that
+    /// starts a stack per scenario checks this at every start instead (`None`).
+    pub fn preflight(&mut self, set: Set) -> Result<Option<HalHealth>, Abort> {
+        if self.rig.manages_stack() {
+            self.say(format!("{}: the rig starts a stack per scenario and checks profile and backend at each start", set.name()));
+            return Ok(None);
+        }
         let h = self.rig.health().map_err(|e| Abort::Refused(format!("cannot read HalHealth: {e}")))?;
         if h.safety.profile != SafetyProfile::Test {
             return Err(Abort::Refused(format!("the HAL's safety profile is {:?}, not Test", h.safety.profile)));
@@ -619,7 +650,7 @@ impl<'a> Campaign<'a> {
         } else if real != set.backend_real() {
             return Err(Abort::Refused(format!("{} needs the {} backend, the HAL runs {:?}", set.name(), if set.backend_real() { "real" } else { "sim" }, h.backend)));
         }
-        Ok(h)
+        Ok(Some(h))
     }
 
     /// Runs the sets in canonical order. Stops at the first refusal.
@@ -631,7 +662,7 @@ impl<'a> Campaign<'a> {
                 result = Err(e);
                 break;
             }
-            let list: Vec<_> = catalogue(*set).into_iter().filter(|s| self.cfg.only.as_deref().is_none_or(|o| s.name.contains(o))).collect();
+            let list: Vec<_> = catalogue(*set).into_iter().filter(|s| self.cfg.only.as_deref().is_none_or(|o| o.split(',').any(|o| s.name.contains(o.trim())))).collect();
             self.say(format!("== {} ({} scenarios, mode {:?})", set.name(), list.len(), self.cfg.mode));
             for s in list {
                 let r = self.run_scenario(&s);
@@ -647,9 +678,9 @@ impl<'a> Campaign<'a> {
         result
     }
 
-    /// Sleeps `d`.
-    fn sleep(&self, d: Duration) {
-        std::thread::sleep(d);
+    /// Lets `d` pass (the rig may observe meanwhile).
+    fn sleep(&mut self, d: Duration) {
+        self.rig.wait(d);
     }
 
     fn execute(&self) -> bool {
@@ -667,6 +698,7 @@ impl<'a> Campaign<'a> {
             error: None,
             stats: Default::default(),
         };
+        self.rig.begin(sc);
         self.run_steps(sc, &mut run);
         // Always: clean-up, then the F1 end-of-scenario check.
         let mut problems = Vec::new();
@@ -756,7 +788,6 @@ impl<'a> Campaign<'a> {
                         HookOutcome::Failed(m) => run.fail(if is_check { "check" } else { "hook" }, n, m),
                         HookOutcome::Skipped(why) => run.skipped.push(format!("{n}: {why}")),
                         HookOutcome::Unwired => {
-                            // TODO(FT-7): wire this name in the StackRig adapter.
                             run.not_evaluated.push(format!("{n} (unwired hook)"));
                             if self.execute() {
                                 run.error.get_or_insert_with(|| format!("step '{n}' is not wired to a rig: this run proves nothing"));
@@ -765,7 +796,8 @@ impl<'a> Campaign<'a> {
                     }
                 }
                 Step::Signal { process, sig, hold } => {
-                    if *process == Process::Hal {
+                    // F3/F6 protect hardware: not for the simulator set.
+                    if *process == Process::Hal && sc.set.backend_real() {
                         // F3: no HAL lock-up with a heater that may be on before HW-0 passed.
                         if matches!(sc.class, HeaterClass::H1 | HeaterClass::H2) && !self.passed.contains("hw-0") {
                             run.error = Some("a HAL lock-up with a heater that may be on needs HW-0 to have passed (F3)".into());
@@ -849,6 +881,8 @@ impl<'a> Campaign<'a> {
         for t in &threads {
             match self.rig.heater(&t.slot) {
                 Ok(o) => obs.push(o),
+                // Every slot has an executor; an empty one (whole-bus patterns) has no heater.
+                Err(e) if !sc.slots.contains(&t.slot) && e.starts_with("no reactor in slot") => {}
                 Err(e) => {
                     run.error = Some(format!("cannot observe {}: {e}", t.slot));
                     return;
@@ -889,6 +923,8 @@ impl<'a> Campaign<'a> {
         for c in &cmds {
             self.say(format!("  [{}] {c}", sc.name));
         }
+        let slot_names: Vec<String> = plan.threads.iter().map(|t| t.slot.clone()).collect();
+        let fault_slots = slots_wanted.as_ref().map(|_| slot_names.clone());
         let tools = self.cfg.tools.clone();
         let mut inj = match Injection::start(&tools, pid, plan) {
             Ok(i) => i,
@@ -903,10 +939,12 @@ impl<'a> Campaign<'a> {
             let _ = rep;
             return;
         }
+        self.rig.fault(&what, fault_slots.as_deref(), true);
         while !inj.finished() {
-            std::thread::sleep(Duration::from_millis(250));
+            self.rig.wait(Duration::from_secs(1));
         }
         let rep = inj.stop();
+        self.rig.fault(&what, fault_slots.as_deref(), false);
         let t = run.t();
         run.fault_log.push(FaultLogEntry { t, reactor: None, what: format!("end of {what}; exit codes {:?}", rep.exit_codes), kind: "clear" });
         if !rep.clean() {

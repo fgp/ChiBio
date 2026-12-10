@@ -25,6 +25,7 @@
 
 pub mod chaos;
 pub mod device;
+pub mod device_stack;
 pub mod fault;
 pub mod inproc;
 pub mod invariants;

@@ -2,8 +2,9 @@
 # Device fault campaign (docs/FAULT-TEST-PLAN.md §6.3, FT-8/FT-9): cross-builds,
 # deploys to /root/chibio/dev/<branch>/, makes sure `strace` is available
 # (the one-time install of §4.2, only with --install-strace), checks the
-# device is free, starts the stack, runs the chosen set(s) with
-# chibio-fault-campaign and fetches the report. Always cleans up.
+# device is free, runs the chosen set(s) with chibio-fault-campaign (which
+# starts and stops a fresh stack for every scenario) and fetches the report.
+# Always cleans up.
 #
 #   deploy/fault-campaign.sh --set device-h0[,device-h2,device-h1] [options]
 #   deploy/fault-campaign.sh --set device-sim --dry-run     # print only
@@ -16,7 +17,8 @@
 #                       scripts it would run); run nothing, touch nothing
 #   --plan-only         run the campaign runner in its own dry-run mode (it
 #                       validates and prints every strace step, attaches
-#                       nothing, signals nothing); the stack starts
+#                       nothing, signals nothing) against a stack this
+#                       script starts
 #   --install-strace    allow the one-time strace install of plan §4.2
 #   --no-build          use the binaries already built
 #   --only STR          only scenarios whose name contains STR
@@ -136,7 +138,8 @@ echo "host: $(hostname) $(date -Is)"
 # The legacy service is stopped at the start of the work and left stopped (skill, section 5).
 if systemctl is-active --quiet chibio; then echo "stopping the legacy chibio service"; systemctl stop chibio; fi
 if systemctl is-active --quiet chibio-control; then echo "STOP: chibio-control is active; stop it (or ask) first"; exit 20; fi
-others=$(pgrep -a 'chibio-|app.py|gunicorn' | grep -v "$D/bin/chibio-fault" || true)
+# A running chibio-web (it never touches the bus) is left alone.
+others=$(pgrep -a 'chibio-|app.py|gunicorn' | grep -v "$D/bin/chibio-fault" | grep -v ' [^ ]*/chibio-web ' || true)
 if [ -n "$others" ]; then echo "STOP: other chibio processes are running:"; echo "$others"; exit 21; fi
 if [ -e "$S/hal.sock" ]; then echo "STOP: $S/hal.sock exists (a stale or foreign stack)"; exit 22; fi
 if [ "$MODE" = real ]; then
@@ -227,14 +230,18 @@ EOF
 
 stage_campaign() {
     say "== campaign: $SETS ($CAMPAIGN_MODE)"
-    local only=""
-    [ -n "$ONLY" ] && only="--only $ONLY"
+    # ssh joins the arguments into one command line: pass the value alone.
+    local only="${ONLY:-}"
     remote campaign "$DEST" "$SOCK" "$SETS" "$CAMPAIGN_MODE" "$TS" "$only" <<'EOF'
 set -u
-D=$1; S=$2; SETS=$3; M=$4; TS=$5; ONLY=${6:-}
+D=$1; S=$2; SETS=$3; M=$4; TS=$5; ONLY=""
+[ -n "${6:-}" ] && ONLY="--only $6"
 mkdir -p "$D/report/$TS"
+# --execute: the runner starts a stack per scenario from $D/bin (sockets in /tmp/cbtk*,
+# data and logs under the report directory); --dry-run: it plans against the stack in $S.
 # shellcheck disable=SC2086
-"$D/bin/chibio-fault-campaign" --set "$SETS" --$M --socket-dir "$S" --report-dir "$D/report/$TS" $ONLY \
+"$D/bin/chibio-fault-campaign" --set "$SETS" --$M --socket-dir "$S" --report-dir "$D/report/$TS" \
+    --bin-dir "$D/bin" --script-dir "$D/scripts" $ONLY \
     > "$D/report/$TS/campaign.stdout" 2> "$D/report/$TS/campaign.stderr" &
 echo $! > "$D/run/campaign.pid"
 wait $!
@@ -263,11 +270,11 @@ if stop supervisor TERM; then
     for i in $(seq 1 70); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
     if kill -0 "$pid" 2>/dev/null; then echo "supervisor did not stop in 70 s: SIGKILL (reactors, HAL: the watchdog cuts power)"; fi
 fi
-# Whatever is still running of the stack goes now, in the order of the stack.
-for n in chibio-supervisor chibio-reactor chibio-hal; do pkill -KILL -f "$n .*$S" 2>/dev/null || true; done
+# Whatever is still running of our stacks goes now, in the order of the stack.
+for n in chibio-supervisor chibio-web chibio-reactor chibio-hal; do pkill -KILL -f "^$D/bin/$n " 2>/dev/null || true; done
 sleep 1
 pkill -TERM -x strace 2>/dev/null || true
-left=$(pgrep -a 'chibio-(hal|reactor|supervisor|fault)|strace' || true)
+left=$(pgrep -af "^$D/bin/chibio-|strace" || true)
 if [ -n "$left" ]; then echo "STILL RUNNING:"; echo "$left"; fi
 systemctl is-active --quiet chibio && echo "WARNING: the legacy service is active" || echo "legacy chibio service: stopped"
 rm -f "$D"/run/*.pid
@@ -343,7 +350,7 @@ fc_main() {
     # From here on, always clean up and fetch, whatever happens.
     local rc=0
     if [ "$DRY" != 1 ]; then trap 'stage_cleanup || true' EXIT; fi
-    stage_start || rc=$?
+    if [ "$CAMPAIGN_MODE" = dry-run ]; then stage_start || rc=$?; fi
     if [ "$rc" = 0 ]; then stage_campaign || rc=$?; fi
     if [ "$DRY" = 1 ]; then
         stage_cleanup
