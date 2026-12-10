@@ -1,4 +1,4 @@
-# Legacy harness (WP 0.2)
+# Legacy harness
 
 Runs the **unmodified** legacy `app.py` (repo root, Python 3, BeagleBone code)
 on a development machine against a register-level model of the reactors, and

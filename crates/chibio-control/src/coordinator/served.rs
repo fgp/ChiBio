@@ -1,6 +1,6 @@
 //! [`Served`]: the coordinator as served over RPC (`chibio-reactor`).
 //!
-//! RPC handlers run on tokio's blocking pool (docs/RPC.md §2). The blocking
+//! RPC handlers run on tokio's blocking pool (docs/design.md, "Communication"). The blocking
 //! HAL client (`chibio_rpc::client::HalClient`) refuses to run inside a tokio
 //! runtime context, which includes those threads, so every call that may
 //! reach the HAL from the calling thread (manual measurements, calibration)
@@ -51,7 +51,7 @@ impl Served {
 /// The time by which the client of a lifecycle call (default deadline
 /// `deadline`) has given up. The handler future is dropped then, but its
 /// threads stay queued on the lifecycle lock; they check this time when they
-/// get it and do nothing if it has passed (CONCURRENCY-REVIEW.md C14).
+/// get it and do nothing if it has passed.
 fn by(deadline: Duration) -> Instant {
     Instant::now() + deadline
 }
@@ -101,8 +101,8 @@ impl ReactorControl for Served {
         self.off_runtime(move |c| c.activate_script(&name))
     }
     // Deactivation and `leave` switch things off: never dropped because the
-    // caller gave up while they waited for the lifecycle lock (CONC-FIX
-    // review M2). Only calls that start something carry a deadline (C14).
+    // caller gave up while they waited for the lifecycle lock. Only calls
+    // that start something carry a deadline.
     fn deactivate_script(&self, name: &str) -> ControlResult<()> {
         let name = name.to_string();
         self.off_runtime(move |c| c.deactivate_script(&name))

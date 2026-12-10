@@ -819,7 +819,7 @@ fn measure_fp() {
     );
 }
 
-/// S1: a manual session's outputs stop being kept alive at the session's own
+/// A manual session's outputs stop being kept alive at the session's own
 /// deadline, with nobody expiring the session (no coordinator, no maintenance
 /// thread): no lease renewal, no TTL refresh, no pump repeat.
 #[test]

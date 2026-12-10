@@ -1,5 +1,5 @@
 #!/bin/bash
-# chibioctl load generator (WP 6.1; runs ON the device). <loops> parallel shell
+# chibioctl load generator (runs ON the device). <loops> parallel shell
 # loops call chibioctl status / reactor vars / records / history / measure temps
 # for both slots for <minutes>; every call's exit status and duration (ms) is
 # appended to <out> as "<loop> <command> <rc> <ms>".

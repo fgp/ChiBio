@@ -1,4 +1,4 @@
-//! Clock trust (REFACTORING.md §5.5; docs/STATE.md §4, §6.3).
+//! Clock trust (docs/design.md, "Clock trust").
 //!
 //! The supervisor owns the trust state; reactor processes poll it through
 //! `time_status` every 2 s and apply confirmations themselves.
@@ -9,7 +9,7 @@
 //!   `timedatectl show -p NTPSynchronized`; both read-only) **and** the wall
 //!   clock is not earlier than the newest persisted `last_commit_wall`
 //!   (otherwise it is definitely wrong).
-//! * **User:** `confirm_time` sets the system clock (`clock_settime`, D14)
+//! * **User:** `confirm_time` sets the system clock (`clock_settime`)
 //!   and makes the state `UserConfirmed`. Only while `Unconfirmed`; a call
 //!   while trusted changes nothing. The confirmation survives a supervisor
 //!   restart within the same boot (`state/time_confirmation.json`, keyed by
@@ -19,7 +19,7 @@
 //!   NTP correction is a clock *step*, not a loss of trust.
 //! * **Discrepancy:** every wall-clock step (> 2 s, measured against the
 //!   monotonic clock) is logged; one after a user confirmation while NTP is
-//!   synchronised is the `clock_discrepancy` of §5.5 (logged as such; no data
+//!   synchronised is the `clock_discrepancy` (logged as such; no data
 //!   is rewritten).
 
 use std::path::PathBuf;
@@ -103,7 +103,7 @@ pub enum TrustEvent {
     Changed { from: ClockTrust, to: ClockTrust },
     /// The wall clock stepped by `delta_ms` relative to the monotonic clock
     /// (not by our own `confirm_time`). `discrepancy`: after a user
-    /// confirmation, with NTP synchronised (§5.5).
+    /// confirmation, with NTP synchronised.
     Stepped { delta_ms: i64, discrepancy: bool },
     /// NTP reports synchronisation but the wall clock is before the newest
     /// persisted commit.

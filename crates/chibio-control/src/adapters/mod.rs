@@ -1,5 +1,5 @@
-//! Raw-variable adapters (WP 2.4; REFACTORING.md §5.4.2, §5.4.6, §3.3, §5.2.3;
-//! docs/SCRIPTING.md §4.2).
+//! Raw-variable adapters (docs/design.md, "Adapters";
+//! docs/controlscripts.md, "Raw variables").
 //!
 //! [`RawAdapters`] keep the hardware (an `Arc<dyn Reactor>`) matching the
 //! *desired* values in the variable store, and feed the sensor variables.
@@ -28,10 +28,10 @@
 //! has no lease of its own: it mixes into `led_b`/`led_i`, which the same
 //! owner holds (the store enforces that).
 //!
-//! # Liveness (§5.4.6)
+//! # Liveness
 //! The adapters ask a [`Liveness`] whether an owner is healthy. A manual
 //! session is healthy until its own deadline (`manual_session_ttl` after its
-//! last renewal, docs/UI-BACKEND.md B8; [`SessionLiveness`] reads the
+//! last renewal, docs/design.md, "Manual control"; [`SessionLiveness`] reads the
 //! coordinator's session table), so the outputs stop being renewed at the
 //! deadline even if the coordinator's maintenance thread, which only does
 //! the bookkeeping (release, record), is late or gone. **Only for healthy
@@ -47,7 +47,7 @@
 //! lease expired, the renewal fails with `LeaseExpired`, the adapter takes a
 //! new lease and re-applies the desired values.
 //!
-//! # Re-apply after `boot_epoch` changes (§5.2.5)
+//! # Re-apply after `boot_epoch` changes
 //! Every lease grant, `info()` poll (sampler tick) and (optionally) spectrum
 //! reports the HAL's `boot_epoch`. When it differs from the last seen one the
 //! chips were re-initialised: all outputs are off, so the adapters forget what
@@ -103,7 +103,7 @@ use chibio_clock::{Clock, MonoTime, Signal};
 
 use crate::store::{Store, StoreEvent, Writer};
 
-/// Tells the adapters whether the owner of a resource is healthy (§5.4.6).
+/// Tells the adapters whether the owner of a resource is healthy.
 pub trait Liveness: Send + Sync {
     /// `true` while the owner's handlers run when due and finish within their
     /// deadlines; for a manual session, while its deadline has not passed.
@@ -114,14 +114,14 @@ pub trait Liveness: Send + Sync {
 }
 
 /// The live manual-control sessions: id -> the time by which the session
-/// must be renewed (docs/UI-BACKEND.md B8). Owned by the coordinator, read by
+/// must be renewed (docs/design.md, "Manual control"). Owned by the coordinator, read by
 /// the adapters through [`SessionLiveness`].
 pub type ManualTable = Arc<Mutex<BTreeMap<chibio_api::ids::ManualSession, MonoTime>>>;
 
 /// [`Liveness`] for the reactor: a script is as healthy as the `base`
 /// registry says; a manual session is healthy exactly while it is in the
 /// table and its deadline is in the future. Independent of any thread that
-/// expires sessions (SAFETY.md §8).
+/// expires sessions.
 pub struct SessionLiveness {
     base: Arc<dyn Liveness>,
     manual: ManualTable,
@@ -283,7 +283,7 @@ struct State {
     pumps: HashMap<PumpId, PumpState>,
     /// Leases whose `release` failed with an unknown outcome: retried on the
     /// next passes (bounded), so a stopped script's outputs are not left on
-    /// until the lease expires (CONCURRENCY-REVIEW.md C9).
+    /// until the lease expires.
     pending_release: Vec<(LeaseId, u32)>,
     dropped: bool,
 }
@@ -293,8 +293,7 @@ struct State {
 const MAX_RELEASE_ATTEMPTS: u32 = 5;
 
 /// What [`RawAdapters::status`] reports. A leaf lock, never held across a HAL
-/// call: `status()` must not wait for the adapter thread
-/// (CONCURRENCY-REVIEW.md C1).
+/// call: `status()` must not wait for the adapter thread.
 #[derive(Default)]
 struct View {
     leases: usize,
@@ -481,7 +480,7 @@ impl RawAdapters {
     /// *increase* makes the next `step` re-apply every desired output; a
     /// stale (lower) report that overtook a newer one on another thread is
     /// ignored, so one re-initialisation causes one re-apply and one pump
-    /// dose (CONCURRENCY-REVIEW.md C8).
+    /// dose.
     pub fn observe_boot_epoch(&self, epoch: u64) {
         self.note_epoch(epoch, false);
     }
@@ -667,7 +666,7 @@ impl RawAdapters {
     }
 
     /// Starts a tagged timed action for `owner` under its lease
-    /// (`pump_run` / `pulse` of a script, docs/SCRIPTING.md §5.1): a pump run
+    /// (`pump_run` / `pulse` of a script, docs/controlscripts.md, "Timed actions"): a pump run
     /// or a pulse of an output, stopped by the HAL at its deadline, whose end
     /// the HAL reports with `tag`.
     ///
@@ -836,7 +835,7 @@ impl RawAdapters {
 
     /// Releases a lease the adapters no longer want. If the outcome is
     /// unknown (transport / bus error, timeout) the release is retried on the
-    /// next passes, a few times (C9): the HAL may never have seen it.
+    /// next passes, a few times: the HAL may never have seen it.
     fn release_lease(&self, st: &mut State, id: LeaseId, failed: &mut bool) {
         match self.reactor.release(id) {
             Ok(()) => {

@@ -25,7 +25,7 @@ use crate::error::ParseError;
 // ---------------------------------------------------------------------------
 
 /// A reactor's identity: the unique ID of its MLX90614 IR thermometer
-/// (REFACTORING.md §3.8).
+/// (docs/design.md, "Reactor identity").
 ///
 /// The real HAL reads four SMBus words (registers `0x3C`–`0x3F`) and
 /// concatenates their **decimal** string forms without separators, exactly
@@ -89,7 +89,7 @@ impl fmt::Display for DeviceId {
 // ManualSession
 // ---------------------------------------------------------------------------
 
-/// A manual-control session (docs/UI-BACKEND.md B8): an opaque id chosen by
+/// A manual-control session (docs/design.md, "Manual control"): an opaque id chosen by
 /// the client (one per open page / per `chibioctl` command), created
 /// implicitly by its first `manual_set`. Same character rules as
 /// [`DeviceId`] (1-64 of `[0-9A-Za-z_-]`), so it is safe in owner strings,
@@ -148,7 +148,7 @@ impl fmt::Display for ManualSession {
 /// A multiplexer channel (`M0`…`M7`): where a reactor is plugged in *now*.
 ///
 /// Only the HAL addresses slots; every layer above routes by [`DeviceId`]
-/// (§3.8). The slot is recorded in every data record for provenance.
+/// (docs/design.md, "Reactor identity"). The slot is recorded in every data record for provenance.
 /// The multiplexer (TCA9548A-style at `0x74`) selects slot `Mi` by writing the
 /// mask `1 << i`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -214,7 +214,7 @@ string_serde!(Slot);
 /// board version ([`crate::hal::LedVersion`]); the HAL accepts all nine on
 /// every board, as the legacy code did (an unpopulated channel is harmless).
 /// The virtual white LED "LEDV" is not a hardware output; it is mixed from B
-/// and I above the HAL (docs/SCRIPTING.md).
+/// and I above the HAL (docs/controlscripts.md, "Raw variables").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Led {
     A,
@@ -389,7 +389,7 @@ pub enum Direction {
     Reverse,
 }
 
-/// A leasable actuator resource (REFACTORING.md §3.3): every [`Output`], plus
+/// A leasable actuator resource (docs/hal.md, "Leases"): every [`Output`], plus
 /// each pump. Sensors are not resources (reads need no lease).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Resource {
@@ -451,10 +451,10 @@ string_serde!(Resource);
 ///
 /// The AS7341 has six ADCs, so one measurement "shot" reads at most six bands;
 /// the HAL splits longer requests into several shots under the same
-/// illumination (docs/SAFETY.md, `measure_spectrum`). Flicker and the external
+/// illumination (docs/hal.md, "Atomic measurements"). Flicker and the external
 /// GPIO/INT channels of the legacy map are not exposed.
 ///
-/// Legacy quirk (WP 0.2 traces): the legacy SMUX writer skips addresses
+/// Legacy quirk (seen in the golden traces): the legacy SMUX writer skips addresses
 /// `0x09` and `0x13`, so `NIR` was never routed to an ADC and always read 0.
 /// The new driver routes `NIR` (SMUX `0x13`, nibble B) — a documented,
 /// intended difference; legacy-compatible callers never request `NIR`.
@@ -539,7 +539,7 @@ impl FromStr for Band {
 // Leases
 // ---------------------------------------------------------------------------
 
-/// Identifies a lease (REFACTORING.md §5.2.3). Opaque.
+/// Identifies a lease (docs/hal.md, "Leases"). Opaque.
 ///
 /// Never reused within one HAL process, and the HAL seeds the counter from a
 /// random value at start-up, so an id from before a HAL restart is (with

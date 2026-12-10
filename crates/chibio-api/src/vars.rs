@@ -1,7 +1,7 @@
-//! Device-variable store DTOs (REFACTORING.md §5.4.1–§5.4.2;
-//! docs/SCRIPTING.md "Device variables").
+//! Device-variable store DTOs (docs/design.md, "The variable store";
+//! docs/controlscripts.md, "Device variables").
 //!
-//! The store itself (one per reactor process, WP 2.4) is not part of the
+//! The store itself (one per reactor process) is not part of the
 //! contract; these are the types it exposes through `ReactorControl` and
 //! persists in checkpoints.
 
@@ -24,7 +24,7 @@ use crate::ids::ManualSession;
 ///
 /// Both parts match `[a-z][a-z0-9_]{0,31}`. Exactly one dot. Namespaces are
 /// either raw-resource / sensor namespaces defined by the runtime (see
-/// docs/SCRIPTING.md for the list) or script names.
+/// docs/controlscripts.md, "Namespaces", for the list) or script names.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct VarName(String);
@@ -188,7 +188,7 @@ pub enum VarRole {
     /// A temperature setpoint (°C). The store clamps the declared `min`/`max`
     /// into `[safety.min_setpoint_c, safety.max_setpoint_c]` (as reported by
     /// the HAL's health) and rejects writes outside it, from scripts and from
-    /// the API alike (§5.2.3a). Must be a `Float`.
+    /// the API alike (docs/hal.md, "Safety profiles"). Must be a `Float`.
     TemperatureSetpoint,
 }
 
@@ -228,7 +228,7 @@ pub enum Owner {
     /// A raw resource nobody owns. A `manual_set` makes the writing session
     /// take it.
     None,
-    /// A manual-control session (docs/UI-BACKEND.md B8). Lives only while
+    /// A manual-control session (docs/design.md, "Manual control"). Lives only while
     /// the session is renewed.
     Manual(ManualSession),
     /// A script, by name.
@@ -265,7 +265,7 @@ impl FromStr for Owner {
 
 string_serde!(Owner);
 
-/// Metadata of one variable (§5.4.1). Exposed through the API so a UI can be
+/// Metadata of one variable (docs/design.md, "The variable store"). Exposed through the API so a UI can be
 /// generated from it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VarMeta {

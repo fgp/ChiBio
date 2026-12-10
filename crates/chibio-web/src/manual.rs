@@ -1,4 +1,4 @@
-//! Manual-control sessions (docs/UI-BACKEND.md B8, RPC.md §8b).
+//! Manual-control sessions (docs/design.md, "Manual sessions and the stream connection").
 //!
 //! Every open `/api/v2/stream` connection gets its own `ManualSession`, told
 //! to the page in a `session` event. Manual writes (`manual_set`) and

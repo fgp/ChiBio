@@ -17,7 +17,7 @@
 //! produced the golden traces), so the same setups give the same register
 //! values and AS7341 counts.
 //!
-//! Jam model (REFACTORING.md §5.2.4): selecting a *jamming* slot makes the
+//! Jam model (docs/hal.md, "Jammed slot"): selecting a *jamming* slot makes the
 //! bus stuck — every later transfer (also to the multiplexer) times out —
 //! until the multiplexer RESET pin is pulsed. A *global* jam (all reactors
 //! unpowered, or a fault upstream of the multiplexer) makes every transfer

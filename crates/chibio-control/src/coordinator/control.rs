@@ -1,4 +1,4 @@
-//! `impl ReactorControl for Coordinator` (REFACTORING.md §5.4.9).
+//! `impl ReactorControl for Coordinator` (docs/design.md, "The coordinator").
 //!
 //! Read-only calls are served from memory (status cell, store snapshot,
 //! sink) without the lifecycle lock; writes go straight to the store;
@@ -41,8 +41,7 @@ impl ReactorControl for Coordinator {
     fn status(&self) -> ControlResult<ReactorStatus> {
         let i = &self.inner;
         // `Inner.status` is a leaf lock: everything that needs another lock
-        // is collected first, and the cell is only cloned from
-        // (CONCURRENCY-REVIEW.md C1).
+        // is collected first, and the cell is only cloned.
         let adapter_epoch = i.adapters.status().boot_epoch;
         let scripts = i.host.status();
         let now = i.sink.now();

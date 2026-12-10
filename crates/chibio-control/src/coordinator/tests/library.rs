@@ -1,5 +1,5 @@
-//! The script library and `validate_config` (docs/UI-BACKEND.md B5), and the
-//! variable metadata of the standard scripts (B3).
+//! The script library and `validate_config` (docs/controlscripts.md, "describe, needs and the script
+//! library"), and the variable metadata of the standard scripts.
 
 use super::*;
 use chibio_api::control::{ControlError, ScriptSource};

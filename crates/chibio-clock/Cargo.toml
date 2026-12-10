@@ -1,6 +1,6 @@
 [package]
 name = "chibio-clock"
-description = "Clock abstraction: monotonic + wall time, interruptible waits, SystemClock and the deterministic VirtualClock (REFACTORING.md §5.4.4, §5.5)"
+description = "Clock abstraction: monotonic + wall time, interruptible waits, SystemClock and the deterministic VirtualClock"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

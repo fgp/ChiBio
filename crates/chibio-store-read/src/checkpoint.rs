@@ -1,4 +1,4 @@
-//! The controller checkpoint as stored (docs/STATE.md §5).
+//! The controller checkpoint as stored (docs/design.md, "Checkpoints").
 //!
 //! One row per device in `checkpoints`, overwritten in place; the `data`
 //! column is the zlib (deflate) compression of the JSON of one

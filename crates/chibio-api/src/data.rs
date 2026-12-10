@@ -1,4 +1,4 @@
-//! Persisted data formats (REFACTORING.md §5.4.8, §5.4.11; docs/STATE.md):
+//! Persisted data formats (docs/design.md, "Experiments and data"):
 //! data records, the controller checkpoint, experiment metadata and the
 //! current-experiment pointer.
 //!
@@ -22,7 +22,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 // Records
 // ---------------------------------------------------------------------------
 
-/// One entry of a reactor's data stream (§5.4.11).
+/// One entry of a reactor's data stream (docs/design.md, "Records").
 ///
 /// ```json
 /// { "seq": 18342, "kind": "sample", "values": {"cycle.od": 0.512, "temp.ir": 37.02},
@@ -41,13 +41,13 @@ pub struct Record {
     /// `clock_confirmed`, the [`TimeSource`] (`"ntp"` / `"user"`).
     pub source: String,
     /// Slot the reactor was plugged into when the record was produced; `None`
-    /// if it was absent. The only place the slot is persisted (§3.8).
+    /// if it was absent. The only place the slot is persisted (docs/design.md, "Reactor identity").
     pub slot: Option<Slot>,
     /// Wall time (epoch ms) when the record was produced; tentative if
     /// `t_tentative`.
     pub t_wall: EpochMs,
     /// Elapsed experiment time in seconds (accumulated across resumes; see
-    /// docs/STATE.md "Experiment time").
+    /// docs/design.md, "Experiment time and segments").
     pub t_exp: f64,
     /// `true` while the clock was unconfirmed: add the `gap_s` of the
     /// `clock_confirmed` record of the same `segment` to `t_wall` and `t_exp`.
@@ -101,8 +101,8 @@ impl Record {
     }
 }
 
-/// Event names used in [`RecordBody::Event`] (docs/STATE.md lists the `data`
-/// fields of each). Producers must use these constants.
+/// Event names used in [`RecordBody::Event`] (docs/design.md, "Records", lists the
+/// `data` fields of each). Producers must use these constants.
 pub mod events {
     /// The reactor joined the experiment (`data`: scripts with hashes).
     pub const JOINED: &str = "joined";
@@ -122,7 +122,7 @@ pub mod events {
     /// (`data`: script, field).
     pub const STATE_FIELD_DROPPED: &str = "state_field_dropped";
     /// Manual resources were given back (`data`: session, resources, by:
-    /// "user" | "expired"; docs/UI-BACKEND.md B8).
+    /// "user" | "expired").
     pub const MANUAL_RELEASED: &str = "manual_released";
     /// A resource changed owner (`data`: resource, from, to).
     pub const OWNERSHIP_CHANGED: &str = "ownership_changed";
@@ -159,7 +159,7 @@ pub struct TimerState {
     /// When it is next due.
     pub next_due_exp_s: f64,
     /// A queued named event (`<source>.<name>`) to deliver to `handler` at
-    /// `next_due_exp_s` (docs/EVENTS.md §4); `None` for a timer.
+    /// `next_due_exp_s` (docs/controlscripts.md, "Event sources"); `None` for a timer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event: Option<String>,
 }
@@ -239,7 +239,7 @@ pub struct ExperimentFile {
     pub reactor_names: BTreeMap<DeviceId, String>,
     /// Set when the experiment was ended.
     pub ended: Option<EpochMs>,
-    /// Free-text notes (at most 64 KiB; docs/UI-BACKEND.md B7). Empty if none.
+    /// Free-text notes (at most 64 KiB). Empty if none.
     pub notes: String,
 }
 
@@ -283,7 +283,7 @@ pub fn experiment_folder_name(created: EpochMs, name: &str) -> String {
 }
 
 /// Whether `s` is a valid script name (`[a-z][a-z0-9_]{0,31}`, not a reserved
-/// namespace; see docs/SCRIPTING.md).
+/// namespace; see docs/controlscripts.md, "Namespaces").
 pub fn is_valid_script_name(s: &str) -> bool {
     is_identifier(s) && !crate::RESERVED_NAMESPACES.contains(&s)
 }

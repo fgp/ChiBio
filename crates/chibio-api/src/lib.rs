@@ -1,22 +1,22 @@
 //! # chibio-api — the Phase 1 contracts of Chi.Bio OS
 //!
 //! Shared types and traits that every other crate builds on
-//! (docs/REFACTORING.md §9, WP 1.1). This crate merges the plan's
-//! `chibio-types` and `chibio-hal-api` and also holds the service traits, so
-//! parallel work packages depend on one crate. It contains **no
+//! (docs/design.md, "Crates"). This crate holds the shared types, the HAL
+//! traits and the service traits, so that all other crates depend on one
+//! crate. It contains **no
 //! implementations** of the traits (only constructors, validation and small
 //! pure helpers that pin formats).
 //!
 //! | Module | Contents | Spec |
 //! |---|---|---|
-//! | [`ids`] | `DeviceId`, `Slot`, `Output`, `Led`, `PumpId`, `Direction`, `Resource`, `Band`, `LeaseId` | REFACTORING §3.3, §3.8 |
-//! | [`hal`] | HAL DTOs, `HalError`, `HalConfig`, traits `Controller`, `Reactor`, `HalAdmin` | §5.2, docs/SAFETY.md |
-//! | [`backend`] | `Backend` / `SlotBackend`: what real hardware and the simulator provide to `chibio-hal-core` | §5.2.8 |
-//! | [`safety`] | `SafetyConfig` (profiles `test` (default) and `production`), legacy constants, heater lock | §5.2.3a, docs/SAFETY.md |
-//! | [`vars`] | variable names, values, metadata, owners, snapshots | §5.4.1, docs/SCRIPTING.md |
-//! | [`control`] | `ReactorControl`, `ControlService`, their DTOs, `ControlError` | §5.3, §5.4.9 |
-//! | [`data`] | records, checkpoint, experiment metadata | §5.4.8, §5.4.11, docs/STATE.md |
-//! | [`time`] | `ClockTrust`, `TimeStatus`, folder timestamps | §5.5 |
+//! | [`ids`] | `DeviceId`, `Slot`, `Output`, `Led`, `PumpId`, `Direction`, `Resource`, `Band`, `LeaseId` | docs/hal.md, "Interface"; docs/design.md, "Reactor identity" |
+//! | [`hal`] | HAL DTOs, `HalError`, `HalConfig`, traits `Controller`, `Reactor`, `HalAdmin` | docs/hal.md, "Interface" |
+//! | [`backend`] | `Backend` / `SlotBackend`: what real hardware and the simulator provide to `chibio-hal-core` | docs/hal.md, "The backend traits" |
+//! | [`safety`] | `SafetyConfig` (profiles `test` (default) and `production`), legacy constants, heater lock | docs/hal.md, "Safety profiles and actuator envelope" |
+//! | [`vars`] | variable names, values, metadata, owners, snapshots | docs/design.md, "The variable store"; docs/controlscripts.md, "Device variables" |
+//! | [`control`] | `ReactorControl`, `ControlService`, their DTOs, `ControlError` | docs/design.md, "Supervisor", "Reactor process" |
+//! | [`data`] | records, checkpoint, experiment metadata | docs/design.md, "Experiments and data" |
+//! | [`time`] | `ClockTrust`, `TimeStatus`, folder timestamps | docs/design.md, "Time" |
 //!
 //! Time values come from [`chibio_clock`] (re-exported as [`clock`]).
 //!
@@ -58,7 +58,7 @@ pub use ids::{Band, DeviceId, Direction, LeaseId, Led, ManualSession, Output, Pu
 
 /// Namespaces defined by the runtime (raw resources, sensors, info, the
 /// script's own `state`). A script may not use one of these as its name
-/// (docs/SCRIPTING.md "Namespaces").
+/// (docs/controlscripts.md, "Namespaces").
 pub const RESERVED_NAMESPACES: &[&str] = &[
     "heater", "stir", "uv", "laser", "led_a", "led_b", "led_c", "led_d", "led_e", "led_f", "led_g", "led_h", "led_i",
     "led_v", "pump1", "pump2", "pump3", "pump4", "temp", "od", "device", "state", "persist", "ev", "manual", "runtime", "hal",
@@ -66,7 +66,7 @@ pub const RESERVED_NAMESPACES: &[&str] = &[
 ];
 
 /// Raw resource namespaces that scripts can `own`, with the HAL resources
-/// they map to (docs/SCRIPTING.md "Raw variables"). `led_v` is virtual and
+/// they map to (docs/controlscripts.md, "Raw variables"). `led_v` is virtual and
 /// requires owning `led_b` and `led_i` as well.
 pub const RAW_RESOURCES: &[(&str, &[Resource])] = {
     use ids::{Led::*, Output::*, PumpId::*, Resource::*};

@@ -1,6 +1,6 @@
 [package]
 name = "chibio-rpc"
-description = "tarpc wiring: service definitions, socket paths, deadlines, reconnecting clients, blocking facades (WP 2.1; docs/RPC.md)"
+description = "tarpc wiring: service definitions, socket paths, deadlines, reconnecting clients, blocking facades"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

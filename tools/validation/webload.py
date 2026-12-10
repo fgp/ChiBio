@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Parallel web API load generator (WP 6.1; runs on any machine that reaches the device).
+"""Parallel web API load generator (runs on any machine that reaches the device).
 
 <threads> client threads loop over read-only /api/v2 calls for both
 reactors (plus a manual temperature measurement and, every ~30 s per thread,

@@ -1,5 +1,5 @@
-// Manual tab: outputs (stirring, pumps, LEDs) and measurements
-// (H1, H1a, H2, H3, G1-G3, G5). No heater, UV or laser controls (decided).
+// Manual tab: outputs (stirring, pumps, LEDs) and measurements.
+// No heater, UV or laser controls (decided).
 
 import { html, useState } from '../lib.js';
 import { api, put, post, describe } from '../api.js';
@@ -9,7 +9,7 @@ import { num } from '../format.js';
 
 const LEDS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'];
 
-// Raw variables are written through this page's manual session (B8).
+// Raw variables are written through this page's manual session.
 const sess = () => {
   const s = manualSession.value;
   if (!s) throw new Error('No manual session: the live connection is not up');
@@ -77,7 +77,7 @@ function Stirring({ r }) {
 // --- pumps ---------------------------------------------------------------------
 
 /** Plain on/off (decided: no timed runs). If this browser goes away, the
- *  backend's manual-session expiry (B8) switches the pump off. */
+ *  backend's manual-session expiry switches the pump off. */
 function Pump({ r, n, label }) {
   const ns = `pump${n}`;
   const name = `${ns}.rate`;

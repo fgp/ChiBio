@@ -1,67 +1,502 @@
 # Open issues
 
-Suspected problems or bugs in the current code that are not fixed yet.
-Enhancements go to docs/todos.md.
+Suspected problems or bugs in the current code that are not fixed. Each
+entry was checked against the code on 2026-12-10 unless it says "not
+re-verified"; most were found by reading and are not reproduced. Future
+enhancements and simplifications are in [todos.md](todos.md); background
+that is neither is in [looseends.md](looseends.md).
 
-## Simulator heater is 2.5–3× weaker than the device
-The simulated reactor needs a duty of about 0.4 to hold 35 °C; the device
-needs about 0.13 (docs/measurements/thermostat-convergence-2026-12-10.md).
-So the simulator's thermostat converges much more slowly (thermalized after
-~20 min instead of 14–18) and leaves a larger P offset. Its heater gain
-should be about 65–75 °C per unit duty.
+The provenance in brackets names the review or session that found the
+issue (the review documents themselves are no longer in the tree; see the
+git history of `docs/`).
 
-## External temperature reads about 40 °C
+## Control scripts
+
+### External temperature reads about 40 °C
 On M0 and M2 the external temperature read 39.6–40.1 °C throughout the
-thermostat test (room ≈ 26 °C). Either the sensor or its conversion is
-wrong, or it measures something other than ambient. It feeds the
-thermostat's pump feed-forward term (MPC), so it matters when pumping.
-Compare with legacy on `master`.
+thermostat test (room ≈ 26 °C). The driver decodes the MCP9808 at 0x1b
+exactly as legacy does for positive temperatures
+(`crates/chibio-hal/src/drivers/mcp9808.rs:22-27`, `app.py:1738-1742`), so
+legacy would show the same value: the sensor probably does not measure
+ambient. It feeds the thermostat's feed-forward term
+`2.5 × (IR − external) × pump1.rate` (`scripts/std/thermostat.rhai:96-99`):
+with IR 35 °C, external 40 °C and pump 1 at its clamp 0.02 the term is
+−0.25, about twice the steady duty (0.13), so the heater would switch off
+while pumping. Not measured on the device with pumping; compare with legacy
+on `master` before changing anything.
+(Thermostat convergence test, 2026-12-10; code re-checked 2026-12-10.)
 
-## M0's IR sensor is noisy
+### Chemostat: with `chemostat_p1` above about 0.65 inflow exceeds outflow
+Pump 1 runs continuously at the given duty (slow PWM,
+`scripts/std/cycle.rhai:514`); pump 2 runs once per cycle for
+`63 s × min(1, 4·p1 + 0.07)` (`cycle.rhai:319-320, 527-532`). With a long
+pump-out the cycle stretches to about 95 s (settle 5 s, measurement,
+pump-out 63 s, `min_mix_s` 20 s), so pump 2's duty is at most about 0.66
+while `chemostat_p1` may be set up to 1.0 (`cycle.rhai:138`): the vessel
+overflows. Legacy ran pump 2 at 100 % in this case. These settings are far
+outside any useful dilution rate (see docs/looseends.md, "Pump dosing: flow, dilution rates, short doses"),
+but nothing refuses them. Computed from the script; not run. Fix: a
+maximum for the option (docs/todos.md, "Chemostat option: a maximum, or a dilution rate").
+(Events review, minor 9, 2026-12-09.)
+
+### C2–C4 keep the UV on while the cycle is off
+`c2`, `c3` and `c4` set `uv.level` on `cycle.measured` and hold it
+(`scripts/std/custom/c2.rhai:46-54`). If `cycle` is switched off or fails,
+no event comes, the script stays healthy, the adapters keep refreshing the
+UV TTL, and the UV stays at its last level without end. `light` has a
+60 s limit for the same situation; these have none. Legacy ran the custom
+program inside the experiment loop, so its UV level also stayed when the
+loop stopped. (Events review, minor 11; UI backend spec review, minor 6;
+2026-12-09.)
+
+### Exports of a switched-off script keep their last value
+Only exports declared `persist: false` are reset at deactivation
+(`crates/chibio-control/src/runtime/host.rs:1112-1121`); `persist`
+defaults to true (`runtime/engine.rs:694`). So `light.active`
+(`scripts/std/light.rhai:37`), `c1.green` / `c1.red` and `cN.uv_level`
+(`scripts/std/custom/c2.rhai:28` and the others) stay at e.g. `true` or
+0.3 after the script was switched off or failed, although the output is
+off. They are `record: true`, so every later sample row repeats the stale
+value. (UI backend spec review, minor 4, 2026-12-09.)
+
+### `od_calibration` has no time bound on `state.busy`
+`handle_tick` sets `state.busy` and switches the stirrer off, then
+`handle_sample` clears it (`scripts/std/od_calibration.rhai:221-256`). If
+`handle_sample` fails outside its `try` (its effects are then discarded
+and the one-shot is consumed), `busy` stays true and the stirrer at 0 for
+good: the ticks return early and succeed, which resets the failure
+counter. The cycle bounds the same situation with `MEASURE_MAX_S`. No such
+failure is known today.
+(UI backend review, minor 10, 2026-12-10; re-checked 2026-12-10.)
+
+### A failed FP measurement leaves the cycle's FP exports mixed
+`measure_fp_k` writes `cycle.fpN_*` as it goes
+(`scripts/std/cycle.rhai:347-355`); when a later measurement of the same
+run fails, the `catch` in `handle_settled` returns normally
+(`cycle.rhai:491-501`), so the exports written so far are applied:
+`cycle.fpN_*` can then be from two different cycles, and the OD of that
+cycle is discarded. (Events review, minor 13, 2026-12-09; re-checked
+2026-12-10.)
+
+### Script warnings do not reach the UI
+`log_warn` / `log_error` write a `script_log` record only
+(`crates/chibio-control/src/runtime/engine.rs:453-466`); alerts are raised
+only for `script_error` and `script_failed`
+(`crates/chibio-control/src/coordinator/sink.rs:578-593`), and the UI has
+no log view. The cycle's "delayed" warning, the thermostat's "flying blind"
+and `od_calibration`'s refused zero therefore show nowhere in the UI,
+although the header of `scripts/std/od_calibration.rhai` assumes the
+refusal is visible. (Documentation clean-up, 2026-12-10.)
+
+## Reactor process and script runtime
+
+### A handler that overruns its deadline fails the script for good
+A handler run that is still going at its deadline (`every(p)`: `p`; `after`:
+600 s) is failed at once by the monitor or by the next native call
+(`crates/chibio-control/src/runtime/host.rs:1557-1575`,
+`runtime/engine.rs:380-401`); `fail()` (`host.rs:1123`) releases the
+script's resources and stops it until a person re-activates it. The rule
+cannot tell "slow but making progress" from "wedged". With `min_period_s`
+= 1 s a 1 s handler has a 1 s deadline, which one HAL call queued behind a
+spectrum job can exceed. Legacy only printed a warning and started the next
+cycle late. Suggested: an overrun is a warning with skipped ticks
+(`ev.missed`); only "no return from one native call for longer than that
+call can take" fails the script; keep a loose hard bound (e.g. 10 x period).
+(Timing review T22/T28, recommendation 1, 2026-12-09.)
+
+### Three failed handler runs are terminal, with no retry
+`max_failures` = 3 consecutive failed runs make the script `Failed`
+(`crates/chibio-control/src/runtime/host.rs:1509-1515`,
+`runtime/mod.rs:89`), and nothing tries again: a disturbance of three
+periods (90 s for the thermostat) ends that control loop for the rest of an
+unattended run. Releasing the outputs on the third failure is right; never
+retrying is the robustness loss. Suggested: after the release, retry with a
+back-off (1, 5, 15 min, then every 15 min) from the last committed `state`;
+load-time and compile errors stay terminal. General rule behind this and the
+previous entry: a timeout may make things safe and may report, but may not
+on its own put a component into a state that needs a person.
+(Timing review T23, recommendation 1, 2026-12-09.)
+
+### Script-liveness check has no confirmation step (process freeze fails all scripts)
+The monitor fails a script whose thread is `Busy` for 30 s or 30 s late for
+a timer (`STALL`, `crates/chibio-control/src/runtime/host.rs:153,
+1576-1603`) the moment the limit has passed. After the whole reactor
+process was frozen for more than 30 s (SIGSTOP, swap storm) the monitor may
+run before the script threads and fail every script that had a timer due in
+the gap, although the HAL had already made everything safe by lease expiry.
+Handler deadlines have the same exposure. Suggested: when a limit has
+passed, wait 1-2 s and fail only if the phase is unchanged (a progress
+check, not a second timeout).
+(Timing review T26/K9, recommendation 8, 2026-12-09.)
+
+### A re-apply of the outputs doses rate-driven pumps again
+On every re-apply the adapter clears its pump state
+(`crates/chibio-control/src/adapters/mod.rs:787-790`), so `apply_pumps`
+issues a fresh `run_pump` at once instead of keeping each pump's `next_due`
+(`mod.rs:1090-1118`): one extra dose per re-apply for a pump driven through
+`rate`/`period`. Re-applies happen after a HAL restart, a power cycle and a
+boot-epoch change. Stale lower epoch reports are now ignored
+(`note_epoch`, `mod.rs:496-511`), but a lease grant that still carries the
+old epoch and is processed after another thread reported the new one counts
+as a restart (two more re-applies; narrow window), and after a HAL restart
+the adapter's re-acquire grant and the coordinator's `force_reapply` can
+each trigger one. Suggested: keep `next_due` across a re-apply and key the
+epoch on the HAL's `started_at`.
+(Concurrency review C8 and its fix review, 2026-12-09.)
+
+### A deactivation can lose the race against a handler that is finishing
+`run_handler` checks the stop flag and then applies the run's writes
+(`crates/chibio-control/src/runtime/host.rs:1403-1412`). If the whole
+`deactivate_slot`, including `reset_memory` (`host.rs:1081-1121`), runs
+between the check and `write_many`, export-only writes land after the
+reset: a `persist: false` export (e.g. `od_calibration.status =
+"measuring"`) stays set on an inactive script. Runs that also write a raw
+variable are safe (the write fails on ownership). The window is
+microseconds. Fix: check the stop flag under the lock that `reset_memory`
+takes, or reset after the script thread has ended.
+(UI backend review, minor 4, 2026-12-10; re-checked 2026-12-10.)
+
+### Raw values of a manual session are checkpointed and restored unowned
+Raw variables are `persist: true`, so `Store::persisted_values`
+(`crates/chibio-control/src/store/mod.rs:791-798`), used by the periodic
+snapshot and at shutdown (`coordinator/mod.rs:1580`), includes e.g.
+`pump1.rate = 1` set by a manual session. After a resume
+`store.restore` (`runtime/host.rs:503`) writes that value back with no
+owner. Not unsafe: the adapters drive owned resources only, and the next
+claim resets the value. But the UI shows an output as on that is off.
+(UI backend review, minor 8, 2026-12-10; re-checked 2026-12-10.)
+
+### A failed script keeps its pending timed actions
+`deactivate_slot` drops the script's entries from `hw.actions.pending`
+(`crates/chibio-control/src/runtime/host.rs:1095-1098`); `fail`
+(`host.rs:1123-1153`) does not. The completions of a failed script's
+`pump_run` / `pulse` calls (the HAL ends them when the lease goes) still
+log a warning for it and publish its `done` event to other scripts.
+(UI backend review, minor 9, 2026-12-10; re-checked 2026-12-10.)
+
+### A checkpoint is not atomic with a commit that emits events
+A handler's commit that emits locks every script's timers
+(`crates/chibio-control/src/runtime/host.rs:1424-1451`); `snapshot` locks
+one script at a time (`host.rs:956-984`). A checkpoint taken across such a
+commit can hold the emitter's new state without the event queued for a
+subscriber that was read before (lost on resume), or the reverse. The
+store's values are read before the states, so variables and `state` can be
+one run apart as well. Window: microseconds; effect only after a crash at
+that checkpoint. Fix: take all timers locks in `snapshot`, as
+`shift_exp_time` does, and read `persisted_values()` inside.
+(Events review, minor 1, 2026-12-09; re-checked by reading 2026-12-10.)
+
+### An interrupted handler run consumes its one-shot or event
+`Timers::fire` removes a one-shot or a queued event when the handler
+starts (`crates/chibio-control/src/runtime/timers.rs:113-137`). A run that
+is interrupted by shutdown has no effects, and the final checkpoint then
+holds neither the timer nor the effects; the same holds for a periodic
+checkpoint taken while the handler runs, if the process dies before the
+run commits. After the resume the chain link is missing. The cycle
+recovers through `state.cycle_ended` (the next cycle starts anyway); a
+custom script with a pure event chain would stall. Either re-queue on an
+aborted run or document it.
+(Events review, minor 2, 2026-12-09; re-checked 2026-12-10.)
+
+### Timed-action completions around a restart
+Three small gaps in the completion path, all bounded by a few seconds:
+* Action tags start at 1 in every reactor process
+  (`crates/chibio-control/src/runtime/mod.rs:128-133`), and the HAL's ring
+  buffer still holds the previous process's completions with the same
+  tags. Only timing (the first poll returns before the first action is
+  registered) prevents a false `done`. Fix: start at a random 64-bit value.
+* After a HAL restart every pending action is ended as `hal_restart`
+  (`runtime/host.rs:1332-1339`), including one issued on the new HAL
+  instance before the poller noticed; its real completion is then ignored.
+* `wait_events` with `after_seq` above the HAL's last seq (the case right
+  after a HAL restart) blocks for the full `max_wait`
+  (`crates/chibio-hal-core/src/ops.rs:520-556`) instead of returning at
+  once, which delays the detection above by up to 2 s.
+(Events review, minors 3–5, 2026-12-09; re-checked 2026-12-10.)
+
+### A stop that never succeeded reports its original reason
+`Device::fault` completes the pending tagged actions with the reason they
+were queued with (`crates/chibio-hal-core/src/state.rs:440-447`,
+`complete_pending`), so a pump whose off-write kept failing until the
+device faulted is reported as `completed`, not `fault`.
+(Events review, minor 15, 2026-12-09; re-checked 2026-12-10.)
+
+### `status()` of the reactor waits while scripts are loaded or activated
+`Coordinator::status()` no longer holds the status lock across other locks,
+but it calls `host.status()` first (`crates/chibio-control/src/coordinator/
+control.rs:46`), which takes `ScriptHost.inner`
+(`runtime/host.rs:897-898`). `start` holds that lock across the Rhai
+compilation and `activate` across the activation check
+(`host.rs:358-360, 673-697`), so `status()` (and the UI) stalls for that
+long. Liveness is decided by `ping`, so nothing is killed.
+(Concurrency fix review, C1 row, 2026-12-09.)
+
+### Reactor shutdown: the hurried exit can outlast the supervisor's grace
+`SHUTDOWN_BOUND` (25 s) plus `RELEASE_BOUND` (5 s)
+(`crates/chibio-control/src/main.rs:35-37, 199-222`) equals the
+supervisor's `stop_grace` of 30 s (`crates/chibio-supervisor/src/
+main.rs:181`). When the clean shutdown runs into the 25 s bound, the lease
+release that follows can be cut off by SIGKILL; the outputs then go off by
+lease expiry (<= 30 s) instead of at once. Also the doc comment "How long a
+clean shutdown may take" sits on `HAL_POLL_DEADLINE` (`main.rs:31-33`).
+(Concurrency fix review M3, re-checked, 2026-12-09.)
+
+### Join time of a long run is unknown, and the socket is bound after it
+`open_existing` reads every record of the run page by page to rebuild the
+1000-record tail (`crates/chibio-control/src/coordinator/mod.rs:1066-1086`;
+the simplification is in docs/todos.md), and the reactor process binds its
+RPC socket only after `join_current()` returned
+(`crates/chibio-control/src/main.rs:152-160`). The supervisor tolerates
+this (it adopts by the pid lock and allows `reactor_ready_timeout` = 600 s),
+but a join that takes longer gets the process killed, in a loop, and after
+a reboot up to eight reactors do this at once on one core. The join time
+for a multi-week run was never measured.
+(Independent review B7, 2026-12-09; not re-measured.)
+
+## Storage
+
+### A database error that persists makes the maintenance thread spin
+After a failed commit the batch is put back and `last_flush` is not
+advanced (`crates/chibio-control/src/coordinator/sink.rs:402-412`). The
+maintenance loop then finds `next_flush()` in the past
+(`coordinator/mod.rs:605-615`, `sink.rs:477-480`) and waits until "now", so
+it runs `housekeeping` again at once: `persist` (`mod.rs:912-920,
+1637-1645`) and `flush_if_due` both retry and fail, each time logging an
+error and adding the alert "writing data failed". With an error that fails
+fast (disk full, read-only file system) this is a busy loop: one core at
+100 %, a flood of log lines (which are themselves flash writes), and the
+alert list (20 entries, `sink.rs:550-556`) holds nothing else. Found by
+reading; not reproduced. Fix: retry with a back-off and raise the alert
+once per condition.
+(UI backend review, minor 11, 2026-12-10; extended 2026-12-10.)
+
+### Unflushed records are unbounded; the memory tail is not
+`push_locked` (`crates/chibio-control/src/coordinator/sink.rs:258-263`)
+caps the in-memory tail at 1000 records but not `pending`. With more than
+1000 unflushed records (a burst within the 60 s flush interval, or commits
+that keep failing) `history` and `records` silently miss the older
+unflushed ones; only `variable_updates` reports it (`truncated`). While
+commits fail, `pending` grows until the process runs out of memory. There
+is also no limit on `record()` calls in one handler run
+(`crates/chibio-control/src/runtime/engine.rs:1294`), so a looping script
+can queue a very large batch before its deadline. (UI backend review,
+minor 2, 2026-12-10; independent review B15, 2026-12-09.)
+
+### CSV export holds a whole run in memory, inside the supervisor
+`export_csv` reads every record of a device into a `Vec`, renders the CSV
+into one `String` and then writes it
+(`crates/chibio-control/src/storage/export.rs:78-81`, `render`). It runs in
+the supervisor (`crates/chibio-supervisor/src/supervisor.rs:1434-1448`),
+and every download re-runs it
+(`crates/chibio-web/src/api.rs`, `export_csv_download`, `export_file`). A
+multi-week run has of the order of a million sample rows per reactor
+(estimate, see "Sample rows" in docs/todos.md); on a 483 MB board this can
+exhaust memory in the process that supervises everything. Not measured.
+Fix: stream page by page to the file, and serve an existing export file
+when the data has not changed. (Independent review B13, 2026-12-09.)
+
+### A failed `quick_check` at supervisor start is only logged
+`crates/chibio-supervisor/src/supervisor.rs:288-292`: the reactors still
+open and write a database that failed the check. (SQLite storage plan,
+"Open", 2026-12-09.)
+
+## HAL
+
+### A pump stop can be up to one shot late during a single-shot measurement
+Pump stops and spin-up steps fire within milliseconds and are serviced
+between the shots of a multi-shot spectrum
+(`crates/chibio-hal-core/src/ops.rs:702-705`, `service_urgent`), but not
+inside one shot: a stop that falls into the integration wait of an OD or FP
+reading is late by up to the rest of the shot (about 0.9 s at 255 steps).
+Realistic chemostat doses are 0.03-1.3 s, so this is a relevant over-dose.
+Needs a `SlotBackend` change (urgent writes during the integration wait, or
+a start/collect split of the measurement).
+(Timing review T9 update, 2026-12-09.)
+
+### A pulse that ends during a measurement darkens the remaining shots
+A `pulse` on an LED that a running spectrum measurement uses ends at its
+deadline; the remaining shots are taken dark, without an error (the same
+class as a TTL expiry during a measurement). Not re-verified against the
+current code. (Events review, minor 18, 2026-12-09.)
+
+### A stale "on" can still overtake a newer "off" inside the HAL RPC server
+Mutating HAL requests are no longer started after their deadline, but there
+is no per-lease sequence number on `set_outputs` / `run_pump` / `pulse`.
+If the HAL process stalls for a few seconds, buffered requests are read in
+a burst, each with a fresh relative deadline, and each goes to its own
+thread (`crates/chibio-rpc/src/server.rs:91-139`); a stale
+`set_outputs(on)` can then be enqueued after a newer off. Rare; the adapter
+re-sends its desired state at the next renewal, and TTL and lease bound the
+effect. Fix: a per-lease sequence number, stale requests rejected.
+(Concurrency review C4, interleaving B, 2026-12-09.)
+
+### Scan results can overwrite a slot that jammed during the confirmation delay
+`do_scan` writes the routing table from probe results that are up to
+`scan_confirm_probes` x `scan_confirm_delay` (2 x 300 ms) plus probe time
+old (`crates/chibio-hal-core/src/scan.rs:150-235`). A slot that was
+quarantined in that window is overwritten (`Probe::Empty` -> `Empty`,
+`Probe::Id` -> `Device` with an `init` queued on a quarantined slot). "May
+be hot" survives through `keep_hot_unconfirmed`, so this costs bus time and
+a wrong slot state until the next scan, not a hazard. Fix: drop the results
+of slots that became `Jammed` since they were probed.
+(Timing fix review N1, 2026-12-09.)
+
+### An all-off on a quarantined slot reports success when nothing hazardous was recorded
+`submit_all_off` returns `Ok(())` without touching the bus when the slot
+jammed before the job ran and no hazardous output was recorded
+(`crates/chibio-hal-core/src/ops.rs:1056-1072`). With a hazard it now
+escalates and returns an error. An operator "all off" should not claim
+success for a slot it did not write to (stirrer, LEDs may be on); return an
+error naming the quarantine instead.
+(Concurrency fix review, nice to have for C16, 2026-12-09.)
+
+### Thermal interlock: loose details
+* `overtemp_reads` has no upper limit (`crates/chibio-api/src/safety.rs:288`
+  checks only `>= 1`); a large value in `hal.toml` disables the trip.
+* The internal-thermometer fault rule runs only when a client calls
+  `read_temperatures` (`crates/chibio-hal-core/src/ops.rs:656-660`), not on
+  the HAL's own interlock reads.
+* `high_reads` also counts while the heater is off and has no age
+  (`crates/chibio-hal-core/src/interlock.rs:80-93`), so one high read after
+  heating starts can trip. Conservative; the pre-heat check relies on it.
+* Comments still name the removed stale-reading rule
+  (`crates/chibio-hal-core/src/lib.rs:17`, `ops.rs:297-299, 915`).
+(Events review, minors 14 and 16, 2026-12-09; re-checked 2026-12-10.)
+
+### A watchdog pin that cannot be driven is not reported
+`crates/chibio-hal-core/src/threads.rs:352-373`: a failing
+`set_watchdog_pin` is only logged; `WatchdogStatus.kicking` stays true, so
+`health` reports a toggling watchdog while the pin is not driven (and the
+reactors lose power). (Documentation clean-up, 2026-12-10.)
+
+### The watchdog thread is not isolated from CPU load
+The HAL's watchdog thread runs at normal priority (no `sched_setscheduler`
+or similar anywhere in `crates/`), on a single-core CPU. Under web load
+(load average ≈ 2.8) the pulse was 31–66 ms high and 139–171 ms low instead
+of 50/150 ms (docs/measurements/validation-2026-12-09.md, "Web load"). Far
+from tripping in that test, but the trip time of the watchdog circuit is
+unknown, so the margin is unknown too. A real-time priority needs the
+user's permission on the device. (Refactoring plan §11 and on-device
+validation, 2026-12-09.)
+
+### HAL: a panicking job aborts the process although the executor catches it
+The executor wraps jobs in `catch_unwind` and its comments say it carries
+on (`crates/chibio-hal-core/src/executor.rs`), but the panic hook of the
+`chibio-hal` binary aborts on any panic in a thread named `hal-*`
+(`crates/chibio-hal/src/main.rs:94-107`), which includes the executors. A
+HAL exit power-cycles every reactor. Decide which behaviour is intended.
+(Documentation clean-up, 2026-12-10.)
+
+### The adopted HAL exited after a supervisor kill on the device
+In the device kill test the supervisor was killed with SIGKILL; systemd
+restarted it and the new supervisor adopted the running HAL and reactors
+(`crates/chibio-supervisor/src/supervisor.rs:421-426`). The adopted HAL then
+exited and was respawned after 1 s; the cause was not established. A HAL
+exit stops the watchdog, so every reactor loses power and is re-initialised:
+a supervisor crash is then not transparent to the reactors. The host
+full-stack test (`crates/chibio-supervisor/tests/full_stack.rs`,
+`kill_tests`) passes this step. Not re-verified on the current code; see
+docs/measurements/validation-2026-12-09.md, "Kill and adoption on the
+device". (On-device validation, 2026-12-09.)
+
+### M0's IR sensor is noisy
 ±1 °C single-reading jumps during the ramp and ≈ 0.6 °C spikes at steady
-state, not flagged as glitches by the HAL. `thermostat.thermalized` is being
-made robust against them (IIR-smoothed temperature); the control loop still
-sees them (duty jitter ≈ 0.04). Check whether the HAL's IR glitch detection
-should catch them, or whether it is hardware.
+state. The HAL's only IR glitch rule is the legacy one, a raw value above
+100 °C (`crates/chibio-hal-core/src/interlock.rs:56-63`), so these are
+passed on as good readings by design. `thermostat.thermalized` is now
+judged on an IIR-smoothed temperature (τ = 120 s,
+`scripts/std/thermostat.rhai:47, 129-136`); the control loop itself still
+uses the single reading (duty jitter ≈ 0.04). Open: is it the sensor
+hardware of M0, and should the regulation use the smoothed value too (a
+change against legacy).
+(Thermostat convergence test, 2026-12-10; code re-checked 2026-12-10.)
 
-## chibioctl: `--json reactor <dev> vars --prefix` ignores the prefix
-Without `--json` the filter works.
+## Supervisor
 
-## chibioctl: `reactors` lags after `experiment end`
-For a few seconds after `experiment end`, `chibioctl reactors` still shows
-the reactors as "joined" while `reactor status` already says idle.
+### Supervisor: escalation state is not reset by `restart_reactor`, and is reset by any good poll
+`restart_reactor` sets `failures`, `spawned_at` etc. for the new process
+but not `term_sent` (`crates/chibio-supervisor/src/supervisor.rs:1240-1247`;
+`reactor_tick` does, line 699): a replacement that never answers can get
+SIGKILL without a SIGTERM first if the old process was being escalated.
+Conversely a successful poll clears `term_sent` (lines 477, 743), so a child
+that answers again but hangs in its shutdown restarts the whole failure
+count. Both minor: the children stop serving first when they shut down.
+(Timing fix review N2/N3, 2026-12-09.)
 
-## Load-dependent test hangs
-Under heavy host load (load ≈ 18), hal-core's `completions` test
-`wait_events_times_out_empty` hung for over 20 minutes; `faults_scan` and
-`jam_escalation…` failed on timing assertions. They pass when run alone. A
-test that can hang that long under load may hide a real timing bug.
+### Supervisor: respawn back-off never grows for a child that never answers
+`Backoff::next_delay` resets when the child "ran" for 60 s
+(`crates/chibio-supervisor/src/children.rs:192-198`). A child that never
+becomes ready is killed only after `hal_ready_timeout` (120 s) or
+`reactor_ready_timeout` (600 s), so it always counts as stable and is
+respawned after 1 s. Also, `restart_reactor` tests `stopping` before it
+takes the reactor's `op` lock
+(`crates/chibio-supervisor/src/supervisor.rs:1210-1215`); a restart racing
+a shutdown can spawn a process nobody stops if the old one has already
+released its pid lock (a very narrow window).
+(Independent review B16, 2026-12-09; re-checked 2026-12-10.)
 
-## Web UI: a failed history load is not retried
+### Supervisor: `timedatectl` runs without a timeout
+`NtpProbe::synchronized` runs `timedatectl show -p NTPSynchronized` with
+`Command::output()` and no bound, while holding `NtpProbe.cache`
+(`crates/chibio-supervisor/src/trust.rs:68-77`). A hung `timedatectl`
+blocks the `sup-time` thread for good (clock trust is no longer updated);
+nothing else waits for that lock. Only when the flag file is absent.
+(Concurrency review C17 / timing review T33, 2026-12-09.)
+
+### Supervisor: the cached reactor status goes stale without a mark
+When `status()` fails but `ping` succeeds, the failure is only logged at
+debug level and `last_status` keeps the old value
+(`crates/chibio-supervisor/src/supervisor.rs:772-783`); `list_reactors`
+reports its `run_state` as if it were current (line 1090). The web UI
+cannot tell a fresh state from one that is minutes old.
+(Timing fix review N6, 2026-12-09.)
+
+### Supervisor: `reconcile` holds the experiment lock across slow calls
+`reconcile` calls `join_experiment` / `leave_experiment` with the 120 s
+deadline while holding the `exp_op` read lock
+(`crates/chibio-supervisor/src/supervisor.rs`, about lines 789-815): a hung
+reactor blocks `create_experiment` / `end_experiment` for up to two
+minutes. `set_experiment_notes` / `set_reactor_name` hold the `current`
+mutex across the database write. Found by reading. (Documentation clean-up,
+2026-12-10.)
+
+## Web service and UI
+
+### Web UI: a failed history load is not retried
 `web/app/reactor/dashboard.js:86-110`: after an error `hist` is
 `{error: true}`, so `needLoad` stays false until the range or the updates
 epoch changes; the charts stay empty. (Post-merge review, 2026-12-10.)
 
-## Web UI: overview shows defaults as measurements
+### Web UI: overview shows defaults as measurements
 `web/app/pages/overview.js:35-49`: exports are never null (default 0), so
 "No measurements yet" cannot appear, and OD 0.000 / growth rate 0.000 show
 before the first cycle and while zigzag is off. Use
 `vars[name].updated == null`. (Post-merge review, 2026-12-10.)
 
-## Web UI: some settings cannot be set anywhere
+### Web UI: some settings cannot be set anywhere
 `od_calibration.stir_level` (the Controllers panel hides that script,
 `web/app/reactor/controllers.js:128`; `web/app/reactor/calibration.js:21`
 lists four of its five options), `pumpN.period` and `led_v.scale`.
 (Post-merge review, 2026-12-10.)
 
-## Web UI: hook inside a dialog body function
+### Web UI: hook inside a dialog body function
 `web/app/main.js:43-44`: `confirmTimeDialog`'s body calls `useTicker` and
 runs inside `Dialogs` (`web/app/ui.js:67`) after an early return, so the
 hook count of `Dialogs` varies and the 1 s interval probably survives the
 dialog. Make the body a component, as `NewExperimentForm` is. Found by
 reading; not reproduced in a browser. (Post-merge review, 2026-12-10.)
 
-## chibio-web: a new experiment during a failed status poll is missed
+### Web UI: the reactor name field allows 100 characters, the backend 40
+The rename field on the Experiments page has `maxlength=100`
+(`web/app/pages/experiments.js`); the backend refuses names above 40, so
+the user gets an error toast. (Documentation clean-up, 2026-12-10.)
+
+### Web UI: Setup validation is not retried after a failure
+`web/app/reactor/setup.js:47`: a failed validation request shows a banner
+and leaves the result empty, so "Add" stays disabled until the selection
+changes. (Documentation clean-up, 2026-12-10.)
+
+### chibio-web: a new experiment during a failed status poll is missed
 The poller restarts the updates when the experiment folder in a reactor's
 status changes (`crates/chibio-web/src/stream.rs`, `poll_reactor`). If the
 status call failed on the tick before, there is no folder to compare with,
@@ -69,9 +504,88 @@ and the old experiment's updates stay until the new `seq` passes the old
 one. Needs the stream id in `VariableUpdates` (docs/todos.md).
 (Post-merge review, 2026-12-10.)
 
-## Still open from docs/UI-BACKEND-REVIEW.md
-Minor 2 (memory tail capped at 1000, the unflushed backlog not,
-`crates/chibio-control/src/coordinator/sink.rs:258`) and 11 (a persisting
-database error floods the alerts,
-`crates/chibio-control/src/coordinator/mod.rs:1642`); 4, 8, 9 and 10 were
-not re-checked. (Post-merge review, 2026-12-10.)
+### Live updates after a reactor crash: reused `seq` numbers are not noticed
+Records lost in a crash have their `seq` numbers reused after the resume,
+but `variable_updates` answers `last_seq.max(after_seq)`
+(`crates/chibio-control/src/coordinator/control.rs:171-175`), so a client
+that is ahead of the restarted stream is never told; the web poller's test
+`u.last_seq < p.last_seq` (`crates/chibio-web/src/stream.rs`) cannot fire.
+Charts keep the lost points and skip the new records with reused numbers
+until the page is reloaded. Same root as "chibio-web: a new experiment
+during a failed status poll is missed"; fixed by the stream id
+(docs/todos.md). (Documentation clean-up, 2026-12-10.)
+
+## chibioctl
+
+### chibioctl: `--json reactor <dev> vars --prefix` ignores the prefix
+`crates/chibioctl/src/main.rs:935-957`: the JSON output prints the whole
+snapshot (`ctx.print(&snap, ..)`); `--prefix` and `--all` are applied only
+in the text branch.
+(Existing entry; re-checked 2026-12-10.)
+
+### chibioctl: `reactors` lags after `experiment end`
+`list_reactors` reports the run state from the status the supervisor
+cached at its last poll (`crates/chibio-supervisor/src/supervisor.rs:1080-1092`,
+`last_status`; polled every `ping_interval` = 5 s), so for up to about 5 s
+after `experiment end` the reactors still show as "joined" while
+`reactor status` already says idle. The cached status is also kept when the
+process has died. (Existing entry and independent review B16c, 2026-12-09;
+re-checked 2026-12-10.)
+
+### `chibioctl script test --with-std` cannot work
+`--with-std` attaches `std/thermostat.rhai` and `std/cycle.rhai`
+(`crates/chibioctl/src/scripttest.rs:81-84`) without `od_calibration`, but
+`cycle` declares `needs(["od_calibration"])` (`scripts/std/cycle.rhai:120`)
+and a join refuses a missing need. Even with
+`--lib std/od_calibration.rhai` all scripts are activated at once and the
+cycle's activation check throws while uncalibrated. So a script that needs
+`cycle` (`light`, C1–C6, user scripts) cannot be tested with `script test`.
+Found by reading, not run. A possible fix is an option that presets
+`od_calibration.zero` / `calibrated`, as the Rust test rig does
+(`crates/chibio-control/src/runtime/tests/std_scripts.rs`).
+(Documentation clean-up, 2026-12-10.)
+
+## Simulator and tests
+
+### Simulator heater is 2.5–3× weaker than the device
+The simulator's thermal model has `heater_max_rise_c: 25.0` and
+`thermal_tau_s: 300.0` (`crates/chibio-sim/src/physics.rs:110-111`): a duty
+of 0.4 holds 35 °C at 25 °C ambient. The device needs about 0.13 (fitted
+plant ≈ 70 °C per unit duty, τ ≈ 2300 s;
+docs/measurements/thermostat-convergence-2026-12-10.md). So the simulated
+thermostat leaves a larger P offset and its time course does not match the
+device (`thermostat.rhai` header: within 0.5 °C after about 20 min). The
+gain should be about 65–75 °C per unit duty, with a matching time constant.
+(Thermostat convergence test, 2026-12-10; constants re-checked 2026-12-10.)
+
+### Simulator ignores `bus_fault_after`
+`crates/chibio-sim/src/sim.rs:21` hard-codes `BUS_FAULT_AFTER = 10 s`, and
+its bus stays `Degraded` for 5 s where the real backend uses 60 s
+(`BusConfig::degraded_for`). (Documentation clean-up, 2026-12-10.)
+
+### Load-dependent test hangs
+Under heavy host load (load ≈ 18), hal-core's `completions` test
+`wait_events_times_out_empty` hung for over 20 minutes; `faults_scan` and
+`jam_escalation…` failed on timing assertions. They pass when run alone.
+Could not be re-measured. By reading, the hang is a race in the test, not
+in the HAL: the test thread advances the virtual clock by 1.5 s + 0.6 s
+after a real sleep of 100 ms
+(`crates/chibio-hal-core/tests/completions.rs:454-465`); if the spawned
+thread calls `wait_events` only after that, its 2 s deadline starts at
+virtual 2.1 s, nobody advances the clock again and `join` blocks for ever.
+The two timing failures were not analysed.
+(Existing entry; analysis 2026-12-10.)
+
+## Other
+
+### Small things
+* `chibio-web` handles only SIGINT (`crates/chibio-web/src/main.rs:44-46`);
+  systemd's SIGTERM ends it without the graceful shutdown.
+* `after + 1` overflows for `after_seq = u64::MAX`
+  (`crates/chibio-control/src/coordinator/sink.rs:496`,
+  `coordinator/control.rs:170`): a panic in debug builds, a wrap in release.
+* `emit` checks only the number of emits against the limit of 100,
+  `pump_run` / `pulse` check emits + actions
+  (`crates/chibio-control/src/runtime/engine.rs:925, 1016`).
+(Independent review, nits, and events review, minor 7, 2026-12-09;
+re-checked 2026-12-10.)

@@ -101,7 +101,7 @@ fn manual_control_and_conflicts() {
     );
     let vs = events(&recs, "variable_set");
     assert!(vs.iter().any(|r| event_data(r)["name"] == "led_a.level"));
-    // Manual sessions are not checkpointed: a restart ends them (B8).
+    // Manual sessions are not checkpointed: a restart ends them.
     rig.shutdown(c);
     let c = rig.coordinator();
     assert!(running(&c));

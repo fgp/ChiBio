@@ -1,4 +1,4 @@
-// Reactor page: header, tabs (docs/UI-REDESIGN.md §4.2).
+// Reactor page: header, tabs (docs/design.md, "The browser app").
 
 import { html } from '../lib.js';
 import { reactors, experiment } from '../store.js';

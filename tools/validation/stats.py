@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resource / growth sampler for device validation runs (WP 6.1; runs ON the device).
+"""Resource / growth sampler for device validation runs (runs ON the device).
 
 Every <interval> s, one JSON line on stdout: per chibio process RSS (kB), CPU
 ticks, threads and fds; MemAvailable; load; eMMC sectors written

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Passive watchdog-pin timing sampler (WP 6.1; runs ON the device).
+"""Passive watchdog-pin timing sampler (runs ON the device).
 
 Polls /sys/class/gpio/gpio45/value (read only; the HAL owns the pin) every
 ~1 ms for <seconds> and reports the high/low pulse widths and the period

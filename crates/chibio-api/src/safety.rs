@@ -1,5 +1,5 @@
 //! Hardware-protection configuration: thermal interlock, actuator envelope,
-//! lease/TTL caps (REFACTORING.md §5.2.3, §5.2.3a; docs/SAFETY.md).
+//! lease/TTL caps (docs/hal.md, "Safety profiles and actuator envelope").
 //!
 //! The HAL (`chibio-hal-core`, shared by the real hardware and the simulator)
 //! enforces these values below every script and process. The variable store
@@ -7,7 +7,7 @@
 //! [`crate::vars::VarRole::TemperatureSetpoint`].
 //!
 //! **The default is the [`SafetyProfile::Test`] profile** (35 °C cap, 36 °C
-//! cut-off). Only the production configuration installed at cutover (WP 6.2)
+//! cut-off). Only the production configuration installed at cutover
 //! selects [`SafetyProfile::Production`].
 //!
 //! A configuration can only be *tighter* than the hard limits in
@@ -133,7 +133,7 @@ pub struct SafetyConfig {
     /// The active profile.
     pub profile: SafetyProfile,
 
-    // ---- thermal interlock (§5.2.3a) ----
+    // ---- thermal interlock ----
     /// Lowest temperature setpoint (°C) the variable store accepts for
     /// `role = temperature_setpoint` variables. Production/test: 0.
     pub min_setpoint_c: f64,
@@ -174,7 +174,7 @@ pub struct SafetyConfig {
     #[serde(with = "secs")]
     pub max_uv_ttl: Duration,
 
-    // ---- leases (§5.2.3) ----
+    // ---- leases ----
     /// Recommended lease duration; clients renew at a third of it. 30 s.
     #[serde(with = "secs")]
     pub default_lease: Duration,
@@ -185,7 +185,7 @@ pub struct SafetyConfig {
     #[serde(with = "secs")]
     pub max_lease: Duration,
 
-    // ---- bus-jam escalation (docs/SAFETY.md §6.5) ----
+    // ---- bus-jam escalation (docs/hal.md, "Jammed slot") ----
     /// How long the watchdog stops toggling for a **controlled power cycle**
     /// of all reactors (when a jammed reactor may still be heating and the
     /// emergency off failed). The reactors' trip time is not known exactly
@@ -400,7 +400,7 @@ impl TryFrom<SafetyConfigFile> for SafetyConfig {
 // Heater lock state (reported, not configured)
 // ---------------------------------------------------------------------------
 
-/// Why the heater is locked (docs/SAFETY.md, "Thermal interlock").
+/// Why the heater is locked (docs/hal.md, "Thermal interlock").
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HeaterLockReason {

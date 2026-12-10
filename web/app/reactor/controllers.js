@@ -1,4 +1,4 @@
-// Controllers tab (docs/UI-REDESIGN.md §3.5): one panel per attached script
+// Controllers tab: one panel per attached script
 // with an on/off switch and its settings. Settings are options / writable
 // exports of the script, written with PUT /variables/{name}; the backend
 // accepts changes while a script is on or off, so they are allowed anytime

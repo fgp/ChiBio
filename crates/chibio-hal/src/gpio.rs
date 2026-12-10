@@ -89,7 +89,7 @@ pub fn in_burst() -> bool {
 }
 
 /// Sleeps through `sleeper`. **Panics** if the calling thread holds the bus
-/// lock: sleeping inside a burst is a bug (REFACTORING.md §5.2.2).
+/// lock: sleeping inside a burst is a bug (docs/hal.md, "Executor").
 pub fn sleep(sleeper: &dyn Sleeper, d: Duration) {
     assert!(!in_burst(), "sleep of {d:?} while holding the bus lock");
     sleeper.sleep(d);

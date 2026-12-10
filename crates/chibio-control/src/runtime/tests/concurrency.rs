@@ -1,5 +1,5 @@
-//! Concurrency regressions of the script host (CONCURRENCY-REVIEW.md C5, C7,
-//! C15, C17 and the script-liveness check). They use the virtual clock and
+//! Concurrency regressions of the script host (including the
+//! script-liveness check). They use the virtual clock and
 //! ordering assertions, not wall-clock bounds.
 
 use std::collections::BTreeMap;
@@ -32,8 +32,6 @@ fn until(what: &str, mut f: impl FnMut() -> bool) {
         thread::sleep(Duration::from_millis(2));
     }
 }
-
-// ---- C5 ---------------------------------------------------------------------
 
 /// Time shifts of +3600 s arrive while 2 s handlers fire and schedule
 /// `after(1)` one-shots: no handler may see a gap (`missed`), the one-shot
@@ -69,7 +67,7 @@ fn shift_is_atomic_with_timer_evaluation() {
     });
 }
 
-// ---- C17: snapshot ------------------------------------------------------------
+// ---- snapshot ------------------------------------------------------------
 
 /// Every snapshot holds the state of the last commit together with exactly the
 /// `after` timers of the commits it contains.
@@ -117,7 +115,7 @@ fn snapshot_is_atomic_with_commit_and_after_timers() {
     });
 }
 
-// ---- review A1: lock order status -> timers ----------------------------------
+// ---- lock order status -> timers ----------------------------------
 
 /// A commit with `emit` (which takes every script's `timers` lock and must
 /// read the `failed` flags, i.e. `status`, only before that) against
@@ -159,8 +157,6 @@ fn commit_with_emit_does_not_deadlock_against_status() {
     rx.recv_timeout(Duration::from_secs(60))
         .expect("deadlock: commits with emit against status() hung (or the run failed)");
 }
-
-// ---- C7 -----------------------------------------------------------------------
 
 const SLOW: &str = r#"on(every(1.0), "run"); fn run(ev) { measure_od_raw(16); }"#;
 const HEATER: &str = r#"own(["heater"]); on(every(1.0), "run"); fn run(ev) { heater.duty = 0.3; }"#;
@@ -204,8 +200,6 @@ fn activation_during_deactivation_keeps_its_ownership() {
     assert_eq!(h.store.owner_of("heater"), Some(Owner::Script("b".into())));
 }
 
-// ---- C15 ----------------------------------------------------------------------
-
 #[test]
 fn spawn_failure_leaves_no_threads_and_no_ownership() {
     let h = harness();
@@ -240,7 +234,7 @@ fn spawn_failure_leaves_no_threads_and_no_ownership() {
     assert_eq!(h.f("heater.duty"), 0.3);
 }
 
-// ---- script liveness (REVIEW.md D3) --------------------------------------------
+// ---- script liveness ---------------------------------------------------------
 
 /// A recorder that runs `on_finish` (on the script thread) at the end of the
 /// first handler run of script `w`.

@@ -1,5 +1,5 @@
 //! Argument validation: the actuator envelope and request shapes
-//! (docs/SAFETY.md §2, §4, §5). Pure functions; nothing is ever clamped.
+//! (docs/hal.md, "Safety profiles and actuator envelope"). Pure functions; nothing is ever clamped.
 
 use std::collections::BTreeSet;
 use std::time::Duration;

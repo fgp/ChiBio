@@ -1,6 +1,6 @@
 [package]
 name = "chibio-sim"
-description = "Simulated reactors: a Backend with physics on a Clock and fault injection (WP 2.3)"
+description = "Simulated reactors: a Backend with physics on a Clock and fault injection"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

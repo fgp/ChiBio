@@ -1,4 +1,4 @@
-//! The thermal interlock of one reactor (docs/SAFETY.md §3) and the legacy IR
+//! The thermal interlock of one reactor (docs/hal.md, "Thermal interlock") and the legacy IR
 //! glitch filter. Pure state machine: no I/O, time passed in.
 //!
 //! The only trip is over-temperature: `overtemp_reads` consecutive good IR
@@ -22,7 +22,7 @@ pub(crate) struct InterlockTuning {
     pub preheat_read_age: Duration,
 }
 
-/// Classification of one IR read attempt (docs/SAFETY.md §3.2).
+/// Classification of one IR read attempt (docs/hal.md, "Monitoring").
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Reading {
     /// Backend error or a non-finite value.

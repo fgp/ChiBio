@@ -1,4 +1,4 @@
-//! # chibio-rpc — tarpc wiring (WP 2.1; docs/RPC.md)
+//! # chibio-rpc — tarpc wiring (docs/design.md, "Communication")
 //!
 //! Carries the `chibio-api` service traits (`Controller`, `Reactor`,
 //! `HalAdmin`, `ReactorControl`, `ControlService`) over tarpc on Unix sockets
@@ -50,7 +50,7 @@ pub fn socket_dir(explicit: Option<&Path>) -> PathBuf {
 // Sockets
 // ---------------------------------------------------------------------------
 
-/// Default socket directory during development (D7).
+/// Default socket directory during development.
 pub const DEV_SOCKET_DIR: &str = "/tmp/chibio";
 /// Environment variable overriding the socket directory for every binary.
 pub const SOCKET_DIR_ENV: &str = "CHIBIO_SOCKET_DIR";
@@ -79,7 +79,7 @@ pub fn reactor_lock(dir: &Path, device: &DeviceId) -> PathBuf {
 }
 
 // ---------------------------------------------------------------------------
-// Deadlines (docs/RPC.md "Deadlines"); callers may override per call.
+// Deadlines (docs/design.md, "Deadlines"); callers may override per call.
 // ---------------------------------------------------------------------------
 
 /// Default deadlines per method group.
@@ -88,7 +88,7 @@ pub fn reactor_lock(dir: &Path, device: &DeviceId) -> PathBuf {
 /// HAL (leases, heater/UV TTL, pump cap, interlock), whatever a caller does.
 /// A deadline only frees a caller from a component that hangs, so it must
 /// never fire on one that is merely slow (queueing, CPU load, a slow eMMC
-/// flush). Hence few, generous groups (docs/TIMING-REVIEW.md, RPC.md §3).
+/// flush). Hence few, generous groups (docs/design.md, "Deadlines").
 pub mod deadlines {
     use super::Duration;
     /// Every call without a longer group below.

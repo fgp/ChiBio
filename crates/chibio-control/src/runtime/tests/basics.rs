@@ -400,7 +400,7 @@ fn pause_and_resume() {
 }
 
 /// A run's writes, one-shots and records apply together when it returns
-/// (SCRIPTING.md §3.4): not before, and not at all if it fails.
+/// (docs/controlscripts.md, "A run's effects apply when it returns"): not before, and not at all if it fails.
 #[test]
 fn run_effects_apply_at_return() {
     let h = harness();
@@ -464,7 +464,7 @@ fn sleep_is_not_available_and_writes_before_a_measurement_warn() {
     assert_eq!(warns.len(), 1, "{:?}", h.rec.events(chibio_api::data::events::SCRIPT_LOG));
 }
 
-/// B3: presentation metadata and choices in `export` / `option`, and
+/// Presentation metadata and choices in `export` / `option`, and
 /// `describe` / `needs`.
 #[test]
 fn declarations_carry_presentation_metadata() {

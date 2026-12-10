@@ -1,6 +1,6 @@
 //! One script's Rhai engine: limits, the registered API, the device-variable
-//! resolver, the `state` namespace and the load phase (docs/SCRIPTING.md
-//! §2–§7; REFACTORING.md §5.4.3, §5.4.6, §5.4.10).
+//! resolver, the `state` namespace and the load phase (docs/controlscripts.md;
+//! docs/design.md, "The script runtime").
 //!
 //! # How device variables work
 //! * [`Engine::on_var`] resolves a namespace name (`heater`, `temp`,
@@ -68,19 +68,19 @@ pub enum EventSpec {
     Every(f64),
     After(f64),
     /// A named event of this reactor, by full name `<source>.<name>`
-    /// (docs/EVENTS.md §3).
+    /// (docs/controlscripts.md, "Event sources").
     Event(String),
-    /// `on(activate, "handler")`: the activation check (docs/UI-BACKEND.md
-    /// B1.2). Not an event: the handler runs synchronously at each
+    /// `on(activate, "handler")`: the activation check (docs/design.md,
+    /// "Lifecycle of experiments and scripts"). Not an event: the handler runs synchronously at each
     /// activation and may refuse it by throwing.
     Activate,
 }
 
-/// Most `emit` / `emit_after` calls in one run (docs/EVENTS.md §4).
+/// Most `emit` / `emit_after` calls in one run (docs/controlscripts.md, "Limits, deadlines and failures").
 pub(crate) const MAX_EMITS_PER_RUN: usize = 100;
 /// Longest `emit_after` delay (s).
 pub(crate) const MAX_EMIT_DELAY_S: f64 = 86_400.0;
-/// Event names the runtime reserves (EVENTS.md §6).
+/// Event names the runtime reserves (docs/controlscripts.md, "Event sources").
 const RESERVED_EVENTS: [&str; 2] = ["failed", "stopped"];
 
 /// What a script's top level declared.
@@ -140,7 +140,7 @@ pub(crate) struct RunEffects {
     pub deactivate: bool,
 }
 
-/// A `pump_run` / `pulse` call (docs/SCRIPTING.md §5.1).
+/// A `pump_run` / `pulse` call (docs/controlscripts.md, "Timed actions").
 #[derive(Clone, Debug)]
 pub(crate) struct ActionReq {
     /// The resource namespace (`pump2`, `led_d`, `uv`, …).
@@ -191,7 +191,7 @@ fn terminated(msg: impl Into<String>) -> Box<EvalAltResult> {
     EvalAltResult::ErrorTerminated(Dynamic::from(msg.into()), Position::NONE).into()
 }
 
-/// Message of a store error as a script sees it (docs/SCRIPTING.md §4.5).
+/// Message of a store error as a script sees it (docs/controlscripts.md, "Checked writes").
 pub(crate) fn var_error(e: &ControlError) -> String {
     match e {
         ControlError::UnknownVariable { name } => format!("unknown variable '{name}'"),
@@ -375,8 +375,7 @@ impl ScriptCtx {
 
     /// The current run's deadline message, if it is exceeded.
     /// Not while the run is paused: the host suspends handler deadlines
-    /// meanwhile and extends them by the length of the pause on resume
-    /// (TIMING-REVIEW T22, K4).
+    /// meanwhile and extends them by the length of the pause on resume.
     fn deadline_exceeded(&self) -> Option<String> {
         if self.env.paused.load(Ordering::SeqCst) {
             return None;
@@ -932,7 +931,7 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
     let c = ctx.clone();
     engine.register_fn("emit", move |name: &str| emit(&c, "emit", 0.0, name));
 
-    // ---- timed actions (HAL-timed; docs/SCRIPTING.md §5.1) ----
+    // ---- timed actions (HAL-timed; docs/controlscripts.md, "Timed actions") ----
     fn action(
         c: &ScriptCtx,
         what: &str,

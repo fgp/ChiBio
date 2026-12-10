@@ -1,4 +1,4 @@
-//! The coordinator's HAL poll (TIMING-REVIEW T25, K4): one failed `info()`
+//! The coordinator's HAL poll: one failed `info()`
 //! does not pause the run; three in a row, or a refused connection, do. A HAL
 //! restart seen through `health().started_at` still re-applies the outputs
 //! once.

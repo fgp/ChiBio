@@ -1,6 +1,6 @@
 //! [`ScriptHost`]: the scripts of one reactor in the experiment, their
-//! threads and the deadline monitor (REFACTORING.md §5.4.4–§5.4.7;
-//! docs/SCRIPTING.md §3, §6–§8; docs/UI-BACKEND.md B1).
+//! threads and the deadline monitor (docs/design.md, "The script runtime";
+//! docs/controlscripts.md).
 //!
 //! `start` loads every script as **inactive** (slots with their `state`, no
 //! thread, no ownership); [`activate`](ScriptHost::activate) /
@@ -33,7 +33,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-// Lock order of this module (CONCURRENCY-REVIEW.md §2.2):
+// Lock order of this module (docs/design.md, "Lock order"):
 //
 //     ScriptHost.op < ScriptHost.inner < Slot.status < Slot.timers
 //                   < { ctx.state, Timeline.base < clock }
@@ -99,7 +99,7 @@ pub struct StartOptions {
     /// Restore (resume after a restart): state, timers, the active set.
     pub restore: Option<RestoreData>,
     /// The resume happened while the clock was unconfirmed: the first run of
-    /// every handler gets `ev.dt_reliable = false` and `ev.missed = 0` (§5.5).
+    /// every handler gets `ev.dt_reliable = false` and `ev.missed = 0`.
     pub clock_unconfirmed: bool,
 }
 
@@ -121,7 +121,7 @@ struct Slot {
     timers: Mutex<Timers>,
     status: Mutex<SlotStatus>,
     /// What the script thread is doing, for the monitor's liveness check
-    /// (REVIEW.md D3). Taken alone, never with another lock held.
+    /// Taken alone, never with another lock held.
     phase: Mutex<Phase>,
     /// The script is switched on. Checked by event delivery **under the
     /// target's `timers` lock** (an atomic, so no lock order is involved):
@@ -153,7 +153,7 @@ enum Phase {
 const STALL: Duration = Duration::from_secs(30);
 
 /// Most named events queued for one script; on overflow the oldest is
-/// dropped with a warning (docs/EVENTS.md §4).
+/// dropped with a warning (docs/controlscripts.md, "Limits, deadlines and failures").
 const MAX_QUEUED_EVENTS: usize = 1000;
 
 impl Slot {
@@ -303,7 +303,7 @@ impl ScriptHost {
     }
 
     /// Loads one script's top level alone, without side effects, to read its
-    /// declarations (the script library, docs/UI-BACKEND.md B5). `others`:
+    /// declarations (the script library, docs/controlscripts.md, "describe, needs and the script library"). `others`:
     /// the names of the other scripts it may refer to.
     pub fn inspect(&self, name: &str, src: &str, others: &[String]) -> ControlResult<ScriptInfo> {
         let mut names: Vec<String> = others.to_vec();
@@ -664,7 +664,7 @@ impl ScriptHost {
         })
     }
 
-    /// Switches a script on (docs/UI-BACKEND.md B1.2): the activation check
+    /// Switches a script on (docs/design.md, "Lifecycle of experiments and scripts"): the activation check
     /// runs first (nothing changes if it throws), then ownership is taken
     /// (`ResourceBusy` naming the owner, `manual` yields), then the script's
     /// timers start (`every` handlers due at once; `state` and exports carry
@@ -708,7 +708,7 @@ impl ScriptHost {
         Ok(())
     }
 
-    /// Switches a script off (B1.2): the stop flag ends a running handler,
+    /// Switches a script off: the stop flag ends a running handler,
     /// pending one-shots and queued events are dropped (at the next
     /// activation the timers start afresh), its resources are released
     /// (outputs go safe), its `state` and exports are kept. Never waits for
@@ -776,7 +776,7 @@ impl ScriptHost {
             }
             // Each script's ownership is released as soon as it is told to
             // stop, not after the joins: a slow script must not keep another
-            // script's heater at its last value (CONCURRENCY-REVIEW.md C7).
+            // script's heater at its last value.
             // Late writes of a handler still unwinding are rejected by the
             // store's owner check.
             let mut threads = Vec::new();
@@ -874,14 +874,13 @@ impl ScriptHost {
         self.env.timeline.exp_now()
     }
 
-    /// Shifts experiment time by `g` seconds (clock confirmation, §5.5):
+    /// Shifts experiment time by `g` seconds (clock confirmation, docs/design.md, "Clock trust"):
     /// timers and run history move with it, so scheduling is unaffected.
     pub fn shift_exp_time(&self, g: f64) {
         let gi = lock(&self.inner);
         // Atomic against timer evaluation: every `timers` lock is held while
         // the timeline and the timers move (`timers` before `Timeline.base`),
-        // so a script thread sees either all unshifted or all shifted
-        // (CONCURRENCY-REVIEW.md C5).
+        // so a script thread sees either all unshifted or all shifted.
         let mut timers: Vec<_> = gi.slots.iter().map(|s| lock(&s.timers)).collect();
         self.env.timeline.shift(g);
         for t in &mut timers {
@@ -1207,7 +1206,7 @@ fn ev_map(f: &Fire) -> Map {
     m.insert("handler".into(), Dynamic::from(f.handler.clone()));
     m.insert("now".into(), Dynamic::from_float(f.now));
     if let Some(e) = &f.event {
-        // A named event (docs/EVENTS.md §3): no timer fields.
+        // A named event (docs/controlscripts.md, "Event sources"): no timer fields.
         let source = e.split_once('.').map_or("", |(s, _)| s);
         m.insert("event".into(), Dynamic::from(e.clone()));
         m.insert("source".into(), Dynamic::from(source.to_string()));
@@ -1225,7 +1224,7 @@ fn ev_map(f: &Fire) -> Map {
 /// Queues event `name` (full name) at experiment time `time` for each of
 /// `target`'s handlers subscribed to it; whether there was one.
 fn deliver_into(t: &mut Timers, target: &Slot, name: &str, time: f64) -> bool {
-    // Events for an inactive script are dropped (docs/UI-BACKEND.md B1.2).
+    // Events for an inactive script are dropped (docs/design.md, "Lifecycle of experiments and scripts").
     // The caller holds `target`'s `timers` lock, which deactivation takes
     // after clearing the flag: nothing can arrive after it.
     if !target.is_active() {
@@ -1263,8 +1262,8 @@ fn publish(all: &[Arc<Slot>], name: &str, time: f64) {
     }
 }
 
-/// Issues a committed run's `pump_run` / `pulse` calls (docs/SCRIPTING.md
-/// §5.1). A call the HAL rejects is logged as the script's error and ends at
+/// Issues a committed run's `pump_run` / `pulse` calls (docs/controlscripts.md,
+/// "Timed actions"). A call the HAL rejects is logged as the script's error and ends at
 /// once (its `done` event is emitted), so the script's chain continues.
 fn start_actions(env: &Env, slot: &Slot, all: &[Arc<Slot>], actions: Vec<super::engine::ActionReq>) {
     let Some(hw) = &env.hardware else { return };
@@ -1308,7 +1307,7 @@ fn finish_action(all: &[Arc<Slot>], p: &super::PendingAction, reason: &str, ran:
 const POLL_WAIT: Duration = Duration::from_secs(2);
 
 /// Delivers the HAL's completions of this process's timed actions
-/// (docs/EVENTS.md §5): long-polls `wait_events` until stopped.
+/// (docs/design.md, "Adapters"): long-polls `wait_events` until stopped.
 fn completion_thread(env: Arc<Env>, all: Arc<Vec<Arc<Slot>>>, stop: Arc<AtomicBool>, sig: Signal) {
     let Some(hw) = env.hardware.clone() else { return };
     while !stop.load(Ordering::SeqCst) {

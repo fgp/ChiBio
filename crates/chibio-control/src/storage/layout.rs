@@ -1,4 +1,4 @@
-//! Paths under the data root (docs/STATE.md §1).
+//! Paths under the data root (docs/design.md, "Storage layout on disk").
 
 use std::path::{Path, PathBuf};
 

@@ -1,4 +1,4 @@
-# Chi.Bio OS — Cargo workspace (docs/REFACTORING.md §5.7, docs/DEVELOPMENT.md).
+# Chi.Bio OS — Cargo workspace (docs/DEVELOPMENT.md).
 #
 # Every crate lives under crates/. Dependency versions are pinned HERE, in
 # [workspace.dependencies]; member crates refer to them with
@@ -38,7 +38,7 @@ chibio-sim = { path = "crates/chibio-sim" }
 chibio-control = { path = "crates/chibio-control" }
 chibio-store-read = { path = "crates/chibio-store-read" }
 
-# --- RPC (D3: tarpc over Unix sockets, JSON codec). tarpc is pre-1.0: keep it pinned. ---
+# --- RPC (tarpc over Unix sockets, JSON codec). tarpc is pre-1.0: keep it pinned. ---
 tarpc = { version = "=0.38.0", features = ["serde1", "tokio1", "serde-transport", "serde-transport-json", "unix"] }
 tokio = { version = "1.54", features = ["rt", "rt-multi-thread", "macros", "net", "time", "sync", "signal", "process", "fs", "io-util"] }
 futures = "0.3.34"
@@ -48,8 +48,8 @@ serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = "1.0.154"
 toml = "1.2"
 
-# --- scripting (D13). Pinned exactly: the device-variable resolver relies on
-#     subtle Rhai semantics (REFACTORING.md §5.4.3, §5.4.10). ---
+# --- scripting. Pinned exactly: the device-variable resolver relies on
+#     subtle Rhai semantics (docs/controlscripts.md, "Device variables"). ---
 rhai = { version = "=1.27.0", features = ["sync", "internals"] }
 
 # --- errors, logging ---
@@ -65,11 +65,11 @@ sha2 = "0.10"
 hex = "0.4"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
-# --- storage (docs/SQLITE-STORAGE-PLAN.md): SQLite compiled in (no system library on
+# --- storage (docs/design.md, "Experiments and data"): SQLite compiled in (no system library on
 #     the device). Newer releases need Rust > 1.85; the MSRV-aware resolver keeps this. ---
 rusqlite = { version = "0.40", features = ["bundled"] }
 
-# --- web (WP 5.1) ---
+# --- web ---
 axum = "0.8"
 tower-http = { version = "0.6", features = ["fs"] }
 tower = { version = "0.5", features = ["util"] }
@@ -88,5 +88,5 @@ unused_dependencies = "allow"
 opt-level = "s"      # small binaries for the BeagleBone; plenty fast for this workload
 lto = "thin"
 codegen-units = 4
-panic = "unwind"     # panics in native script functions must be catchable (§5.4.6)
+panic = "unwind"     # panics in native script functions must be catchable (docs/controlscripts.md, "Limits, deadlines and failures")
 strip = "debuginfo"

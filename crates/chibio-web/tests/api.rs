@@ -79,7 +79,7 @@ async fn set_variable_and_error_mapping() {
     let s = Stack::new();
     let url = |n: &str| format!("/api/v2/reactors/{A}/variables/{n}");
 
-    // Raw variables are written with manual_set only (B8; tests/stream.rs).
+    // Raw variables are written with manual_set only (tests/stream.rs).
     let (st, e) = s.put(&url("led_a.level"), json!({"value": 1})).await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::FORBIDDEN, "read_only"));
 
@@ -177,7 +177,7 @@ async fn names_history_records() {
     let (st, _) = s.put(&format!("/api/v2/reactors/{A}/name"), json!({"name": null})).await;
     assert_eq!(st, StatusCode::OK);
 
-    // The old per-reactor history and record routes are gone (B9; the UI
+    // The old per-reactor history and record routes are gone (the UI
     // reads no records).
     for p in ["history", "records"] {
         let (st, _) = s.get(&format!("/api/v2/reactors/{A}/{p}")).await;
@@ -203,7 +203,7 @@ async fn measurements_and_calibration() {
     let (st, _) = s.post(&m, Some(json!({"kind": "bogus"}))).await;
     assert!(st.is_client_error());
 
-    // The one-shot calibration is gone (UI-BACKEND.md B2).
+    // The one-shot calibration is gone.
     let (st, _) = s.post(&format!("/api/v2/reactors/{A}/calibrate_od"), Some(json!({"actual_od": 0.5}))).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 }

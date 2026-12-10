@@ -1,4 +1,4 @@
-//! A reactor that jams the bus while HEAT/UV is on (docs/SAFETY.md §6.5):
+//! A reactor that jams the bus while HEAT/UV is on (docs/hal.md, "Jammed slot"):
 //! emergency off, controlled power cycle, rate limiting, pause.
 
 mod common;

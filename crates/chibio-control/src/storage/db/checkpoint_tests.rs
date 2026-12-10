@@ -1,4 +1,4 @@
-//! The stored checkpoint as the readers see it (SQLITE-STORAGE-PLAN.md §16).
+//! The stored checkpoint as the readers see it.
 
 use chibio_clock::EpochMs;
 

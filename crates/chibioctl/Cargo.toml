@@ -1,6 +1,6 @@
 [package]
 name = "chibioctl"
-description = "Command-line tool for the HAL, reactors, supervisor and `script test` (WP 4.2)"
+description = "Command-line tool for the HAL, reactors, supervisor and `script test`"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

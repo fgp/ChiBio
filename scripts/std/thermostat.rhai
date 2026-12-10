@@ -139,8 +139,8 @@ fn handle_tick(ev) {
 
     // thermalized: the smoothed temperature has been within the tolerance of
     // the target for the hold time. A target change needs no special case
-    // (the new target is far from ir_smooth). New in the rewrite (B2:
-    // `od_calibration` waits for it).
+    // (the new target is far from ir_smooth). New in the rewrite
+    // (`od_calibration` waits for it).
     if (state.ir_smooth - target).abs() > THERMALIZED_TOL {
         state.in_since = -1.0;
         thermostat.thermalized = false;

@@ -6,7 +6,7 @@
 # Default destination: $CHIBIO_HOST:$CHIBIO_DEVICE_DIR/bin/, i.e.
 # chibio:/root/chibio/dev/<current-branch>/bin/. Only ever deploy into
 # /root/chibio (CLAUDE.md); the production location /root/chibio/bin/ is used
-# at cutover (WP 6.2).
+# at cutover.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 cd "$CHIBIO_ROOT"

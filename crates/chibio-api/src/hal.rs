@@ -1,17 +1,17 @@
 //! The HAL contract: types, errors and the [`Controller`], [`Reactor`] and
-//! [`HalAdmin`] traits (REFACTORING.md §3.3, §3.8, §5.2; docs/SAFETY.md).
+//! [`HalAdmin`] traits (docs/hal.md, "Interface").
 //!
 //! # Implementations
 //! * `chibio-hal-core::HalCore<B: Backend>` — the one in-process
 //!   implementation, generic over a [`crate::backend::Backend`]: the real
 //!   hardware (`chibio-hal`) and the simulator (`chibio-sim`).
 //! * `chibio-rpc` clients — blocking facades over tarpc that implement the
-//!   same traits for other processes (docs/RPC.md).
+//!   same traits for other processes (docs/design.md, "Communication").
 //!
 //! # Common rules for every method
 //! * **Blocking.** All methods block the calling thread until the operation is
 //!   done. In-process calls have no timeout of their own; over RPC every call
-//!   has a deadline (docs/RPC.md) and fails with [`HalError::Timeout`] or
+//!   has a deadline (docs/design.md, "Deadlines") and fails with [`HalError::Timeout`] or
 //!   [`HalError::Unavailable`].
 //! * **Thread-safety.** All traits are `Send + Sync`; any number of threads
 //!   may call concurrently. Operations on one reactor run in order on that
@@ -52,7 +52,7 @@ pub enum LedVersion {
     V2,
 }
 
-/// Why a reactor is `Faulted` (docs/SAFETY.md, "Fault state machine").
+/// Why a reactor is `Faulted` (docs/hal.md, "Reactor state machine").
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FaultReason {
@@ -121,7 +121,7 @@ pub enum SlotContent {
     Device { device_id: DeviceId },
     /// The internal thermometer answers but the ID cannot be read (IR
     /// thermometer missing or failing). Usable for diagnostics only: it has no
-    /// [`DeviceId`], so nothing above the HAL can address it (§3.8).
+    /// [`DeviceId`], so nothing above the HAL can address it (docs/design.md, "Reactor identity").
     Unidentified { detail: String },
     /// This slot reported an ID that another slot also reported; see
     /// [`FaultReason::DuplicateId`].
@@ -130,8 +130,8 @@ pub enum SlotContent {
     /// [`FaultReason::BusJam`]). `device_id` is the device last seen here, if
     /// any (that device is then `Faulted (bus jam)`).
     /// `retry_in_s == u64::MAX`: no automatic re-probe any more (the slot
-    /// needed two controlled power cycles within 30 min, docs/SAFETY.md
-    /// §6.5); only [`HalAdmin::reprobe_slot`] / `reset_fault` re-admit it.
+    /// needed two controlled power cycles within 30 min, docs/hal.md,
+    /// "Jammed slot"); only [`HalAdmin::reprobe_slot`] / `reset_fault` re-admit it.
     Jammed { device_id: Option<DeviceId>, retry_in_s: u64 },
 }
 
@@ -176,7 +176,7 @@ pub struct LeaseGrant {
     pub duration: Duration,
     /// The reactor's current `boot_epoch`. If it differs from the value the
     /// client saw before, the chips were re-initialised (all outputs are off):
-    /// re-apply every desired output (§5.2.5).
+    /// re-apply every desired output (docs/hal.md, "Initialisation, `boot_epoch` and power loss").
     pub boot_epoch: u64,
 }
 
@@ -226,7 +226,7 @@ pub struct ReactorInfo {
     pub led_version: Option<LedVersion>,
     /// Incremented every time the HAL (re)initialises this reactor's chips:
     /// HAL start, not-Ready → Ready, slot change, detected power loss
-    /// (§5.2.5). Starts at 1 for the first initialisation in a HAL process.
+    /// (docs/hal.md, "Initialisation, `boot_epoch` and power loss"). Starts at 1 for the first initialisation in a HAL process.
     /// Not persistent across HAL restarts: clients compare for *inequality*.
     pub boot_epoch: u64,
     /// Live leases.
@@ -260,7 +260,7 @@ impl OutputLevel {
 }
 
 // ---------------------------------------------------------------------------
-// Timed actions and their completions (docs/EVENTS.md §5)
+// Timed actions and their completions (docs/hal.md, "Timed actions")
 // ---------------------------------------------------------------------------
 
 /// Chosen by the client for a timed action; echoed in its completion.
@@ -349,7 +349,7 @@ pub struct Temperatures {
     pub ir_glitch: bool,
 }
 
-/// A spectrometer measurement request (atomic HAL operation, §3.3).
+/// A spectrometer measurement request (atomic HAL operation, docs/hal.md, "Atomic measurements").
 ///
 /// Validation (else [`HalError::InvalidArgument`]):
 /// * `bands`: 1–11 distinct bands. More than 6 are measured in consecutive
@@ -417,7 +417,7 @@ pub enum BackendKind {
     Sim,
 }
 
-/// Bus condition (§5.2.4).
+/// Bus condition (docs/hal.md, "Faults and recovery").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BusState {
@@ -458,7 +458,7 @@ impl BusHealth {
     }
 }
 
-/// Watchdog thread status (§5.2.6).
+/// Watchdog thread status (docs/hal.md, "Watchdog").
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WatchdogStatus {
     /// Configured on (`false` e.g. for the sim backend).
@@ -471,7 +471,7 @@ pub struct WatchdogStatus {
     pub stopped_reason: Option<String>,
 }
 
-/// One per-slot executor (§5.2.2).
+/// One per-slot executor (docs/hal.md, "Executor").
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExecutorStatus {
     pub slot: Slot,
@@ -513,7 +513,7 @@ pub struct HalHealth {
 // HAL process configuration
 // ---------------------------------------------------------------------------
 
-/// Watchdog configuration (§5.2.6, D9). Defaults are the legacy timing.
+/// Watchdog configuration (docs/hal.md, "Watchdog"). Defaults are the legacy timing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct WatchdogConfig {
@@ -593,7 +593,7 @@ impl Default for HalConfig {
 // Errors
 // ---------------------------------------------------------------------------
 
-/// Every HAL error (§5.2.1). Serialised as `{"kind": "...", ...}`.
+/// Every HAL error (docs/hal.md, "Errors"). Serialised as `{"kind": "...", ...}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, thiserror::Error)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HalError {
@@ -677,10 +677,10 @@ pub trait Controller: Send + Sync {
     fn health(&self) -> HalResult<HalHealth>;
 }
 
-/// One reactor, addressed by device ID (§5.2.1). Obtained from
+/// One reactor, addressed by device ID (docs/hal.md, "Interface"). Obtained from
 /// [`Controller::reactor`].
 ///
-/// # Leases (§5.2.3)
+/// # Leases (docs/hal.md, "Leases and TTLs")
 /// Actuator calls need a lease covering every resource they touch. When a
 /// lease expires or is released, its resources go to their safe value (0 /
 /// off; running pumps stop) at once. Sensor calls need no lease.
@@ -753,7 +753,7 @@ pub trait Reactor: Send + Sync {
     ) -> HalResult<()>;
 
     /// Sets `output` to `level` now and back to 0 after `duration`, on the
-    /// HAL's precise timer (as pump stops, docs/SAFETY.md §2). Returns once
+    /// HAL's precise timer (as pump stops, docs/hal.md, "Timed actions"). Returns once
     /// the output is on.
     ///
     /// * Allowed outputs: `LEDA`..`LEDI`, `UV`, `LASER650` (not `STIR`, not
@@ -807,7 +807,7 @@ pub trait HalAdmin: Send + Sync {
     fn all_off(&self, device: &DeviceId) -> HalResult<()>;
 
     /// Switches every output and pump of every present reactor off and drops
-    /// all leases (used on shutdown, D4).
+    /// all leases (used on shutdown).
     fn all_off_everywhere(&self) -> HalResult<()>;
 
     /// Clears a `Faulted` state by probing and re-initialising the device now
@@ -822,7 +822,7 @@ pub trait HalAdmin: Send + Sync {
     /// without effect if there is no lock.
     fn reset_heater_lock(&self, device: &DeviceId) -> HalResult<()>;
 
-    /// Re-probes `slot` now ("re-probe now", docs/SAFETY.md §6.2): runs the
+    /// Re-probes `slot` now ("re-probe now", docs/hal.md, "Scan"): runs the
     /// scan steps for that slot even if it is quarantined (bus jam) and its
     /// back-off has not elapsed, or it was set to manual re-admission only.
     /// A successful probe re-initialises the reactor there (`boot_epoch` + 1,

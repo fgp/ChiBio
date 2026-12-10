@@ -1,4 +1,4 @@
-//! The standard variables of a reactor (docs/SCRIPTING.md §4.2, §4.4):
+//! The standard variables of a reactor (docs/controlscripts.md, "Raw variables" and "Sensors, calibration, device information"):
 //! raw actuator variables, their configuration, sensors, calibration, device
 //! info. [`declare_standard`] registers them in a [`Store`].
 //!

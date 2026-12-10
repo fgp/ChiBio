@@ -41,7 +41,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A resume made with an unconfirmed clock (§5.5): the zero-gap assumption
+/// A resume made with an unconfirmed clock (docs/design.md, "Clock trust"): the zero-gap assumption
 /// starts here.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Anchor {
@@ -55,7 +55,7 @@ pub struct Anchor {
     pub segments: Vec<u32>,
 }
 
-/// The time context of a live run (docs/STATE.md §4).
+/// The time context of a live run (docs/design.md, "Experiment time and segments").
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stream {
     /// `t_exp = base_exp + (now − mono_base)`.
@@ -291,7 +291,7 @@ impl DataSink {
         self.push_locked(&mut f, RecordBody::Sample { values }, source, None)
     }
 
-    /// A sample of every `record`-flagged variable (STATE.md 6.2).
+    /// A sample of every `record`-flagged variable (docs/design.md, "Records").
     pub fn sample_recorded_vars(&self, source: &str) -> Option<u64> {
         let snap = self.store.snapshot();
         let values: BTreeMap<String, Value> = snap
@@ -563,7 +563,7 @@ impl DataSink {
 /// The runtime's [`Recorder`] for a reactor run: scripts' records and events
 /// go into the [`DataSink`]; every successfully completed handler run marks
 /// the checkpoint dirty and writes a sample of the `record`-flagged
-/// variables (docs/STATE.md §6.2).
+/// variables (docs/design.md, "Records").
 pub struct RunRecorder {
     pub sink: Arc<DataSink>,
 }

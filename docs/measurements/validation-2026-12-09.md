@@ -1,4 +1,4 @@
-# Chi.Bio OS — on-device validation (WP 6.1)
+# Chi.Bio OS — on-device validation
 
 Results of running the Rust stack on the real device (BeagleBone Black,
 reactors M0 `49163623021729157794` and M2 `12296622731729157794`). Tools are in
@@ -115,7 +115,7 @@ on M0 every 30 s per thread): 11 808 requests, **0 errors**.
 Watchdog timing during this load (load average ≈ 2.8; sampler loop gap up to
 35 ms): high 31–66 ms, low 139–171 ms, period 181–221 ms (p50 201 ms). The
 watchdog is far from tripping, but the HAL watchdog thread is not isolated
-from CPU contention on the single core (REFACTORING.md §11, real-time
+from CPU contention on the single core (docs/design.md, "Concurrency and failure model"; real-time
 priority would need permission).
 
 ## 6a. Clock trust on the device (2026-12-09)
@@ -147,7 +147,7 @@ user's request once the flash rate was steady.
   baseline 44.7 MB/day from S0): ≈ 260 KB/min, ≈ 32 write I/Os/min
   ⇒ **≈ 174 MB/day per reactor** (packet storage, §2: ≈ 700). The database
   grows by only a few KB per minute; the volume is per-commit overhead
-  (WAL pages, ext4 journal commits). See SQLITE-STORAGE-PLAN.md §15.
+  (WAL pages, ext4 journal commits). See docs/design.md, "Writes and durability".
 * **WAL** stayed ≤ 103 KB (the supervisor's tick works); after
   `experiment end` only `experiment.sqlite` is left (WAL truncated and
   removed).
@@ -168,4 +168,4 @@ user's request once the flash rate was steady.
 ## 7. Not yet done (needs the user)
 * A short real run with water or medium (pumps connected).
 * Supervised unplug tests and reactor crash tests on hardware.
-* WP 6.2 cutover.
+* Cutover to production.

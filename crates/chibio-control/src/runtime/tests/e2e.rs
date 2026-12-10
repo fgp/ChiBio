@@ -65,8 +65,7 @@ fn sim() -> Sim {
         HalConfig::default(), // test safety profile by default
         HalCoreOptions {
                 // The confirmation probes sleep on the clock, and these rigs
-                // scan from the thread that advances virtual time (TIMING-FIX
-                // review M1).
+                // scan from the thread that advances virtual time.
                 scan_confirm_probes: 0,
                 ..HalCoreOptions::default()
             },

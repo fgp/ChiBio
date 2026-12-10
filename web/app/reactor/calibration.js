@@ -1,5 +1,5 @@
-// Calibration tab: OD calibration (K1-K3, K4a), Start cycle (K4b).
-// The calibration is the script `od_calibration` (UI-BACKEND.md B2): this tab
+// Calibration tab: OD calibration, Start cycle.
+// The calibration is the script `od_calibration`: this tab
 // only sets its options, activates / deactivates it and shows its exports.
 
 import { html, useState } from '../lib.js';

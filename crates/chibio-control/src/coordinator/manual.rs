@@ -1,4 +1,4 @@
-//! Manual-control sessions (docs/UI-BACKEND.md B8).
+//! Manual-control sessions (docs/design.md, "Manual control").
 //!
 //! A session is an id chosen by the client; it exists in `Inner.manual` (id →
 //! the time by which it must be renewed) from its first `manual_set`. What it

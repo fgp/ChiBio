@@ -1,5 +1,5 @@
 //! The key scenarios against `HalCore<SimBackend>` on a `VirtualClock`
-//! (docs/SAFETY.md §10): real thermal dynamics, the default (test-profile)
+//! (docs/hal.md, "The simulator"): real thermal dynamics, the default (test-profile)
 //! configuration and legacy timings, simulated time only.
 //!
 //! Time is frozen between `run()` calls (auto-advance off); the test thread

@@ -1,4 +1,4 @@
-//! Named events between scripts (docs/EVENTS.md §3.1, §4): `emit`,
+//! Named events between scripts (docs/controlscripts.md, "Events and handlers"): `emit`,
 //! `emit_after`, `on(event(..))`.
 
 use super::*;

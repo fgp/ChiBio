@@ -1,4 +1,4 @@
-//! Variable history for the API (docs/UI-BACKEND.md B9): the experiment
+//! Variable history for the API (docs/design.md, "Variable history and live updates"): the experiment
 //! database alone ([`from_db`], ended experiments) or the database plus the
 //! reactor's in-memory tail ([`with_tail`], a running reactor). Both answer a
 //! [`HistoryQuery`] with the same [`HistoryRange`].

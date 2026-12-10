@@ -1,4 +1,4 @@
-//! The live stream (`GET /api/v2/stream`, docs/UI-REDESIGN.md §5.1) and the
+//! The live stream (`GET /api/v2/stream`, docs/design.md, "`chibio-web`") and the
 //! state snapshot it starts from (`GET /api/v2/state`).
 //!
 //! **One poller for all browsers.** The first subscriber starts a poller
@@ -18,7 +18,7 @@
 //! | `reactor` | `{tick, device, entry, status, status_error}` — when it changed |
 //! | `vars` | `{tick, device, vars}` — full variable snapshot (metadata changed) |
 //! | `values` | `{tick, device, version, values: {name: {value, updated}}}` — changed values only |
-//! | `updates` | `{tick, device, updates: [{seq, t_exp, t_tentative, name, value}], last_seq, reset}` — new recorded values in `seq` order (UI-BACKEND.md B9); they continue a history whose `last_seq` is below theirs; `reset`: start again (new experiment, or the poller fell behind the reactor's tail): drop the old ones and reload the history |
+//! | `updates` | `{tick, device, updates: [{seq, t_exp, t_tentative, name, value}], last_seq, reset}` — new recorded values in `seq` order; they continue a history whose `last_seq` is below theirs; `reset`: start again (new experiment, or the poller fell behind the reactor's tail): drop the old ones and reload the history |
 //! | `gone` | `{tick, device}` — the reactor left the supervisor's list |
 //! | `clock` | `{tick, now, t_exp: {device: s}}` — every tick: the fast-moving numbers |
 //!
@@ -427,7 +427,7 @@ pub async fn get_stream(State(s): State<Arc<AppState>>) -> Sse<impl Stream<Item 
         }
         (sub, st.snapshot.clone())
     };
-    // This connection's manual-control session (B8): told to the page first,
+    // This connection's manual-control session: told to the page first,
     // renewed while the connection is open.
     let session = s.sessions.open();
     let _ = tx.try_send(Event::default().event("session").data(json!({"session": session}).to_string()));

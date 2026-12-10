@@ -37,7 +37,7 @@ async fn snapshot_then_deltas() {
     assert_eq!(vals.len(), 1, "{vals:?}");
     assert_eq!(vals["temp.ir"]["value"], 37.5);
 
-    // New values arrive once, in order, as variable updates (B9).
+    // New values arrive once, in order, as variable updates.
     s.a.st.lock().unwrap().rec_last = 8;
     let d = c.next_named("updates", WAIT).await;
     assert_eq!(d["device"], A);
@@ -185,7 +185,7 @@ async fn reactor_aggregate() {
     assert!(r["variables"].is_null());
 }
 
-/// Manual control (B8): the stream's session writes raw variables, is renewed
+/// Manual control: the stream's session writes raw variables, is renewed
 /// while the connection is open (with `manual` events telling what it holds)
 /// and no longer once it is closed.
 #[tokio::test(flavor = "multi_thread")]

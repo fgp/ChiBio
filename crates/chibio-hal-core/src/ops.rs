@@ -33,7 +33,7 @@ impl<B: Backend> ReactorHandle<B> {
 }
 
 /// A backend error after which the slot must not be selected again by this
-/// job (the bus is jammed or the mux unusable; CONCURRENCY-REVIEW.md C10).
+/// job (the bus is jammed or the mux unusable).
 fn stops_slot_use(e: &BackendError) -> bool {
     matches!(e, BackendError::BusJam { .. } | BackendError::Mux { .. })
 }
@@ -148,7 +148,7 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                 l.expires = now + duration;
             }
         }
-        // Power-loss check (§5.2.5): re-initialise if the chips were reset.
+        // Power-loss check: re-initialise if the chips were reset.
         let id = self.id.clone();
         let boot_epoch = i.device_op(&self.id, "renew", move |inner, sb, slot| {
             if sb.power_lost()? {
@@ -357,7 +357,7 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                     // reset the bookkeeping: the write may have switched
                     // something on that nobody tracks any more. Not recorded;
                     // the re-initialisation confirms an off, else a power
-                    // cycle (docs/SAFETY.md §6.7; CONCURRENCY-REVIEW.md C11).
+                    // cycle (docs/hal.md, "Dropped output bookkeeping needs a confirmed off").
                     inner.unconfirmed_after_paused_write(&mut st, slot);
                 }
                 inner.request_pass(&mut st, &id);
@@ -440,7 +440,7 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                 }
                 d.dirty.insert(Resource::Pump(pump));
                 if paused && !duration.is_zero() {
-                    // As in `set_outputs` (C11).
+                    // As in `set_outputs`.
                     inner.unconfirmed_after_paused_write(&mut st, slot);
                 }
                 inner.request_pass(&mut st, &id);
@@ -581,7 +581,7 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
                 let mut first_err: Option<BackendError> = None;
                 let mut jammed = false;
                 for p in pumps {
-                    // After a jam no further select (C10): the remaining
+                    // After a jam no further select: the remaining
                     // pumps are left to the safety pass / the jam path.
                     let r = if jammed {
                         Ok(())
@@ -625,7 +625,7 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
         self.inner
             .device_op(&self.id, "read_temperatures", move |inner, sb, _slot| {
                 // Slot- or bus-level errors win over everything else, and end
-                // the job at once: no further select of a jammed slot (C10).
+                // the job at once: no further select of a jammed slot.
                 let int = sb.read_temperature(TempSensor::Internal);
                 if let Err(e) = &int {
                     if stops_slot_use(e) {
@@ -729,7 +729,7 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
             })();
             // 4. Restore every touched output to its *current* desired level,
             //    also on failure (a TTL/lease expiry meanwhile is honoured).
-            //    After a jam or mux error no further select (C10): the rest is
+            //    After a jam or mux error no further select: the rest is
             //    marked dirty for the safety pass, and the jam reaches `on_jam`
             //    through the returned error.
             let mut restore_err = None;
@@ -803,8 +803,8 @@ impl<B: Backend> Inner<B> {
 
     /// A write completed while the core was paused: the pause already reset
     /// the bookkeeping, so the write is not recorded, but it may have
-    /// switched something on. Treated like the pause itself (docs/SAFETY.md
-    /// §6.7): an off is confirmed by the re-initialisation, else a power
+    /// switched something on. Treated like the pause itself (docs/hal.md,
+    /// "Dropped output bookkeeping needs a confirmed off"): an off is confirmed by the re-initialisation, else a power
     /// cycle follows `boot_wait` + 10 s later.
     pub(crate) fn unconfirmed_after_paused_write(&self, st: &mut State, slot: Slot) {
         let now = self.now();
@@ -954,7 +954,7 @@ impl<B: Backend> Inner<B> {
                     // The lock was not held during `init`: a scan may have
                     // moved or faulted the device meanwhile. The chips are
                     // off (confirmed above) but this init is stale: leave
-                    // the state to whoever changed it (C16).
+                    // the state to whoever changed it.
                     if d.slot != Some(slot) || !d.init_pending {
                         tracing::warn!(device = %id, %slot, "initialisation superseded; not marking Ready");
                         return Ok(());
@@ -1052,12 +1052,12 @@ impl<B: Backend> Inner<B> {
     ) -> std::sync::Arc<crate::oneshot::OneShot<HalResult<()>>> {
         self.submit_slot(slot, "all_off", true, move |inner, sb| {
             // Quarantined meanwhile (a job ahead of this one jammed the
-            // slot): do not select it again; the jam path covers it (C16).
+            // slot): do not select it again; the jam path covers it.
             if inner.slot_jammed(slot) {
                 // The jam path saw only the bookkeeping left after this
                 // all-off dropped it, so it may have judged the slot cold.
                 // Outputs that were on are unconfirmed: keep the slot hot and
-                // escalate (SAFETY.md §6.7; CONC-FIX review M4).
+                // escalate (docs/hal.md, "Dropped output bookkeeping needs a confirmed off").
                 if let Some(g) = hazard {
                     let now = inner.now();
                     let mut st = inner.lock();
@@ -1091,7 +1091,7 @@ impl<B: Backend> Inner<B> {
                     }
                 }
             }
-            // First to see the jam: quarantine, emergency off (C16).
+            // First to see the jam: quarantine, emergency off.
             if let BackendError::BusJam { detail } = &e {
                 inner.on_jam(slot, detail, sb);
             }
@@ -1114,8 +1114,8 @@ impl<B: Backend> Inner<B> {
             match slot {
                 // While paused no bus traffic is allowed (the reactors are
                 // being powered down and re-initialised): nothing can be
-                // written, so do not claim success (C11; docs/SAFETY.md §6.6:
-                // device operations fail with `Unavailable` meanwhile). The
+                // written, so do not claim success (docs/hal.md, "Pause while
+                // unpowered": device operations fail with `Unavailable` meanwhile). The
                 // bookkeeping is gone; the pause marked any hazard for a
                 // confirmed off or a power cycle.
                 _ if st.paused => return Err(crate::paused_error()),
@@ -1177,7 +1177,7 @@ impl<B: Backend> Inner<B> {
                 .collect();
             (jobs, paused)
         };
-        // While paused nothing can be written: no claim of success (C11).
+        // While paused nothing can be written: no claim of success.
         let (jobs, paused) = jobs;
         let mut first = if paused { Err(crate::paused_error()) } else { Ok(()) };
         for j in jobs {

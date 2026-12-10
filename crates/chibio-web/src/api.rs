@@ -1,5 +1,5 @@
-//! `/api/v2`: the JSON interface of the web service (REFACTORING.md §5.6;
-//! docs/UI-REDESIGN.md §5), a thin layer
+//! `/api/v2`: the JSON interface of the web service (docs/design.md,
+//! "`chibio-web`"), a thin layer
 //! over `ControlService` (supervisor) and `ReactorControl` (reactor
 //! processes).
 //!
@@ -312,7 +312,7 @@ struct RangeParams {
     points: Option<u32>,
 }
 
-/// History of a reactor's variables in an experiment (UI-BACKEND.md B9):
+/// History of a reactor's variables in an experiment:
 /// everything up to now, committed or not, from the supervisor, which asks
 /// the reactor for the current experiment and reads the database for ended
 /// ones. `last_seq` is where the stream's `updates` continue.

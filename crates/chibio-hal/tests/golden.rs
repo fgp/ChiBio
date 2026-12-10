@@ -1,5 +1,5 @@
 //! The drivers' register sequences and decoded values against the legacy
-//! golden traces (`tests/fixtures/golden/*.json`, WP 0.2).
+//! golden traces (`tests/fixtures/golden/*.json`).
 //!
 //! What is compared: the device-level transfers (address, register, value;
 //! read words raw), in order, and the decoded results. Not compared:

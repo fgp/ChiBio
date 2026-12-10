@@ -1,4 +1,4 @@
-//! Manual control from the command line (docs/UI-BACKEND.md B8).
+//! Manual control from the command line (docs/design.md, "Manual control").
 //!
 //! `reactor set` on a raw variable (`heater.duty`, `pump1.rate`, ...) is
 //! manual control: it runs in a *manual session* that the reactor ends when

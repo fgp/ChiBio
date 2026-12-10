@@ -1,4 +1,4 @@
-//! The schema of `experiment.sqlite` (docs/SQLITE-STORAGE-PLAN.md §3).
+//! The schema of `experiment.sqlite` (docs/design.md, "The experiment database").
 //!
 //! There is one schema, created fresh with the database ([`SCHEMA`]).
 //! `PRAGMA user_version` is [`SCHEMA_VERSION`] and is checked for equality
@@ -10,8 +10,8 @@ pub use chibio_store_read::{APPLICATION_ID, SCHEMA_VERSION};
 /// Limit of `experiment.notes` in bytes (UTF-8).
 pub const MAX_NOTES_BYTES: usize = 64 * 1024;
 
-/// Page size of new databases. Set before the first table is created; S0
-/// measured the flash writes of 4096 vs 1024 (SQLITE-STORAGE-PLAN.md §12).
+/// Page size of new databases. Set before the first table is created
+/// (chosen by measuring the flash writes of 4096 vs 1024).
 pub const PAGE_SIZE: u32 = 4096;
 
 /// Creates the schema in an empty database (inside a transaction).
@@ -24,7 +24,7 @@ CREATE TABLE experiment (
   created INTEGER NOT NULL,
   created_clock TEXT NOT NULL,
   ended INTEGER,
-  -- Free text (docs/UI-BACKEND.md B7), at most MAX_NOTES_BYTES.
+  -- Free text, at most MAX_NOTES_BYTES.
   notes TEXT NOT NULL DEFAULT ''
 ) STRICT;
 

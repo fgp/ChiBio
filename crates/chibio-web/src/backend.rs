@@ -2,10 +2,10 @@
 //!
 //! The web service is stateless: it asks the supervisor which reactors exist
 //! and where their sockets are (`list_reactors`, `health`), and keeps one
-//! reconnecting async client per reactor socket (docs/RPC.md §6).
+//! reconnecting async client per reactor socket (docs/design.md, "Reconnect and retries").
 //!
 //! **In-flight limit.** A server rejects the 33rd concurrent request on a
-//! connection (docs/RPC.md §2). Every HTTP handler therefore takes a *guard*
+//! connection (docs/design.md, "Transport"). Every HTTP handler therefore takes a *guard*
 //! ([`Sup`], [`Reactor`]) before talking to a server. At most [`GUARDS`]
 //! guards exist per connection and a handler makes at most [`MAX_FAN_OUT`]
 //! concurrent calls under one guard, so `GUARDS * MAX_FAN_OUT <= 30 < 32`.

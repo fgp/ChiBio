@@ -1,5 +1,5 @@
-//! The `state` namespace of one script (docs/SCRIPTING.md §6, REFACTORING.md
-//! §5.4.3, §5.4.5): declared fields with their types, the committed map and
+//! The `state` namespace of one script (docs/controlscripts.md, "Private memory: persist
+//! and state"): declared fields with their types, the committed map and
 //! the working copy of the current handler run.
 
 use std::collections::BTreeMap;
@@ -50,7 +50,7 @@ impl FieldType {
     }
 }
 
-/// Which private map a field belongs to (docs/SCRIPTING.md §6).
+/// Which private map a field belongs to (docs/controlscripts.md, "Private memory: persist and state").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     /// `persist.x`: kept for the whole experiment.

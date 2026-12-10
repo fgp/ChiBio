@@ -1,4 +1,4 @@
-//! Clients (docs/RPC.md §§3–6).
+//! Clients (docs/design.md, "Communication").
 //!
 //! Two layers:
 //! * **async clients** ([`AsyncHalClient`], [`AsyncReactorClient`],
@@ -744,7 +744,7 @@ impl ControlService for SupervisorClient {
 mod tests {
     use super::*;
 
-    /// CONCURRENCY-REVIEW.md C17: waiting for the connection lock (held by a
+    /// Waiting for the connection lock (held by a
     /// caller that is connecting) is bounded by the call's own deadline.
     #[test]
     fn waiting_for_the_connection_lock_respects_the_deadline() {

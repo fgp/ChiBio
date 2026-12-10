@@ -1,5 +1,5 @@
 //! Leases, TTLs, pumps, the actuator envelope and the stirrer spin-up
-//! (docs/SAFETY.md §2, §4; REFACTORING.md §5.2.3, §5.2.3a).
+//! (docs/hal.md, "Leases and TTLs" and "Safety profiles and actuator envelope").
 
 mod common;
 

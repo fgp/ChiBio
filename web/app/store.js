@@ -3,7 +3,7 @@
 // `reactors.value` maps device ID → reactor:
 //   { id, entry, status, status_error, vars: {name: {meta, value, updated}},
 //     updates: [{seq, t_exp, t_tentative, name, value}], updatesEpoch, t_exp }
-// `updates` are the recorded values after a history's `last_seq` (B9);
+// `updates` are the recorded values after a history's `last_seq`;
 // `updatesEpoch` changes when they start again (then reload the history).
 // Each change replaces the reactor object (and the map), so components that
 // read a signal re-render.

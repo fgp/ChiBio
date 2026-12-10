@@ -546,7 +546,7 @@ fn persist_and_restore() {
     assert_eq!(t.get("pump2.period").unwrap(), Value::Float(120.0));
 }
 
-/// Choices are enforced on every write; errors read as sentences (docs/UI-BACKEND.md B3).
+/// Choices are enforced on every write; errors read as sentences (docs/controlscripts.md, "Checked writes").
 #[test]
 fn choices_and_readable_messages() {
     let s = std_store();

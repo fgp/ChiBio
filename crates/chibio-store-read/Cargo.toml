@@ -1,6 +1,6 @@
 [package]
 name = "chibio-store-read"
-description = "Read-only access to experiment databases (docs/STATE.md): records, sample values, segments and clock corrections, long-range history. Shared by the control runtime's export and by chibio-web, without linking the runtime (docs/UI-BACKEND.md B4)"
+description = "Read-only access to experiment databases (docs/design.md, Experiments and data): records, sample values, segments and clock corrections, long-range history. Shared by the control runtime's export and by chibio-web, without linking the runtime"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

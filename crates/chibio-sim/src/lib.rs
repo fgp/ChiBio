@@ -1,4 +1,4 @@
-//! # chibio-sim (WP 2.3)
+//! # chibio-sim
 //!
 //! The simulator: a [`SimBackend`] implementing
 //! [`chibio_api::backend::Backend`] / [`chibio_api::backend::SlotBackend`],

@@ -1,6 +1,6 @@
 [package]
 name = "chibio-hal"
-description = "The HAL process: Linux I2C/GPIO backend, drivers, watchdog; --backend real|sim (WP 2.2, 4.1)"
+description = "The HAL process: Linux I2C/GPIO backend, drivers, watchdog; --backend real|sim"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,19 +9,19 @@ publish.workspace = true
 [lib]
 path = "src/lib.rs"
 
-# The HAL server (WP 4.1a): `chibio-hal --backend real|sim`; the logic is in
+# The HAL server: `chibio-hal --backend real|sim`; the logic is in
 # src/server.rs.
 [[bin]]
 name = "chibio-hal"
 path = "src/main.rs"
 
-# On-device diagnostics for the real backend (WP 2.2): probe, outputs test,
+# On-device diagnostics for the real backend: probe, outputs test,
 # stress and jam tests. Takes the hardware lock itself.
 [[bin]]
 name = "chibio-hal-diag"
 path = "src/bin/diag.rs"
 
-# A small test client of the running HAL server (the real `chibioctl` is WP 4.2).
+# A small test client of the running HAL server (the real tool is `chibioctl hal`).
 [[bin]]
 name = "chibio-hal-client"
 path = "src/bin/client.rs"

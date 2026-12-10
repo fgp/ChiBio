@@ -1,7 +1,7 @@
-//! The reactor coordinator (WP 3.2b): one reactor's run inside the current
+//! The reactor coordinator: one reactor's run inside the current
 //! experiment — lifecycle, script snapshots, recording, checkpoints, resume,
 //! clock corrections — and the in-process [`ReactorControl`] implementation
-//! (REFACTORING.md §5.4.7–§5.4.11, §5.5; docs/STATE.md).
+//! (docs/design.md, "Reactor process" and "Experiments and data").
 //!
 //! # Pieces
 //! * [`Coordinator`] owns the device's [`Store`], [`RawAdapters`] (thread),
@@ -37,7 +37,7 @@
 //!   script whose thread is still unwinding waits for it at most 2 s.
 //!   Deactivation is never dropped for a passed deadline.
 //!
-//! # Lifecycle (§5.4.7)
+//! # Lifecycle
 //! ```text
 //! WaitingForReactor ─(device Ready)─► Idle ─join─► Joined
 //!        ▲                            │               │  ▲
@@ -45,14 +45,14 @@
 //!                                                   Paused
 //! ```
 //! `Joined` is the state of a reactor in the experiment, whatever scripts are
-//! active (docs/UI-BACKEND.md B1): activation and deactivation of single
+//! active (docs/design.md, "Lifecycle of experiments and scripts"): activation and deactivation of single
 //! scripts do not change it, and are accepted in `Paused` (deactivation) or
 //! not at all (activation). A process that joins an experiment in which this
 //! reactor has joined waits in `WaitingForReactor {resume_pending}` and
 //! resumes as soon as the device is Ready (never waiting for the clock),
 //! with the scripts of the checkpoint's active set.
 //!
-//! # Experiment time and segments (STATE.md §4, §6.3)
+//! # Experiment time and segments
 //! * The join opens segment 0 at `t_exp = 0`. It requires a trusted clock (`ClockUnconfirmed` otherwise): the zero-gap
 //!   rule cannot express "t_wall wrong but t_exp right", and a user is
 //!   present to confirm the time (same reasoning as `create_experiment`).
@@ -72,7 +72,7 @@
 //! * A device fault or a HAL outage pauses the run without a new segment
 //!   (time is continuous in the process).
 //!
-//! # Recording (§5.4.11, STATE.md §6.2)
+//! # Recording
 //! Every successfully completed handler run writes one `sample` (source: the
 //! script) with every `record`-flagged variable and marks the checkpoint
 //! dirty. Events: `joined`, `script_activated`, `script_deactivated`, `resume`,
@@ -83,7 +83,7 @@
 //! latest HAL `info`. Flushes: every `flush_interval` (60 s), at every
 //! lifecycle change and before every checkpoint.
 //!
-//! # Checkpoints and durability (§5.4.8, STATE.md §5; SQLITE-STORAGE-PLAN.md)
+//! # Checkpoints and durability
 //! Records and checkpoints live in the experiment database
 //! (`experiment.sqlite`, [`ReactorDb`]). A checkpoint is committed together
 //! with the pending records in one transaction (its `last_flushed_seq` is the
@@ -99,7 +99,7 @@
 //! checkpoint (the scripts resume after the restart) and the desired outputs are
 //! taken *before* the scripts stop, so they are re-applied at the resume.
 //!
-//! # Supervisor integration (docs/RPC.md)
+//! # Supervisor integration
 //! * `chibio-reactor` joins the current experiment at start-up by reading
 //!   `state/current_experiment.json` ([`Coordinator::join_current`]); the
 //!   supervisor's `join_experiment` for the same folder is then a no-op, and
@@ -194,10 +194,10 @@ pub struct CoordinatorConfig {
     pub script_dir: PathBuf,
     pub storage: StorageConfig,
     pub limits: Limits,
-    /// HAL `info` poll and clock-trust poll interval (default 2 s, RPC.md §5).
+    /// HAL `info` poll and clock-trust poll interval (default 2 s).
     pub poll_interval: Duration,
     /// A manual-control session that is not renewed for this long is released
-    /// and its outputs go safe (docs/UI-BACKEND.md B8; default 10 s).
+    /// and its outputs go safe (default 10 s).
     pub manual_session_ttl: Duration,
 }
 
@@ -320,7 +320,7 @@ pub(crate) struct Inner {
     stop: AtomicBool,
     /// Set first thing in [`Coordinator::shutdown`]: from then on no
     /// lifecycle operation (start, stop, join, leave, configure, resume) acts,
-    /// so none can run after the final checkpoint (C13).
+    /// so none can run after the final checkpoint.
     shutting_down: AtomicBool,
     started: MonoTime,
     names_at: Mutex<Option<MonoTime>>,
@@ -398,7 +398,7 @@ impl Coordinator {
         subscribe_ownership(&store, &sink);
         let exps = ExperimentStore::new(Layout::new(&cfg.data_dir), Io::new(), clock.clone());
         // Not ok until `health()` succeeded too: the first poll retries it
-        // and applies the real safety config (CONCURRENCY-REVIEW.md C6).
+        // and applies the real safety config.
         let hal_ok = info.is_some() && hal_started.is_some();
         let trust0 = trust_src.trust();
         let inner = Arc::new(Inner {
@@ -506,7 +506,7 @@ impl Coordinator {
     }
 
     /// [`join`](ReactorControl::join) unless `by` has passed by the time the
-    /// lifecycle lock is obtained (the caller has given up: C14).
+    /// lifecycle lock is obtained (the caller has given up).
     pub fn join_run_by(&self, config: RunConfig, by: Instant) -> ControlResult<()> {
         self.inner.join_run_by(config, Some(by))
     }
@@ -618,7 +618,7 @@ impl Inner {
     /// The lifecycle lock for an API call. Refuses once the shutdown began
     /// and once the caller's deadline `by` has passed: a call that waited for
     /// the lock longer than its RPC deadline (the client has been told
-    /// `Timeout`) must not act afterwards (CONCURRENCY-REVIEW.md C13, C14).
+    /// `Timeout`) must not act afterwards.
     fn life_by(&self, by: Option<Instant>) -> ControlResult<MutexGuard<'_, Life>> {
         let life = lock(&self.life);
         if self.shutting_down.load(Ordering::SeqCst) {
@@ -691,7 +691,7 @@ impl Inner {
             Ok(info) => {
                 let mut hal_restarted = false;
                 // `hal_ok` only once `health()` succeeded, so a failed call is
-                // retried at the next poll (CONCURRENCY-REVIEW.md C6).
+                // retried at the next poll.
                 // Every poll: a HAL restarted between two polls is only
                 // visible through `started_at` (its `boot_epoch` starts at 1
                 // again, and the outage may fall between polls).
@@ -773,7 +773,7 @@ impl Inner {
                         i.slot = None;
                     }
                 } else {
-                    // Debounce (TIMING-REVIEW T25, K4): a timeout does not
+                    // Debounce: a timeout does not
                     // mean the HAL is gone, and a pause costs an alert, two
                     // event records and a checkpoint. A refused connection
                     // (`Unavailable`) means the process is gone: no delay.
@@ -894,7 +894,7 @@ impl Inner {
             _ => {}
         }
 
-        // Clock confirmation (§5.5).
+        // Clock confirmation.
         let t = self.trust_now();
         if t.is_trusted() && self.sink.stream().is_some_and(|s| s.tentative()) {
             if let Some(c) = self.sink.confirm(trust::confirmation_source(t)) {
@@ -1379,7 +1379,7 @@ impl Inner {
         self.join_run_by(config, None)
     }
 
-    /// `ReactorControl::join` (docs/UI-BACKEND.md B1.1): validates and
+    /// `ReactorControl::join` (docs/design.md, "Lifecycle of experiments and scripts"): validates and
     /// snapshots the scripts, writes the `devices` row, the configuration,
     /// the `joined` event and the first checkpoint in one transaction. All
     /// scripts are inactive afterwards.
@@ -1507,7 +1507,7 @@ impl Inner {
             }
         }
         self.host.activate(name)?;
-        // The active set goes into the next checkpoint (no extra one, B1.2).
+        // The active set goes into the next checkpoint (no extra one).
         self.sink.mark_dirty();
         Ok(())
     }
@@ -1575,7 +1575,7 @@ impl Inner {
         };
         if life.host_started {
             // Keep the desired outputs for the resume (manual sessions end
-            // with the process: B8). The host reports the active set as it was when it was
+            // with the process). The host reports the active set as it was when it was
             // stopped, so the resume re-activates exactly these scripts.
             let values = self.store.persisted_values();
             self.host.stop();

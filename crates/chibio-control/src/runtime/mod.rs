@@ -1,8 +1,8 @@
-//! The Rhai script runtime (WP 3.1; docs/SCRIPTING.md is the user-facing
-//! API; REFACTORING.md §5.4.3–§5.4.6, §5.5).
+//! The Rhai script runtime (docs/controlscripts.md is the user-facing
+//! API; docs/design.md, "The script runtime").
 //!
 //! # Pieces
-//! * [`ScriptHost`] — the API the coordinator (WP 3.2) uses: load scripts
+//! * [`ScriptHost`] — the API the coordinator uses: load scripts
 //!   from source strings (validating them and the ownership conflicts),
 //!   start / stop / pause / restore them, status and committed `state` per
 //!   script, and a [`RestoreData`] snapshot for checkpoints.
@@ -24,7 +24,7 @@
 //! (`std::time::Instant`): it guards the CPU, and virtual time does not move
 //! while a script computes.
 //!
-//! # Liveness (§5.4.6)
+//! # Liveness
 //! A script's owner entry in the adapters' [`HealthRegistry`] is healthy
 //! while it runs normally. A run over its deadline, or `max_failures`
 //! consecutive failed runs, make the script `Failed`: unhealthy, ownership
@@ -58,7 +58,7 @@ pub use engine::{Declarations, EventSpec};
 pub use host::{RestoreData, ScriptHost, ScriptInfo, StartOptions};
 pub use recorder::{MemoryRecorder, NullRecorder, Recorded, Recorder};
 
-/// Limits and deadlines (docs/SCRIPTING.md §7).
+/// Limits and deadlines (docs/controlscripts.md, "Limits, deadlines and failures").
 #[derive(Clone, Debug, PartialEq)]
 pub struct Limits {
     /// Rhai operations between two blocking runtime calls.
@@ -103,7 +103,7 @@ pub struct Hardware {
 }
 
 /// The timed actions this process started and not yet saw end
-/// (docs/SCRIPTING.md §5.1). Not persisted: after a reactor process restart
+/// (docs/controlscripts.md, "Timed actions"). Not persisted: after a reactor process restart
 /// their completions are not delivered (the HAL still stops them).
 #[derive(Default)]
 pub(crate) struct Actions {
@@ -163,7 +163,7 @@ pub struct RuntimeEnv {
     /// `None`: measurement functions fail with a script error.
     pub hardware: Option<Arc<Hardware>>,
     pub recorder: Arc<dyn Recorder>,
-    /// Backs `clock_confirmed()` (the supervisor's trust state, §5.5).
+    /// Backs `clock_confirmed()` (the supervisor's trust state, docs/design.md, "Clock trust").
     pub clock_confirmed: Arc<dyn Fn() -> bool + Send + Sync>,
     pub limits: Limits,
 }

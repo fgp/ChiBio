@@ -1,4 +1,4 @@
-// Entry point: router, top bar, pages (docs/UI-REDESIGN.md §4.2).
+// Entry point: router, top bar, pages (docs/design.md, "The browser app").
 
 import { html, render, signal, useEffect } from './lib.js';
 import { connect, conn, health, healthError, experiment, timeStatus, reactorList, deviceNow } from './store.js';

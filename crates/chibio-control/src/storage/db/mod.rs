@@ -1,4 +1,4 @@
-//! SQLite storage of an experiment (docs/SQLITE-STORAGE-PLAN.md).
+//! SQLite storage of an experiment (docs/design.md, "The experiment database").
 //!
 //! One shared database `experiments/<folder>/experiment.sqlite` per
 //! experiment ([`db_path`]):
@@ -49,7 +49,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OpenFlags};
 
 pub(crate) use convert::validate_record;
-// The read side lives in `chibio-store-read` (docs/UI-BACKEND.md B4).
+// The read side lives in `chibio-store-read` (docs/design.md, "Readers").
 pub use chibio_store_read::{
     BUSY_TIMEOUT, DbError, DbReader, DeviceInfo, ExperimentMeta, Result, RunConfig, ScriptRow, SegmentInfo, VType,
     json_err,

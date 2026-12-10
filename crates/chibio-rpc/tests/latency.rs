@@ -4,7 +4,6 @@
 //!   cargo test -p chibio-rpc --release --test latency -- --nocapture
 //!   deploy/device-test.sh -p chibio-rpc --release --test latency -- --nocapture
 //!
-//! Recorded results: docs/RPC.md "Measured latency".
 
 mod common;
 

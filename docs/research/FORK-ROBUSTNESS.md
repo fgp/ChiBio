@@ -1,6 +1,6 @@
 # Research: forks that tried to make the legacy software survive a failing reactor
 
-Status: research note, 2026-12-08. Input to REFACTORING.md section 5.2.4 (fault model) and the I2C/mux drivers.
+Status: research note, 2026-12-08. Input to the fault model of docs/hal.md, "Faults and recovery" and the I2C/mux drivers.
 
 Method: GitHub REST API and `gh` (read-only) for all 34 forks of `HarrisonSteel/ChiBio` (and the four
 forks-of-forks), `compare/master...<owner>:master` for each, a blob-less local clone of the one promising
@@ -105,7 +105,7 @@ reactively. The reporter on upstream #16 did not adopt it (planned o-rings inste
 3. Re-admission retries the bad channel blindly; there is no "never select this slot again".
 4. A long blocking wait inside the function every hardware call goes through, with lock juggling
    (`release`, then `acquire` inside the `with condition`): deadlock and lock-leak prone (cf.
-   ARCHITECTURE section 6.1). `wait()` has no predicate loop (spurious wakeups).
+   docs/legacy-architecture.md section 6.1). `wait()` has no predicate loop (spurious wakeups).
 5. No safe state while waiting: heater, stirrer and pumps keep their last settings, no TTL. A reactor stalled
    for an hour with its heater on is a safety problem (upstream has the same flaw).
 6. The stalled reactor's data has a silent gap; no marker in the CSV.
@@ -125,7 +125,7 @@ reactively. The reporter on upstream #16 did not adopt it (planned o-rings inste
   re-connect to the offending device, though "this is a bit dodgy". Root cause: at least 80 % of the time the
   top liquid-level sensing ring, trigger-happy under humidity or imperfectly sealed lids. Hardware fix:
   disconnect the top ring's wires; use rubber o-rings on lids.
-* This validates the quarantine design in REFACTORING 5.2.4 (reset via P8_15, then stop selecting the
+* This validates the quarantine design in docs/hal.md, "Jammed slot" (reset via P8_15, then stop selecting the
   offending slot) and shows the fault is environmental and transient (works again after restart).
 
 ## 5. Other forks and branches examined (nothing relevant)

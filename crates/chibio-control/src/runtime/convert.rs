@@ -1,5 +1,5 @@
 //! Conversions between Rhai [`Dynamic`]s, store [`Value`]s and JSON, and the
-//! "plain data" rule of `state` (docs/SCRIPTING.md §6).
+//! "plain data" rule of `state` (docs/controlscripts.md, "Rules for `persist` and `state`").
 
 use chibio_api::vars::Value;
 use rhai::{Array, Dynamic, Map};
