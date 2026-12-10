@@ -70,11 +70,11 @@ envelope"); `chibioctl` and
   user first.
 
 ## 3. The device
-- **Access:** `ssh chibio` logs in as root on the BeagleBone Black (Debian 10,
+- **Access:** `ssh chibio` (user root, key `~/.ssh/chibio.id_ed25519`) logs in on the BeagleBone Black (Debian 10,
   armv7, 1 core, 483 MB RAM, no swap). `ssh -A chibio` forwards the agent for
   GitHub access. The login prints a banner; filter it out of parsed output.
-  `chibio` is only an SSH alias: for HTTP from the dev machine (web UI on port
-  5000, a dev `chibio-web` on another port) use the address **10.42.0.85**.
+  `chibio` is a proper hostname, so use it for HTTP from the dev machine too
+  (web UI at `http://chibio:5000`, a dev `chibio-web` on another port).
 - `/root/chibio` is a git checkout of fgp/ChiBioSquared (formerly fgp/ChiBio), initially on the legacy code (then `master`, now the `legacy` branch). The
   legacy software runs from it through `chibio.service`
   (`/etc/systemd/system/chibio.service`, still **enabled**).
