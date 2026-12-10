@@ -347,7 +347,8 @@ as it is. (Web session, 2026-12-10.)
 
 ### Alerts: clearing and persistence
 Alerts (`crates/chibio-control/src/coordinator/sink.rs`, `MAX_ALERTS` 20)
-are never cleared and not persisted: a stale "run paused" stays until 20
+are never cleared (except "heater locked", which goes with the lock) and
+not persisted: a stale "run paused" stays until 20
 newer alerts push it out, and a restart of the reactor process forgets
 them. (Documentation clean-up, 2026-12-10.)
 

@@ -274,6 +274,9 @@ struct Life {
 /// is paused, unless the HAL refuses the connection.
 const HAL_POLL_FAILURES: u32 = 3;
 
+/// The alert about a locked heater starts with this; it goes when the lock does.
+const HEATER_LOCKED_ALERT: &str = "heater locked";
+
 struct StatusCell {
     run_state: RunState,
     info: Option<ReactorInfo>,
@@ -765,7 +768,7 @@ impl Inner {
                     }
                     match (&p.heater_lock, &info.heater_lock) {
                         (None, Some(l)) => {
-                            self.sink.alert(format!("heater locked: {:?}", l));
+                            self.sink.alert(format!("{HEATER_LOCKED_ALERT}: {l:?}"));
                             self.sink.event(
                                 "hal",
                                 events::HEATER_LOCKED,
@@ -773,6 +776,7 @@ impl Inner {
                             );
                         }
                         (Some(_), None) => {
+                            self.sink.clear_alerts(HEATER_LOCKED_ALERT);
                             self.sink.event("hal", events::HEATER_UNLOCKED, json!({}));
                         }
                         _ => {}

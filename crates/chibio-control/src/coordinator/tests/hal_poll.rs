@@ -13,6 +13,7 @@ use chibio_api::hal::{
     SpectrumRequest, Temperatures,
 };
 use chibio_api::ids::{Direction, LeaseId, PumpId, Resource};
+use chibio_api::safety::{HeaterLock, HeaterLockReason};
 
 use super::*;
 
@@ -22,6 +23,8 @@ struct Script {
     info_errors: Mutex<VecDeque<HalError>>,
     /// Added to `started_at`: a different value looks like a HAL restart.
     restart_offset_ms: Mutex<i64>,
+    /// The heater lock `info()` reports.
+    heater_lock: Mutex<Option<HeaterLock>>,
 }
 
 fn timeout() -> HalError {
@@ -78,7 +81,9 @@ impl Reactor for FlakyReactor {
                 return Err(e);
             }
         }
-        self.inner.info()
+        let mut info = self.inner.info()?;
+        info.heater_lock = self.script.heater_lock.lock().unwrap().clone();
+        Ok(info)
     }
     fn acquire(&self, h: &str, r: &[Resource], d: Duration) -> HalResult<LeaseGrant> {
         self.inner.acquire(h, r, d)
@@ -222,4 +227,37 @@ fn a_hal_restart_is_reapplied_once_with_or_without_a_pause() {
         assert!(matches!(c.status().unwrap().run_state, RunState::Joined));
         rig.crash(c);
     }
+}
+
+/// Fails on the old code: the alert stayed after the heater was unlocked
+/// (seen on the device, 2026-12-10).
+#[test]
+fn the_heater_lock_alert_goes_with_the_lock() {
+    let rig = Rig::new();
+    let (c, script) = flaky_run(&rig);
+    let lock_alerts = || {
+        let a = c.status().unwrap().alerts;
+        a.iter().filter(|a| a.contains("heater locked")).count()
+    };
+    // An alert about something else, which must stay.
+    script.info_errors.lock().unwrap().push_back(refused());
+    rig.run_for(10.0);
+    let others = c.status().unwrap().alerts;
+    assert!(others.iter().any(|a| a.contains("paused")), "{others:?}");
+
+    for _ in 0..2 {
+        *script.heater_lock.lock().unwrap() = Some(HeaterLock {
+            reason: HeaterLockReason::OverTemperature { ir_c: 36.09, cutoff_c: 36.0 },
+            since: EpochMs(1),
+        });
+        rig.run_for(10.0);
+        assert_eq!(lock_alerts(), 1);
+        *script.heater_lock.lock().unwrap() = None;
+        rig.run_for(10.0);
+        assert_eq!(c.status().unwrap().alerts, others);
+    }
+    let recs = all_records(&c);
+    assert_eq!(events(&recs, "heater_locked").len(), 2);
+    assert_eq!(events(&recs, "heater_unlocked").len(), 2);
+    rig.crash(c);
 }

@@ -555,6 +555,11 @@ impl DataSink {
         }
     }
 
+    /// Drops the alerts that start with `prefix`: their cause is gone.
+    pub fn clear_alerts(&self, prefix: &str) {
+        lock(&self.alerts).retain(|a| !a.starts_with(prefix));
+    }
+
     pub fn alerts(&self) -> Vec<String> {
         lock(&self.alerts).iter().cloned().collect()
     }
