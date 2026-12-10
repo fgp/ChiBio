@@ -371,11 +371,9 @@ mod tests {
 
     #[test]
     fn validation_rejects_loosening() {
-        let mut p = SafetyConfig::default();
-        p.heater_cutoff_c = 60.0;
+        let p = SafetyConfig { heater_cutoff_c: 60.0, ..SafetyConfig::default() };
         assert!(p.validate().is_err());
-        let mut p = SafetyConfig::default();
-        p.max_heater_duty = 1.5;
+        let p = SafetyConfig { max_heater_duty: 1.5, ..SafetyConfig::default() };
         assert!(p.validate().is_err());
     }
 
@@ -404,8 +402,7 @@ mod tests {
         assert_eq!(c.max_pulse, Duration::from_secs(7200));
         assert!(serde_json::from_str::<SafetyConfig>(r#"{"max_pulse": 86401.0}"#).is_err());
         assert!(serde_json::from_str::<SafetyConfig>(r#"{"max_pulse": 0.0}"#).is_err());
-        let mut c = SafetyConfig::default();
-        c.max_pulse = Duration::from_secs(86_400);
+        let c = SafetyConfig { max_pulse: Duration::from_secs(86_400), ..SafetyConfig::default() };
         c.validate().unwrap();
     }
 
