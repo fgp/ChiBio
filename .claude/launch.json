@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "chibio-web-sim",
+      "runtimeExecutable": "target/debug/chibio-web",
+      "runtimeArgs": ["--listen", "127.0.0.1:5077", "--socket-dir", "/tmp/cbui", "--web-root", "web"],
+      "port": 5077
+    }
+  ]
+}

@@ -97,6 +97,9 @@ depends on, what it delivers and when it is done.
   maps the old UI's routes onto the new API, with no aim for perfect
   fidelity. A proper UI redesign is a separate follow-up project, built on the
   `/api/v1` JSON API that this refactor delivers.
+  *Superseded on the `rust-newui` branch (2026-12-09): the legacy page, the
+  adapter and `/api/v1` are removed; the new UI and `/api/v2` are planned in
+  [UI-REDESIGN.md](UI-REDESIGN.md) and [UI-BACKEND.md](UI-BACKEND.md).*
 
 ### Changes since v0.7
 * **Reactors are identified by their device ID** (the IR thermometer serial),

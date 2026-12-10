@@ -1,0 +1,7 @@
+.sys-grid { grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); align-items: start; }
+.sys-scroll { overflow-x: auto; }
+.sys-id { font-family: ui-monospace, monospace; font-size: .85rem; }
+.sys-actions { margin-top: 12px; }
+.sys-hint { margin-left: 6px; }
+.sys-page .btn { min-height: 38px; }
+.sys-page .btn.small { min-height: 38px; }

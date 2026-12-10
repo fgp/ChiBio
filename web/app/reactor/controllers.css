@@ -1,0 +1,24 @@
+/* controllers tab */
+.ct-top { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.ct-top .btn { font-weight: 700; padding: 8px 20px; }
+.ct-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: var(--gap); align-items: start; }
+.ct-name { font-family: monospace; font-size: .8rem; font-weight: 400; }
+.ct-state { display: flex; gap: 10px; align-items: center; }
+.ct-panel.is-on { border-left: 4px solid var(--ok); }
+.ct-panel.is-failed { border-left: 4px solid var(--bad); }
+.ct-switch { position: relative; width: 44px; height: 24px; border-radius: 12px; border: 0; background: #b9c2ca; cursor: pointer; padding: 0; transition: background .15s; }
+.ct-switch.on { background: var(--ok); }
+.ct-switch:disabled { opacity: .5; cursor: wait; }
+.ct-knob { position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: left .15s; }
+.ct-switch.on .ct-knob { left: 22px; }
+.ct-fields { display: flex; flex-direction: column; gap: 8px; }
+.ct-field { display: grid; grid-template-columns: 11rem 1fr; gap: 2px 10px; align-items: center; }
+.ct-label::first-letter { text-transform: uppercase; }
+.ct-input { display: flex; gap: 6px; align-items: center; }
+.ct-help { grid-column: 2; font-size: .8rem; }
+.ct-num { width: 8rem; }
+.ct-unit { font-size: .9rem; }
+.ct-adv summary { cursor: pointer; color: var(--muted); margin-bottom: 8px; }
+.ct-note, .ct-lasterr { font-size: .85rem; }
+.ct-group { margin-bottom: 10px; }
+.ct-group h4 { margin: 0 0 6px; font-size: .9rem; color: var(--muted); }

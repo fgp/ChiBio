@@ -1,74 +1,67 @@
-//! # chibio-web — the stateless web service (WP 5.1; REFACTORING.md §5.6)
+//! # chibio-web — the stateless web service (REFACTORING.md §5.6; the UI
+//! redesign is planned in docs/UI-REDESIGN.md)
 //!
-//! * [`api`]: `/api/v1`, the lasting JSON interface, a thin layer over the
+//! * [`api`]: `/api/v2`, the JSON interface, a thin layer over the
 //!   supervisor's `ControlService` and the reactors' `ReactorControl`
 //!   (async chibio-rpc clients, see [`backend`]).
-//! * [`legacy`]: the best-effort adapter for the legacy UI
-//!   (`templates/index.html`, `static/`), with the variable mapping in
-//!   [`legacy_map`]. Documented in docs/UI-ADAPTER.md.
+//! * [`assets`]: the frontend (`web/`), embedded or from `--web-root`.
+//! * [`stream`]: the live stream (`/api/v2/stream`, SSE) and state snapshot
+//!   (`/api/v2/state`), fed by one shared poller.
 //!
-//! The service keeps no experiment data: the only process-local state is the
-//! legacy UI's selected device, terminal text and a few remembered settings.
+//! The service keeps no experiment data.
 
 pub mod api;
+pub mod assets;
 pub mod backend;
 pub mod error;
-pub mod legacy;
-pub mod legacy_map;
+pub mod manual;
+pub mod stream;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
-use tower_http::services::ServeDir;
 
 /// Shared state of all handlers.
 pub struct AppState {
     pub backend: backend::Backend,
-    pub legacy: legacy::LegacyState,
-    /// Directory holding `templates/index.html` and `static/`.
-    pub web_root: PathBuf,
+    pub hub: stream::Hub,
+    /// Manual-control sessions of the open stream connections (B8).
+    pub sessions: manual::Sessions,
+    /// Serve the frontend from this directory instead of the embedded copy.
+    pub web_root: Option<PathBuf>,
 }
 
 impl AppState {
     /// A state talking to the supervisor on `supervisor_socket` (reactor
     /// sockets come from the supervisor's reactor list).
-    pub fn new(supervisor_socket: impl Into<PathBuf>, web_root: impl Into<PathBuf>) -> Arc<Self> {
+    pub fn new(supervisor_socket: impl Into<PathBuf>) -> Arc<Self> {
+        Self::with_poll_interval(supervisor_socket, stream::POLL_INTERVAL)
+    }
+
+    /// As [`new`](Self::new) with another poll interval of the live stream.
+    pub fn with_poll_interval(supervisor_socket: impl Into<PathBuf>, interval: Duration) -> Arc<Self> {
+        Self::with_options(supervisor_socket, interval, None)
+    }
+
+    /// All options: poll interval of the live stream, frontend directory.
+    pub fn with_options(supervisor_socket: impl Into<PathBuf>, interval: Duration, web_root: Option<PathBuf>) -> Arc<Self> {
         Arc::new(AppState {
             backend: backend::Backend::new(supervisor_socket),
-            legacy: legacy::LegacyState::default(),
-            web_root: web_root.into(),
+            hub: stream::Hub::new(interval),
+            sessions: manual::Sessions::default(),
+            web_root,
         })
     }
 }
 
-/// The complete router: `/api/v1`, the legacy routes and `/static`.
+/// The complete router: `/api/v2` and the frontend.
 pub fn router(state: Arc<AppState>) -> Router {
-    let static_dir = state.web_root.join("static");
     Router::new()
-        .nest("/api/v1", api::router())
-        .merge(legacy::router())
-        .nest_service("/static", ServeDir::new(static_dir))
+        .nest("/api/v2", api::router())
+        .route("/api", axum::routing::any(|| async { error::ApiError::not_found("no such endpoint") }))
+        .route("/api/{*rest}", axum::routing::any(|| async { error::ApiError::not_found("no such endpoint") }))
+        .fallback(assets::serve)
         .with_state(state)
-}
-
-/// Finds the directory with `templates/index.html`: `explicit`, `$CHIBIO_WEB_ROOT`,
-/// the current directory, `/root/chibio`, then the ancestors of the executable
-/// (so `target/release/chibio-web` inside the repository finds the repository).
-pub fn find_web_root(explicit: Option<&Path>) -> Option<PathBuf> {
-    let mut candidates: Vec<PathBuf> = vec![];
-    if let Some(p) = explicit {
-        return Some(p.to_path_buf());
-    }
-    if let Some(p) = std::env::var_os("CHIBIO_WEB_ROOT") {
-        candidates.push(PathBuf::from(p));
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd);
-    }
-    candidates.push(PathBuf::from("/root/chibio"));
-    if let Ok(exe) = std::env::current_exe() {
-        candidates.extend(exe.ancestors().skip(1).map(Path::to_path_buf));
-    }
-    candidates.into_iter().find(|c| c.join("templates").join("index.html").is_file())
 }

@@ -1,4 +1,4 @@
-//! `chibio-web`: the web service (WP 5.1).
+//! `chibio-web`: the web service (the UI and `/api/v2`).
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -7,7 +7,7 @@ use anyhow::Context;
 use clap::Parser;
 
 #[derive(Parser)]
-#[command(version, about = "Chi.Bio OS web service: /api/v1 and the legacy UI adapter")]
+#[command(version, about = "Chi.Bio OS web service: the web UI and /api/v2")]
 struct Args {
     /// Address to listen on.
     #[arg(long, default_value = "0.0.0.0:5000")]
@@ -15,8 +15,8 @@ struct Args {
     /// Socket directory (default: $CHIBIO_SOCKET_DIR, else /tmp/chibio).
     #[arg(long)]
     socket_dir: Option<PathBuf>,
-    /// Directory holding `templates/index.html` and `static/` (default: $CHIBIO_WEB_ROOT, the
-    /// current directory, /root/chibio, or the repository around the executable).
+    /// Serve the frontend from this directory instead of the copy embedded
+    /// at build time (development: edit `web/` and reload).
     #[arg(long)]
     web_root: Option<PathBuf>,
 }
@@ -28,13 +28,15 @@ async fn main() -> anyhow::Result<()> {
         .init();
     let args = Args::parse();
     let socket_dir = chibio_rpc::socket_dir(args.socket_dir.as_deref());
-    let web_root = chibio_web::find_web_root(args.web_root.as_deref())
-        .context("cannot find templates/index.html; pass --web-root")?;
-    let state = chibio_web::AppState::new(chibio_rpc::control_socket(&socket_dir), &web_root);
+    let state = chibio_web::AppState::with_options(
+        chibio_rpc::control_socket(&socket_dir),
+        chibio_web::stream::POLL_INTERVAL,
+        args.web_root.clone(),
+    );
     let app = chibio_web::router(state);
     let listener = tokio::net::TcpListener::bind(args.listen).await.with_context(|| format!("bind {}", args.listen))?;
-    tracing::info!("chibio-web {} listening on {}, sockets in {}, web root {}", env!("CARGO_PKG_VERSION"),
-        args.listen, socket_dir.display(), web_root.display());
+    tracing::info!("chibio-web {} listening on {}, sockets in {}", env!("CARGO_PKG_VERSION"),
+        args.listen, socket_dir.display());
     axum::serve(listener, app).with_graceful_shutdown(shutdown()).await?;
     Ok(())
 }

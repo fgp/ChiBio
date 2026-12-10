@@ -1,0 +1,174 @@
+// Calibration tab: OD calibration (K1-K3, K4a), Start cycle (K4b).
+// The calibration is the script `od_calibration` (UI-BACKEND.md B2): this tab
+// only sets its options, activates / deactivates it and shows its exports.
+
+import { html, useState } from '../lib.js';
+import { post, put, describe } from '../api.js';
+import { Action, Badge, Banner, Card, KV, Metric, toast } from '../ui.js';
+import { val } from '../store.js';
+import { num, words, duration } from '../format.js';
+import { script, isActive } from '../states.js';
+import { href } from '../main.js';
+
+const rid = (r) => encodeURIComponent(r.id);
+const activate = (r, name) => post(`/reactors/${rid(r)}/scripts/${name}/activate`);
+const deactivate = (r, name) => post(`/reactors/${rid(r)}/scripts/${name}/deactivate`);
+const setVar = (r, name, value) => put(`/reactors/${rid(r)}/variables/${name}`, { value });
+
+// --- options ----------------------------------------------------------------------
+
+// Which variables this tab shows; labels, units, ranges and steps come from their metadata.
+const OPTIONS = [
+  'od_calibration.true_od', 'od_calibration.rel_tol', 'od_calibration.n_min', 'od_calibration.interval_s',
+];
+
+const vars = (r, name) => r.vars?.[name];
+
+function OptionField({ r, name }) {
+  const v = vars(r, name);
+  const meta = v?.meta || {};
+  const [text, setText] = useState(null);
+  if (!v) return null;
+  const shown = text ?? String(v.value);
+  const save = async () => {
+    if (text === null) return;
+    const n = Number(text);
+    setText(null);
+    if (text.trim() === '' || Number.isNaN(n) || n === v.value) return;
+    try { await setVar(r, name, n); } catch (e) { toast(`${meta.label || name}: ${describe(e)}`, 'error'); }
+  };
+  const range = [meta.min, meta.max].some((x) => x != null)
+    ? `range ${meta.min ?? ''} … ${meta.max ?? ''}` : '';
+  return html`<label class="field cal-field" title=${meta.description || ''}>
+    <span>${meta.label || name}${meta.unit ? ` (${meta.unit})` : ''}</span>
+    <input type="number" step=${meta.step ?? 'any'} min=${meta.min} max=${meta.max} value=${shown}
+      onInput=${(e) => setText(e.target.value)} onBlur=${save}
+      onKeyDown=${(e) => e.key === 'Enter' && e.target.blur()} />
+    <small class="muted">${[meta.description, range].filter(Boolean).join(' · ')}</small>
+  </label>`;
+}
+
+function Options({ r, locked }) {
+  return html`<${Card} title="Settings">
+    ${locked && html`<p class="muted">The calibration is running; it reads these settings as it goes, so changes apply at once.</p>`}
+    <div class="cal-fields">
+      ${OPTIONS.map((name) => html`<${OptionField} key=${name} r=${r} name=${name} />`)}
+    </div>
+  <//>`;
+}
+
+// --- state ------------------------------------------------------------------------
+
+/** Shows only what the script exports (no records are read: the UI derives no state). */
+function Result({ r }) {
+  const calibrated = val(r, 'od_calibration.calibrated') === true;
+  if (!calibrated) {
+    return html`<${Card} title="Calibration of this experiment">
+      <p><${Badge} tone="warn">Not calibrated<//> The cycle cannot be started before the OD is calibrated.</p>
+    <//>`;
+  }
+  const zero = val(r, 'od_calibration.zero');
+  const at = val(r, 'od_calibration.calibrated_at');
+  return html`<${Card} title="Calibration of this experiment">
+    <p><${Badge} tone="ok">Calibrated<//></p>
+    <${KV} rows=${[['Zero (raw reading of the blank)', num(zero, 1)],
+      at != null && at >= 0 && ['Calibrated at experiment time', duration(at)]]} />
+  <//>`;
+}
+
+function Progress({ r }) {
+  const status = val(r, 'od_calibration.status');
+  const n = val(r, 'od_calibration.n_min');
+  const readings = val(r, 'od_calibration.readings');
+  const therm = val(r, 'thermostat.thermalized');
+  const ir = val(r, 'temp.ir');
+  const target = val(r, 'thermostat.target');
+  const waiting = status === 'waiting_temperature';
+  const hasStats = readings > 0;
+  return html`<${Card} title="Calibration running" class="cal-running">
+    <p><${Badge} tone="info">${words(status) || 'starting'}<//> ${val(r, 'od_calibration.message')}</p>
+    ${waiting && html`<div class="cal-metrics">
+      <${Metric} label="IR temperature" value=${num(ir, 1)} unit="°C" />
+      <${Metric} label="target" value=${num(target, 1)} unit="°C" />
+      <${Metric} label="difference" value=${num(ir - target, 1)} unit="°C" />
+      <${Metric} label="thermalized" value=${therm ? 'yes' : 'no'} tone=${therm ? 'ok' : ''} />
+    </div>`}
+    ${!waiting && html`<div class="cal-metrics">
+      <${Metric} label="readings" value=${readings ?? 0} unit=${n ? ` (window ${n})` : ''} />
+      ${hasStats && html`<${Metric} label="mean (raw)" value=${num(val(r, 'od_calibration.mean'), 1)} />
+      <${Metric} label="standard error" value=${num(val(r, 'od_calibration.std_error'), 2)} />
+      <${Metric} label="drift" value=${num(val(r, 'od_calibration.slope'), 2)} unit=" counts/min" />`}
+    </div>`}
+    <div class="actions">
+      <${Action} kind="danger" run=${() => deactivate(r, 'od_calibration')}
+        confirmText="The calibration stops; the previous zero (if any) is kept." confirmTitle="Cancel the calibration?"
+        ok="Cancel the calibration">Cancel the calibration<//>
+    </div>
+  <//>`;
+}
+
+// --- actions ----------------------------------------------------------------------
+
+// Start and Cancel act directly; refusals are the backend's own messages
+// (decided: no client-side orchestration such as switching the thermostat on).
+const startCalibration = (r) => activate(r, 'od_calibration');
+const startCycle = (r) => activate(r, 'cycle');
+
+function StartCycle({ r, calibrated }) {
+  const cycle = script(r, 'cycle');
+  if (!cycle) return null;
+  if (isActive(cycle)) {
+    return html`<${Card} title="Cycle"><p><${Badge} tone="ok">Running<//> The cycle is on; see the Dashboard.</p><//>`;
+  }
+  const calOn = isActive(script(r, 'od_calibration'));
+  return html`<${Card} title="Cycle" class=${calibrated && !calOn ? 'cal-go' : ''}>
+    <p class="muted">${calibrated
+      ? 'Inoculate the vial, then start the cycle.'
+      : 'The cycle refuses to start before the OD is calibrated; the server says so if you try.'}</p>
+    <div class="actions">
+      <${Action} kind=${calibrated && !calOn ? 'primary big' : ''} run=${() => startCycle(r)} done="Cycle started">Start cycle<//>
+    </div>
+  <//>`;
+}
+
+function MeasureNow({ r, calibrated }) {
+  const [res, setRes] = useState(null);
+  const run = async () => setRes(await post(`/reactors/${rid(r)}/measure`, { kind: 'od' }));
+  return html`<${Card} title="Measure now">
+    <div class="row"><${Action} run=${run} title="One OD measurement (laser)">Measure OD now<//>
+      ${res && html`<span>raw <strong>${num(res.raw, 1)}</strong>, OD <strong>${res.od == null ? 'not calibrated' : num(res.od, 3)}</strong></span>`}</div>
+  <//>`;
+}
+
+// --- tab --------------------------------------------------------------------------
+
+export function Calibration({ r }) {
+  const cal = script(r, 'od_calibration');
+  const calibrated = val(r, 'od_calibration.calibrated') === true;
+  if (!r.status) return html`<${Banner} tone="bad">The reactor does not respond; nothing to calibrate.<//>`;
+  if (!r.status.joined) {
+    return html`<${Banner} tone="warn">This reactor is not in the experiment yet.
+      <a href=${href('reactor', r.id, 'setup')}>Add it on the Setup tab</a> first.<//>`;
+  }
+  if (!cal) {
+    return html`<${Banner} tone="warn">No <code>od_calibration</code> script is attached to this reactor.
+      Scripts are fixed when the reactor joins; see the Setup tab.<//>`;
+  }
+  const failed = cal.state?.state === 'failed';
+  const active = isActive(cal);
+  return html`<div class="cal stack">
+    ${failed && html`<${Banner} tone="bad">The calibration script failed${cal.last_error?.message ? `: ${cal.last_error.message}` : ''}.
+      Starting it again clears the failure.<//>`}
+    ${active && html`<${Progress} r=${r} />`}
+    <${Result} r=${r} />
+    ${!active && html`<${Card} title=${calibrated ? 'Recalibrate' : 'Calibrate'}>
+      <p class="muted">Fill the vial with the medium of known OD, set up the thermostat, then start. The script waits for
+        the temperature, measures until the readings have settled and switches itself off.</p>
+      <div class="actions"><${Action} kind=${calibrated ? '' : 'primary'} run=${() => startCalibration(r)}>
+        ${calibrated ? 'Start new calibration' : 'Start calibration'}<//></div>
+    <//>`}
+    <${StartCycle} r=${r} calibrated=${calibrated} />
+    <${Options} r=${r} locked=${active} />
+    <${MeasureNow} r=${r} calibrated=${calibrated} />
+  </div>`;
+}

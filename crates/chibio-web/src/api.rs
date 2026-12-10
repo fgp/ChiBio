@@ -1,4 +1,5 @@
-//! `/api/v1`: the lasting JSON interface (REFACTORING.md §5.6), a thin layer
+//! `/api/v2`: the JSON interface of the web service (REFACTORING.md §5.6;
+//! docs/UI-REDESIGN.md §5), a thin layer
 //! over `ControlService` (supervisor) and `ReactorControl` (reactor
 //! processes).
 //!
@@ -7,25 +8,30 @@
 //! | `GET  /health` | supervisor `health` |
 //! | `POST /rescan` | supervisor `rescan` |
 //! | `GET  /reactors` | `list_reactors` + every reactor's `status` |
-//! | `GET  /reactors/{id}` | entry + `status` |
+//! | `GET  /stream` | live stream, SSE ([`crate::stream`]) |
+//! | `GET  /state` | the stream's snapshot without streaming |
+//! | `GET  /reactors/{id}` | aggregate: entry, `status`, `variables` (one request for a reactor page) |
 //! | `GET  /reactors/{id}/variables` | `variables` (metadata, owners, values) |
 //! | `PUT  /reactors/{id}/variables/{name}` `{"value": v}` | `set_variable` |
-//! | `POST /reactors/{id}/release/{resource}` | `release_manual` |
+//! | `PUT  /reactors/{id}/manual/{name}` `{"session", "value"}` | `manual_set` (raw variables; the session of an open stream connection) |
+//! | `POST /reactors/{id}/release/{resource}` `{"session"}` | `release_manual` |
+//! | `GET  /reactors/{id}/library` | `library` (the reactor's script library with declarations) |
+//! | `POST /reactors/{id}/validate` (`RunConfig`; empty body: the standard set) | `validate_config` |
 //! | `GET  /reactors/{id}/scripts` | `status().scripts` |
 //! | `GET  /reactors/{id}/scripts/{name}/state` | `script_state` |
-//! | `PUT  /reactors/{id}/config` (`RunConfig`) | `configure` |
-//! | `POST /reactors/{id}/start`, `/stop` | `start`, `stop` |
+//! | `POST /reactors/{id}/join` (`RunConfig`; empty body: the standard set) | `join`: add the reactor to the current experiment, all scripts inactive |
+//! | `POST /reactors/{id}/scripts/{name}/activate`, `/deactivate` | `activate_script`, `deactivate_script` |
+//! | `POST /reactors/{id}/all_off` | `deactivate_all` (urgent lane) |
 //! | `PUT  /reactors/{id}/name` `{"name": s or null}` | supervisor `set_reactor_name` |
-//! | `GET  /reactors/{id}/history?since_t_exp=&names=a,b` | `history` |
-//! | `GET  /reactors/{id}/records?after_seq=&limit=` | `records` (without `after_seq`: the latest `limit`) |
 //! | `POST /reactors/{id}/measure` (`MeasureRequest`) | `measure` |
-//! | `POST /reactors/{id}/calibrate_od` (`CalibrateOd`) | `calibrate_od` |
 //! | `POST /reactors/{id}/restart`, `/reset_fault`, `/reset_heater_lock` | supervisor |
 //! | `GET  /time`, `POST /time/confirm` `{"now": epoch_ms}` | `time_status`, `confirm_time` |
 //! | `GET  /experiments`, `GET /experiments/current` | `list_experiments`, `current_experiment` |
 //! | `POST /experiments` (`CreateExperiment`) | `create_experiment` |
 //! | `POST /experiments/current/end` | `end_experiment` |
 //! | `POST /experiments/export` (`ExportRequest`) | `export_csv` |
+//! | `PUT  /experiments/{folder}/notes` `{"notes": s}` | `set_experiment_notes` (also after the end; ≤ 64 KiB) |
+//! | `GET  /experiments/{folder}/history?device=&names=a,b&from=&to=&points=` | `experiment_history` (`current` or a folder; everything up to now, committed or not; `last_seq` joins the stream's `updates`) |
 //! | `GET  /experiments/{folder}/export.csv?device=&include_unresolved=` | `export_csv`, then streams the file |
 //! | `GET  /experiments/{folder}/export/{file}?include_unresolved=` | `export_csv`, then streams that file (only paths the supervisor names) |
 //!
@@ -42,7 +48,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use chibio_api::EpochMs;
 use chibio_api::control::*;
-use chibio_api::ids::DeviceId;
+use chibio_api::ids::{DeviceId, ManualSession};
 use chibio_api::time::TimeStatus;
 use chibio_api::vars::{VarName, VarSnapshot, Value};
 use futures::future::join_all;
@@ -57,23 +63,26 @@ type S = State<Arc<AppState>>;
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
+        .route("/stream", get(crate::stream::get_stream))
+        .route("/state", get(crate::stream::get_state))
         .route("/health", get(health))
         .route("/rescan", post(rescan))
         .route("/reactors", get(list_reactors))
         .route("/reactors/{id}", get(get_reactor))
         .route("/reactors/{id}/variables", get(variables))
         .route("/reactors/{id}/variables/{name}", put(set_variable))
+        .route("/reactors/{id}/manual/{name}", put(manual_set))
         .route("/reactors/{id}/release/{resource}", post(release_manual))
+        .route("/reactors/{id}/library", get(library))
+        .route("/reactors/{id}/validate", post(validate))
         .route("/reactors/{id}/scripts", get(scripts))
         .route("/reactors/{id}/scripts/{name}/state", get(script_state))
-        .route("/reactors/{id}/config", put(configure))
-        .route("/reactors/{id}/start", post(start))
-        .route("/reactors/{id}/stop", post(stop))
+        .route("/reactors/{id}/join", post(join))
+        .route("/reactors/{id}/scripts/{name}/activate", post(activate))
+        .route("/reactors/{id}/scripts/{name}/deactivate", post(deactivate))
+        .route("/reactors/{id}/all_off", post(all_off))
         .route("/reactors/{id}/name", put(set_name))
-        .route("/reactors/{id}/history", get(history))
-        .route("/reactors/{id}/records", get(records))
         .route("/reactors/{id}/measure", post(measure))
-        .route("/reactors/{id}/calibrate_od", post(calibrate_od))
         .route("/reactors/{id}/restart", post(restart))
         .route("/reactors/{id}/reset_fault", post(reset_fault))
         .route("/reactors/{id}/reset_heater_lock", post(reset_heater_lock))
@@ -83,6 +92,8 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/experiments/current", get(current_experiment))
         .route("/experiments/current/end", post(end_experiment))
         .route("/experiments/export", post(export))
+        .route("/experiments/{folder}/notes", put(set_notes))
+        .route("/experiments/{folder}/history", get(history_range))
         .route("/experiments/{folder}/export.csv", get(export_csv_download))
         .route("/experiments/{folder}/export/{file}", get(export_file))
         .fallback(|| async { ApiError::not_found("no such endpoint") })
@@ -139,9 +150,24 @@ async fn list_reactors(State(s): S) -> ApiResult<Json<Vec<ReactorView>>> {
     Ok(Json(views))
 }
 
-async fn get_reactor(State(s): S, Path(id): Path<String>) -> ApiResult<Json<ReactorView>> {
+/// A reactor page in one request. Parts that fail are `null` (with
+/// `status_error` saying why); the entry is always there.
+#[derive(Serialize)]
+struct ReactorAggregate {
+    #[serde(flatten)]
+    view: ReactorView,
+    variables: Option<VarSnapshot>,
+}
+
+async fn get_reactor(State(s): S, Path(id): Path<String>) -> ApiResult<Json<ReactorAggregate>> {
     let entry = s.backend.entry(&device_id(&id)?).await?;
-    Ok(Json(view(&s, entry).await))
+    let socket = entry.socket.clone();
+    let view = view(&s, entry).await;
+    if view.status.is_none() {
+        return Ok(Json(ReactorAggregate { view, variables: None }));
+    }
+    let r = s.backend.reactor_at(&socket).await?;
+    Ok(Json(ReactorAggregate { view, variables: r.variables().await.ok() }))
 }
 
 async fn time_status(State(s): S) -> ApiResult<Json<TimeStatus>> {
@@ -264,6 +290,47 @@ async fn export_file(
     send_file(std::path::Path::new(path)).await
 }
 
+#[derive(Deserialize)]
+struct SetNotes {
+    notes: String,
+}
+
+async fn set_notes(State(s): S, Path(folder): Path<String>, Json(b): Json<SetNotes>) -> ApiResult<Json<ExperimentInfo>> {
+    let which = (folder != "current").then_some(folder);
+    Ok(Json(s.backend.sup().await?.set_experiment_notes(which, b.notes).await?))
+}
+
+#[derive(Deserialize)]
+struct RangeParams {
+    device: String,
+    /// Comma-separated variable names (≤ 64).
+    names: String,
+    /// Experiment time range, seconds; defaults: 0 and now.
+    from: Option<f64>,
+    to: Option<f64>,
+    /// Points per series (1–10000), default 500.
+    points: Option<u32>,
+}
+
+/// History of a reactor's variables in an experiment (UI-BACKEND.md B9):
+/// everything up to now, committed or not, from the supervisor, which asks
+/// the reactor for the current experiment and reads the database for ended
+/// ones. `last_seq` is where the stream's `updates` continue.
+async fn history_range(
+    State(s): S,
+    Path(folder): Path<String>,
+    Query(q): Query<RangeParams>,
+) -> ApiResult<Json<HistoryRange>> {
+    let device = device_id(&q.device)?;
+    let names = list(&Some(q.names));
+    if names.is_empty() {
+        return Err(ApiError::bad_request("names: at least one variable"));
+    }
+    let experiment = (folder != "current").then_some(folder);
+    let query = HistoryQuery { names, from_t_exp: q.from, to_t_exp: q.to, max_points: q.points.unwrap_or(500) };
+    Ok(Json(s.backend.sup().await?.experiment_history(experiment, device, query).await?))
+}
+
 // --- reactors -------------------------------------------------------------
 
 async fn variables(State(s): S, Path(id): Path<String>) -> ApiResult<Json<VarSnapshot>> {
@@ -287,10 +354,63 @@ async fn set_variable(
     Ok(Json(json!({"name": name, "value": stored})))
 }
 
-async fn release_manual(State(s): S, Path((id, resource)): Path<(String, String)>) -> ApiResult<Json<Json_>> {
+#[derive(Deserialize)]
+struct ManualSet {
+    session: String,
+    value: Value,
+}
+
+#[derive(Deserialize)]
+struct SessionBody {
+    session: String,
+}
+
+fn session(s: &str) -> ApiResult<ManualSession> {
+    ManualSession::new(s).map_err(|e| ApiError::bad_request(format!("session: {e}")))
+}
+
+/// Manual control needs the session of an open stream connection: it is what
+/// keeps the session alive, and what releases it when the page goes away.
+async fn manual_set(
+    State(s): S,
+    Path((id, name)): Path<(String, String)>,
+    Json(b): Json<ManualSet>,
+) -> ApiResult<Json<Json_>> {
+    let name = VarName::new(name).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let device = device_id(&id)?;
+    let session = session(&b.session)?;
+    if !s.sessions.use_on(&session, &device) {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "no_session",
+            "manual control needs an open live connection: reload the page",
+        ));
+    }
+    let r = s.backend.reactor(&device).await?;
+    let stored = r.manual_set(session, name.clone(), b.value).await?;
+    Ok(Json(json!({"name": name, "value": stored})))
+}
+
+async fn release_manual(
+    State(s): S,
+    Path((id, resource)): Path<(String, String)>,
+    Json(b): Json<SessionBody>,
+) -> ApiResult<Json<Json_>> {
+    let session = session(&b.session)?;
     let r = s.backend.reactor_urgent(&device_id(&id)?).await?;
-    r.release_manual(resource).await?;
+    r.release_manual(session, resource).await?;
     Ok(ok())
+}
+
+async fn library(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Vec<LibraryScript>>> {
+    let r = s.backend.reactor(&device_id(&id)?).await?;
+    Ok(Json(r.library().await?))
+}
+
+async fn validate(State(s): S, Path(id): Path<String>, body: axum::body::Bytes) -> ApiResult<Json<ConfigCheck>> {
+    let config = run_config(&body)?;
+    let r = s.backend.reactor(&device_id(&id)?).await?;
+    Ok(Json(r.validate_config(config).await?))
 }
 
 async fn scripts(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Vec<ScriptStatus>>> {
@@ -306,21 +426,38 @@ async fn script_state(
     Ok(Json(r.script_state(name).await?))
 }
 
-async fn configure(State(s): S, Path(id): Path<String>, Json(c): Json<RunConfig>) -> ApiResult<Json<Json_>> {
+/// A run configuration from a request body; empty: the standard set.
+fn run_config(body: &[u8]) -> ApiResult<RunConfig> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        Ok(RunConfig::standard())
+    } else {
+        serde_json::from_slice::<RunConfig>(body).map_err(|e| ApiError::bad_request(format!("run configuration: {e}")))
+    }
+}
+
+async fn join(State(s): S, Path(id): Path<String>, body: axum::body::Bytes) -> ApiResult<Json<Json_>> {
+    let config = run_config(&body)?;
     let r = s.backend.reactor(&device_id(&id)?).await?;
-    r.configure(c).await?;
+    r.join(config).await?;
     Ok(ok())
 }
 
-async fn start(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Json_>> {
+async fn activate(State(s): S, Path((id, name)): Path<(String, String)>) -> ApiResult<Json<Json_>> {
     let r = s.backend.reactor(&device_id(&id)?).await?;
-    r.start().await?;
+    r.activate_script(name).await?;
     Ok(ok())
 }
 
-async fn stop(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Json_>> {
+async fn deactivate(State(s): S, Path((id, name)): Path<(String, String)>) -> ApiResult<Json<Json_>> {
+    // Switching off is a safety action: the urgent lane.
     let r = s.backend.reactor_urgent(&device_id(&id)?).await?;
-    r.stop().await?;
+    r.deactivate_script(name).await?;
+    Ok(ok())
+}
+
+async fn all_off(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Json_>> {
+    let r = s.backend.reactor_urgent(&device_id(&id)?).await?;
+    r.deactivate_all().await?;
     Ok(ok())
 }
 
@@ -335,57 +472,13 @@ async fn set_name(State(s): S, Path(id): Path<String>, Json(b): Json<SetName>) -
     Ok(ok())
 }
 
-#[derive(Deserialize)]
-struct HistoryParams {
-    since_t_exp: Option<f64>,
-    /// Comma-separated variable names.
-    names: Option<String>,
-}
-
-async fn history(State(s): S, Path(id): Path<String>, Query(q): Query<HistoryParams>) -> ApiResult<Json<History>> {
-    let r = s.backend.reactor(&device_id(&id)?).await?;
-    let names = q.names.map(|n| n.split(',').filter(|x| !x.is_empty()).map(str::to_string).collect());
-    Ok(Json(r.history(HistoryQuery { since_t_exp: q.since_t_exp, names }).await?))
-}
-
-#[derive(Deserialize)]
-struct RecordParams {
-    /// Records with `seq >` this. Absent: the most recent `limit` records.
-    after_seq: Option<u64>,
-    limit: Option<u32>,
-}
-
-/// An `after_seq` that no record can have: asks the reactor for `last_seq`
-/// only (served from its in-memory tail; `u64::MAX - 1` because the reactor
-/// computes `after_seq + 1`).
-const PROBE_SEQ: u64 = u64::MAX - 1;
-
-/// Pages through the data stream. Without `after_seq` it returns the latest
-/// `limit` records: the reactor keeps the last 1000 in memory, so this never
-/// touches the packet files. An explicit `after_seq` older than that tail makes
-/// the reactor read the packets from disk (up to the whole experiment): use
-/// `/history` for charts, and page forward from `last_seq` for new records.
-async fn records(State(s): S, Path(id): Path<String>, Query(q): Query<RecordParams>) -> ApiResult<Json<RecordPage>> {
-    let r = s.backend.reactor(&device_id(&id)?).await?;
-    let limit = q.limit.unwrap_or(200).clamp(1, 1000);
-    let after_seq = match q.after_seq {
-        Some(a) => a,
-        None => {
-            let probe = r.records(RecordQuery { after_seq: PROBE_SEQ, limit: 1 }).await?;
-            probe.last_seq.saturating_sub(u64::from(limit))
-        }
-    };
-    Ok(Json(r.records(RecordQuery { after_seq, limit }).await?))
+fn list(s: &Option<String>) -> Vec<String> {
+    s.as_deref().unwrap_or("").split(',').map(str::trim).filter(|x| !x.is_empty()).map(str::to_string).collect()
 }
 
 async fn measure(State(s): S, Path(id): Path<String>, Json(m): Json<MeasureRequest>) -> ApiResult<Json<MeasureResult>> {
     let r = s.backend.reactor(&device_id(&id)?).await?;
     Ok(Json(r.measure(m).await?))
-}
-
-async fn calibrate_od(State(s): S, Path(id): Path<String>, Json(c): Json<CalibrateOd>) -> ApiResult<Json<OdCalibration>> {
-    let r = s.backend.reactor(&device_id(&id)?).await?;
-    Ok(Json(r.calibrate_od(c).await?))
 }
 
 async fn restart(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Json_>> {

@@ -1,0 +1,11 @@
+/* setup tab */
+.su-group { margin-bottom: 14px; }
+.su-group h4 { margin: 0 0 6px; font-size: .95rem; color: var(--muted); }
+.su-item { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; cursor: pointer; }
+.su-item input { margin-top: 4px; }
+.su-note { display: block; color: var(--muted); font-size: .9rem; }
+.su-name { font-family: monospace; font-size: .85rem; }
+.su-actions { margin-top: 12px; }
+.su-table { border-collapse: collapse; width: 100%; max-width: 640px; }
+.su-table th, .su-table td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.su-error { color: var(--bad); }

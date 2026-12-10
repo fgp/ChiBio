@@ -12,7 +12,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chibio_api::EpochMs;
 use chibio_api::control::*;
-use chibio_api::data::{ExperimentFile, HistoryPoint, Record, RecordBody};
+use chibio_api::data::{ExperimentFile, Record, RecordBody};
 use chibio_api::hal::*;
 use chibio_api::ids::*;
 use chibio_api::safety::SafetyConfig;
@@ -63,11 +63,17 @@ pub struct ReactorState_ {
     pub delay: Duration,
     /// `status` takes this long.
     pub status_delay: Duration,
-    pub history: Vec<HistoryPoint>,
     /// The scripts of the run were loaded (first start done).
     pub started_once: bool,
     /// `start` fails with `ClockUnconfirmed` (first start, untrusted clock).
     pub clock_unconfirmed: bool,
+    /// Records 1..=`rec_last` exist (default 5).
+    pub rec_last: u64,
+    /// `VarSnapshot::version`; bumped by every write.
+    pub var_version: u64,
+    /// Calls of `status` / `variables` (for the stream's poll count).
+    pub status_calls: u64,
+    pub variables_calls: u64,
 }
 
 pub struct FakeReactor {
@@ -87,8 +93,9 @@ fn busy(name: &str, owner: &Owner) -> ControlError {
 }
 
 /// `set_variable` on a list of entries, with the real store's rules (read-only
-/// kinds, ownership, type, range); `manual` takes free raw resources.
-fn set_in(vars: &mut [VarEntry], name: &VarName, value: Value) -> ControlResult<Value> {
+/// kinds, ownership, type, range). `manual`: a `manual_set` of that session,
+/// which takes free raw resources; without it raw variables are read-only.
+fn set_in(vars: &mut [VarEntry], name: &VarName, value: Value, manual: Option<&ManualSession>) -> ControlResult<Value> {
     let e = vars
         .iter_mut()
         .find(|e| &e.meta.name == name)
@@ -97,9 +104,17 @@ fn set_in(vars: &mut [VarEntry], name: &VarName, value: Value) -> ControlResult<
     match e.meta.kind {
         Sensor | Info => return Err(ControlError::ReadOnly { name: name.to_string(), reason: "sensor".into() }),
         Raw | RawConfig => {
-            if let Owner::Script(_) = &e.meta.owner {
-                return Err(busy(name.as_str(), &e.meta.owner));
+            let Some(m) = manual else {
+                return Err(ControlError::ReadOnly { name: name.to_string(), reason: "raw: use manual_set".into() });
+            };
+            match &e.meta.owner {
+                Owner::Script(_) => return Err(busy(name.as_str(), &e.meta.owner)),
+                Owner::Manual(o) if o != m => return Err(busy(name.as_str(), &e.meta.owner)),
+                _ => {}
             }
+        }
+        _ if manual.is_some() => {
+            return Err(ControlError::InvalidArgument { message: format!("{name} is not raw: use set_variable") });
         }
         Exported if !e.meta.writable => {
             return Err(ControlError::ReadOnly { name: name.to_string(), reason: "export".into() });
@@ -116,11 +131,11 @@ fn set_in(vars: &mut [VarEntry], name: &VarName, value: Value) -> ControlResult<
     if let Some(x) = stored.as_f64() {
         let (min, max) = (e.meta.min, e.meta.max);
         if min.is_some_and(|m| x < m) || max.is_some_and(|m| x > m) {
-            return Err(ControlError::OutOfRange { name: name.to_string(), value: x, min, max });
+            return Err(ControlError::OutOfRange { name: name.to_string(), value: x, min, max, unit: e.meta.unit.clone() });
         }
     }
-    if matches!(e.meta.kind, Raw | RawConfig) {
-        e.meta.owner = Owner::Manual;
+    if let Some(m) = manual {
+        e.meta.owner = Owner::Manual(m.clone());
     }
     e.value = stored.clone();
     e.updated = Some(EpochMs(1_796_743_900_000));
@@ -158,18 +173,6 @@ fn script_statuses(config: &RunConfig, decls: &std::collections::BTreeMap<String
 
 impl FakeReactor {
     pub fn new(id: &str, slot: Slot) -> Arc<Self> {
-        let history = (0..3)
-            .map(|i| HistoryPoint {
-                t_exp: 60.0 * i as f64,
-                t_wall: EpochMs(1_796_743_800_000 + 60_000 * i),
-                t_tentative: false,
-                segment: 0,
-                values: BTreeMap::from([
-                    ("cycle.od".to_string(), 0.1 * (i + 1) as f64),
-                    ("cycle.temp_ir".to_string(), 36.0 + i as f64 * 0.1),
-                ]),
-            })
-            .collect();
         let r = Arc::new(FakeReactor {
             id: dev(id),
             slot,
@@ -187,20 +190,22 @@ impl FakeReactor {
                 configured: None,
                 delay: Duration::ZERO,
                 status_delay: Duration::ZERO,
-                history,
                 started_once: false,
                 clock_unconfirmed: false,
+                rec_last: 5,
+                var_version: 1,
+                status_calls: 0,
+                variables_calls: 0,
             }),
         });
         // Most tests start from a reactor whose standard scripts are loaded
         // (as after a start); `unload` gives the state before the first start.
-        r.load(&stdvars::config_of(&["thermostat", "cycle"])).expect("standard scripts load");
+        r.load(&stdvars::config_of(&["thermostat", "od_calibration", "cycle"])).expect("standard scripts load");
         // Realistic sensor / calibration values.
         for (n, v) in [
             ("temp.internal", 30.5),
             ("temp.external", 21.0),
             ("temp.ir", 36.25),
-            ("od.zero", 65000.0),
             ("od.raw", 42000.0),
         ] {
             r.force(n, Value::Float(v));
@@ -236,6 +241,7 @@ impl FakeReactor {
     /// Sets a value without any check or timestamp.
     pub fn force(&self, name: &str, v: Value) {
         let mut st = self.st.lock().unwrap();
+        st.var_version += 1;
         st.vars.iter_mut().find(|e| e.meta.name.as_str() == name).unwrap_or_else(|| panic!("no {name}")).value = v;
     }
 
@@ -261,6 +267,7 @@ impl FakeReactor {
 
     pub fn set_value(&self, name: &str, v: Value, updated: i64) {
         let mut st = self.st.lock().unwrap();
+        st.var_version += 1;
         let e = st.vars.iter_mut().find(|e| e.meta.name.as_str() == name).unwrap();
         e.value = v;
         e.updated = Some(EpochMs(updated));
@@ -278,7 +285,7 @@ impl FakeReactor {
             heater_lock: st.heater_lock.clone(),
             run_state: st.run_state.clone(),
             experiment: st.experiment.clone(),
-            joined: st.experiment.is_some(),
+            joined: st.started_once,
             run_config: st.configured.clone(),
             scripts: st.scripts.clone(),
             t_exp: None,
@@ -297,7 +304,11 @@ impl ReactorControl for FakeReactor {
     }
     fn status(&self) -> ControlResult<ReactorStatus> {
         // The answer is read first, then delayed: a slow reply is stale.
-        let d = self.st.lock().unwrap().status_delay;
+        let d = {
+            let mut st = self.st.lock().unwrap();
+            st.status_calls += 1;
+            st.status_delay
+        };
         let st = self.status_of();
         std::thread::sleep(d);
         Ok(st)
@@ -305,17 +316,75 @@ impl ReactorControl for FakeReactor {
     fn variables(&self) -> ControlResult<VarSnapshot> {
         let d = self.st.lock().unwrap().delay;
         std::thread::sleep(d);
-        let st = self.st.lock().unwrap();
-        Ok(VarSnapshot { version: 1, taken_at: EpochMs(1_796_743_800_000), vars: st.vars.clone() })
+        let mut st = self.st.lock().unwrap();
+        st.variables_calls += 1;
+        Ok(VarSnapshot { version: st.var_version, taken_at: EpochMs(1_796_743_800_000), vars: st.vars.clone() })
     }
     fn set_variable(&self, name: &VarName, value: Value) -> ControlResult<Value> {
         let mut st = self.st.lock().unwrap();
         st.log.push(format!("set {name} {value:?}"));
-        set_in(&mut st.vars, name, value)
+        st.var_version += 1;
+        set_in(&mut st.vars, name, value, None)
     }
-    fn release_manual(&self, resource: &str) -> ControlResult<()> {
-        self.st.lock().unwrap().log.push(format!("release {resource}"));
+    fn manual_set(&self, session: &ManualSession, name: &VarName, value: Value) -> ControlResult<Value> {
+        let mut st = self.st.lock().unwrap();
+        st.log.push(format!("manual_set {session} {name} {value:?}"));
+        st.var_version += 1;
+        set_in(&mut st.vars, name, value, Some(session))
+    }
+    fn release_manual(&self, session: &ManualSession, resource: &str) -> ControlResult<()> {
+        let mut st = self.st.lock().unwrap();
+        st.log.push(format!("release {session} {resource}"));
+        let me = Owner::Manual(session.clone());
+        for e in &mut st.vars {
+            if e.meta.owner == me && e.meta.name.as_str().split('.').next() == Some(resource) {
+                e.meta.owner = Owner::None;
+            }
+        }
+        st.var_version += 1;
         Ok(())
+    }
+    fn manual_keepalive(&self, session: &ManualSession) -> ControlResult<Vec<String>> {
+        let mut st = self.st.lock().unwrap();
+        st.log.push(format!("keepalive {session}"));
+        let me = Owner::Manual(session.clone());
+        let mut held: Vec<String> =
+            st.vars.iter().filter(|e| e.meta.owner == me).map(|e| e.meta.name.as_str().split('.').next().unwrap().to_string()).collect();
+        held.dedup();
+        Ok(held)
+    }
+    fn library(&self) -> ControlResult<Vec<LibraryScript>> {
+        Ok(stdvars::STD_SCRIPTS
+            .iter()
+            .map(|(name, path)| {
+                let d = &stdvars::all_decls()[*name];
+                let part = |opt: bool| d.vars.iter().filter(|m| (m.kind == VarKind::Option) == opt).cloned().collect::<Vec<_>>();
+                LibraryScript {
+                    name: name.to_string(),
+                    path: path.to_string(),
+                    title: name.to_string(),
+                    description: String::new(),
+                    standard: ["thermostat", "od_calibration", "cycle"].contains(name),
+                    needs: if *name == "cycle" { vec!["od_calibration".into()] } else { vec![] },
+                    owns: d.owns.clone(),
+                    options: part(true),
+                    exports: part(false),
+                    error: None,
+                }
+            })
+            .collect())
+    }
+    fn validate_config(&self, config: RunConfig) -> ControlResult<ConfigCheck> {
+        self.st.lock().unwrap().log.push(format!("validate {}", config.scripts.len()));
+        let mut check = ConfigCheck::default();
+        let names: Vec<&str> = config.scripts.iter().map(|s| s.name.as_str()).collect();
+        if names.contains(&"cycle") && !names.contains(&"od_calibration") {
+            check.errors.push(ConfigIssue { script: Some("cycle".into()), message: "cycle needs od_calibration".into() });
+        }
+        if let Err(e) = stdvars::validate(&config) {
+            check.errors.push(ConfigIssue { script: None, message: e.to_string() });
+        }
+        Ok(check)
     }
     fn script_state(&self, script: &str) -> ControlResult<serde_json::Map<String, Json>> {
         if script == "cycle" {
@@ -324,70 +393,98 @@ impl ReactorControl for FakeReactor {
             Err(ControlError::NotFound { what: format!("script {script}") })
         }
     }
-    fn configure(&self, config: RunConfig) -> ControlResult<()> {
+    fn join(&self, config: RunConfig) -> ControlResult<()> {
         {
-            let st = self.st.lock().unwrap();
-            if matches!(st.run_state, RunState::Running | RunState::Paused { .. }) {
-                return Err(ControlError::InvalidState { message: "cannot configure while the run is active".into() });
-            }
-            if st.started_once {
-                return Err(ControlError::InvalidState {
-                    message: "the scripts are fixed after the first start in this experiment".into(),
-                });
-            }
-        }
-        stdvars::validate(&config)?; // the real script host
-        let mut st = self.st.lock().unwrap();
-        st.log.push(format!("configure {}", config.scripts.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join("+")));
-        st.configured = Some(config);
-        Ok(())
-    }
-    fn start(&self) -> ControlResult<()> {
-        let first = {
             let st = self.st.lock().unwrap();
             if st.experiment.is_none() {
                 return Err(ControlError::NoExperiment);
             }
-            if matches!(st.run_state, RunState::Running | RunState::Paused { .. }) {
-                return Ok(());
+            if st.started_once {
+                return Err(ControlError::InvalidState { message: "already joined".into() });
             }
-            if !st.started_once && st.clock_unconfirmed {
+            if st.clock_unconfirmed {
                 return Err(ControlError::ClockUnconfirmed);
             }
-            !st.started_once
-        };
-        if first {
-            let config = self.st.lock().unwrap().configured.clone().unwrap_or_else(RunConfig::standard);
-            let mut loaded = config.clone();
-            loaded.initial_values.clear();
-            self.load(&loaded)?;
-            let mut st = self.st.lock().unwrap();
-            for (k, v) in &config.initial_values {
-                set_in(&mut st.vars, k, v.clone())?; // validated at the start, like the real one
-            }
-            st.started_once = true;
         }
+        let names: Vec<String> = config.scripts.iter().map(|s| s.name.clone()).collect();
+        if names.iter().any(|n| n == "cycle") && !names.iter().any(|n| n == "od_calibration") {
+            return Err(ControlError::InvalidArgument { message: "cycle needs od_calibration".into() });
+        }
+        self.load(&config)?; // the real script host
         let mut st = self.st.lock().unwrap();
-        st.run_state = RunState::Running;
-        st.log.push("start".into());
+        for sc in &mut st.scripts {
+            sc.state = ScriptState::Inactive;
+        }
+        st.started_once = true;
+        st.configured = Some(config);
+        st.run_state = RunState::Joined;
+        st.log.push(format!("join {}", names.join("+")));
         Ok(())
     }
-    fn stop(&self) -> ControlResult<()> {
+    fn activate_script(&self, name: &str) -> ControlResult<()> {
         let mut st = self.st.lock().unwrap();
-        st.run_state = RunState::Idle { error: None };
-        st.log.push("stop".into());
+        if !st.started_once {
+            return Err(ControlError::InvalidState { message: "not joined".into() });
+        }
+        if name == "cycle" && !matches!(st.vars.iter().find(|e| e.meta.name.as_str() == "od_calibration.calibrated").map(|e| &e.value), Some(Value::Bool(true))) {
+            return Err(ControlError::Script {
+                script: "cycle".into(),
+                message: "OD not calibrated in this experiment: run the calibration first".into(),
+            });
+        }
+        let owns = st.scripts.iter().find(|s| s.name == name).ok_or_else(|| ControlError::NotFound { what: format!("script {name}") })?.owns.clone();
+        for ns in &owns {
+            let busy = st.vars.iter().find(|e| e.meta.name.as_str().starts_with(&format!("{ns}.")) && matches!(&e.meta.owner, Owner::Script(o) if o != name));
+            if let Some(e) = busy {
+                return Err(ControlError::ResourceBusy { resource: ns.clone(), owner: e.meta.owner.to_string() });
+            }
+        }
+        for e in &mut st.vars {
+            if owns.iter().any(|ns| e.meta.name.as_str().starts_with(&format!("{ns}."))) && matches!(e.meta.kind, VarKind::Raw | VarKind::RawConfig) {
+                e.meta.owner = Owner::Script(name.to_string());
+            }
+        }
+        st.scripts.iter_mut().find(|s| s.name == name).unwrap().state = ScriptState::Idle;
+        st.var_version += 1;
+        st.log.push(format!("activate {name}"));
         Ok(())
     }
-    fn history(&self, query: HistoryQuery) -> ControlResult<History> {
+    fn deactivate_script(&self, name: &str) -> ControlResult<()> {
+        let mut st = self.st.lock().unwrap();
+        let sc = st.scripts.iter_mut().find(|s| s.name == name).ok_or_else(|| ControlError::NotFound { what: format!("script {name}") })?;
+        sc.state = ScriptState::Inactive;
+        let me = Owner::Script(name.to_string());
+        for e in &mut st.vars {
+            if e.meta.owner == me {
+                e.meta.owner = Owner::None;
+            }
+        }
+        st.var_version += 1;
+        st.log.push(format!("deactivate {name}"));
+        Ok(())
+    }
+    fn deactivate_all(&self) -> ControlResult<()> {
+        let names: Vec<String> = self.st.lock().unwrap().scripts.iter().map(|s| s.name.clone()).collect();
+        for n in names {
+            self.deactivate_script(&n)?;
+        }
+        self.st.lock().unwrap().log.push("all_off".into());
+        Ok(())
+    }
+    fn history(&self, query: HistoryQuery) -> ControlResult<HistoryRange> {
         let mut st = self.st.lock().unwrap();
         st.last_history = Some(query.clone());
-        let points = st
-            .history
-            .iter()
-            .filter(|p| query.since_t_exp.is_none_or(|s| p.t_exp > s))
-            .cloned()
+        Ok(fake_range(&query, st.rec_last))
+    }
+    fn variable_updates(&self, after_seq: u64, names: Vec<String>, limit: u32) -> ControlResult<VariableUpdates> {
+        let st = self.st.lock().unwrap();
+        let last = st.rec_last;
+        let updates = (after_seq.saturating_add(1)..=last)
+            .take(limit as usize)
+            .map(|seq| VariableUpdate { seq, t_exp: seq as f64, t_tentative: false, name: "cycle.od".into(), value: Value::Float(0.5) })
+            .filter(|u| names.is_empty() || names.contains(&u.name))
             .collect();
-        Ok(History { points })
+        Ok(VariableUpdates { updates, last_seq: last, truncated: false })
     }
     fn records(&self, query: RecordQuery) -> ControlResult<RecordPage> {
         let mut st = self.st.lock().unwrap();
@@ -403,8 +500,9 @@ impl ReactorControl for FakeReactor {
             t_tentative: false,
             segment: 0,
         };
-        let records: Vec<Record> = (query.after_seq.saturating_add(1)..=5).take(query.limit as usize).map(rec).collect();
-        Ok(RecordPage { records, last_seq: 5 })
+        let last = st.rec_last;
+        let records: Vec<Record> = (query.after_seq.saturating_add(1)..=last).take(query.limit as usize).map(rec).collect();
+        Ok(RecordPage { records, last_seq: last })
     }
     fn measure(&self, request: MeasureRequest) -> ControlResult<MeasureResult> {
         self.st.lock().unwrap().log.push(format!("measure {request:?}"));
@@ -427,16 +525,12 @@ impl ReactorControl for FakeReactor {
                     boot_epoch: 1,
                 },
             },
-            MeasureRequest::Od { .. } => MeasureResult::Od { od: 0.75, raw: 30000.0 },
+            MeasureRequest::Od { .. } => MeasureResult::Od { od: Some(0.75), raw: 30000.0 },
             MeasureRequest::Fp { bands, .. } => MeasureResult::Fp {
                 base: 1000.0,
                 emit: bands.iter().skip(1).enumerate().map(|(i, _)| 0.25 * (i as f64 + 1.0)).collect(),
             },
         })
-    }
-    fn calibrate_od(&self, request: CalibrateOd) -> ControlResult<OdCalibration> {
-        self.st.lock().unwrap().log.push(format!("calibrate {:?}", request));
-        Ok(OdCalibration { raw: request.raw.unwrap_or(1.0), od_zero: 60000.0 })
     }
     fn join_experiment(&self, experiment: ExperimentRef) -> ControlResult<()> {
         self.st.lock().unwrap().experiment = Some(experiment);
@@ -466,6 +560,27 @@ pub struct SupState {
     pub export_dir: PathBuf,
     pub export_files: Vec<String>,
     pub hal_up: bool,
+    /// The last experiment_history call.
+    pub last_history: Option<(Option<String>, DeviceId, HistoryQuery)>,
+}
+
+/// A history of `cycle.od` = 0.5 at t_exp 1..=last (one bucket per second).
+pub fn fake_range(q: &HistoryQuery, last: u64) -> HistoryRange {
+    let series = q
+        .names
+        .iter()
+        .map(|n| RangeSeries {
+            name: n.clone(),
+            points: if n == "cycle.od" {
+                (1..=last)
+                    .map(|i| RangePoint { t_exp: i as f64, min: 0.5, max: 0.5, mean: 0.5, n: 1, tentative: false, unresolved: false })
+                    .collect()
+            } else {
+                vec![]
+            },
+        })
+        .collect();
+    HistoryRange { from_t_exp: q.from_t_exp.unwrap_or(0.0), to_t_exp: q.to_t_exp.unwrap_or(last as f64), bucket_s: 1.0, series, last_seq: last }
 }
 
 pub struct FakeSupervisor {
@@ -486,7 +601,6 @@ impl FakeSupervisor {
         let folder = format!("{}_{}", chibio_api::time::folder_timestamp(EpochMs(created)), name);
         ExperimentInfo {
             file: ExperimentFile {
-                schema: 1,
                 name: name.into(),
                 folder: folder.clone(),
                 created: EpochMs(created),
@@ -494,7 +608,9 @@ impl FakeSupervisor {
                 devices: vec![],
                 reactor_names: BTreeMap::new(),
                 ended: ended.map(EpochMs),
+                notes: String::new(),
             },
+            db_path: path.join(&folder).join("experiment.db").to_string_lossy().into_owned(),
             path: path.join(&folder).to_string_lossy().into_owned(),
             current,
         }
@@ -616,6 +732,43 @@ impl ControlService for FakeSupervisor {
         v.extend(st.ended.iter().cloned());
         Ok(v)
     }
+    fn experiment_history(&self, experiment: Option<String>, device: &DeviceId, query: HistoryQuery) -> ControlResult<HistoryRange> {
+        let mut st = self.st.lock().unwrap();
+        st.last_history = Some((experiment.clone(), device.clone(), query.clone()));
+        if query.from_t_exp.zip(query.to_t_exp).is_some_and(|(a, b)| a > b) {
+            return Err(ControlError::InvalidArgument { message: "from_t_exp after to_t_exp".into() });
+        }
+        if experiment.as_deref().is_some_and(|f| f.is_empty() || f.contains(['/', '\\']) || f.starts_with('.')) {
+            return Err(ControlError::InvalidArgument { message: "experiment: a folder name".into() });
+        }
+        match &experiment {
+            None if st.experiment.is_none() => return Err(ControlError::NoExperiment),
+            Some(f) if st.experiment.as_ref().is_none_or(|e| &e.file.folder != f) && !st.ended.iter().any(|e| &e.file.folder == f) => {
+                return Err(ControlError::NotFound { what: format!("experiment {f}") });
+            }
+            _ => {}
+        }
+        let last = self.reactors.iter().find(|r| &r.id == device).map_or(0, |r| r.st.lock().unwrap().rec_last);
+        Ok(fake_range(&query, last))
+    }
+    fn set_experiment_notes(&self, experiment: Option<String>, notes: String) -> ControlResult<ExperimentInfo> {
+        if notes.len() > 64 * 1024 {
+            return Err(ControlError::InvalidArgument { message: "notes longer than 64 KiB".into() });
+        }
+        let mut st = self.st.lock().unwrap();
+        let st = &mut *st;
+        let e = match &experiment {
+            None => st.experiment.as_mut().ok_or(ControlError::NoExperiment)?,
+            Some(f) => st
+                .experiment
+                .iter_mut()
+                .chain(st.ended.iter_mut())
+                .find(|e| &e.file.folder == f)
+                .ok_or_else(|| ControlError::NotFound { what: format!("experiment {f}") })?,
+        };
+        e.file.notes = notes;
+        Ok(e.clone())
+    }
     fn end_experiment(&self) -> ControlResult<ExperimentInfo> {
         let cur = self.st.lock().unwrap().experiment.clone().ok_or(ControlError::NoExperiment)?;
         for r in &self.reactors {
@@ -667,6 +820,7 @@ impl ControlService for FakeSupervisor {
 pub struct Stack {
     pub dir: tempfile::TempDir,
     pub app: Router,
+    pub state: Arc<chibio_web::AppState>,
     pub sup: Arc<FakeSupervisor>,
     pub a: Arc<FakeReactor>,
     pub b: Arc<FakeReactor>,
@@ -741,6 +895,7 @@ impl Stack {
                 export_dir: dir.path().join("experiments"),
                 export_files: vec![A.to_string(), B.to_string()],
                 hal_up: true,
+                last_history: None,
             }),
             reactors: vec![a.clone(), b.clone()],
         });
@@ -748,8 +903,9 @@ impl Stack {
         let l = sock::bind(&sup_sock).unwrap();
         let ctl: Arc<dyn ControlService> = sup.clone();
         std::mem::forget(serve_supervisor(&h, l, ctl).unwrap());
-        let state = chibio_web::AppState::new(&sup_sock, repo_root());
-        Stack { app: chibio_web::router(state), dir, sup, a, b }
+        // A fast live stream for the tests.
+        let state = chibio_web::AppState::with_poll_interval(&sup_sock, Duration::from_millis(100));
+        Stack { app: chibio_web::router(state.clone()), state, dir, sup, a, b }
     }
 
     pub async fn call(&self, method: &str, uri: &str, body: Option<Json>) -> (StatusCode, Json) {
@@ -792,5 +948,73 @@ impl Stack {
     }
     pub async fn put(&self, uri: &str, body: Json) -> (StatusCode, Json) {
         self.call("PUT", uri, Some(body)).await
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Server-Sent Events client
+// ---------------------------------------------------------------------------
+
+pub struct Sse {
+    body: std::pin::Pin<Box<dyn futures::Stream<Item = Result<axum::body::Bytes, axum::Error>> + Send>>,
+    buf: String,
+    /// This connection's manual-control session (its first event).
+    pub session: String,
+}
+
+impl Sse {
+    /// Opens `uri` as an event stream and reads its `session` event.
+    pub async fn open(s: &Stack, uri: &str) -> Sse {
+        let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        let resp = s.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()["content-type"], "text/event-stream");
+        let mut c = Sse { body: Box::pin(resp.into_body().into_data_stream()), buf: String::new(), session: String::new() };
+        let (ev, d) = c.next(Duration::from_secs(3)).await;
+        assert_eq!(ev, "session", "{d}");
+        c.session = d["session"].as_str().unwrap().to_string();
+        c
+    }
+
+    /// The next event (`event`, parsed `data`), skipping keep-alive comments;
+    /// panics after `wait`.
+    pub async fn next(&mut self, wait: Duration) -> (String, Json) {
+        use futures::StreamExt;
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            if let Some(i) = self.buf.find("\n\n") {
+                let block: String = self.buf.drain(..i + 2).collect();
+                let (mut ev, mut data) = (String::from("message"), String::new());
+                for line in block.lines() {
+                    if let Some(v) = line.strip_prefix("event:") {
+                        ev = v.trim().to_string();
+                    } else if let Some(v) = line.strip_prefix("data:") {
+                        data.push_str(v.strip_prefix(' ').unwrap_or(v));
+                    }
+                }
+                if data.is_empty() {
+                    continue; // comment / keep-alive
+                }
+                return (ev, serde_json::from_str(&data).unwrap());
+            }
+            let chunk = tokio::time::timeout_at(deadline, self.body.next())
+                .await
+                .expect("no event in time")
+                .expect("stream ended")
+                .unwrap();
+            self.buf.push_str(std::str::from_utf8(&chunk).unwrap());
+        }
+    }
+
+    /// The next event named `name` (others are skipped).
+    pub async fn next_named(&mut self, name: &str, wait: Duration) -> Json {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let (ev, d) = self.next(left).await;
+            if ev == name {
+                return d;
+            }
+        }
     }
 }
