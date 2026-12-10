@@ -513,25 +513,6 @@ None affects behaviour.
   process with "gunicorn" in argv[0] or an argument ending in `app.py`.
 (Documentation clean-up, 2026-12-10.)
 
-### Remove the legacy code from the tree
-After a period of stable running. In the repo root: `app.py`, `cb.sh`,
-`setup.sh` and `Adafruit_BBIO-1.2.0.tar.gz`. What depends on them:
-* `app.py`: `tools/legacy_harness/harness.py:30` loads it unmodified to
-  regenerate `tests/fixtures/golden/*.json` and `tests/fixtures/vectors/*.json`.
-  The fixtures are checked in, and the Rust tests read only the fixtures
-  (`crates/chibio-hal/tests/golden.rs`, `crates/chibio-hal/src/drivers/mod.rs`,
-  `crates/chibio-control/src/runtime/tests/std_scripts.rs`). Removing
-  `app.py` therefore freezes the fixtures: keep `app.py` (or a copy under
-  `tools/legacy_harness/`) as long as new vectors may be wanted. It is also
-  the reference for "close to legacy" (CLAUDE.md); the `legacy` branch keeps it.
-* `cb.sh`, `setup.sh`, the Adafruit tarball: nothing in the new stack. They
-  install and start the legacy service; `setup.sh:15-16` copies `static/`
-  and `templates/`, which are not in the tree any more, so it does not
-  work from this tree.
-* `tests/fixtures/` and `tools/legacy_harness/` stay (golden and
-  characterisation tests).
-(Refactoring plan §8, 2026-12-09.)
-
 ## Tests and tooling
 
 ### Automated test of the browser UI

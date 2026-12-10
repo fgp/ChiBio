@@ -13,7 +13,7 @@
 //! `inject_after(Match::addr(0x60).writes(), N, count, Fail(..))`: the first
 //! `N` matching writes land on the chip, the rest fail.
 //!
-//! The chip models follow `tools/legacy_harness/fakes.py` (the models that
+//! The chip models follow `tools/legacy_harness/fakes.py` on the branch `legacy_harness` (the models that
 //! produced the golden traces), so the same setups give the same register
 //! values and AS7341 counts.
 //!

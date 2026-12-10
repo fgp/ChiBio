@@ -138,8 +138,8 @@ one arrow for it.
 
 Outside `crates/`: `scripts/std/` (the standard control scripts),
 `web/` (the browser app), `deploy/` (build and deploy scripts, systemd
-units), `tools/legacy_harness/` (records reference data from the legacy
-program), `tools/validation/` (measurements on the device), `tests/fixtures/` (that reference data).
+units), `tools/validation/` (measurements on the device), `tests/fixtures/`
+(reference data recorded from the legacy program).
 
 `chibio-api` is the contract between the components. The HAL traits have
 three implementations: `HalCore` (in process, over the real backend or the
@@ -2186,10 +2186,11 @@ convergence, the device test and the fault campaign. What is not tested yet is l
 | On the device | the cross-compiled test binaries; hardware tests against real reactors, under the device rules | `deploy/device-test.sh`; hardware tests are `#[ignore]`d by default and hold the hardware lock | device |
 | Device fault campaign | the stack on the device under I2C faults and process lock-ups ([FAULT-TEST-PLAN.md](FAULT-TEST-PLAN.md), sections 4.2 to 5.3) | `deploy/fault-campaign.sh` | device |
 
-**The legacy harness** (`tools/legacy_harness/`) imports the unmodified
-legacy `app.py` on a development machine with fake hardware modules and
-exports two kinds of reference data: register-level I2C traces of its
-hardware functions, and input/output vectors of its control functions.
+**The legacy harness** (`tools/legacy_harness/` on the branch
+`legacy_harness`) imports the unmodified legacy `app.py` on a development machine with fake hardware modules and
+exports two kinds of reference data, checked in here as `tests/fixtures/`:
+register-level I2C traces of its hardware functions, and input/output
+vectors of its control functions.
 The export is deterministic; `export.py --check` verifies that the
 committed fixtures match a fresh run. This is what "close to legacy" is
 checked against: given similar culture behaviour, the legacy program and

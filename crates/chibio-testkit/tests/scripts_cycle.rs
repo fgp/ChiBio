@@ -1,7 +1,7 @@
 //! FT-5b: corner cases of the cycle script (docs/FAULT-TEST-PLAN.md §2.3,
 //! rows CY1-CY17), closed loop on the simulator, in-process on virtual time.
 //!
-//! Legacy reference: `git show master:app.py` (`runExperiment` L2152,
+//! Legacy reference: `git show legacy:app.py` (`runExperiment` L2152,
 //! `RegulateOD` L1949, `Zigzag` L2064). Every scenario runs the continuous
 //! invariants V1-V10, V13 (see `chibio-testkit`); a waiver says why.
 //!

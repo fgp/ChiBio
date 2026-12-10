@@ -1,7 +1,8 @@
 # Legacy fixtures
 
-Generated from the unmodified legacy `app.py` by `tools/legacy_harness/`.
-**Do not edit by hand.** Regenerate with
+Generated from the unmodified legacy `app.py` by
+`tools/legacy_harness/`, both on the branch `legacy_harness`.
+**Do not edit by hand.** Regenerate there with
 
 ```sh
 tools/legacy_harness/setup_venv.sh                 # once
@@ -74,7 +75,7 @@ Every record has `op`, `addr`, `reg`, `value`, `slot`; some have extras.
 | `temperature.json` | `MeasureTemp` Internal / External / IR; decoded values; IR 1000 degC glitch guard |
 | `bus_faults.json` | multiplexer readback mismatch, multiplexer write failures (watchdog + reset pin), device read retries |
 
-**AS7341 counts are modelled** (see `tools/legacy_harness/README.md`), not
+**AS7341 counts are modelled** (see `tools/legacy_harness/README.md` on that branch), not
 measured: compare register sequences, and decoded results only for the
 counts the model returned (stored in the case).
 

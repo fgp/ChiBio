@@ -1505,7 +1505,7 @@ run on top of it on the host. It records every transfer and can inject
 faults: NACKs, timeouts and wrong read values on matching transfers, a slot
 that jams the bus until the multiplexer is reset, and a global jam. Its
 chip models follow the fakes of the legacy test harness
-(`tools/legacy_harness`), so the same set-up gives the same register values
+(branch `legacy_harness`), so the same set-up gives the same register values
 and counts as legacy.
 
 ### 10.4 The simulator
@@ -1568,7 +1568,7 @@ lock.
 
 The drivers are checked against **golden traces** of the legacy code
 (`tests/fixtures/golden/*.json`, produced by running `app.py` against fake
-chips with `tools/legacy_harness`). The test `chibio-hal/tests/golden.rs`
+chips with the harness on the branch `legacy_harness`). The test `chibio-hal/tests/golden.rs`
 replays the same cases through the real drivers on `FakeBus` and compares
 the device-level transfers (address, register, value, in order) and the
 decoded results. Multiplexer transfers and legacy retry sleeps are not
