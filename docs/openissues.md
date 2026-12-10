@@ -577,6 +577,14 @@ Without stirring it settles in 2–4 min. Settle time / default tolerance to
 be decided against legacy and a real medium vial
 (docs/measurements/device-test-2026-12-10.md problem 2).
 
-### `cycle.stir_on` acts only with the next cycle
-Switching stirring off keeps it running until the next cycle start (up to
-~55 s); switching it on waits for the next pump-out. Legacy acted at once. (Device test, 2026-12-10.)
+### The cycle's stirring settings act late, or not at all
+* `cycle.stir_on` and `cycle.stir_level` act only with the next cycle:
+  switching stirring off keeps it running until the next cycle start (up to
+  ~55 s); switching it on, or changing the level, waits until stirring
+  resumes after the next measurement or pump-out. Legacy acted at once.
+  (Device test, 2026-12-10.)
+* While `cycle` is inactive they do nothing. During the OD calibration,
+  `od_calibration` owns the stirrer and uses its own `stir_level` (0.5),
+  which the web UI does not show (see "Web UI: some settings cannot be set
+  anywhere"). The UI still accepts a new `cycle.stir_level` without any
+  hint, so stirring control looks broken. (Seen by the user, 2026-12-10.)
