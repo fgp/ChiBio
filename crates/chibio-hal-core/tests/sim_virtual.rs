@@ -318,7 +318,7 @@ fn jammed_heating_reactor_triggers_controlled_power_cycle() {
     rx1.read_temperatures().unwrap();
     assert!(r.hal.health().unwrap().healthy);
     assert!(r.sim.snapshot(Slot::M1).unwrap().powered);
-    // The jammed reactor cools down (heater off) and stays quarantined for 10 min.
+    // The jammed reactor cools down (heater off) and stays quarantined with the normal back-off.
     r.run(s(60));
     let t_now = r.sim.snapshot(Slot::M0).unwrap().temp_c;
     assert!(t_now < t_hot, "cooling: {t_hot} → {t_now}");
@@ -331,11 +331,11 @@ fn jammed_heating_reactor_triggers_controlled_power_cycle() {
         .find(|x| x.slot == Slot::M0)
         .unwrap();
     assert!(
-        matches!(st.content, SlotContent::Jammed { retry_in_s, .. } if retry_in_s > 400 && retry_in_s <= 600)
+        matches!(st.content, SlotContent::Jammed { retry_in_s, .. } if retry_in_s <= 300)
     );
-    // The jam clears (e.g. it dried); after the interval it is re-admitted.
+    // The jam clears (e.g. it dried); after the back-off it is re-admitted.
     r.sim.set_bus_jam(Slot::M0, false);
-    r.run(s(600));
+    r.run(s(300));
     let i0 = rx0.info().unwrap();
     assert_eq!(i0.state, ReactorState::Ready);
     assert!(i0.outputs.is_empty());

@@ -9,10 +9,9 @@ also needs the `deploy-and-run-on-device` skill.
 - `rust` and `master` are identical and hold all finished work. `legacy`
   holds the old software.
 - The device was shut down cleanly on 2026-12-10 for the move to the lab.
-- **In progress: `rust-wp-fix-rejoin`**, the fix for a reactor that never
-  comes back after a power loss, bus jam or long hang. If that branch is not
-  merged into `rust`, the work was left on the old computer. The design is
-  decided (below), so it can be redone.
+- **The rejoin fix is merged:** a reactor now comes back by itself after a
+  power loss, bus jam or long hang. It is tested on the simulator, not yet
+  on the device.
 - **Fault tests on the device:** `device-sim` passed 18 of 20
   ([report](../measurements/fault-campaign-device-sim-2026-12-10.md)); both
   failures are the rejoin bug. `device-h0` was stopped early and has no
@@ -20,8 +19,8 @@ also needs the `deploy-and-run-on-device` skill.
 
 ## Next steps
 
-1. Merge the rejoin fix. Rerun `device-sim` (at least `sim-stop-hal-3000ms`
-   and `sim-stop-hal-45000ms`).
+1. Rerun `device-sim` (at least `sim-stop-hal-3000ms` and
+   `sim-stop-hal-45000ms`) with the rejoin fix in.
 2. Run `device-h0` from the start (heater off, roughly 4-6 h).
 3. Build the heater set-ups for `device-h2` and `device-h1` into
    `crates/chibio-testkit/src/device_stack.rs`; they end in an error today.
@@ -44,7 +43,7 @@ The legacy service starts whenever the device boots. Stop it first:
 
 ## Decisions by the user (2026-12-10)
 
-- **Rejoin fix:** (1) a jam while the power is already cut is only logged;
+- **Rejoin fix (implemented):** (1) a jam while the power is already cut is only logged;
   (2) a gap of more than 1.5 s in the watchdog toggling counts as a power
   loss; (3) re-initialisation after power returns also probes slots that
   were quarantined automatically; (4) a power cycle ordered while the power
@@ -66,8 +65,9 @@ The legacy service starts whenever the device boots. Stop it first:
 - A pump runs 1-2 s long after a failed stop write; with a 1.5 s bus delay
   pump stops are 1-1.7 s late.
 - Random stirrer write failures leave the stirrer on during a measurement.
-- After a power-cycle recovery the cycle measures twice and pump 1 restarts
-  at a stale rate (may be gone with the rejoin fix).
+- After a fault recovery the cycle sometimes measures twice under one cycle
+  number (chaos seeds 17, 22, 31, 50). Pump 1 restarting at a stale rate
+  has not been rechecked since the rejoin fix.
 - A clean restart while pump 2 runs leaves the stirrer off for about 70 s.
 - `od_calibration`: accepts a saturated or stuck zero; a permanent
   spectrometer failure never ends it; a restart resets its window.
@@ -76,8 +76,9 @@ The legacy service starts whenever the device boots. Stop it first:
 - `c1` acts on FP1's default of 0 when FP1 is off (as legacy).
 - In-process test rig: outputs can keep running after a device faulted; not
   checked on the real HAL.
-- Random-fault sweep (seeds 11-60): 16 of 50 failed before the rejoin fix,
-  mostly with that bug.
+- Random-fault sweep (seeds 11-60): 44 of 50 pass. Besides the four above,
+  seed 51 fails on a cycle period of 170 s after an activation, and seed 38
+  failed once with the stirrer on during a measurement.
 - Timing-flaky under parallel load, pass alone: `b7_hang_4_s`,
   `chaos_seed_10`, `cu5_a_restart_during_a_dose…`.
 

@@ -114,6 +114,9 @@ pub struct World {
     pub wd_trip: Option<Duration>,
     /// Power losses caused by the watchdog model.
     pub wd_power_losses: u32,
+    /// The next watchdog pin write first blocks this long (a starved or
+    /// stopped process), once.
+    pub pin_stall: Option<Duration>,
 }
 
 impl World {
@@ -152,6 +155,7 @@ impl MockBackend {
                 bus: BusHealth::ok(),
                 wd_trip: None,
                 wd_power_losses: 0,
+                pin_stall: None,
             })),
             clock,
             slots,
@@ -180,6 +184,10 @@ impl Backend for MockBackend {
         })
     }
     fn set_watchdog_pin(&self, high: bool) -> Result<(), BackendError> {
+        let stall = self.w().pin_stall.take();
+        if let Some(d) = stall {
+            std::thread::sleep(d);
+        }
         let mut w = self.w();
         if let (Some(trip), Some((last, _))) = (w.wd_trip, w.pin_log.last()) {
             if last.elapsed() > trip {
@@ -438,8 +446,6 @@ pub fn fast_options() -> HalCoreOptions {
         locked_read_window: Duration::from_secs(5),
         bus_recover_interval: ms(100),
         scan_confirm_delay: ms(50),
-        powercycle_min_interval: ms(1000),
-        powercycle_window: Duration::from_secs(10),
         ..HalCoreOptions::default()
     }
 }

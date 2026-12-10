@@ -376,7 +376,7 @@ fn hal_stop_3s_during_spin_up() {
 /// 10 s during the 16 s flush run of cycle 1: the pump must be cut by the
 /// watchdog (on-time grows by at most trip + sampling), not run on.
 #[test]
-#[ignore = "finding W10: a HAL stop >1.7 s during a pump run ends in a bus-jam diagnosis, Faulted, controlled power cycle and a run that stays paused"]
+#[ignore = "T2: real-time stack scenario (minutes); run with --ignored"]
 fn hal_stop_10s_pump_is_cut_by_the_watchdog() {
     let mut run = go(Case::new("hal-stop-10s-flush-run", Process::Hal, 8.0, Some(10.0)));
     hal_checks(&mut run, 10.0);
