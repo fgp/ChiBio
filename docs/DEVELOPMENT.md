@@ -112,9 +112,15 @@ are only powered while the watchdog GPIO toggles — must run with the HAL's
 watchdog (or an equivalent toggler) active. Hardware tests should be
 `#[ignore]`d by default so a plain `cargo test` never touches the bus.
 
-**After an upgrade of the device's OS** run `hw_driver_reload`: it checks that
-the HAL can still reload the kernel's I2C driver (docs/hal.md 7.6), with
-another program having the bus open. Stop the HAL first.
+**After an upgrade of the device's OS** run `hw_driver_reload` (as above, with
+the HAL stopped). Its two tests check that the HAL can still reload the
+kernel's I2C driver (docs/hal.md 7.6) while another program has the bus open:
+* `hw_driver_reload` reloads the working driver;
+* `hw_crashed_driver_reload` **first crashes the driver**: it lets the
+  controller go to sleep and keeps the driver's interrupt thread from running
+  until then. If the reload fails, the device needs a reboot. To leave this
+  test out, add `--exact hw_driver_reload`. It also fails if the driver does
+  not crash any more; then it has served its purpose.
 
 Heating tests: see CLAUDE.md.
 
