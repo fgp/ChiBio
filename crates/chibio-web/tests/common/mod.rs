@@ -484,7 +484,8 @@ impl ReactorControl for FakeReactor {
             .map(|seq| VariableUpdate { seq, t_exp: seq as f64, t_tentative: false, name: "cycle.od".into(), value: Value::Float(0.5) })
             .filter(|u| names.is_empty() || names.contains(&u.name))
             .collect();
-        Ok(VariableUpdates { updates, last_seq: last, truncated: false })
+        // As the reactor: never below `after_seq`, so a new stream does not show here.
+        Ok(VariableUpdates { updates, last_seq: last.max(after_seq), truncated: false })
     }
     fn records(&self, query: RecordQuery) -> ControlResult<RecordPage> {
         let mut st = self.st.lock().unwrap();

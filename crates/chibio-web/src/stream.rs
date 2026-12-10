@@ -198,8 +198,15 @@ async fn poll_reactor(b: &Backend, e: &ReactorEntry, prev: Option<&ReactorSnap>)
     }
     let vars = r.variables().await.ok();
     let fresh = |b, socket| async move { recent_updates(b, socket).await.ok().map(|(v, l)| (v, l, true)) };
+    // The experiment this reactor is in changed: its records are a new stream
+    // (`seq` starts again), which `variable_updates(after_seq)` cannot tell.
+    let folder = |s: &ReactorStatus| s.experiment.as_ref().map(|e| e.folder.clone());
+    let new_stream = match (prev.and_then(|p| p.status.as_ref()), &status) {
+        (Some(old), Ok(now)) => folder(old) != folder(now),
+        _ => false,
+    };
     let updates = match prev {
-        Some(p) if p.last_seq > 0 || p.status.is_some() => {
+        Some(p) if !new_stream && (p.last_seq > 0 || p.status.is_some()) => {
             match r.variable_updates(p.last_seq, vec![], RECORDS_PER_TICK).await {
                 // A new stream (new experiment) or records lost from the tail.
                 Ok(u) if u.truncated || u.last_seq < p.last_seq => {

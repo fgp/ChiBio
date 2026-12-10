@@ -119,7 +119,7 @@ function Actions({ h }) {
       <span>${reactorName(r)}: <${Badge} tone="bad">faulted<//></span>
       <${Action} run=${() => post(`/reactors/${r.id}/reset_fault`)} done="Fault reset">Reset fault<//></div>`)}
     ${locked.map((r) => html`<div class="row" key=${r.id}>
-      <span>${reactorName(r)}: <${Badge} tone="bad" title=${typeof r.status.heater_lock === 'string' ? r.status.heater_lock : ''}>heater locked<//></span>
+      <span>${reactorName(r)}: <${Badge} tone="bad">heater locked${r.status.heater_lock.reason?.kind ? ` (${words(r.status.heater_lock.reason.kind)})` : ''}<//></span>
       <${Action} kind="danger" run=${() => post(`/reactors/${r.id}/reset_heater_lock`)}
         confirmTitle="Reset heater lock?" ok="Reset heater lock" done="Heater lock reset"
         confirmText="The heater was locked out after a safety event (for example over-temperature). Resetting the lock allows heating again. Only do this once you know the cause and the vessel is safe.">Reset heater lock<//></div>`)}

@@ -6,6 +6,7 @@ mod common;
 use std::time::Duration;
 
 use axum::http::StatusCode;
+use chibio_api::control::ExperimentRef;
 use chibio_api::vars::Value;
 use common::*;
 
@@ -72,7 +73,12 @@ async fn updates_reset_at_new_experiment() {
     let s = Stack::new();
     let mut c = Sse::open(&s, "/api/v2/stream").await;
     c.next_named("snapshot", WAIT).await;
-    s.a.st.lock().unwrap().rec_last = 2; // a new stream: fewer records than before
+    {
+        // A new experiment: another folder, and `seq` starts again.
+        let mut st = s.a.st.lock().unwrap();
+        st.experiment = Some(ExperimentRef { folder: "next".into(), path: "/x/next".into(), name: "next".into() });
+        st.rec_last = 2;
+    }
     let d = c.next_named("updates", WAIT).await;
     assert_eq!(d["reset"], true);
     assert_eq!(d["updates"].as_array().unwrap().len(), 2);

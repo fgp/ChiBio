@@ -90,7 +90,6 @@ function Progress({ r }) {
     ${waiting && html`<div class="cal-metrics">
       <${Metric} label="IR temperature" value=${num(ir, 1)} unit="°C" />
       <${Metric} label="target" value=${num(target, 1)} unit="°C" />
-      <${Metric} label="difference" value=${num(ir - target, 1)} unit="°C" />
       <${Metric} label="thermalized" value=${therm ? 'yes' : 'no'} tone=${therm ? 'ok' : ''} />
     </div>`}
     ${!waiting && html`<div class="cal-metrics">

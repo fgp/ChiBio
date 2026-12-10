@@ -1,4 +1,4 @@
-// A uPlot line chart over rows [{t (h), values, seg, tent}], with series
+// A uPlot line chart over rows [{t (h), values, tent}], with series
 // given as {names: [candidate variable names], label, color, dash}.
 // The first candidate that has data is plotted.
 
@@ -25,32 +25,9 @@ function toData(series, rows) {
   }))];
 }
 
-/** Vertical dashed lines where the segment (restart) changes. */
-function segmentHook(rowsRef) {
-  return (u) => {
-    const rows = rowsRef.current;
-    const ctx = u.ctx;
-    ctx.save();
-    ctx.strokeStyle = '#b0b8c0';
-    ctx.setLineDash([4, 4]);
-    for (let i = 1; i < rows.length; i++) {
-      if (rows[i].seg !== rows[i - 1].seg) {
-        const x = Math.round(u.valToPos(rows[i].t, 'x', true));
-        ctx.beginPath();
-        ctx.moveTo(x, u.bbox.top);
-        ctx.lineTo(x, u.bbox.top + u.bbox.height);
-        ctx.stroke();
-      }
-    }
-    ctx.restore();
-  };
-}
-
 export function Chart({ title, unit, series, rows, height = 220, xRange, onZoom }) {
   const el = useRef();
   const plot = useRef();
-  const rowsRef = useRef(rows);
-  rowsRef.current = rows;
   const key = series.map((s) => s.name).join('|');
   const data = useMemo(() => toData(series, rows), [key, rows]);
   const dataRef = useRef(data);
@@ -81,7 +58,6 @@ export function Chart({ title, unit, series, rows, height = 220, xRange, onZoom 
         })),
       ],
       hooks: {
-        draw: [segmentHook(rowsRef)],
         setSelect: [(u) => {
           if (u.select.width < 5) return;
           const a = u.posToVal(u.select.left, 'x');

@@ -40,7 +40,7 @@ function buildRows(hist, updates, from, to) {
   for (const s of hist.series) {
     for (const p of s.points) {
       let row = byT.get(p.t_exp);
-      if (!row) byT.set(p.t_exp, (row = { t: p.t_exp / 3600, values: {}, seg: 0, tent: false }));
+      if (!row) byT.set(p.t_exp, (row = { t: p.t_exp / 3600, values: {}, tent: false }));
       row.values[s.name] = p.mean;
       if (p.tentative || p.unresolved) row.tent = true;
     }
@@ -52,7 +52,7 @@ function buildRows(hist, updates, from, to) {
     if (u.seq <= hist.last_seq || !want.has(u.name) || typeof u.value !== 'number') continue;
     if (u.t_exp < from || u.t_exp > to) continue;
     // Values recorded together (one sample record) share a row.
-    if (!row || row.seq !== u.seq) rows.push((row = { t: u.t_exp / 3600, values: {}, seg: 0, tent: !!u.t_tentative, seq: u.seq }));
+    if (!row || row.seq !== u.seq) rows.push((row = { t: u.t_exp / 3600, values: {}, tent: !!u.t_tentative, seq: u.seq }));
     row.values[u.name] = u.value;
   }
   return rows;

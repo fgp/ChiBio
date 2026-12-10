@@ -2,8 +2,7 @@
 //
 // `reactors.value` maps device ID → reactor:
 //   { id, entry, status, status_error, vars: {name: {meta, value, updated}},
-//     varsVersion, updates: [{seq, t_exp, t_tentative, name, value}], lastSeq,
-//     updatesEpoch, t_exp }
+//     updates: [{seq, t_exp, t_tentative, name, value}], updatesEpoch, t_exp }
 // `updates` are the recorded values after a history's `last_seq` (B9);
 // `updatesEpoch` changes when they start again (then reload the history).
 // Each change replaces the reactor object (and the map), so components that
@@ -19,9 +18,6 @@ export const healthError = signal(null);
 export const reactors = signal({});
 /** Device time (epoch ms) at `nowAt` (performance.now()). */
 export const clock = signal({ now: null, at: 0 });
-/** Seconds since the last stream message. */
-export const lastMessageAt = signal(0);
-
 /** This stream connection's manual-control session id (null until the
  *  `session` event; a reconnect gets a new one). */
 export const manualSession = signal(null);
@@ -54,13 +50,10 @@ function fromSnap(id, r) {
     status: r.status,
     status_error: r.status_error,
     vars: varsMap(r.vars),
-    varsVersion: r.vars?.version ?? 0,
     updates: r.updates || [],
-    lastSeq: r.last_seq || 0,
     // A snapshot (or resync) may follow a gap: a new epoch, reload histories.
     updatesEpoch: ++epochs,
     t_exp: r.status?.t_exp ?? null,
-    t_exp_at: performance.now(),
   };
 }
 
@@ -106,7 +99,7 @@ const handlers = {
     };
   },
   vars(d) {
-    update(d.device, (r) => ({ ...r, vars: varsMap(d.vars), varsVersion: d.vars.version }));
+    update(d.device, (r) => ({ ...r, vars: varsMap(d.vars) }));
   },
   values(d) {
     update(d.device, (r) => {
@@ -114,14 +107,14 @@ const handlers = {
       for (const [name, v] of Object.entries(d.values)) {
         if (vars[name]) vars[name] = { ...vars[name], value: v.value, updated: v.updated };
       }
-      return { ...r, vars, varsVersion: d.version };
+      return { ...r, vars };
     });
   },
   updates(d) {
     update(d.device, (r) => {
       const old = d.reset ? [] : r.updates;
       const updates = old.concat(d.updates).slice(-KEEP_UPDATES);
-      return { ...r, updates, lastSeq: d.last_seq, updatesEpoch: d.reset ? ++epochs : r.updatesEpoch };
+      return { ...r, updates, updatesEpoch: d.reset ? ++epochs : r.updatesEpoch };
     });
   },
   gone(d) {
@@ -129,14 +122,13 @@ const handlers = {
     reactors.value = rest;
   },
   clock(d) {
-    const at = performance.now();
     batch(() => {
-      if (d.now) clock.value = { now: d.now, at };
+      if (d.now) clock.value = { now: d.now, at: performance.now() };
       let changed = false;
       const rs = { ...reactors.value };
       for (const [id, t] of Object.entries(d.t_exp || {})) {
         if (rs[id] && rs[id].t_exp !== t) {
-          rs[id] = { ...rs[id], t_exp: t, t_exp_at: at };
+          rs[id] = { ...rs[id], t_exp: t };
           changed = true;
         }
       }
@@ -153,7 +145,6 @@ export function connect() {
   source = new EventSource(BASE + '/stream');
   for (const [name, f] of Object.entries(handlers)) {
     source.addEventListener(name, (ev) => {
-      lastMessageAt.value = performance.now();
       try {
         f(JSON.parse(ev.data));
       } catch (e) {
@@ -173,11 +164,11 @@ export function deviceNow() {
   return c.now == null ? Date.now() : c.now + (performance.now() - c.at);
 }
 
-/** A reactor's experiment time now (s), extrapolated while it is in the experiment. */
+/** A reactor's experiment time (s) as the backend last reported it (the
+ *  `clock` event, every tick). Not extrapolated: when experiment time runs
+ *  is the backend's business. */
 export function tExpNow(r) {
-  if (r.t_exp == null) return null;
-  const rs = r.status?.run_state?.state;
-  return rs === 'joined' || rs === 'paused' ? r.t_exp + (performance.now() - r.t_exp_at) / 1000 : r.t_exp;
+  return r.t_exp ?? null;
 }
 
 /** The value of variable `name` of reactor `r`, or undefined. */
