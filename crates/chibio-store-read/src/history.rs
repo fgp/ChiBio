@@ -1,6 +1,6 @@
 //! Long-range history: min/max/mean per bucket over a `t_exp` range, read
-//! straight from the experiment database (docs/UI-BACKEND.md B4,
-//! docs/STATE.md §14).
+//! straight from the experiment database (docs/design.md, "Readers",
+//! "Variable history and live updates").
 //!
 //! [`history_range`] follows the reader rules: it reads in bounded chunks,
 //! each chunk is materialised and its read transaction ended before the next
@@ -8,11 +8,11 @@
 //! statement has a time limit ([`ReadLimits::statement_timeout`], enforced by
 //! interrupting the statement), and the schema version is checked at open.
 //! The range is found with the index `records_t_exp (dev, t_exp)`;
-//! clock corrections (STATE.md §6.3) are applied from the `segments` table.
+//! clock corrections (docs/design.md, "Provisional timestamps and clock corrections") are applied from the `segments` table.
 //!
 //! The database lags the reactor by up to one flush interval (60 s). The
-//! reactor adds its uncommitted tail to the same [`Buckets`] (docs/UI-BACKEND.md
-//! B9), so a caller never sees the lag; this module is an implementation
+//! reactor adds its uncommitted tail to the same [`Buckets`] (docs/design.md,
+//! "Variable history and live updates"), so a caller never sees the lag; this module is an implementation
 //! detail of the backend (`chibio-web` does not call it).
 
 use std::collections::{BTreeMap, HashMap};

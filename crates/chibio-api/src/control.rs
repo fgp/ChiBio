@@ -1,12 +1,12 @@
 //! Service-level contracts above the HAL: [`ReactorControl`] (one per reactor
 //! process) and [`ControlService`] (the supervisor), with their DTOs and
-//! [`ControlError`] (REFACTORING.md §4, §5.3, §5.4.7, §5.4.9, §5.5).
+//! [`ControlError`] (docs/design.md, "Supervisor", "Reactor process", "Time").
 //!
 //! # Common rules
 //! * **Blocking, sync.** Same as the HAL traits: in-process calls block until
-//!   done; over RPC every call has a deadline (docs/RPC.md).
+//!   done; over RPC every call has a deadline (docs/design.md, "Deadlines").
 //! * **Never waits on a script.** No `ReactorControl` method waits for a
-//!   script thread (§5.4.9); deactivating a script only raises its stop flag
+//!   script thread (docs/design.md, "The coordinator"); deactivating a script only raises its stop flag
 //!   (which ends a handler at its next runtime call) and releases its
 //!   resources.
 //! * **Thread-safety.** `Send + Sync`; any number of concurrent callers.
@@ -41,7 +41,7 @@ pub enum ControlError {
     /// `writable`, …).
     #[error("{name} is read-only: {reason}")]
     ReadOnly { name: String, reason: String },
-    /// A manual write to a resource a script owns (D15). The UI shows
+    /// A manual write to a resource a script owns. The UI shows
     /// "controlled by `<owner>`".
     #[error("{resource} is controlled by {owner}")]
     ResourceBusy { resource: String, owner: String },
@@ -104,17 +104,17 @@ pub type ControlResult<T> = Result<T, ControlError>;
 // Reactor process DTOs
 // ---------------------------------------------------------------------------
 
-/// Lifecycle of a reactor process (§5.4.7; docs/UI-BACKEND.md B1.3).
+/// Lifecycle of a reactor process (docs/design.md, "Run states").
 ///
 /// ```text
 /// WaitingForReactor ─(device Ready)─► Idle ─join─► Joined (until the experiment ends)
 ///                                                   │   ▲
 ///                       device Faulted/Absent/HAL ──┘   └── device Ready again
-///                       unavailable → Paused ─────────────── (resumes, D5)
+///                       unavailable → Paused ─────────────── (resumes)
 /// ```
 /// A process starts in `WaitingForReactor`; if the experiment has a
 /// checkpoint of this reactor (it had joined), it resumes into `Joined` as
-/// soon as the device is Ready (never waiting for the clock, D2), with the
+/// soon as the device is Ready (never waiting for the clock), with the
 /// scripts that were active.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -155,7 +155,7 @@ pub struct ScriptErrorInfo {
     pub at: EpochMs,
 }
 
-/// Script health (§5.4.6).
+/// Script health (docs/design.md, "The script runtime").
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ScriptState {
@@ -220,16 +220,15 @@ pub struct ScriptSpec {
     pub source: ScriptSource,
 }
 
-/// The scripts of a reactor in the experiment. Fixed at the join (snapshotted,
-/// D18). There are no initial values: options and writable exports are set
-/// while the script is inactive, before switching it on.
+/// The scripts of a reactor in the experiment. Fixed at the join (snapshotted). There are no
+/// initial values: options and writable exports are set while the script is inactive, before switching it on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunConfig {
     pub scripts: Vec<ScriptSpec>,
 }
 
 impl RunConfig {
-    /// The standard set (§5.4.7): thermostat, OD calibration, cycle.
+    /// The standard set (docs/controlscripts.md, "The standard scripts"): thermostat, OD calibration, cycle.
     pub fn standard() -> Self {
         let lib = |name: &str| ScriptSpec {
             name: name.to_string(),
@@ -240,7 +239,7 @@ impl RunConfig {
 }
 
 /// One script of the library (`scripts/`), as declared by its top level
-/// (docs/UI-BACKEND.md B5): what the setup page offers before anything is
+/// (docs/controlscripts.md, "Declarations"): what the setup page offers before anything is
 /// attached.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LibraryScript {
@@ -342,9 +341,9 @@ fn default_max_points() -> u32 {
     500
 }
 
-/// A history query (docs/UI-BACKEND.md B9): downsampled series of recorded
+/// A history query (docs/design.md, "Variable history and live updates"): downsampled series of recorded
 /// variables over a `t_exp` range. Times are corrected experiment times
-/// (seconds, STATE.md §6.3).
+/// (seconds, docs/design.md, "Provisional timestamps and clock corrections").
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HistoryQuery {
     /// The variables (numeric, boolean as 0/1; others and unknown names give
@@ -381,7 +380,8 @@ pub struct RangePoint {
     pub n: u32,
     /// At least one sample's time is still uncorrected: its segment was
     /// recorded with an unconfirmed clock and has no `clock_confirmed` gap
-    /// (UI-REDESIGN D5).
+    /// (docs/design.md,
+    /// "Provisional timestamps and clock corrections").
     pub tentative: bool,
     /// At least one such segment is marked `clock_unresolved`: its time
     /// can never be corrected.
@@ -395,7 +395,7 @@ pub struct RangeSeries {
     pub points: Vec<RangePoint>,
 }
 
-/// The answer to a [`HistoryQuery`] (B9).
+/// The answer to a [`HistoryQuery`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HistoryRange {
     /// The range that was served (corrected `t_exp`, seconds).
@@ -437,7 +437,7 @@ pub struct VariableUpdates {
 }
 
 /// Raw record selection (paging through the data stream), forward or
-/// backward, optionally filtered (docs/UI-BACKEND.md B6).
+/// backward, optionally filtered (docs/design.md, "Records").
 ///
 /// * **Forward** (`before_seq` is `None`): records with `seq > after_seq`,
 ///   oldest first.
@@ -525,13 +525,13 @@ fn od_readings() -> u32 {
 }
 
 /// A manual measurement (runs on the API thread, directly against the HAL;
-/// always allowed, §5.4.9).
+/// always allowed).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MeasureRequest {
     Temperatures,
     Spectrum { request: SpectrumRequest },
-    /// `measure_od_raw(n)` (docs/SCRIPTING.md), converted to OD when the
+    /// `measure_od_raw(n)` (docs/controlscripts.md, "Measurements"), converted to OD when the
     /// experiment has a calibration. `n` defaults to
     /// [`OD_READINGS`] (legacy `runExperiment` averages 4 readings) when
     /// left out of the JSON.
@@ -574,7 +574,7 @@ pub struct PingInfo {
 // ---------------------------------------------------------------------------
 
 /// The API of one reactor process (`chibio-reactor --device <id>`), used by
-/// the web service, `chibioctl` and the supervisor (§5.4.9).
+/// the web service, `chibioctl` and the supervisor.
 pub trait ReactorControl: Send + Sync {
     /// Liveness (used by the supervisor's periodic ping).
     fn ping(&self) -> ControlResult<PingInfo>;
@@ -592,7 +592,7 @@ pub trait ReactorControl: Send + Sync {
     ///   Calibration: always.
     /// * Raw variables (`heater.duty`, `pump1.rate`, `pump1.period`, …) are
     ///   **not** written here: manual control goes through
-    ///   [`manual_set`](Self::manual_set) (B8) and this call rejects them
+    ///   [`manual_set`](Self::manual_set) and this call rejects them
     ///   (`ReadOnly`, the reason points to `manual_set`).
     /// * Validates type and range (`TypeMismatch`, `OutOfRange`; setpoints are
     ///   capped by the safety config). Sensors / info → `ReadOnly`.
@@ -602,7 +602,7 @@ pub trait ReactorControl: Send + Sync {
     fn set_variable(&self, name: &VarName, value: Value) -> ControlResult<Value>;
 
     /// Manual control of a raw variable (`heater.duty`, `pump1.rate`,
-    /// `pump1.period`, …; docs/UI-BACKEND.md B8), on behalf of a manual
+    /// `pump1.period`, …; docs/design.md, "Manual control"), on behalf of a manual
     /// `session` (an id the client chooses; the first call creates it).
     /// Plain on/off/value: there is no duration.
     ///
@@ -637,8 +637,8 @@ pub trait ReactorControl: Send + Sync {
     /// Committed `state` map of a script (read-only, for debugging).
     fn script_state(&self, script: &str) -> ControlResult<serde_json::Map<String, serde_json::Value>>;
 
-    /// Adds this reactor to the current experiment, once (docs/UI-BACKEND.md
-    /// B1.1): validates and snapshots the scripts (D18), writes the `devices`
+    /// Adds this reactor to the current experiment, once (docs/design.md,
+    /// "Lifecycle of experiments and scripts"): validates and snapshots the scripts, writes the `devices`
     /// row, the run configuration, a `joined` event and the first checkpoint
     /// in one transaction. All scripts are inactive afterwards; `t_exp`
     /// starts now. Needs a current experiment (`NoExperiment`), the device
@@ -647,11 +647,11 @@ pub trait ReactorControl: Send + Sync {
     fn join(&self, config: RunConfig) -> ControlResult<()>;
 
     /// The script library with every script's declarations, loaded without
-    /// attaching anything (docs/UI-BACKEND.md B5): standard scripts first,
+    /// attaching anything (docs/controlscripts.md, "Declarations"): standard scripts first,
     /// then by path. A file that does not load is listed with `error` set.
     fn library(&self) -> ControlResult<Vec<LibraryScript>>;
 
-    /// Dry run of [`join`](Self::join)'s checks (B5): loads every script and
+    /// Dry run of [`join`](Self::join)'s checks: loads every script and
     /// checks the set as a whole (needed scripts, resources two scripts own,
     /// names), without changing anything and in any state. Problems are
     /// reported in the result, not as an error; an error means the call
@@ -659,7 +659,7 @@ pub trait ReactorControl: Send + Sync {
     /// configuration with errors.
     fn validate_config(&self, config: RunConfig) -> ControlResult<ConfigCheck>;
 
-    /// Switches a script on (B1.2). Only while joined and not paused
+    /// Switches a script on. Only while joined and not paused
     /// (`InvalidState`); unknown name → `NotFound`. Runs the script's
     /// activation check (`on(activate, ..)`; a refusal is
     /// `ControlError::Script` with the script's message), then takes its
@@ -668,7 +668,7 @@ pub trait ReactorControl: Send + Sync {
     /// at once. Clears a failure. Idempotent for an active script.
     fn activate_script(&self, name: &str) -> ControlResult<()>;
 
-    /// Switches a script off (B1.2): its handler is interrupted, one-shots
+    /// Switches a script off: its handler is interrupted, one-shots
     /// and queued events dropped, its resources released (outputs go safe);
     /// `state` and exports are kept. Accepted in every state of a joined
     /// reactor, including `Paused` and `WaitingForReactor`. Idempotent.
@@ -678,7 +678,7 @@ pub trait ReactorControl: Send + Sync {
     /// stays in the experiment. Accepted in every state of a joined reactor.
     fn deactivate_all(&self) -> ControlResult<()>;
 
-    /// Full variable history (docs/UI-BACKEND.md B9): downsampled
+    /// Full variable history (docs/design.md, "Variable history and live updates"): downsampled
     /// min/max/mean per bucket over a `t_exp` range, covering everything up to
     /// now, committed to the database or not (the reactor merges the database
     /// with its in-memory tail; nothing is lost or doubled around a flush).
@@ -741,7 +741,7 @@ pub struct ReactorEntry {
     pub name: Option<String>,
     pub hal_state: ReactorState,
     pub process: ProcessState,
-    /// Unix socket of its `ReactorControl` (docs/RPC.md).
+    /// Unix socket of its `ReactorControl` (docs/design.md, "Communication").
     pub socket: String,
     /// Last known lifecycle (from the last ping/status), if any.
     pub run_state: Option<RunState>,
@@ -769,8 +769,8 @@ pub struct ExperimentInfo {
     /// Absolute folder path.
     pub path: String,
     /// Absolute path of the experiment database (`<path>/experiment.sqlite`).
-    /// `chibio-web` opens it read-only for long-range history (docs/STATE.md
-    /// §14); there is no path building on its side.
+    /// `chibio-web` opens it read-only for long-range history (docs/design.md,
+    /// "Readers"); there is no path building on its side.
     pub db_path: String,
     /// Whether this is the current experiment.
     pub current: bool,
@@ -811,7 +811,7 @@ pub struct ExportResult {
 // ControlService
 // ---------------------------------------------------------------------------
 
-/// The supervisor's API (§5.3), used by the web service and `chibioctl`.
+/// The supervisor's API (docs/design.md, "Supervisor"), used by the web service and `chibioctl`.
 pub trait ControlService: Send + Sync {
     /// Known reactors with process state and socket paths.
     fn list_reactors(&self) -> ControlResult<Vec<ReactorEntry>>;
@@ -827,7 +827,7 @@ pub trait ControlService: Send + Sync {
 
     fn time_status(&self) -> ControlResult<TimeStatus>;
 
-    /// Sets the system clock to `now` (D14) and marks the clock
+    /// Sets the system clock to `now` and marks the clock
     /// `UserConfirmed`; reactor processes compute and record the gap
     /// correction. Rejects implausible times (`InvalidArgument`).
     fn confirm_time(&self, now: EpochMs) -> ControlResult<TimeStatus>;
@@ -863,7 +863,7 @@ pub trait ControlService: Send + Sync {
     /// (the web service streams the file; nothing large crosses the RPC).
     fn export_csv(&self, request: ExportRequest) -> ControlResult<ExportResult>;
 
-    /// Variable history of one device in an experiment (B9): `experiment` is
+    /// Variable history of one device in an experiment: `experiment` is
     /// a folder name, `None` = the current experiment. While the experiment
     /// is current and the device's reactor process is up, the reactor answers
     /// (`ReactorControl::history`: database plus uncommitted tail); otherwise

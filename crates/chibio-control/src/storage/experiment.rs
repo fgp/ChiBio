@@ -1,5 +1,5 @@
 //! Experiment folders, metadata and the current-experiment pointer
-//! (docs/STATE.md §1–§3; docs/SQLITE-STORAGE-PLAN.md).
+//! (docs/design.md, "Storage layout on disk").
 //!
 //! The metadata (name, creation, join list, readable names, `ended`) lives in
 //! the experiment database `experiments/<folder>/experiment.sqlite`; the
@@ -15,7 +15,7 @@
 //! # Decisions
 //! * `create_experiment` does not set the current pointer; the supervisor
 //!   calls [`ExperimentStore::set_current`] right after (it may first have to
-//!   apply a time confirmation, §5.5).
+//!   apply a time confirmation, docs/design.md, "Clock trust").
 //! * A pointer that names an *ended* experiment means `end_experiment` was
 //!   interrupted between marking and deleting the pointer: the pointer is
 //!   deleted and there is no current experiment (no fallback scan, which would
@@ -300,7 +300,7 @@ impl ExperimentStore {
     /// Like [`current_experiment`](Self::current_experiment) but never writes
     /// or deletes anything (no repair of the pointer): for the reactor
     /// processes, which must not race the supervisor on `state/` and share no
-    /// `.tmp` name with it (CONCURRENCY-REVIEW.md C17).
+    /// `.tmp` name with it.
     pub fn peek_current_experiment(&self) -> Result<Option<CurrentExperiment>> {
         self.resolve_current(false)
     }

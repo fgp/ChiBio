@@ -1,6 +1,6 @@
 //! Routing, scans, the fault state machine, bus-jam quarantine, bus faults,
-//! the watchdog and executor liveness (docs/SAFETY.md §6, §7; REFACTORING.md
-//! §3.8, §5.2.4–§5.2.6).
+//! the watchdog and executor liveness (docs/hal.md, "Faults and recovery"
+//! and "Watchdog").
 
 mod common;
 

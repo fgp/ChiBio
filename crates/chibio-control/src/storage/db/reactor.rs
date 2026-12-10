@@ -33,7 +33,7 @@ pub struct Loaded {
     pub joined_at: Option<EpochMs>,
     pub run_config: Option<RunConfig>,
     /// `None`: no checkpoint (fresh, or a crash before the first one; then
-    /// the last record is the time base, STATE.md §12).
+    /// the last record is the time base, docs/design.md, "Resume at process start").
     pub checkpoint: Option<LoadedCheckpoint>,
     /// Highest record `seq` (0 = none); the next record gets `last_seq + 1`.
     pub last_seq: u64,

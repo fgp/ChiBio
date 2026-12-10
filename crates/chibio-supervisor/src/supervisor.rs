@@ -1,4 +1,4 @@
-//! The supervisor proper (REFACTORING.md §5.3): child processes, rescans,
+//! The supervisor proper (docs/design.md, "Supervisor"): child processes, rescans,
 //! clock trust, experiments, and the [`ControlService`] implementation.
 //!
 //! # Threads
@@ -108,7 +108,7 @@ pub struct Config {
     pub script_dir: Option<PathBuf>,
     pub ntp_flag: PathBuf,
     pub timedatectl: bool,
-    /// `confirm_time` sets the system clock (D14). Off only for tests
+    /// `confirm_time` sets the system clock. Off only for tests
     /// without `CAP_SYS_TIME`.
     pub set_system_clock: bool,
     pub rescan_interval: Duration,
@@ -727,7 +727,7 @@ impl Supervisor {
         }
         // Liveness is decided by `ping`, which the reactor answers from
         // memory, without the HAL and without the status lock. `status()`
-        // can block behind the adapter's HAL calls (TIMING-REVIEW C1, K1), so
+        // can block behind the adapter's HAL calls, so
         // its failure must not count towards killing a healthy process.
         let ping = r.client.with_deadline(chibio_rpc::deadlines::LIVENESS).ping();
         let mut alive = false;
@@ -1035,7 +1035,7 @@ impl Supervisor {
     // Shutdown
     // -----------------------------------------------------------------
 
-    /// SIGTERM path (D4): reactors stop (they checkpoint), then the HAL
+    /// SIGTERM path: reactors stop (they checkpoint), then the HAL
     /// (all-off, watchdog stop).
     pub fn shutdown(&self) {
         self.stopping.store(true, Ordering::SeqCst);
@@ -1687,7 +1687,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // Liveness: ping decides, SIGTERM before SIGKILL (TIMING-REVIEW T29, K1)
+    // Liveness: ping decides, SIGTERM before SIGKILL
     // -----------------------------------------------------------------
 
     #[test]

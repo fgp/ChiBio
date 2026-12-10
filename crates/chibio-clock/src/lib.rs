@@ -1,17 +1,15 @@
 //! Time for Chi.Bio OS: the [`Clock`] trait and its two implementations.
 //!
-//! Every component reads time and blocks through a [`Clock`] (REFACTORING.md
-//! §5.4.4, §5.5), never through `std::time`/`std::thread::sleep` directly:
+//! Every component reads time and blocks through a [`Clock`] (docs/design.md,
+//! "Time"), never through `std::time`/`std::thread::sleep` directly:
 //!
 //! * [`SystemClock`] is the real clock: `CLOCK_MONOTONIC` for intervals and
 //!   scheduling, `CLOCK_REALTIME` for wall timestamps, and
-//!   [`Clock::set_system_time`] (via `clock_settime`) for a user-confirmed time
-//!   (D14).
+//!   [`Clock::set_system_time`] (via `clock_settime`) for a user-confirmed time.
 //! * [`VirtualClock`] is a deterministic, simulated clock for tests and the
 //!   simulator. Time advances only when told to, or — in auto-advance mode —
 //!   when every registered participant thread is blocked in a clock wait
-//!   (§3.7, §5.4.4). **Its implementation is owned by WP 2.3**; this crate
-//!   fixes the interface.
+//!   (see docs/design.md, "Time").
 //!
 //! # Two kinds of time
 //! * [`MonoTime`] — monotonic time since an arbitrary origin of the clock
@@ -48,8 +46,8 @@ use serde::{Deserialize, Serialize};
 /// Wall-clock time: milliseconds since 1970-01-01T00:00:00Z.
 ///
 /// Serialised as a bare integer (e.g. `1765180800123`), which is the format of
-/// `t_wall` in data records (docs/STATE.md). Wall time is *untrusted* until the
-/// supervisor reports the clock as `Synced` or `UserConfirmed` (§5.5).
+/// `t_wall` in data records (docs/design.md, "Records"). Wall time is *untrusted* until the
+/// supervisor reports the clock as `Synced` or `UserConfirmed`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct EpochMs(pub i64);
@@ -301,7 +299,7 @@ pub trait Clock: Send + Sync + fmt::Debug + 'static {
     /// Current monotonic time. Never decreases.
     fn now(&self) -> MonoTime;
 
-    /// Current wall time (may jump; untrusted until confirmed, §5.5).
+    /// Current wall time (may jump; untrusted until confirmed).
     fn wall(&self) -> EpochMs;
 
     /// Blocks the calling thread until `deadline` is reached or `signal` is
@@ -326,7 +324,7 @@ pub trait Clock: Send + Sync + fmt::Debug + 'static {
         self.wait_until(Some(deadline), None);
     }
 
-    /// Sets the wall clock (`CLOCK_REALTIME`) to `wall` (D14, §5.5).
+    /// Sets the wall clock (`CLOCK_REALTIME`) to `wall`.
     ///
     /// Monotonic time is unaffected. On [`SystemClock`] this calls
     /// `clock_settime` and needs `CAP_SYS_TIME` (the supervisor runs as root);
@@ -478,8 +476,7 @@ impl Clock for SystemClock {
 // VirtualClock
 // ---------------------------------------------------------------------------
 
-/// A deterministic simulated clock (WP 2.3; the interface is
-/// fixed here).
+/// A deterministic simulated clock.
 ///
 /// # Time model
 /// * Monotonic time starts at [`MonoTime::ZERO`]; wall time starts at the
@@ -490,7 +487,7 @@ impl Clock for SystemClock {
 /// * Waiters whose deadline is reached are woken in deadline order; waiters
 ///   with equal deadlines are woken in the order they started waiting.
 ///
-/// # Auto-advance ("advance when all participants are blocked", §5.4.4)
+/// # Auto-advance ("advance when all participants are blocked")
 /// With [`set_auto_advance(true)`](VirtualClock::set_auto_advance), the clock
 /// jumps to the earliest pending deadline as soon as **all** of these hold:
 /// 1. at least one [`Participant`] is registered;
@@ -968,7 +965,7 @@ impl Drop for HoldGuard {
 }
 
 // ---------------------------------------------------------------------------
-// Request deadline (CONCURRENCY-REVIEW.md C4)
+// Request deadline
 // ---------------------------------------------------------------------------
 
 thread_local! {

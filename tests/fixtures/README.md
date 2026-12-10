@@ -1,7 +1,7 @@
 # Legacy fixtures
 
-Generated from the unmodified legacy `app.py` by `tools/legacy_harness/`
-(WP 0.2). **Do not edit by hand.** Regenerate with
+Generated from the unmodified legacy `app.py` by `tools/legacy_harness/`.
+**Do not edit by hand.** Regenerate with
 
 ```sh
 tools/legacy_harness/setup_venv.sh                 # once

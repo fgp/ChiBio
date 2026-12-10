@@ -1,6 +1,6 @@
 //! The shared I2C bus behind the multiplexer (TCA9548A-style at `0x74`):
 //! bursts, retries, jam detection and multiplexer reset
-//! (REFACTORING.md §5.2.2, §5.2.4; docs/SAFETY.md §6; research
+//! (docs/hal.md, "Executor" and "Faults and recovery"; research
 //! docs/research/FORK-ROBUSTNESS.md §6).
 //!
 //! # Bursts
@@ -47,7 +47,7 @@ pub const MUX_ADDR: u8 = 0x74;
 /// reset pulse.
 #[derive(Clone, Debug)]
 pub struct BusConfig {
-    /// Sleeps between attempts of a failed burst (REFACTORING.md §5.2.4).
+    /// Sleeps between attempts of a failed burst (docs/hal.md, "Error classes").
     pub backoff: Vec<Duration>,
     /// Multiplexer RESET low time (legacy 0.1 s).
     pub reset_low: Duration,

@@ -1,4 +1,4 @@
-//! `chibio-hal` — the HAL process (WP 4.1a): owns `/dev/i2c-2` and the GPIOs
+//! `chibio-hal` — the HAL process: owns `/dev/i2c-2` and the GPIOs
 //! (real backend) or runs the simulator (`--backend sim`), and serves the HAL
 //! RPC on `<socket-dir>/hal.sock`. See `chibio_hal::server` for the start-up
 //! and shutdown sequences and docs/DEVELOPMENT.md for how to run it.

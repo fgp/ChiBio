@@ -1,4 +1,4 @@
-//! `chibioctl` — the command-line tool of the Chi.Bio stack (WP 4.2), for
+//! `chibioctl` — the command-line tool of the Chi.Bio stack, for
 //! users and agents. It talks to the supervisor (`ControlService`), the
 //! reactor processes (`ReactorControl`) and, for diagnostics, the HAL, and
 //! runs scripts on an in-process simulator (`script test`).
@@ -295,7 +295,7 @@ enum ReactorCmd {
         source: Vec<String>,
     },
     /// Variable history: min/max/mean per bucket, committed and not yet
-    /// committed values (B9).
+    /// committed values.
     History {
         #[command(flatten)]
         query: HistoryArgs,

@@ -1,4 +1,4 @@
-//! `chibio-hal-diag`: on-device diagnostics of the real backend (WP 2.2).
+//! `chibio-hal-diag`: on-device diagnostics of the real backend.
 //!
 //! Every subcommand:
 //! * refuses to run while the legacy `app.py` is running,

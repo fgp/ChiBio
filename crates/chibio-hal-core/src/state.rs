@@ -29,7 +29,7 @@ use crate::interlock::Interlock;
 /// Ring buffer size of the completion log (per device).
 pub(crate) const EVENT_BUFFER: usize = 1024;
 
-/// A tagged timed action that is running (docs/EVENTS.md §5).
+/// A tagged timed action that is running (docs/hal.md, "Timed actions").
 #[derive(Clone, Debug)]
 pub(crate) struct Tagged {
     pub tag: ActionTag,
@@ -232,19 +232,19 @@ impl Device {
     /// hardware, and if so how long it would have stayed on anyway: the
     /// remaining TTL or pump run (capped by `cfg`); zero for a pending
     /// safe-off write. Used whenever the bookkeeping is about to be dropped
-    /// without a confirmed off (docs/SAFETY.md §6.7).
+    /// without a confirmed off (docs/hal.md, "Dropped output bookkeeping needs a confirmed off").
     pub fn hazard(&self, now: MonoTime, cfg: &chibio_api::safety::SafetyConfig) -> Option<Duration> {
         hazard_of(&self.outputs, &self.pumps, &self.dirty, now, cfg)
     }
 }
 
 /// Output bookkeeping dropped by [`Device::reset_outputs`] or
-/// [`Device::fault`]. The invariant (docs/SAFETY.md §6.7): bookkeeping of a
+/// [`Device::fault`]. The invariant (docs/hal.md, "Dropped output bookkeeping needs a confirmed off"): bookkeeping of a
 /// hazardous output (HEAT, UV, pump) is only dropped together with a
 /// confirmed off — an init or all-off that succeeded, or the power loss of a
 /// pause or power cycle — otherwise the slot becomes `unconfirmed_off` and a
 /// controlled power cycle is scheduled.
-#[must_use = "dropped output bookkeeping: confirm an off or escalate (docs/SAFETY.md §6.7)"]
+#[must_use = "dropped output bookkeeping: confirm an off or escalate (docs/hal.md)"]
 pub(crate) struct Dropped {
     outputs: BTreeMap<Output, OutState>,
     pumps: BTreeMap<PumpId, PumpState>,
@@ -605,7 +605,7 @@ pub(crate) struct State {
     /// (or are about to be) unpowered because the watchdog stopped. Device
     /// operations fail with `Unavailable` meanwhile.
     pub paused: bool,
-    /// A controlled power cycle is due at this time (docs/SAFETY.md §6.5).
+    /// A controlled power cycle is due at this time (docs/hal.md, "Jammed slot").
     pub powercycle_at: Option<MonoTime>,
     /// A controlled power cycle is running: the watchdog is held off until
     /// this time.
@@ -615,7 +615,7 @@ pub(crate) struct State {
     /// Slots where HEAT, UV or a pump may be on although the core no longer
     /// tracks them (the bookkeeping was dropped without a confirmed off).
     /// A successful all-off or init of the slot removes it; otherwise the
-    /// next controlled power cycle covers it (docs/SAFETY.md §6.7).
+    /// next controlled power cycle covers it (docs/hal.md, "Dropped output bookkeeping needs a confirmed off").
     pub unconfirmed_off: BTreeSet<Slot>,
     pub shutting_down: bool,
 }

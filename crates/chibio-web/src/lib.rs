@@ -1,5 +1,4 @@
-//! # chibio-web — the stateless web service (REFACTORING.md §5.6; the UI
-//! redesign is planned in docs/UI-REDESIGN.md)
+//! # chibio-web — the stateless web service (docs/design.md, "Web service and UI")
 //!
 //! * [`api`]: `/api/v2`, the JSON interface, a thin layer over the
 //!   supervisor's `ControlService` and the reactors' `ReactorControl`
@@ -27,7 +26,7 @@ use axum::Router;
 pub struct AppState {
     pub backend: backend::Backend,
     pub hub: stream::Hub,
-    /// Manual-control sessions of the open stream connections (B8).
+    /// Manual-control sessions of the open stream connections.
     pub sessions: manual::Sessions,
     /// Serve the frontend from this directory instead of the embedded copy.
     pub web_root: Option<PathBuf>,

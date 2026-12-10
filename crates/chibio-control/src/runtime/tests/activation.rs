@@ -1,4 +1,4 @@
-//! Per-script activation (docs/UI-BACKEND.md B1): the activation check,
+//! Per-script activation (docs/design.md, "Lifecycle of experiments and scripts"): the activation check,
 //! self-deactivation, `persist` / `state` / `persist: false` memory.
 
 use super::*;

@@ -1,5 +1,4 @@
-//! Pins the Rhai behaviours the runtime relies on (rhai is pinned to 1.27;
-//! REFACTORING.md §5.4.10). If one of these fails after a Rhai upgrade, the
+//! Pins the Rhai behaviours the runtime relies on (rhai is pinned to 1.27). If one of these fails after a Rhai upgrade, the
 //! device-variable / `state` design needs revisiting.
 
 use super::*;
@@ -75,28 +74,4 @@ fn no_file_access_or_eval() {
     assert!(h.load(&[("w", r#"fn f(ev) { timestamp() }"#)]).is_ok());
     h.run(&[("w", r#"on(every(5.0), "run"); fn run(ev) { timestamp(); }"#)]);
     assert!(h.errors("w")[0].contains("timestamp"), "{:?}", h.errors("w"));
-}
-
-/// The worked examples of docs/SCRIPTING.md §9 load and run.
-#[test]
-fn scripting_md_examples_load_and_run() {
-    let doc = include_str!("../../../../../docs/SCRIPTING.md");
-    let ex = &doc[doc.find("## 9. Worked examples").unwrap()..];
-    let blocks: Vec<&str> = ex
-        .split("```rhai\n")
-        .skip(1)
-        .map(|b| &b[..b.find("```").unwrap()])
-        .collect();
-    assert_eq!(blocks.len(), 2);
-    let h = harness();
-    h.reactor.set_spectrum_fn(|r| vec![30000; r.bands.len()]);
-    h.load(&[("thermostat", blocks[0]), ("cycle", blocks[1])]).unwrap();
-    h.host.start(StartOptions::default()).unwrap();
-    super::activate_all(&h.host);
-    h.adv(150.0);
-    assert!(h.errors("thermostat").is_empty(), "{:?}", h.errors("thermostat"));
-    assert!(h.errors("cycle").is_empty(), "{:?}", h.errors("cycle"));
-    assert_eq!(h.state("cycle")["cycles"], 3);
-    assert!(h.f("cycle.od") > 0.0);
-    assert!(h.f("heater.duty") > 0.0);
 }

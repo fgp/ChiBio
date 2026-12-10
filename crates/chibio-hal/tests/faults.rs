@@ -1,6 +1,6 @@
 //! Fault injection on `FakeBus`: retries, multiplexer failures, slot jams
-//! and global jams, recovery, power loss, concurrency (REFACTORING.md
-//! §5.2.4, docs/SAFETY.md §6, docs/research/FORK-ROBUSTNESS.md §6.8).
+//! and global jams, recovery, power loss, concurrency (docs/hal.md,
+//! "Faults and recovery"; docs/research/FORK-ROBUSTNESS.md §6.8).
 
 mod common;
 

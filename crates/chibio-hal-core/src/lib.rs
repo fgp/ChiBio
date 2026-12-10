@@ -1,4 +1,4 @@
-//! # chibio-hal-core (WP 2.2)
+//! # chibio-hal-core
 //!
 //! The one implementation of the HAL logic, generic over
 //! [`chibio_api::backend::Backend`], shared by the real hardware
@@ -32,7 +32,7 @@
 //! completes at frozen time (no core operation waits on the clock unless the
 //! backend itself does).
 //!
-//! # Start-up order (§5.2.6)
+//! # Start-up order
 //! Validate the config → open the slots → start the watchdog → wait
 //! `watchdog.boot_wait` (only if the watchdog is enabled) → start executors,
 //! safety and maintenance threads → initial scan.
@@ -40,9 +40,9 @@
 //! # Decisions not fixed by the spec (documented here)
 //! * **Bus jam: no general all-off, but an emergency off when hot.** A
 //!   jammed slot is never selected except by the backed-off re-probe
-//!   (docs/SAFETY.md §6.2, FORK-ROBUSTNESS §6.1), so the best-effort all-off
-//!   on fault entry is skipped for `BusJam`. **Exception** (docs/SAFETY.md
-//!   §6.5): if HEAT or UV may be on, the executor makes ONE
+//!   (docs/hal.md, "Jammed slot"; FORK-ROBUSTNESS §6.1), so the best-effort all-off
+//!   on fault entry is skipped for `BusJam`. **Exception** (docs/hal.md,
+//!   "Jammed slot"): if HEAT or UV may be on, the executor makes ONE
 //!   [`SlotBackend::emergency_off`] burst right away, then
 //!   [`Backend::recover_bus`] whatever the outcome. If that fails, a
 //!   **controlled power cycle** of all reactors follows once the hot
@@ -109,13 +109,13 @@ pub use crate::ops::ReactorHandle;
 pub struct HalCoreOptions {
     /// Back-off between re-probes of a quarantined (jammed) slot: the n-th
     /// re-probe waits `jam_backoff[n]`, the last entry repeats.
-    /// Default 30 s, 60 s, 300 s (docs/SAFETY.md §6.2).
+    /// Default 30 s, 60 s, 300 s (docs/hal.md, "Scan").
     pub jam_backoff: Vec<Duration>,
     /// After a trip, the HAL keeps reading IR on its own for this long.
-    /// Default 10 min (docs/SAFETY.md §3.4).
+    /// Default 10 min (docs/hal.md, "Thermal interlock").
     pub locked_read_window: Duration,
     /// The pre-heat check only considers a good reading younger than this.
-    /// Default 30 s (docs/SAFETY.md §3.3).
+    /// Default 30 s (docs/hal.md, "Thermal interlock").
     pub preheat_read_age: Duration,
     /// Minimum interval between `Backend::recover_bus` calls. Default 1 s.
     pub bus_recover_interval: Duration,
@@ -310,7 +310,7 @@ impl<B: Backend> Inner<B> {
     /// moved) and waits for the result.
     ///
     /// `deadline` is the deadline of the request on whose behalf this runs
-    /// (CONCURRENCY-REVIEW.md C4): a job that gets to start after it does not
+    /// a job that gets to start after it does not
     /// run (`Timeout`; nothing was done), and the caller stops waiting at it,
     /// so a request whose client has given up can neither act later nor park
     /// a thread behind a stuck executor.
@@ -472,7 +472,7 @@ impl<B: Backend> Inner<B> {
     /// All-off on `slot`'s executor (`sb`). Success confirms the off
     /// ([`State::confirm_off`](state::State::confirm_off)); a failure with a
     /// `hazard` (dropped HEAT/UV/pump bookkeeping, see [`state::Dropped`])
-    /// schedules a controlled power cycle (docs/SAFETY.md §6.7).
+    /// schedules a controlled power cycle (docs/hal.md, "Dropped output bookkeeping needs a confirmed off").
     pub(crate) fn off_or_escalate(
         &self,
         sb: &mut Beat<B::Slot>,
@@ -498,7 +498,7 @@ impl<B: Backend> Inner<B> {
     /// A slot reported `BusJam` (on its executor, `sb` is its backend):
     /// quarantine it; if HEAT/UV may be on, make the one emergency-off burst,
     /// reset the mux whatever the outcome, and schedule a controlled power
-    /// cycle if the off could not be confirmed (docs/SAFETY.md §6.5).
+    /// cycle if the off could not be confirmed (docs/hal.md, "Jammed slot").
     pub fn on_jam(self: &Arc<Self>, slot: Slot, detail: &str, sb: &mut Beat<B::Slot>) {
         let now = self.now();
         let info =
@@ -764,7 +764,7 @@ impl<B: Backend> HalCore<B> {
         v.lock().unwrap_or_else(|e| e.into_inner()).push(h);
     }
 
-    /// Clean shutdown (D4): all-off everywhere, then stop the watchdog and
+    /// Clean shutdown: all-off everywhere, then stop the watchdog and
     /// every thread. Idempotent. Later calls fail with `Unavailable`.
     pub fn shutdown(&self) {
         if self.shut.swap(true, Ordering::SeqCst) {
@@ -926,7 +926,7 @@ impl<B: Backend> HalAdmin for HalCore<B> {
         })
     }
 
-    /// "Re-probe now" (FORK-ROBUSTNESS §6.5): runs the scan steps for `slot`
+    /// "Re-probe now" (research/FORK-ROBUSTNESS.md §6.5): runs the scan steps for `slot`
     /// even if it is quarantined and its back-off has not elapsed (or it is
     /// manual-re-admission only).
     fn reprobe_slot(&self, slot: Slot) -> HalResult<SlotStatus> {

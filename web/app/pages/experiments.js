@@ -1,4 +1,4 @@
-// Experiments page (X1–X4, X6 notes).
+// Experiments page.
 import { html, useState, useEffect, useCallback, useRef } from '../lib.js';
 import { get, post, put, describe, BASE } from '../api.js';
 import { Action, Badge, Banner, Card, KV, openDialog, confirm, toast, useTicker } from '../ui.js';
@@ -26,7 +26,7 @@ function csvUrl(folder, device, includeUnresolved) {
 }
 
 
-// --- X6: notes ---------------------------------------------------------------------------
+// --- notes ---------------------------------------------------------------------------
 
 const NOTES_MAX = 64 * 1024;
 const byteLength = (s) => new TextEncoder().encode(s).length;
@@ -92,7 +92,7 @@ function editNotes(exp, reload) {
   return openDialog(`Notes: ${exp.name}`, (close) => html`<${EditNotesDialog} exp=${exp} close=${close} reload=${reload} />`);
 }
 
-// --- X1: create ------------------------------------------------------------------
+// --- create ------------------------------------------------------------------
 
 export function newExperimentDialog() {
   return openDialog('New experiment', (close) => html`<${NewExperimentForm} close=${close} />`);
@@ -147,7 +147,7 @@ function NewExperimentForm({ close }) {
   }
 }
 
-// --- X2: end -----------------------------------------------------------------------
+// --- end -----------------------------------------------------------------------
 
 export async function endExperiment() {
   const exp = experiment.value;

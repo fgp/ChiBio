@@ -1,6 +1,6 @@
-//! Regression tests for docs/TIMING-REVIEW.md T11/K2 (a stuck executor is
-//! judged by progress, not by the length of one job) and T16/K5 (a periodic
-//! scan does not demote a Ready reactor on one failed probe).
+//! Regression tests for HAL timing findings: a stuck executor is
+//! judged by progress, not by the length of one job, and a periodic
+//! scan does not demote a Ready reactor on one failed probe.
 //!
 //! Timings are generous; assertions are about order and counts.
 
@@ -21,7 +21,7 @@ fn probes(r: &Rig, from: usize) -> usize {
 }
 
 // ---------------------------------------------------------------------------
-// T11 / K2
+// A stuck executor is judged by progress
 // ---------------------------------------------------------------------------
 
 /// One job of ~17 calls x 150 ms (~2.5 s) is far longer than the 600 ms
@@ -73,7 +73,7 @@ fn t11_single_hung_call_is_still_stuck() {
 }
 
 // ---------------------------------------------------------------------------
-// T16 / K5
+// A periodic scan does not demote a Ready reactor on one failed probe
 // ---------------------------------------------------------------------------
 
 /// One silent probe during a scan does not make a Ready reactor Absent: it

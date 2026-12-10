@@ -1,4 +1,4 @@
-//! The per-process RPC runtime (docs/RPC.md §2): multi-thread, 2 workers.
+//! The per-process RPC runtime (docs/design.md, "Transport"): multi-thread, 2 workers.
 //! HAL executors, script threads and the supervisor's child management stay
 //! plain threads.
 

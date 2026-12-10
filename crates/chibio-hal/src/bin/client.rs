@@ -1,6 +1,6 @@
 //! `chibio-hal-client`: a small command-line client of the running HAL server
-//! (through `chibio_rpc::HalClient`), for testing. The real `chibioctl` is
-//! WP 4.2.
+//! (through `chibio_rpc::HalClient`), for testing. The real tool is
+//! `chibioctl hal`.
 //!
 //! The client enforces the CLAUDE.md test limits itself, whatever the HAL
 //! allows: heater only with the **test** safety profile active (read from

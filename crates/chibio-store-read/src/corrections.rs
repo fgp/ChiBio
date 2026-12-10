@@ -1,4 +1,4 @@
-//! Clock corrections (docs/STATE.md §6.3; REFACTORING.md §5.5).
+//! Clock corrections (docs/design.md, "Provisional timestamps and clock corrections").
 //!
 //! Timestamps are never rewritten on disk. While a segment is tentative its
 //! records carry `t_tentative: true`; when the clock becomes trusted the

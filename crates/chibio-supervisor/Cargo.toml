@@ -1,6 +1,6 @@
 [package]
 name = "chibio-supervisor"
-description = "Main process of chibio-control.service: spawns/monitors HAL and reactor processes, ControlService, clock trust, experiments (WP 4.2)"
+description = "Main process of chibio-control.service: spawns/monitors HAL and reactor processes, ControlService, clock trust, experiments"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

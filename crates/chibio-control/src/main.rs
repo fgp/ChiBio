@@ -1,5 +1,5 @@
 //! `chibio-reactor --device <id>` — one process per present reactor
-//! (REFACTORING.md §5.3, §5.4; docs/RPC.md).
+//! (docs/design.md, "Reactor process").
 //!
 //! * Connects to the HAL (`HalClient`, lazy reconnect; while the HAL is
 //!   unreachable the run pauses with its state kept and resumes when it is
@@ -123,7 +123,7 @@ fn main() -> anyhow::Result<()> {
     let rt = RpcRuntime::new().context("RPC runtime")?;
     // `info` and `health` are answered from memory by the HAL and polled
     // every 2 s: a short deadline, so three failed polls of a hung HAL pause
-    // the run within ≈ 15 s rather than 3 × 30 s (TIMING-FIX review M2).
+    // the run within ≈ 15 s rather than 3 × 30 s.
     let hal_options = chibio_rpc::client::ClientOptions {
         method_deadlines: [("info", HAL_POLL_DEADLINE), ("health", HAL_POLL_DEADLINE)]
             .into_iter()
@@ -170,8 +170,7 @@ fn main() -> anyhow::Result<()> {
 
     // Wait for a signal; then shut down on a helper thread, bounded: a second
     // signal or `SHUTDOWN_BOUND` ends the wait. Either way the leases are
-    // released (outputs go safe) before the process exits (CONCURRENCY-REVIEW.md
-    // C13).
+    // released (outputs go safe) before the process exits.
     let (mut term, mut int) = rt.handle().block_on(async {
         use tokio::signal::unix::{SignalKind, signal};
         let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");

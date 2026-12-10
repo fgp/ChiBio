@@ -1,7 +1,7 @@
-//! Measurement helper functions (REFACTORING.md §5.4.2; docs/SCRIPTING.md §5):
+//! Measurement helper functions (docs/controlscripts.md, "Measurements (blocking)"):
 //! `measure_spectrum`, `measure_od_raw(n)` (the raw laser reading; the OD
 //! formula lives in the scripts and in [`od_from_raw`]), `measure_fp`. Plain
-//! Rust, no Rhai: the script runtime (WP 3.1) wraps them.
+//! Rust, no Rhai: the script runtime wraps them.
 //!
 //! All of them are atomic HAL `measure_spectrum` calls: they need no lease and
 //! never see another owner's lights (`exclusive_optics` whenever they supply
@@ -12,7 +12,7 @@
 //! * `measure_spectrum` without illumination does *not* set `exclusive_optics`
 //!   (it measures whatever light is on); with illumination it always does.
 //! * `measure_od_raw` returns the mean raw count (and sets `od.raw`); it
-//!   applies no zero (docs/UI-BACKEND.md B2). `measure_od_readings` returns
+//!   applies no zero (docs/controlscripts.md, "od_calibration"). `measure_od_readings` returns
 //!   the single readings (the cycle averages the per-reading ODs, as legacy).
 //! * `measure_fp` defaults to LED level 0.1 (legacy), 255 steps.
 

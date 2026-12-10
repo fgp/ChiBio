@@ -1,4 +1,4 @@
-//! Completion events of timed actions (docs/EVENTS.md §5): tagged
+//! Completion events of timed actions (docs/hal.md, "Timed actions"): tagged
 //! `run_pump` / `pulse` record an `ActionCompletion` when the stop has been
 //! applied; `wait_events` is the long poll. Virtual clock, mock backend.
 

@@ -1,5 +1,5 @@
-//! The HAL server (WP 4.1a): `HalCore` over the real or the simulated
-//! backend, served on the HAL socket (docs/RPC.md).
+//! The HAL server `HalCore` over the real or the simulated
+//! backend, served on the HAL socket (docs/design.md, "Communication").
 //!
 //! [`start_real`] / [`start_sim`] return a [`RunningHal`]; [`RunningHal::stop`]
 //! (also run on drop) performs the shutdown sequence:

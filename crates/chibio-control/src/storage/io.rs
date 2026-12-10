@@ -202,7 +202,7 @@ impl Io {
         self.sync(path)
     }
 
-    /// Atomic single-file write (STATE.md §2): `<path>.tmp`, fsync, rename,
+    /// Atomic single-file write (docs/design.md, "Crash-injection `Io` layer"): `<path>.tmp`, fsync, rename,
     /// fsync directory (four steps).
     pub fn write_atomic(&self, path: &Path, bytes: &[u8]) -> Result<()> {
         let tmp = tmp_path(path);

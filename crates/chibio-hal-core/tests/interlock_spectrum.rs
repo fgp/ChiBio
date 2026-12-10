@@ -1,5 +1,5 @@
 //! Thermal interlock, IR glitch filter and atomic spectrum measurements
-//! (docs/SAFETY.md §3, §5). Every heating test checks the test profile.
+//! (docs/hal.md, "Thermal interlock" and "Atomic measurements"). Every heating test checks the test profile.
 
 mod common;
 

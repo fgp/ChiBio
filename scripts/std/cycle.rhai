@@ -1,5 +1,5 @@
 // std/cycle.rhai -- the experiment cycle (legacy `runExperiment` + `RegulateOD`
-// + `Zigzag` + `MeasureOD` / `MeasureFP`) as ONE script (D17).
+// + `Zigzag` + `MeasureOD` / `MeasureFP`) as ONE script.
 //
 // A cycle every 60 s (`PERIOD`) as a chain of handlers (there is no sleep:
 // a handler's writes take effect when it returns, so each wait ends a
@@ -37,7 +37,7 @@
 // Normally (turbidostat: pump-out ≤ 16 s) the cycle starts every 60 s, as in
 // legacy.
 //
-// Events (docs/EVENTS.md; others subscribe with on(event("cycle.<name>"), ..)):
+// Events (docs/controlscripts.md, "Events and handlers"; others subscribe with on(event("cycle.<name>"), ..)):
 //   cycle.started     the stirrer goes off for settling and measuring
 //   cycle.measured    measurement and regulation done; cycle.od, cycle.fp*,
 //                     cycle.growth_rate and cycle.cycles are this cycle's
@@ -48,7 +48,7 @@
 //
 // Activation: refused ("OD not calibrated in this experiment: run the
 // calibration first") unless `od_calibration.calibrated` (the `std/od_calibration`
-// script must be loaded; docs/UI-BACKEND.md B2). There is no `enabled`
+// script must be loaded). There is no `enabled`
 // option: switching the script on and off is the activation.
 //
 // Options (user parameters; the legacy UI controls):

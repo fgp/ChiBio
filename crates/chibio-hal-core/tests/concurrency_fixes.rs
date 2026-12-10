@@ -1,8 +1,7 @@
-//! Regression tests for the HAL findings of docs/CONCURRENCY-REVIEW.md:
-//! C4 (requests that timed out must not act later), C10 (no further select of
-//! a jammed slot), C11 (pause: no record steps, no all-off without a write),
-//! C16 (quarantine checked when a job runs, all-off sees the jam, shutdown
-//! flag first).
+//! Regression tests for HAL concurrency findings:
+//! requests that timed out must not act later; no further select of a jammed
+//! slot; pause: no record steps, no all-off without a write; quarantine checked
+//! when a job runs, all-off sees the jam, shutdown flag first.
 //!
 //! Timings are generous; assertions are about order and counts.
 
@@ -34,7 +33,7 @@ fn log_len(r: &Rig) -> usize {
 }
 
 // ---------------------------------------------------------------------------
-// C4
+// Requests that timed out must not act later
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -76,7 +75,7 @@ fn c4_pump_stop_is_never_dropped_for_an_expired_request_deadline() {
 }
 
 // ---------------------------------------------------------------------------
-// C10
+// No further select of a jammed slot
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -128,7 +127,7 @@ fn c10_measure_spectrum_does_not_restore_on_a_jammed_slot() {
 }
 
 // ---------------------------------------------------------------------------
-// C11
+// Pause: no record steps, no all-off without a write
 // ---------------------------------------------------------------------------
 
 /// A heater write that is still in flight (and keeps the executor busy for
@@ -182,7 +181,7 @@ fn c11_all_off_during_the_pause_does_not_claim_success() {
 }
 
 // ---------------------------------------------------------------------------
-// C16
+// Quarantine checked when a job runs, all-off sees the jam
 // ---------------------------------------------------------------------------
 
 #[test]

@@ -202,7 +202,7 @@ impl SupervisorDb {
     }
 
     /// Newest `last_commit_wall` over every device's checkpoints (clock
-    /// trust check, REFACTORING.md §5.5).
+    /// trust check, docs/design.md, "Clock trust").
     pub fn newest_commit_wall(&self) -> Result<Option<EpochMs>> {
         newest_commit_wall(&self.conn)
     }

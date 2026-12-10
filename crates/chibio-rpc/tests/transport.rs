@@ -449,7 +449,7 @@ fn socket_dir_resolution() {
 }
 
 // ---------------------------------------------------------------------------
-// CONCURRENCY-REVIEW.md C4: requests that nobody waits for any more
+// Requests that nobody waits for any more
 // ---------------------------------------------------------------------------
 
 /// A HAL server on a runtime whose blocking pool has a single thread, so a
@@ -538,7 +538,7 @@ fn safety_requests_do_not_wait_for_the_blocking_pool() {
 
 #[test]
 fn off_writes_queued_past_their_deadline_still_run() {
-    // CONC-FIX review M1: heater off (`set_outputs` with all levels 0) and a
+    // Heater off (`set_outputs` with all levels 0) and a
     // pump stop (`run_pump` with duration 0) are safety operations.
     let h = Harness::new();
     let hal = FakeHal::new();

@@ -1,4 +1,4 @@
-//! CSV export (docs/STATE.md §10; `ControlService::export_csv`).
+//! CSV export (docs/design.md, "CSV export"; `ControlService::export_csv`).
 //!
 //! One file per device, `<experiment>/export/<label>.csv`, written atomically;
 //! rows are the `sample` records with clock corrections applied. The exporter
@@ -6,7 +6,7 @@
 //! read per device, safe while the reactors write), so the supervisor can
 //! run it.
 //!
-//! `export/notes.txt` holds the experiment's notes (docs/UI-BACKEND.md B7).
+//! `export/notes.txt` holds the experiment's notes (docs/design.md, "CSV export").
 //!
 //! Decisions: if two devices end up with the same file label (equal readable
 //! names), the later ones get `-<device id>` appended; a device without any

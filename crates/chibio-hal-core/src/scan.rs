@@ -1,4 +1,4 @@
-//! Scanning and routing (docs/SAFETY.md §6.3, REFACTORING.md §3.8).
+//! Scanning and routing (docs/hal.md, "Scan"; docs/design.md, "Reactor identity").
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -25,7 +25,7 @@ pub(crate) struct ScanReq {
     /// after the watchdog resumed).
     pub ignore_pause: bool,
     /// Trust the first probe: a Ready reactor that answers "empty" is
-    /// declared gone at once. Otherwise (the default, TIMING-REVIEW.md T16/K5)
+    /// declared gone at once. Otherwise (the default)
     /// it must stay silent for `scan_confirm_probes` more probes spaced
     /// `scan_confirm_delay` apart, so one bad millisecond during the
     /// periodic scan cannot pause a running reactor. The jam path (`BusJam`)
@@ -116,7 +116,7 @@ impl<B: Backend> Inner<B> {
                 }
                 Ok(os) => {
                     // The guard clears `st.scan` even if `do_scan` unwinds
-                    // (REVIEW.md B19): else every later scan would join a
+                    // else every later scan would join a
                     // scan that never ends.
                     let guard = ScanGuard { inner: self, os };
                     let r = self.do_scan(&req);
@@ -148,7 +148,7 @@ impl<B: Backend> Inner<B> {
         // 1. Probe in parallel on the executors.
         let mut results = self.probe_slots(&targets)?;
         // 1b. A Ready reactor that did not answer is probed again after a
-        // short delay before it is declared gone (TIMING-REVIEW.md T16, K5).
+        // short delay before it is declared gone.
         // Whatever answers later replaces the first result; only silence on
         // every probe leaves it `Empty`.
         if !req.immediate {
@@ -219,7 +219,7 @@ impl<B: Backend> Inner<B> {
                     Probe::Id(id) => {
                         // Identified again, but its init may still fail
                         // (jam again): only a successful init confirms the
-                        // off (CONCURRENCY-REVIEW.md C2).
+                        // off.
                         st.keep_hot_unconfirmed(s, now);
                         found.entry(id).or_default().push(s)
                     }
@@ -312,7 +312,7 @@ impl<B: Backend> Inner<B> {
             // Devices no longer found → Absent (leases kept until they
             // expire). A probe can miss a powered reactor (NACKs, a dead ID
             // chip): hazardous outputs need a confirmed off, else a power
-            // cycle (docs/SAFETY.md §6.7).
+            // cycle (docs/hal.md, "Dropped output bookkeeping needs a confirmed off").
             let mut gone = Vec::new();
             for d in st.devices.values_mut() {
                 if let Some(s) = d.slot {
@@ -400,8 +400,7 @@ impl<B: Backend> Inner<B> {
                     self.submit_slot(s, "probe", false, move |inner, sb| {
                         // A job ahead of this one may have jammed the slot
                         // since the scan chose it: do not select it again
-                        // unless this probe was meant for a quarantined slot
-                        // (CONCURRENCY-REVIEW.md C16).
+                        // unless this probe was meant for a quarantined slot.
                         if !was_jammed && inner.slot_jammed(s) {
                             return Ok(Probe::Jam("quarantined while the probe was queued".into()));
                         }
@@ -429,7 +428,7 @@ impl<B: Backend> Inner<B> {
     fn all_off_job(self: &Arc<Self>, slot: Slot) -> Arc<OneShot<HalResult<()>>> {
         // The caller marked a hazardous slot `unconfirmed_off` already.
         self.submit_slot(slot, "all_off", true, move |inner, sb| {
-            // Not a quarantined slot (C16); the jam path covers it.
+            // Not a quarantined slot; the jam path covers it.
             if inner.slot_jammed(slot) {
                 return Ok(());
             }

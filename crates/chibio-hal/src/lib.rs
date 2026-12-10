@@ -1,6 +1,6 @@
-//! `chibio-hal`: the real hardware backend (WP 2.2) — Linux I2C and GPIO,
+//! `chibio-hal`: the real hardware backend — Linux I2C and GPIO,
 //! the multiplexed bus with jam detection, the chip drivers, and `FakeBus`
-//! for host tests. The HAL server (core + RPC) is wired in WP 4.1.
+//! for host tests. The HAL server (core + RPC) is in `server`.
 //!
 //! | Module | Contents |
 //! |---|---|

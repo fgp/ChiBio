@@ -1,4 +1,4 @@
-//! Full-stack tests (REFACTORING.md §7, WP 4.2 "Done"): the real binaries
+//! Full-stack tests (docs/design.md, "Testing"): the real binaries
 //! (`chibio-supervisor`, `chibio-hal --backend sim`, `chibio-reactor`) as
 //! separate processes in a temporary socket and data directory, driven over
 //! RPC like the web service or `chibioctl` would.
@@ -488,7 +488,7 @@ fn kill_tests() {
         running(&r0).then_some(())
     });
     // The active set and the calibration go into the checkpoint with the
-    // periodic 60 s commit (docs/UI-BACKEND.md B1.2: none at an activation), so
+    // periodic 60 s commit (none at an activation), so
     // depending on the timing the respawned process resumes with them or
     // knows none: what is not active (or not calibrated) is brought back by
     // the user, as here.
@@ -594,7 +594,7 @@ fn kill_tests() {
     probe_advances(&r0, 2, "M0's probe after the clean restart");
     assert!(n_before > 0);
 
-    // --- history (B9): a running reactor answers through the supervisor ---
+    // --- history: a running reactor answers through the supervisor ---
     let hq = chibio_api::control::HistoryQuery { names: vec!["probe.n".into()], max_points: 50, ..Default::default() };
     let live = sup.experiment_history(None, &m0, hq.clone()).unwrap();
     let live_n: u32 = live.series[0].points.iter().map(|p| p.n).sum();
@@ -728,7 +728,7 @@ fn clock_trust_and_pointer_repair() {
         ControlError::ExperimentActive { .. }
     ));
 
-    // Notes of the current experiment (B7); they survive the restart below.
+    // Notes of the current experiment; they survive the restart below.
     let n = sup.set_experiment_notes(None, "first notes".into()).unwrap();
     assert!(n.current);
     assert_eq!(n.file.notes, "first notes");

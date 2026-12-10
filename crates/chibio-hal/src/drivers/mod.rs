@@ -1,4 +1,4 @@
-//! Chip drivers (REFACTORING.md §5.2.7). Register sequences follow the
+//! Chip drivers (docs/hal.md, "The real backend"). Register sequences follow the
 //! legacy `app.py` (golden traces in `tests/fixtures/golden/`); intended
 //! differences are documented per driver.
 //!

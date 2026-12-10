@@ -1,4 +1,4 @@
-// Dashboard tab: key values and live charts (D1, D5).
+// Dashboard tab: key values and live charts.
 
 import { html, useState, useEffect, useMemo, useRef } from '../lib.js';
 import { get, describe } from '../api.js';
@@ -34,7 +34,7 @@ const NAMES = [...new Set(CHARTS.flatMap((c) => c.series.flatMap((x) => x.names)
 const RANGES = [['1h', 'Last hour', 3600], ['6h', 'Last 6 h', 6 * 3600], ['24h', 'Last 24 h', 24 * 3600], ['all', 'Whole run', Infinity]];
 
 /** Rows (t in hours): the history's bucket means, then the live updates
- *  after its `last_seq` (UI-BACKEND.md B9). */
+ *  after its `last_seq`. */
 function buildRows(hist, updates, from, to) {
   const byT = new Map();
   for (const s of hist.series) {

@@ -1,5 +1,5 @@
 //! The real backend: [`Backend`] / [`SlotBackend`] over the multiplexed bus
-//! and the GPIOs (chibio_api::backend; REFACTORING.md §5.2).
+//! and the GPIOs (chibio_api::backend; docs/hal.md, "Backends and drivers").
 //!
 //! Construct it with [`RealBackend::open_linux`] on the device, or with
 //! [`RealBackend::new`] over any [`I2cBus`] (e.g. [`crate::fake::FakeBus`]).

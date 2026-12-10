@@ -1,5 +1,5 @@
 //! tarpc service definitions: the sync traits of `chibio-api`, 1:1, with owned
-//! arguments (docs/RPC.md).
+//! arguments (docs/design.md, "Communication").
 
 // The generated client / server methods add `self` and a context to every
 // service method's arguments.

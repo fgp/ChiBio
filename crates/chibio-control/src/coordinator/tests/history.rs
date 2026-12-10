@@ -1,4 +1,4 @@
-//! Variable history (docs/UI-BACKEND.md B9): database plus uncommitted tail,
+//! Variable history (docs/design.md, "Variable history and live updates"): database plus uncommitted tail,
 //! downsampling, ended experiments, live updates.
 
 use super::*;

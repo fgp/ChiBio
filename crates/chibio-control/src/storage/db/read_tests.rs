@@ -1,4 +1,4 @@
-//! Tests of the filtered and backward record queries (docs/UI-BACKEND.md B6).
+//! Tests of the filtered and backward record queries (docs/design.md, "Records").
 
 use chibio_api::control::RecordFilter;
 use chibio_api::data::{Record, RecordBody};

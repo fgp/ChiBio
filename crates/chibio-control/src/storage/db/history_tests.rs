@@ -1,5 +1,5 @@
 //! Tests of the long-range history reader (`chibio_store_read::history_range`,
-//! docs/UI-BACKEND.md B4) against databases written by the real writers.
+//! docs/design.md, "Readers") against databases written by the real writers.
 
 use std::time::Duration;
 

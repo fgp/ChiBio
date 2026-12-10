@@ -24,7 +24,7 @@ pub enum I2cOp {
 }
 
 /// How a transfer failed. The classification drives the bus fault model
-/// (REFACTORING.md §5.2.4, docs/SAFETY.md §6).
+/// (docs/hal.md, "Faults and recovery").
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum I2cError {
     /// The address (or a data byte) was not acknowledged (`ENXIO`,

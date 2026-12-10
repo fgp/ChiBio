@@ -1,5 +1,5 @@
 //! Mapping of transport-level failures to the domain error enums
-//! (docs/RPC.md §4). Domain errors travel inside the response and are never
+//! (docs/design.md, "Errors"). Domain errors travel inside the response and are never
 //! touched.
 
 use chibio_api::control::ControlError;

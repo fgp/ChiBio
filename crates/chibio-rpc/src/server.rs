@@ -1,4 +1,4 @@
-//! Serving the sync traits over tarpc (docs/RPC.md §2).
+//! Serving the sync traits over tarpc (docs/design.md, "Transport").
 //!
 //! The implementations are blocking (`Arc<dyn Controller>` etc.). Every
 //! handler runs the implementation through `tokio::task::spawn_blocking`, so
@@ -12,7 +12,7 @@
 //!   passed before it started (nothing queues up behind a stuck executor);
 //! * `Mutate` (actuators, leases, scans: operations a client would repeat
 //!   after a `Timeout`): the same, so a request the client has given up on
-//!   cannot act later (CONCURRENCY-REVIEW.md C4). The deadline is also made
+//!   cannot act later. The deadline is also made
 //!   available to the implementation ([`chibio_api::clock::request_deadline`])
 //!   so it can drop the request from its own queues;
 //! * `Always` (the control/supervisor lifecycle operations): never
@@ -20,7 +20,7 @@
 //! * `Safety` (HAL all-off, pump stops, release, force-release): like
 //!   `Always`, and run on a thread of their own instead of the blocking pool,
 //!   so threads parked behind a stuck executor cannot keep an all-off from
-//!   starting (CONCURRENCY-REVIEW.md C4).
+//!   starting.
 
 use std::any::Any;
 use std::panic::AssertUnwindSafe;
@@ -47,7 +47,7 @@ use tokio::sync::watch;
 use crate::error::RpcErrorKind;
 use crate::service::{HalService, ReactorService, SupervisorService};
 
-/// Maximum requests in flight per connection (docs/RPC.md §2).
+/// Maximum requests in flight per connection (docs/design.md, "Transport").
 pub const MAX_IN_FLIGHT_PER_CHANNEL: usize = 32;
 
 fn panic_message(p: Box<dyn Any + Send>) -> String {
@@ -200,7 +200,7 @@ impl HalService for HalServer {
         ttl: Option<std::time::Duration>,
     ) -> HalResult<()> {
         // Switching outputs off is a safety operation: never dropped for an
-        // expired deadline (CONC-FIX review M1). Anything that switches
+        // expired deadline. Anything that switches
         // something on may be repeated by the client, so it is.
         let run = if levels.iter().all(|l| l.level == 0.0) { Run::Safety } else { Run::Mutate };
         blocking(&ctx, run, move || self.controller.reactor(&device).set_outputs(lease, &levels, ttl)).await
@@ -215,7 +215,7 @@ impl HalService for HalServer {
         duration: std::time::Duration,
         tag: Option<ActionTag>,
     ) -> HalResult<()> {
-        // `run_pump(.., 0)` stops the pump: a safety operation (M1).
+        // `run_pump(.., 0)` stops the pump: a safety operation.
         let run = if duration.is_zero() { Run::Safety } else { Run::Mutate };
         blocking(&ctx, run, move || self.controller.reactor(&device).run_pump(lease, pump, direction, duration, tag)).await
     }

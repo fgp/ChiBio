@@ -1,8 +1,8 @@
-//! Time events of one script (docs/SCRIPTING.md §3; REFACTORING.md §5.4.4):
+//! Time events of one script (docs/controlscripts.md, "Events and handlers"):
 //! `every` timers on a `t0 + k·p` grid, `after` one-shots, the missed-run
 //! rule and the `ev` values. All times are experiment time (seconds).
 //!
-//! Named events delivered to this script (docs/EVENTS.md) queue here too, as
+//! Named events delivered to this script (docs/controlscripts.md, "Event sources") queue here too, as
 //! one-shots due at the event's time and tagged with its name, so timers and
 //! events run in one time order and persist the same way.
 
@@ -139,7 +139,7 @@ impl Timers {
         let prev = self.last_run.insert(t.handler.clone(), now);
         let dt_reliable = !self.unreliable.remove(&t.handler);
         if !dt_reliable {
-            // The gap is unknown: it is assumed to be zero (§5.5).
+            // The gap is unknown: it is assumed to be zero (docs/design.md, "Clock trust").
             missed = 0;
         }
         Fire {
@@ -155,7 +155,7 @@ impl Timers {
         }
     }
 
-    /// Shifts every time by `g` seconds (clock confirmation, §5.5).
+    /// Shifts every time by `g` seconds (clock confirmation, docs/design.md, "Clock trust").
     pub fn shift(&mut self, g: f64) {
         for t in &mut self.timers {
             t.next_due += g;

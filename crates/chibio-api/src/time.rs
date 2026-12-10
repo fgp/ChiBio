@@ -1,4 +1,4 @@
-//! Clock trust (REFACTORING.md §5.5; docs/STATE.md).
+//! Clock trust (docs/design.md, "Clock trust").
 
 use chibio_clock::EpochMs;
 use serde::{Deserialize, Serialize};
@@ -60,7 +60,7 @@ pub struct TimeStatus {
 
 /// Formats `t` as `YYYY-MM-DDTHH-MM-SS` (UTC, dashes instead of colons, so it
 /// is safe in file names and sorts chronologically). Used for experiment
-/// folder names (docs/STATE.md).
+/// folder names (docs/design.md, "Storage layout on disk").
 pub fn folder_timestamp(t: EpochMs) -> String {
     let secs = t.0.div_euclid(1000);
     let days = secs.div_euclid(86_400);

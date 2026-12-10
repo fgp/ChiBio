@@ -1,6 +1,6 @@
 [package]
 name = "chibio-hal-core"
-description = "Backend-independent HAL: routing, executors, leases/TTL, thermal interlock, actuator envelope, fault state machine, watchdog policy (WP 2.2)"
+description = "Backend-independent HAL: routing, executors, leases/TTL, thermal interlock, actuator envelope, fault state machine, watchdog policy"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

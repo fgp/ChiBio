@@ -1,4 +1,5 @@
-//! The script library and the configuration checks (docs/UI-BACKEND.md B5):
+//! The script library and the configuration checks (docs/controlscripts.md,
+//! "describe, needs and the script library"):
 //! `ReactorControl::library` and `validate_config`, and the checks `join`
 //! runs before it attaches anything. All of it loads scripts only (top
 //! level, no side effects): nothing is attached, no hardware is touched, and
@@ -144,7 +145,7 @@ impl Inner {
         Ok(out)
     }
 
-    /// The checks of `join` and `validate_config` (docs/UI-BACKEND.md B5):
+    /// The checks of `join` and `validate_config`:
     ///
     /// Errors (a join is refused):
     /// * no scripts; a name used twice; a script that cannot be read or does

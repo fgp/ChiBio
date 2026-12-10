@@ -1,9 +1,9 @@
 //! Read-only access to experiment databases (`experiment.sqlite`,
-//! docs/STATE.md).
+//! docs/design.md, "Experiments and data").
 //!
 //! The read code that the CSV export and the reactor's record queries use,
 //! in a crate of its own so that `chibio-web` can open experiment databases
-//! without linking the control runtime (docs/UI-BACKEND.md B4). The write side
+//! without linking the control runtime (docs/design.md, "Readers"). The write side
 //! (`SupervisorDb`, `ReactorDb`, the schema) stays in `chibio-control`.
 //!
 //! | Item | Content |
@@ -13,7 +13,7 @@
 //! | [`checkpoint`] | the stored controller checkpoint (compressed JSON, one row per device): [`read_checkpoint`] |
 //! | [`history`] | [`history_range`]: downsampled min/max/mean per bucket over a `t_exp` range |
 //!
-//! # Reader rules (docs/STATE.md §14)
+//! # Reader rules (docs/design.md, "Readers")
 //! A reader must never hold up the writers or let the WAL grow: every query
 //! is materialised before the next starts (no transaction stays open between
 //! statements, nothing is streamed from a cursor), long queries run in bounded

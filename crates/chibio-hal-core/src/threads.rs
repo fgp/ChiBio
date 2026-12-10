@@ -185,7 +185,7 @@ impl<B: Backend> Inner<B> {
                 }
             }
 
-            // Controlled power cycle (docs/SAFETY.md §6.5).
+            // Controlled power cycle (docs/hal.md, "Jammed slot").
             self.powercycle_tick(now);
 
             // After the watchdog was stopped, every reactor lost power: once
@@ -343,7 +343,7 @@ impl<B: Backend> Inner<B> {
     }
 
     // -----------------------------------------------------------------
-    // Watchdog thread (§5.2.6)
+    // Watchdog thread
     // -----------------------------------------------------------------
 
     pub(crate) fn watchdog_loop(self: Arc<Self>) {

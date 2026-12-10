@@ -1,5 +1,5 @@
 //! `chibio-supervisor` — the main process of `chibio-control.service`
-//! (REFACTORING.md §5.3, WP 4.2). It does no hardware work itself.
+//! (docs/design.md, "Supervisor"). It does no hardware work itself.
 //!
 //! Start-up: clock trust → current experiment (pointer repaired before any
 //! reactor reads it) → serve `ControlService` on `<socket-dir>/control.sock`
@@ -176,7 +176,7 @@ fn main() -> anyhow::Result<()> {
         max_backoff: secs(args.max_backoff),
         // Longer than the reactor's own bounded shutdown (25 s,
         // chibio-control main.rs `SHUTDOWN_BOUND`), so a restart lets it
-        // finish its final checkpoint and release (CONC-FIX review M3); the
+        // finish its final checkpoint and release; the
         // same 30 s as the supervisor's own shutdown.
         stop_grace: Duration::from_secs(30),
     };

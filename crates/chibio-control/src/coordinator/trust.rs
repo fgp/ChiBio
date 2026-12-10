@@ -1,5 +1,5 @@
 //! Where the reactor process learns whether the wall clock can be trusted
-//! (REFACTORING.md §5.5). The supervisor owns the trust state; the reactor
+//! (docs/design.md, "Clock trust"). The supervisor owns the trust state; the reactor
 //! asks it (`ControlService::time_status`) and falls back to reading
 //! systemd-timesyncd's flag file itself when the supervisor is unreachable.
 //!

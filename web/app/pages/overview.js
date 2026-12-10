@@ -1,4 +1,4 @@
-// Overview page (O1–O3): one card per reactor, banners for problems, a summary.
+// Overview page: one card per reactor, banners for problems, a summary.
 import { html } from '../lib.js';
 import { reactorList, experiment, val, health } from '../store.js';
 import { Badge, Banner, Metric } from '../ui.js';

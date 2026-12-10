@@ -67,7 +67,7 @@ pub struct RunConfig {
 
 
 /// A segment of a device's stream with its clock correction state
-/// (STATE.md §4, §6.3).
+/// (docs/design.md, "Experiment time and segments").
 #[derive(Clone, Debug, PartialEq)]
 pub struct SegmentInfo {
     pub segment: u32,

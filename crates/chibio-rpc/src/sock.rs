@@ -1,4 +1,4 @@
-//! Binding server sockets (docs/RPC.md §1): create the directory (mode 0700),
+//! Binding server sockets (docs/design.md, "Services and sockets"): create the directory (mode 0700),
 //! refuse to start if another instance answers on the socket, remove stale
 //! socket files, restrict permissions.
 

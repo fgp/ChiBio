@@ -1,5 +1,4 @@
-//! Overhead measurements (WP 0.3 leftovers; results in REFACTORING.md
-//! §5.4.10). Ignored by default; run with
+//! Overhead measurements Ignored by default; run with
 //! `cargo test -p chibio-control --release --lib bench -- --ignored --nocapture`
 //! (or on the device through `deploy/device-test.sh`).
 

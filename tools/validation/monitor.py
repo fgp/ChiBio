@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent heater watchdog for device validation runs (WP 6.1; runs ON the device).
+"""Independent heater watchdog for device validation runs (runs ON the device).
 
 Every 15 s: read IR/internal/external of the given slots through the HAL
 (`chibioctl hal temps`) and the heater output (`chibioctl hal devices`).

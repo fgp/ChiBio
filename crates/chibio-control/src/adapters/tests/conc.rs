@@ -1,8 +1,8 @@
-//! Concurrency review (docs/CONCURRENCY-REVIEW.md): C8, C9, C17 (`temp.age`).
+//! Concurrency regressions of the raw adapters (including `temp.age`).
 
 use super::*;
 
-/// C8: one re-initialisation reported by several threads in the wrong order
+/// One re-initialisation reported by several threads in the wrong order
 /// (6, then a stale 5, then 6 again) re-applies once and doses once.
 #[test]
 fn out_of_order_boot_epoch_reports_reapply_once() {
@@ -35,7 +35,7 @@ fn out_of_order_boot_epoch_reports_reapply_once() {
     assert!(!outs(&h.step()).is_empty(), "later bumps are seen again");
 }
 
-/// C9: a release whose outcome is unknown is retried; the output does not
+/// A release whose outcome is unknown is retried; the output does not
 /// stay on until the lease expires.
 #[test]
 fn failed_release_is_retried() {
@@ -66,7 +66,7 @@ fn failed_release_is_retried() {
     assert_eq!(count(&h.step(), |c| matches!(c, Call::Release { .. })), 0);
 }
 
-/// C9: the retries are bounded.
+/// The retries are bounded.
 #[test]
 fn release_retries_are_bounded() {
     let h = harness();
@@ -90,7 +90,7 @@ fn release_retries_are_bounded() {
     assert_eq!(releases, MAX_RELEASE_ATTEMPTS as usize);
 }
 
-/// C17: `temp.age` written by the adapter step and by an on-demand reading
+/// `temp.age` written by the adapter step and by an on-demand reading
 /// never ends up stale-high: the store always agrees with the sampler. (A
 /// stress test: it can only fail, not be forced to.)
 #[test]

@@ -1,4 +1,4 @@
-// System page (S1–S6): HAL health, slots, processes, clock, actions, versions.
+// System page: HAL health, slots, processes, clock, actions, versions.
 import { html, useState } from '../lib.js';
 import { health, healthError, reactorList, deviceNow } from '../store.js';
 import { Action, Badge, Banner, Card, KV, useTicker } from '../ui.js';

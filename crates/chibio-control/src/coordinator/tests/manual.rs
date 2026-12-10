@@ -1,4 +1,4 @@
-//! Manual-control sessions (docs/UI-BACKEND.md B8): ownership between
+//! Manual-control sessions (docs/design.md, "Manual control"): ownership between
 //! sessions and scripts, expiry, release, restart.
 
 use super::*;

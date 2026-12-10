@@ -8,7 +8,7 @@ fn n(c: &Coordinator) -> i64 {
     c.store().get("probe.n").unwrap().as_f64().unwrap() as i64
 }
 
-/// ARCH §6.3: deactivate and activate again within one cycle must neither
+/// Deactivate and activate again within one cycle must neither
 /// duplicate the handler threads nor lose a run.
 #[test]
 fn deactivate_activate_within_one_cycle() {

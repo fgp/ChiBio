@@ -1,5 +1,5 @@
-//! The backend abstraction under `chibio-hal-core` (REFACTORING.md §5.2.3a,
-//! §5.2.8; docs/SAFETY.md).
+//! The backend abstraction under `chibio-hal-core` (docs/hal.md, "Backends and
+//! drivers").
 //!
 //! `chibio-hal-core` contains **one** implementation of everything above the
 //! chips, generic over a [`Backend`]:
@@ -267,7 +267,7 @@ pub trait SlotBackend: Send + 'static {
     /// (legacy `GetLight`), then returns the error. ≤ ≈ 1 s per attempt.
     fn read_spectrum(&mut self, shot: &SpectrumShot) -> Result<ShotResult, BackendError>;
 
-    /// **Emergency off for a jammed slot** (docs/SAFETY.md §6.5): ONE
+    /// **Emergency off for a jammed slot** (docs/hal.md, "Jammed slot"): ONE
     /// select–write–deselect burst, a single attempt, **no read-back and no
     /// retries** (the core calls [`Backend::recover_bus`] right afterwards,
     /// whatever the outcome): select this slot and switch the reactor

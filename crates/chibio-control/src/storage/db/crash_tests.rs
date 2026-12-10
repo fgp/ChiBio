@@ -1,4 +1,4 @@
-//! Crash tests (SQLITE-STORAGE-PLAN.md §9): several writer processes (three
+//! Crash tests: several writer processes (three
 //! reactors and a supervisor) work on one database; the parent kills them at
 //! random with SIGKILL, restarts them, and after every kill checks
 //! `integrity_check` and the invariants:

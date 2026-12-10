@@ -1,4 +1,4 @@
-//! Actuation timing (docs/SAFETY.md §2): pump stops and stirrer spin-up steps
+//! Actuation timing (docs/hal.md, "Timed actions"): pump stops and stirrer spin-up steps
 //! happen at their deadline, not at the next 250 ms safety tick, also while a
 //! long measurement runs on the same slot. Virtual clock, default
 //! configuration (`safety_tick` = 250 ms), mock backend with a call log

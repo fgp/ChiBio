@@ -1,14 +1,14 @@
 # Chi.Bio OS: the control stack (supervisor -> chibio-hal + one chibio-reactor
-# per device). Install to /etc/systemd/system/ (see docs/DEPLOYMENT.md).
+# per device). Install to /etc/systemd/system/ (see docs/usermanual.md, "System setup notes").
 #
 # * No --hal-config: the HAL runs the TEST safety profile (35 °C set-point cap,
 #   36 °C cut-off). The production profile is a separate, deliberate step
-#   (docs/DEPLOYMENT.md), not part of this unit.
+#   (docs/hal.md, "Safety profiles and actuator envelope"), not part of this unit.
 # * KillMode=process: only the supervisor gets the stop signal. It stops its
 #   children itself in order (reactors: final checkpoint; then the HAL:
 #   all-off, watchdog stop). If the supervisor crashes, systemd restarts it and
 #   the new supervisor ADOPTS the still-running HAL and reactor processes
-#   (REFACTORING.md §5.3); their sockets must survive, hence
+#   (docs/design.md, "Supervisor"); their sockets must survive, hence
 #   RuntimeDirectoryPreserve=yes.
 # * Conflicts=chibio.service: the legacy stack and this one must never drive
 #   the I2C bus at the same time (starting one stops the other).

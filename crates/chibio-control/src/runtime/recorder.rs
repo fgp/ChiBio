@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use chibio_api::control::HandlerRun;
 use chibio_api::vars::Value;
 
-/// Receives what scripts and the runtime produce (docs/STATE.md "Records").
+/// Receives what scripts and the runtime produce (docs/design.md, "Records").
 ///
 /// Called from script threads (and the runtime's monitor thread). Must be
 /// quick and must not block on a script (it may buffer).

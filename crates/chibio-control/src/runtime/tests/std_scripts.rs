@@ -1,4 +1,4 @@
-//! Tests of the standard script library `scripts/std/` (WP 3.3):
+//! Tests of the standard script library `scripts/std/`:
 //!
 //! 1. **Characterisation**: the pure functions of the scripts
 //!    (`thermostat_step`, `regulate_od`, `zigzag_step`) are called through
@@ -1012,7 +1012,7 @@ fn thermostat_flies_blind_while_the_ir_thermometer_fails() {
     use chibio_sim::{FailKind, SensorFault};
     let s = sim(PhysicsParams::default(), 0.05, 13);
     // pump1 doses (rate 0.02, as `cycle` would set it), so the MPC term is
-    // positive; blind runs must not use it (review A3).
+    // positive; blind runs must not use it.
     s.start(
         &["thermostat"],
         &[("thermostat.target", Value::Float(34.0)), ("pump1.rate", Value::Float(0.02))],
@@ -1081,7 +1081,7 @@ fn thermostat_flies_blind_while_the_ir_thermometer_fails() {
     s.finish();
 }
 
-/// `pulse` / `pump_run` (SCRIPTING.md §5.1) on the simulated HAL: HAL-timed,
+/// `pulse` / `pump_run` (docs/controlscripts.md, "Timed actions") on the simulated HAL: HAL-timed,
 /// a `done` event when they end, a warning if one ended early, and errors.
 #[test]
 fn timed_actions_report_their_end() {
@@ -1258,7 +1258,7 @@ fn a_pause_just_before_a_cycle_start_starts_the_cycle_once() {
 }
 
 // ---------------------------------------------------------------------------
-// OD calibration (docs/UI-BACKEND.md B2) and `thermostat.thermalized`
+// OD calibration (docs/controlscripts.md, "od_calibration") and `thermostat.thermalized`
 // ---------------------------------------------------------------------------
 
 use crate::adapters::measure::od_from_raw;

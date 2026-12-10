@@ -1,5 +1,5 @@
 // std/od_calibration.rhai -- the OD calibration of an experiment, as a script
-// (docs/UI-BACKEND.md B2; replaces the legacy `CalibrateOD` action).
+// (replaces the legacy `CalibrateOD` action).
 //
 // The user fills the vial with a medium of known OD (`true_od`, 0 for a
 // blank), sets the thermostat to the culture temperature, and activates this

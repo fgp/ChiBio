@@ -1,5 +1,5 @@
-// Setup tab (docs/UI-REDESIGN.md §3.4): choose the scripts a reactor runs in
-// the experiment and add it (once per experiment, UI-BACKEND.md B1).
+// Setup tab: choose the scripts a reactor runs in
+// the experiment and add it (once per experiment).
 
 import { html, useState, useEffect } from '../lib.js';
 import { get, post, describe } from '../api.js';

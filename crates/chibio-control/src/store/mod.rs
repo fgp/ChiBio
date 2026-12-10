@@ -1,5 +1,5 @@
-//! The device variable store (WP 2.4; REFACTORING.md §5.4.1, §5.2.3a;
-//! docs/SCRIPTING.md §4).
+//! The device variable store (docs/design.md, "The variable store";
+//! docs/controlscripts.md, "Device variables").
 //!
 //! One [`Store`] per reactor process, shared (as `Arc<Store>`) by script
 //! threads, API threads, the recorder and the raw adapters.
@@ -22,7 +22,7 @@
 //!   write to an unowned raw variable makes the session take the namespace. Changing the owner of a namespace resets its
 //!   `Raw` variables to their defaults (so hardware goes safe and a script
 //!   starts from 0) and keeps `RawConfig` values.
-//! * **Setpoint cap** (§5.2.3a): every variable with
+//! * **Setpoint cap**: every variable with
 //!   `role = temperature_setpoint` has its *effective* `min`/`max` clamped into
 //!   `[safety.min_setpoint_c, safety.max_setpoint_c]`, whatever the declaring
 //!   script says; the declared range is remembered, so a later

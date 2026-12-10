@@ -1,5 +1,4 @@
-//! Persistent storage layer (docs/STATE.md, docs/SQLITE-STORAGE-PLAN.md;
-//! REFACTORING.md §5.4.7, §5.4.8, §5.4.11, §5.5).
+//! Persistent storage layer (docs/design.md, "Experiments and data").
 //!
 //! A pure library: no scripts, no runtime, no threads. The coordinator
 //! decides *what* is stored and *when*; this module knows *how*.
@@ -37,13 +36,13 @@ pub use export::export_csv;
 pub use io::Io;
 pub use layout::Layout;
 
-/// Default data root in production (D7).
+/// Default data root in production.
 pub const DEFAULT_DATA_DIR: &str = "/root/chibio";
 
-/// Intervals (D20, D21). The defaults are the decided values (user,
+/// Intervals. The defaults are the decided values (user,
 /// 2026-12-09, to cut flash writes: the controller checkpoint rides in the
 /// records' commit every minute, the WAL is checkpointed into the database
-/// file every 15 minutes; SQLITE-STORAGE-PLAN.md §16).
+/// file every 15 minutes).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StorageConfig {

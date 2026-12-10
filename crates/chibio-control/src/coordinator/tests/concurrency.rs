@@ -1,4 +1,4 @@
-//! Concurrency review (docs/CONCURRENCY-REVIEW.md): C1, C3, C13, C14, C17.
+//! Concurrency regressions of the coordinator.
 //!
 //! No wall-clock-tight assertions: blocking is shown by ordering (a gate that
 //! the test opens) and generous bounds.
@@ -143,7 +143,7 @@ impl Reactor for GatedReactor {
     }
 }
 
-/// C1: `status()` (the supervisor's liveness poll) and the other API reads do
+/// `status()` (the supervisor's liveness poll) and the other API reads do
 /// not wait for the adapter thread, which sits inside a slow HAL call.
 #[test]
 fn status_does_not_wait_for_a_hal_call() {
@@ -188,9 +188,7 @@ fn status_does_not_wait_for_a_hal_call() {
     rig.crash(c);
 }
 
-// ---- C3 -----------------------------------------------------------------------
-
-/// C3: `stop` while a resume is pending cancels it; the run does not start
+/// `stop` while a resume is pending cancels it; the run does not start
 /// when the device becomes Ready, nor after a restart.
 #[test]
 fn stop_cancels_a_pending_resume() {
@@ -232,9 +230,7 @@ fn stop_cancels_a_pending_resume() {
     assert!(c.host().active_scripts().contains(&"probe".to_string()));
 }
 
-// ---- C13 ----------------------------------------------------------------------
-
-/// C13: a shutdown behind a busy lifecycle lock is bounded, and queued
+/// A shutdown behind a busy lifecycle lock is bounded, and queued
 /// lifecycle calls that run afterwards do nothing (the checkpoint stays
 /// `running`).
 #[test]
@@ -271,7 +267,7 @@ fn shutdown_is_bounded_and_refuses_queued_lifecycle_calls() {
     assert!(running(&c), "the checkpoint still says running");
 }
 
-/// C13: no lifecycle operation acts after the final checkpoint.
+/// No lifecycle operation acts after the final checkpoint.
 #[test]
 fn no_lifecycle_call_after_the_final_checkpoint() {
     let rig = Rig::new();
@@ -297,9 +293,7 @@ fn no_lifecycle_call_after_the_final_checkpoint() {
     assert!(running(&c), "{:?}", c.status().unwrap().run_state);
 }
 
-// ---- C14 ----------------------------------------------------------------------
-
-/// C14: a lifecycle call whose deadline passed while it waited for the lock
+/// A lifecycle call whose deadline passed while it waited for the lock
 /// does nothing when it finally gets it.
 #[test]
 fn expired_lifecycle_calls_do_nothing() {
@@ -327,8 +321,7 @@ fn expired_lifecycle_calls_do_nothing() {
     c.activate_script("probe").unwrap();
     rig.settle();
     assert!(running(&c));
-    // A deactivation is never dropped, however long it waited (CONC-FIX
-    // review M2).
+    // A deactivation is never dropped, however long it waited.
     let guard = c.inner.life.lock().unwrap();
     let res = std::thread::scope(|s| {
         let t = s.spawn(|| ReactorControl::deactivate_all(&*c));
@@ -341,9 +334,7 @@ fn expired_lifecycle_calls_do_nothing() {
     assert!(c.host().active_scripts().is_empty());
 }
 
-// ---- C17 ----------------------------------------------------------------------
-
-/// C17: a reactor process reading the current-experiment pointer never writes
+/// A reactor process reading the current-experiment pointer never writes
 /// it: neither the recovery rewrite nor the deletion for an ended experiment.
 #[test]
 fn reactor_does_not_touch_the_current_pointer() {
@@ -366,7 +357,7 @@ fn reactor_does_not_touch_the_current_pointer() {
     assert!(pointer.exists());
 }
 
-/// C17: a record the writer refuses does not take the rest of the batch with
+/// A record the writer refuses does not take the rest of the batch with
 /// it, and the stream stays in step with the writer.
 #[test]
 fn flush_keeps_the_batch_when_a_record_is_refused() {

@@ -1,4 +1,4 @@
-//! Per-slot executors (REFACTORING.md §5.2.2).
+//! Per-slot executors (docs/hal.md, "Executor").
 //!
 //! One thread per slot owns that slot's [`SlotBackend`] and runs jobs from a
 //! FIFO queue, one at a time, so operations on a reactor are atomic with
@@ -6,7 +6,7 @@
 //! to the **front** of the queue. The thread blocks only through
 //! [`Clock::wait_until`] and registers as a virtual-time participant.
 //!
-//! **Stuck means no progress, not a long job** (TIMING-REVIEW.md T11, K2).
+//! **Stuck means no progress, not a long job**.
 //! The backend handed to jobs is a [`Beat`] wrapper: every backend call that
 //! returns (and is not a jam / mux / timeout symptom) is a heartbeat. The
 //! executor is stuck when a job is running and the last heartbeat (or the job
@@ -18,8 +18,7 @@
 //! may call [`Beat::service_urgent`] at call boundaries: safety passes queued
 //! at the front (pump stops, spin-up steps, safe-offs) then run at once, on
 //! the executor thread, between two backend calls of the long job. Each
-//! backend call stays atomic and no bus lock is held across the boundary
-//! (REFACTORING.md §5.2.2).
+//! backend call stays atomic and no bus lock is held across the boundary.
 //!
 //! A panicking job is caught; its reply is dropped (→ `Unavailable`) and the
 //! executor carries on.

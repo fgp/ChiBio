@@ -1,7 +1,6 @@
 //! The core never drops the bookkeeping of a hazardous output (HEAT, UV,
 //! pump) without a confirmed off; otherwise it escalates to a controlled
-//! power cycle (docs/SAFETY.md §6.7). Regression tests for REVIEW.md
-//! B1, B2, B3, B5.
+//! power cycle (docs/hal.md, "Dropped output bookkeeping needs a confirmed off").
 
 mod common;
 
@@ -38,7 +37,7 @@ fn power_cycles(r: &Rig) -> u32 {
 
 #[test]
 fn reactor_gone_with_heater_on_and_failed_off_is_power_cycled() {
-    // B1: the probe misses a reactor whose chips still drive the heater, and
+    // The probe misses a reactor whose chips still drive the heater, and
     // the all-off cannot reach it either.
     let r = two();
     heat_on(&r, ms(300));
@@ -59,7 +58,7 @@ fn reactor_gone_with_heater_on_and_failed_off_is_power_cycled() {
 
 #[test]
 fn unidentified_reactor_with_heater_on_gets_a_confirmed_all_off() {
-    // B1 variant: the ID chip is dead but the PWM chip answers: the all-off
+    // Variant: the ID chip is dead but the PWM chip answers: the all-off
     // succeeds, so no power cycle is needed.
     let r = two();
     heat_on(&r, ms(300));
@@ -82,7 +81,7 @@ fn reactor_gone_without_hazardous_outputs_needs_no_power_cycle() {
 
 #[test]
 fn fault_with_failed_all_off_is_power_cycled() {
-    // B2: operations keep failing with the heater on; the device faults and
+    // Operations keep failing with the heater on; the device faults and
     // its all-off fails too.
     let r = two();
     heat_on(&r, ms(300));
@@ -108,7 +107,7 @@ fn fault_with_failed_all_off_is_power_cycled() {
 
 #[test]
 fn jam_with_pump_running_is_power_cycled_although_emergency_off_succeeds() {
-    // B5: the emergency off writes only the reactor PWM chip, not the pump
+    // The emergency off writes only the reactor PWM chip, not the pump
     // board, so a running pump needs a power cycle.
     let r = two();
     let rx = r.hal.reactor(&id(ID0));
@@ -132,7 +131,7 @@ fn jam_with_pump_running_is_power_cycled_although_emergency_off_succeeds() {
 
 #[test]
 fn reprobe_of_a_hot_jammed_slot_does_not_cancel_the_power_cycle() {
-    // B3: a hot jammed slot with a failed emergency off has a power cycle
+    // A hot jammed slot with a failed emergency off has a power cycle
     // pending; a re-probe that now finds the slot empty (or unidentified)
     // must not drop it.
     let r = two();
@@ -155,7 +154,7 @@ fn reprobe_of_a_hot_jammed_slot_does_not_cancel_the_power_cycle() {
 
 #[test]
 fn interlock_trip_after_a_slow_heater_write_is_not_undone() {
-    // B6: `set_outputs` checks the interlock, releases the state lock for
+    // `set_outputs` checks the interlock, releases the state lock for
     // the I2C write and records afterwards. Interlock reads run on the same
     // slot executor, so they queue behind the write; the trip that follows
     // (three high reads) must still end with the heater off and locked.
@@ -180,8 +179,7 @@ fn interlock_trip_after_a_slow_heater_write_is_not_undone() {
 
 #[test]
 fn reprobe_that_identifies_a_hot_jammed_slot_whose_init_fails_keeps_the_power_cycle() {
-    // CONCURRENCY-REVIEW.md C2: the re-probe reads the ID, but the init
-    // fails; the pending power cycle must not be dropped.
+    // The re-probe reads the ID, but the init fails; the pending power cycle must not be dropped.
     let r = two();
     heat_on(&r, ms(500));
     r.w().r(Slot::M0).jam = true;
@@ -217,7 +215,7 @@ fn reprobe_that_reinitialises_a_hot_jammed_slot_cancels_the_power_cycle() {
 
 #[test]
 fn all_off_queued_behind_a_job_that_jams_a_hot_slot_escalates() {
-    // CONC-FIX review M4: the admin all-off drops the bookkeeping when it is
+    // The admin all-off drops the bookkeeping when it is
     // submitted; the job ahead of it then jams the slot and the jam path sees
     // nothing on. The skipped all-off must not report success, and the
     // heater that was on must be covered by the power cycle.
@@ -243,7 +241,7 @@ fn all_off_queued_behind_a_job_that_jams_a_hot_slot_escalates() {
 
 #[test]
 fn long_uv_pulse_on_an_unreachable_slot_is_power_cycled_after_the_uv_ttl_cap() {
-    // Review A4: the grace before the controlled power cycle of a pulsed
+    // The grace before the controlled power cycle of a pulsed
     // output was bounded by `max_pulse` (up to 1 h) instead of the output's
     // TTL cap. Here max_uv_ttl is 300 ms and the pulse 50 s: the cycle must
     // come within the cap (not after the pulse's own deadline).
