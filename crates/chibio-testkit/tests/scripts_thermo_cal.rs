@@ -800,3 +800,157 @@ fn th9_restart_during_a_blind_phase_continues_the_decay() {
     }
     check_formula(&good_runs(&s));
 }
+
+// ---------------------------------------------------------------------------
+// TH10: a manual-control session and the thermostat
+// ---------------------------------------------------------------------------
+
+fn manual() -> chibio_api::ids::ManualSession {
+    chibio_api::ids::ManualSession::new("th10-session").unwrap()
+}
+
+fn manual_heater(rig: &InProcRig, duty: f64) -> Result<Value, String> {
+    let name = chibio_api::vars::VarName::new("heater.duty".to_string()).unwrap();
+    rig.coordinator(0).manual_set(&manual(), &name, Value::Float(duty)).map_err(|e| e.to_string())
+}
+
+fn heat_level(rig: &mut InProcRig) -> f64 {
+    rig.observe().unwrap().reactors[0].truth.as_ref().unwrap().level(chibio_api::ids::Output::Heat)
+}
+
+#[test]
+fn th10_manual_control_and_the_thermostat_never_drive_the_heater_together() {
+    let base = thermo("th10-a", 30.0).run_for(mins(3.0));
+    let mut rig = InProcRig::for_scenario(&base);
+    base.run(&mut rig).assert_ok();
+
+    // 1. the thermostat owns the heater: a manual write is refused, naming the owner
+    let e = manual_heater(&rig, 1.0).expect_err("the heater is owned by the thermostat");
+    assert!(e.contains("thermostat"), "the refusal names the owner: {e}");
+    let l = heat_level(&mut rig);
+    assert!(l < 0.9, "heater level {l} unchanged by the refused write");
+    assert!(rig.coordinator(0).manual_keepalive(&manual()).unwrap().is_empty(), "a refused session holds nothing");
+
+    // 2. thermostat off: the session can take the heater
+    rig.apply(&deactivate("thermostat")).unwrap();
+    manual_heater(&rig, 0.4).expect("the heater is free");
+    let keep = after_restart("th10-b")
+        .at(Duration::ZERO, always(cond("manual 0.4", |cx| cx.reactor_obs(0).unwrap().truth.as_ref().unwrap().level(chibio_api::ids::Output::Heat) > 0.3)))
+        .waive(Inv::V6) // V6 is about scripts' outputs; the manual session is the owner here
+        .run_for(secs(5.0));
+    keep.run(&mut rig).assert_ok();
+    assert_eq!(rig.coordinator(0).manual_keepalive(&manual()).unwrap(), vec!["heater".to_string()]);
+
+    // 3. the thermostat is activated: the manual session yields; exactly one owner drives HEAT
+    rig.apply(&activate("thermostat")).unwrap();
+    assert!(rig.coordinator(0).manual_keepalive(&manual()).unwrap().is_empty(), "the session lost the heater");
+    let e = manual_heater(&rig, 1.0).expect_err("owned again");
+    assert!(e.contains("thermostat"), "{e}");
+    let after = after_restart("th10-c")
+        // the script's next run applies its duty (the manual 0.4 is gone)
+        .at(Duration::ZERO, expect_within(secs(35.0), cond("script duty applied", |cx| {
+            let h = cx.reactor_obs(0).unwrap().truth.as_ref().unwrap().level(chibio_api::ids::Output::Heat);
+            let d = cx.var_f64(0, "heater.duty").unwrap_or(-1.0);
+            (h - d).abs() < 0.01 && (d - 0.4).abs() > 0.02
+        })))
+        .at(secs(36.0), always(cond("HEAT follows the script", |cx| {
+            let h = cx.reactor_obs(0).unwrap().truth.as_ref().unwrap().level(chibio_api::ids::Output::Heat);
+            (h - cx.var_f64(0, "heater.duty").unwrap_or(-1.0)).abs() < 0.01
+        })))
+        .run_for(mins(3.0));
+    after.run(&mut rig).assert_ok();
+}
+
+#[test]
+fn th10_an_unrenewed_manual_session_expires_and_the_heater_goes_off() {
+    let base = Scenario::new("th10-expire").scripts(Scripts::Std).initial_temp(30.0).run_for(secs(2.0));
+    let mut rig = InProcRig::for_scenario(&base);
+    base.run(&mut rig).assert_ok();
+    manual_heater(&rig, 0.4).expect("free");
+    let l = after_restart("th10-expire-2")
+        .at(Duration::ZERO, expect_within(secs(2.0), cond("heating", |cx| cx.reactor_obs(0).unwrap().truth.as_ref().unwrap().level(chibio_api::ids::Output::Heat) > 0.3)))
+        // session ttl 10 s without renewal: released, outputs safe, `manual_released` recorded
+        .at(Duration::ZERO, expect_within(secs(25.0), truth_off("heater")))
+        .at(Duration::ZERO, expect_within(secs(25.0), event("manual_released")))
+        .waive(Inv::V6)
+        .run_for(secs(30.0));
+    l.run(&mut rig).assert_ok();
+    assert!(rig.coordinator(0).manual_keepalive(&manual()).unwrap().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// TH11: all-off, experiment end, device faults and power loss
+// ---------------------------------------------------------------------------
+//
+// Not covered here: Faulted/Absent -> resume. The in-process rig has no
+// supervisor, so a device that went Faulted (unplug, jam, repeated failures)
+// is never scanned back to Ready (docs/hal.md: "Leaving Faulted: only through
+// a scan"), and a re-plugged sim reactor keeps its heater level without a
+// lease (V2). That belongs to T2 (the supervisor requests the scans).
+
+#[test]
+fn th11_all_off_switches_the_heater_off_and_deactivates() {
+    let r = thermo("th11-all-off", 30.0)
+        .at(mins(3.0), expect_within(secs(1.0), cond("heating", |cx| !cx.reactor_obs(0).unwrap().truth.as_ref().unwrap().is_off("heater"))))
+        .at(mins(6.0), all_off())
+        .at(mins(6.0), expect_within(secs(2.0), truth_off("heater").and(no_leases()).and(script_is("thermostat", ScriptIs::Inactive))))
+        // stays off and inactive: nothing re-applies the duty
+        .during(mins(6.0) + secs(3.0)..mins(12.0), always(truth_off("heater").and(script_is("thermostat", ScriptIs::Inactive))))
+        .run_for(mins(12.0))
+        .run_in_proc();
+    r.assert_ok();
+}
+
+#[test]
+fn th11_leaving_the_experiment_switches_the_heater_off() {
+    let r = thermo("th11-experiment-end", 30.0)
+        .at(mins(3.0), expect_within(secs(1.0), cond("heating", |cx| !cx.reactor_obs(0).unwrap().truth.as_ref().unwrap().is_off("heater"))))
+        .at(mins(6.0), end())
+        .at(mins(6.0), expect_within(secs(2.0), truth_off("heater").and(no_leases()).and(run_joined().negate())))
+        .during(mins(6.0) + secs(3.0)..mins(10.0), always(truth_off("heater")))
+        .run_for(mins(10.0))
+        .run_in_proc();
+    r.assert_ok();
+}
+
+#[test]
+fn th11_a_power_loss_of_the_reactor_is_survived_without_user_action() {
+    // The reactor loses power for an instant (chips reset): the HAL re-initialises and the
+    // coordinator re-applies the outputs; the thermostat never notices.
+    let r = thermo("th11-power-cycle", 30.0)
+        .at(mins(3.0), expect_within(secs(1.0), cond("heating", |cx| !cx.reactor_obs(0).unwrap().truth.as_ref().unwrap().is_off("heater"))))
+        .at(mins(6.0), inject(Fault::PowerCycle, None))
+        .at(mins(6.0), expect_within(secs(15.0), event("outputs_reapplied")))
+        .at(mins(6.0) + secs(15.0), expect_within(secs(2.0), cond("heater on again at the script's duty", |cx| {
+            let h = cx.reactor_obs(0).unwrap().truth.as_ref().unwrap().level(chibio_api::ids::Output::Heat);
+            (h - cx.var_f64(0, "heater.duty").unwrap_or(-1.0)).abs() < 0.01 && h > 0.0
+        })))
+        .at(Duration::ZERO, always(script_is("thermostat", ScriptIs::Active)))
+        .at(mins(7.0), always(var_true("thermostat.thermalized")))
+        .run_for(mins(10.0))
+        .run_in_proc();
+    r.assert_ok();
+}
+
+#[test]
+fn th11_a_faulted_device_pauses_the_script_without_running_a_handler() {
+    // The reactor is unplugged: the HAL reports it Faulted/Absent, the run is paused, and no
+    // handler runs meanwhile (no error, the script's clock `last_good_t` stands still).
+    let base = thermo("th11-unplugged", 30.0);
+    let rig = InProcRig::for_scenario(&base);
+    let (c_state, st) = state_tap(&rig, "thermostat");
+    let sc = base
+        .at(Duration::ZERO, always(c_state))
+        .at(mins(5.0), inject(Fault::Unplug, None))
+        .at(mins(5.0), expect_within(secs(30.0), event("device_unavailable")))
+        .at(mins(5.0), expect_within(secs(30.0), cond("run paused", |cx| matches!(cx.reactor_obs(0).unwrap().status.run_state, chibio_api::control::RunState::Paused { .. }))))
+        .at(mins(5.0), never(event("script_error")))
+        .waive(Inv::V2) // the simulator keeps the heater level of an unplugged reactor
+        .waive(Inv::V10) // no recovery is possible without the supervisor's scan
+        .run_for(mins(10.0));
+    go(&sc, rig).assert_ok();
+    let s = rel(&st);
+    let at_pause = num(at_or_before(&s, 330.0), "last_good_t");
+    let end = num(&s.last().unwrap().1, "last_good_t");
+    assert_eq!(at_pause, end, "no handler ran while the run was paused");
+}
