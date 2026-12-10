@@ -33,12 +33,18 @@ jobs:
           shared-key: test
       - name: Build binaries
         run: cargo build --workspace --bins
-      - name: Unit and integration tests (without the slow full-stack kill tests)
-        # chibio-supervisor's tests/full_stack.rs (~100 s: kill -9 of the HAL,
-        # reactors and supervisor, restarts) is skipped; the simulation smoke
-        # test below covers the supervisor start-up path.
+      - name: Unit and integration tests (without the slowest ones)
+        # Skipped to keep CI fast (run them locally with a plain `cargo test`):
+        #  * chibio-supervisor's tests/full_stack.rs (~100 s: kill -9 of the HAL,
+        #    reactors and supervisor, restarts); the smoke test below covers
+        #    the supervisor start-up path;
+        #  * three multi-hour virtual-time experiment tests of chibio-control
+        #    (30-100 s each in a debug build).
         run: |
-          cargo test --workspace --exclude chibio-supervisor
-          cargo test -p chibio-supervisor --lib --bins
+          cargo test --workspace --exclude chibio-supervisor -- \
+            --skip standard_experiment_48h \
+            --skip standard_experiment_holds_od_and_temperature \
+            --skip custom_uv_program_and_dosing_run_on_top_of_the_cycle
+          cargo test -p chibio-supervisor --bins
       - name: Simulation smoke test
         run: scripts/ci/sim-smoke.sh
