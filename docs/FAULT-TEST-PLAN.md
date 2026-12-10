@@ -406,13 +406,13 @@ There is no other external watchdog. Consequences for the design:
   switch off: a bus/mux fault or an off-write fault that the injector itself
   creates. `strace` cannot spare off-writes, so with the heater on an
   injected fault can block an off (accepted by the user as realistic); the
-  HAL's escalation, the guard and the power cut then bound the heater (F2:
-  ≈ 35 s by design, ≈ 65 s if the guard has to act), and
-  every injection ends by itself (`timeout`).
-* Whatever happens, an independent process must be able to cut power.
-  `kill -9 <hal>` does exactly that (even to a stopped HAL), provided nothing
-  respawns a HAL that re-applies the heater: the guard stops the supervisor
-  and reactors first.
+  HAL's escalation and the power cut then bound the heater (F2: ≈ 35 s by
+  design), and every injection ends by itself (`timeout`).
+* There is no independent guard process for the device campaign (user
+  decision 2026-12-10). The backstops for heater fault tests are the HAL's
+  own over-temperature interlock (36 °C cut-off in the test profile), the
+  heater TTL and the hardware watchdog (a stopped or killed HAL stops
+  toggling, the reactors lose power). See F5.
 
 ### 5.2 Rules
 
@@ -421,7 +421,7 @@ the campaign runner, always as `timeout <n> strace -p <tid> …` with
 `n ≤ 600`, never with `-f`, never to `hal-watchdog` or any thread other than
 `hal-exec-*`; the runner verifies the thread name immediately before
 attaching and refuses if the HAL's profile is not `test`. Every attachment
-is logged (start, tids, pattern, end) in the report and to the guard, and
+is logged (start, tids, pattern, end) in the report, and
 never happens from a systemd unit. At the end of every scenario the runner
 checks that no `strace` process is left (`pgrep strace`).
 
@@ -444,16 +444,17 @@ and under the regulated thermostat (H1):
 | Layer | Acts when | Heater on at its last duty for at most |
 |---|---|---|
 | HAL by design: failed/unconfirmed off → controlled power cycle after the remaining TTL (SAFETY §6.5–6.7); 5 failures → `Faulted` → all-off or the same escalation; all slots dead > 10 s → `BusFault` → watchdog stops | the HAL works as specified | **TTL 30 s + ≈ 5 s** (escalation latency + ≈ 2 s hold time of the watchdog circuit) ≈ 35 s after the last successful refresh; ≈ 12 s if the whole bus is hit |
-| Guard (F5), independent of the HAL's logic: `HEAT > 0` with no good IR read for 60 s, or IR > 36 °C → SIGKILL of the stack → power cut | the HAL's escalation has a bug | **≈ 65 s** (60 s + 2 s poll + ≈ 2 s hold) |
-| `timeout` on `strace` | runner and guard both dead | injection ends ≤ 10 min after its start; from then on the HAL's TTL / interlock work again (≤ 30 s more) |
+| `timeout` on `strace` | runner dead | injection ends ≤ 10 min after its start; from then on the HAL's TTL / interlock work again (≤ 30 s more) |
 | Hardware watchdog | HAL dead, stopped or unhealthy | ≈ 2 s |
 
 So the worst case is **≈ 35 s of heater at its last regulated duty by
-design, ≈ 65 s if the HAL's own escalation fails** and the guard has to act.
+design**. If the HAL's own escalation fails, the bound is the interlock
+(IR > 36 °C with good reads), the TTL and, for a stuck or dead HAL, the
+hardware watchdog (F5); there is no further layer.
 At a 30 °C target the regulated duty is small near the set-point (≈ 0.1 on
 the device) and at most 1.0 during warm-up, which the legacy thermostat
 holds for minutes anyway. To keep the exposure at the low end, the runner
-attaches in H1 only when: guard alive, last good IR read < 2 s old and
+attaches in H1 only when: last good IR read < 2 s old and
 ≤ target + 1 °C, no heater lock, and (for bursts > 2 s) `heater.duty ≤ 0.5`.
 After each attachment: `strace` gone, HAL healthy (or recovering as the
 scenario expects), HEAT at the script's duty or 0.
@@ -487,23 +488,20 @@ combines a HAL lock-up with a heater that may be on.
   executor), the HAL cannot write the off itself, so the heater stays on until the power cycle:
   expected ≤ 1 s TTL + ≈ 2 s ≈ 3 s on. This exceeds the letter of the 1-s
   rule; **approved by the user** for exactly this scenario: M0/M2 only, test
-  profile, guard running (its deadline for H2: heater reported or presumed
-  on for > 6 s → trip), and only after HW-0, HW-0b and the H0 jam scenarios
+  profile, and only after HW-0, HW-0b and the H0 jam scenarios
   (`ETIMEDOUT` slot outages with the heater off) have passed in the same
   campaign run. At most 3 repetitions per reactor, ≥ 2 min apart.
 
-**F5 — The guard.** An independent process (`chibio-fault-guard`, no bus
-access, no lock) runs for the whole T3 campaign and must be alive before any
-injection (the runner checks its heartbeat file each step). Every 2 s it
-reads `temps` and `info` from the HAL (2 s deadline). It **trips** when:
-IR > 36 °C; IR < 5 or > 80 on 3 consecutive reads while H1; `HEAT > 0`
-reported with no good IR read for 60 s; the HAL does not answer for 20 s
-while it is not deliberately stopped by the current scenario (the runner
-announces stops with their maximum length; the guard enforces that length
-+ 5 s); the runner's heartbeat is older than 60 s; a scenario exceeds its
-time limit. **Trip action:** SIGKILL supervisor, then reactors, then the HAL
-(SIGCONT is not needed for SIGKILL), check that `gpio45` is static for 3 s,
-write the reason, and end the campaign. Nothing is restarted automatically.
+**F5 — Safety backstops (no guard process).** The device campaign runs no
+independent guard (user decision 2026-12-10). For every heater fault test
+(H1, H2) the backstops are the HAL's own: (1) the over-temperature
+interlock, which cuts the heater at IR > 36 °C (test profile; it needs good
+IR reads); (2) the heater TTL (test profile ≤ 30 s; ≤ 1 s in H2); (3) the
+hardware watchdog: a stopped, killed or crashed HAL stops toggling and the
+reactors lose power within ≈ 2 s (F3 proves this first). Nothing else
+watches the run: scenario time limits and the end-of-scenario clean-up
+checks are the runner's own, and on any abort the runner and
+`deploy/fault-campaign.sh` stop the stack (the HAL's shutdown is all-off).
 
 **F6 — Pumps.** Runs ≤ 2 s (the cycle's pump rates are forced to produce
 ≤ 2 s: `mode off`, or a test script with `pump_run(…, 2.0)`), no pump-board
@@ -522,8 +520,7 @@ assert the prescale after every re-initialisation (R2).
 **F8 — Procedure.** `strace` installed per §4.2 (once). The skill's rules unchanged: legacy service stopped,
 hardware lock (taken by the HAL), own directory, everything under
 `/root/chibio/dev/<branch>/` and `/tmp`. The runner refuses to start unless
-`health().safety.profile == Test`, the backend is `real`, and the guard is
-alive. At the end (or on any trip or runner error): `all-off`, stop the
+`health().safety.profile == Test` and the backend is `real`. At the end (or on any abort or runner error): `all-off`, stop the
 stack, verify heater/stirrer/pumps off, leave the legacy service stopped.
 No reboot as part of a scenario. A wedged bus that survives the HAL's own
 recovery ends the campaign and is reported (a reboot is the operator's call).
@@ -635,7 +632,7 @@ where meaningful and are skipped otherwise.
 `chaos` seeds. `lockups` and `stack-faults` are `#[ignore]`d and run with
 `cargo test -p chibio-testkit -- --ignored` or the runner. T3 never runs
 from `cargo test`: only through `deploy/fault-campaign.sh`, which deploys,
-starts the guard, runs `chibio-fault-campaign --set device-h0,device-h1`
+starts the stack, runs `chibio-fault-campaign --set device-h0,device-h1`
 under the stack and fetches the report.
 
 ### 6.4 Reporting
@@ -644,7 +641,7 @@ Each scenario yields `{name, tier, seed, result, violated invariant or
 expectation, time of failure, last 50 records, fault log, process logs}` as
 JSON lines; the runner prints a table and writes `fault-report.md`. A
 failure never stops a T1/T2 set; on T3 an invariant failure of V1, V2, V3 or
-V6 ends the campaign through the guard. Findings are triaged into: bug
+V6 ends the campaign. Findings are triaged into: bug
 (fix in the owning crate), legacy quirk kept (document), suspected
 improvement (docs/todos.md), harness problem.
 
@@ -667,7 +664,7 @@ parallel. Branch names `rust-wp-ft<n>-<topic>`.
 | **FT-5c** scripts: light, custom, interactions | 2 | §2.4–2.6 | `…/tests/scripts_misc.rs` | FT-3 |
 | **FT-6** fault matrix + chaos (T1) | 2 | §3.1–3.4, `chaos` generator | `…/tests/faults.rs`, `…/tests/chaos.rs`, `chibio-testkit/src/chaos.rs` | FT-1, FT-3 |
 | **FT-7** `StackRig` + lock-ups (T2) | 2 | process rig (from `full_stack.rs`; that file stays), signals, V11/V12, `lockups`, `stack-faults`, storage/clock | `chibio-testkit/src/stack.rs`, `…/tests/lockups.rs`, `…/tests/stack_faults.rs` | FT-0, FT-1, FT-3 |
-| **FT-8** guard + campaign runner + `strace` injector | 3 | bins `chibio-fault-guard`, `chibio-fault-campaign` (armv7); the `strace` driver (`src/strace.rs`: thread lookup by name, limits and H1 pre-checks of F1/F2 enforced in code, `timeout`, clean-up check; unit-tested on the host against `chibio-hal --backend sim` for the process handling, and against a small test binary doing I2C-like ioctls on a pty/regular fd for the injection itself); `deploy/fault-campaign.sh` (incl. the `strace` install step of §4.2); device scenario sets with heater classes enforced in code; dry run of every non-`strace` step on the sim (`device-sim`) | `chibio-testkit/src/bin/*`, `chibio-testkit/src/{device,strace}.rs`, `deploy/` | FT-7 |
+| **FT-8** campaign runner + `strace` injector | 3 | bin `chibio-fault-campaign` (armv7); the `strace` driver (`src/strace.rs`: thread lookup by name, limits and H1 pre-checks of F1/F2 enforced in code, `timeout`, clean-up check; unit-tested on the host against `chibio-hal --backend sim` for the process handling, and against a small test binary doing I2C-like ioctls on a pty/regular fd for the injection itself); `deploy/fault-campaign.sh` (incl. the `strace` install step of §4.2); device scenario sets with heater classes enforced in code; dry run of every non-`strace` step on the sim (`device-sim`) | `chibio-testkit/src/bin/*`, `chibio-testkit/src/{device,strace}.rs`, `deploy/` | FT-7 |
 | **FT-9** device campaign | 4 | install `strace` (§4.2 steps 1–6, disk space reported), HW-S0 overhead check, then `device-sim`, `device-h0`, `device-h1` `device-h2`; report in docs/measurements/ (new fault-campaign report) | device; docs | FT-8; one agent at a time on the device |
 | **FT-fix-*** | any | one package per confirmed finding, in the owning crate / script | as found | triage |
 

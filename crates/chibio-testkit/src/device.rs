@@ -1,6 +1,6 @@
 //! The device campaign (T3, docs/FAULT-TEST-PLAN.md §5.2 F4/F8, §6.3):
 //! scenario sets with heater classes enforced in code, the runner that
-//! executes them under the guard, and the hook where `StackRig` (FT-7)
+//! executes them, and the hook where `StackRig` (FT-7)
 //! plugs in.
 //!
 //! Division of labour:
@@ -8,8 +8,7 @@
 //! * This module owns everything that makes T3 safe: heater classes, the
 //!   F1/F2 limits ([`crate::strace::check`]) before every attachment, the
 //!   F3/F6 ordering (HW-0 before any HAL lock-up with a heater that may be
-//!   on, HW-0b before any pump during one), the guard protocol (heartbeat,
-//!   announcements, abort on trip), the end-of-scenario clean-up checks and
+//!   on, HW-0b before any pump during one), the end-of-scenario clean-up checks and
 //!   the report.
 //! * The system under test is behind [`DeviceRig`]. [`RpcRig`] is a small
 //!   implementation that only talks to a running HAL (`HalClient`) and sends
@@ -31,7 +30,6 @@ use chibio_api::ids::Output;
 use chibio_api::safety::SafetyProfile;
 use chibio_rpc::client::HalClient;
 
-use crate::guard::{RunnerState, StateDir, find_pids, now_ms};
 use crate::invariants::FaultLogEntry;
 use crate::report::{ExpectationFailure, Outcome, Report, ScenarioResult};
 use crate::scenario::{Process, Sig};
@@ -100,13 +98,12 @@ impl Set {
 /// One step of a device scenario.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
-    /// Lets time pass (the guard heartbeat keeps running).
+    /// Lets time pass.
     Wait(Duration),
     /// `strace` attachment on the executors of `slots` (`None`: all).
     Strace { slots: Option<Vec<String>>, pattern: Pattern, secs: u64 },
     /// A signal to a process. STOP is followed by CONT after `hold`; for
-    /// KILL/TERM of the HAL `hold` is the outage the runner tolerates
-    /// (announced to the guard).
+    /// KILL/TERM of the HAL `hold` is the outage the runner tolerates.
     Signal { process: Process, sig: Sig, hold: Duration },
     /// A named action of the rig (set-up, direct HAL client calls, ...).
     Hook(String),
@@ -123,7 +120,7 @@ pub struct DeviceScenario {
     /// Slots the scenario uses (`M0`, `M2`).
     pub slots: Vec<String>,
     pub steps: Vec<Step>,
-    /// Hard time limit (the guard enforces it plus 30 s).
+    /// Hard time limit.
     pub limit: Duration,
     /// Scenarios that must have passed earlier in the same campaign run.
     pub requires: Vec<String>,
@@ -545,7 +542,6 @@ pub enum Mode {
 pub struct Config {
     pub mode: Mode,
     pub tools: Tools,
-    pub state_dir: PathBuf,
     /// `--only`: run scenarios whose name contains this.
     pub only: Option<String>,
     /// Where `fault-report.{md,jsonl}` and the attachment log go.
@@ -559,8 +555,6 @@ pub struct Config {
 /// Why a run ended early.
 #[derive(Debug)]
 pub enum Abort {
-    /// The guard tripped: the stack was killed; end of the campaign.
-    Tripped(String),
     /// A rule of F8 does not hold: nothing ran.
     Refused(String),
 }
@@ -568,7 +562,6 @@ pub enum Abort {
 impl std::fmt::Display for Abort {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Abort::Tripped(s) => write!(f, "GUARD TRIPPED: {s}"),
             Abort::Refused(s) => write!(f, "refused: {s}"),
         }
     }
@@ -577,7 +570,6 @@ impl std::fmt::Display for Abort {
 pub struct Campaign<'a> {
     pub cfg: Config,
     rig: &'a mut dyn DeviceRig,
-    state: StateDir,
     pub report: Report,
     passed: BTreeSet<String>,
     /// Lines for the console and `campaign.log`.
@@ -592,7 +584,6 @@ struct Run {
     skipped: Vec<String>,
     error: Option<String>,
     stats: std::collections::BTreeMap<String, u64>,
-    runner: RunnerState,
 }
 
 impl Run {
@@ -607,22 +598,17 @@ impl Run {
 
 impl<'a> Campaign<'a> {
     pub fn new(cfg: Config, rig: &'a mut dyn DeviceRig) -> Campaign<'a> {
-        let state = StateDir(cfg.state_dir.clone());
-        Campaign { cfg, rig, state, report: Report::new(), passed: BTreeSet::new(), log: Vec::new() }
+        Campaign { cfg, rig, report: Report::new(), passed: BTreeSet::new(), log: Vec::new() }
     }
 
     fn say(&mut self, s: impl Into<String>) {
         let s = s.into();
         eprintln!("{s}");
-        self.state.log(&format!("runner: {s}"));
         self.log.push(s);
     }
 
-    /// F8, at the start of a set: test profile, the right backend, a live guard.
+    /// F8, at the start of a set: test profile, the right backend.
     pub fn preflight(&mut self, set: Set) -> Result<HalHealth, Abort> {
-        if let Some(t) = self.state.read_trip() {
-            return Err(Abort::Tripped(t.reason));
-        }
         let h = self.rig.health().map_err(|e| Abort::Refused(format!("cannot read HalHealth: {e}")))?;
         if h.safety.profile != SafetyProfile::Test {
             return Err(Abort::Refused(format!("the HAL's safety profile is {:?}, not Test", h.safety.profile)));
@@ -633,16 +619,13 @@ impl<'a> Campaign<'a> {
         } else if real != set.backend_real() {
             return Err(Abort::Refused(format!("{} needs the {} backend, the HAL runs {:?}", set.name(), if set.backend_real() { "real" } else { "sim" }, h.backend)));
         }
-        if !self.state.guard_alive(now_ms()) {
-            return Err(Abort::Refused("the guard is not alive (no fresh heartbeat in the state directory)".into()));
-        }
         Ok(h)
     }
 
-    /// Runs the sets in canonical order. Stops at a guard trip.
+    /// Runs the sets in canonical order. Stops at the first refusal.
     pub fn run_sets(&mut self, sets: &[Set]) -> Result<(), Abort> {
         let mut result = Ok(());
-        'sets: for set in sets {
+        for set in sets {
             if let Err(e) = self.preflight(*set) {
                 self.say(format!("{}: {e}", set.name()));
                 result = Err(e);
@@ -651,60 +634,30 @@ impl<'a> Campaign<'a> {
             let list: Vec<_> = catalogue(*set).into_iter().filter(|s| self.cfg.only.as_deref().is_none_or(|o| s.name.contains(o))).collect();
             self.say(format!("== {} ({} scenarios, mode {:?})", set.name(), list.len(), self.cfg.mode));
             for s in list {
-                match self.run_scenario(&s) {
-                    Ok(r) => {
-                        self.say(format!("{:<44} {:?}{}", s.name, r.result, r.first_failure.as_deref().map(|f| format!(" ({f})")).unwrap_or_default()));
-                        if r.result == Outcome::Pass {
-                            self.passed.insert(s.name.clone());
-                        }
-                        self.report.push(r);
-                    }
-                    Err(a) => {
-                        self.say(format!("{}: {a}", s.name));
-                        result = Err(a);
-                        let _ = self.report.write(&self.cfg.report_dir);
-                        break 'sets;
-                    }
+                let r = self.run_scenario(&s);
+                self.say(format!("{:<44} {:?}{}", s.name, r.result, r.first_failure.as_deref().map(|f| format!(" ({f})")).unwrap_or_default()));
+                if r.result == Outcome::Pass {
+                    self.passed.insert(s.name.clone());
                 }
+                self.report.push(r);
                 let _ = self.report.write(&self.cfg.report_dir);
             }
         }
         let _ = self.report.write(&self.cfg.report_dir);
-        // The campaign is over: tell the guard, so that the shutdown is not policed for silence.
-        if !matches!(result, Err(Abort::Tripped(_))) {
-            let _ = self.state.write_runner(&RunnerState { heartbeat_ms: now_ms(), scenario: "finished".into(), finished: true, ..Default::default() });
-        }
         result
     }
 
-    fn announce(&self, run: &mut Run) {
-        run.runner.heartbeat_ms = now_ms();
-        let _ = self.state.write_runner(&run.runner);
-    }
-
-    /// Sleeps `d` in slices of at most 1 s, keeping the heartbeat. `Err` on a trip.
-    fn sleep(&self, run: &mut Run, d: Duration) -> Result<(), Abort> {
-        let end = Instant::now() + d;
-        loop {
-            self.announce(run);
-            if let Some(t) = self.state.read_trip() {
-                return Err(Abort::Tripped(t.reason));
-            }
-            let left = end.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Ok(());
-            }
-            std::thread::sleep(left.min(Duration::from_secs(1)));
-        }
+    /// Sleeps `d`.
+    fn sleep(&self, d: Duration) {
+        std::thread::sleep(d);
     }
 
     fn execute(&self) -> bool {
         self.cfg.mode == Mode::Execute
     }
 
-    /// Runs one scenario. `Err` only for a guard trip (the campaign ends).
-    pub fn run_scenario(&mut self, sc: &DeviceScenario) -> Result<ScenarioResult, Abort> {
-        let started_ms = now_ms();
+    /// Runs one scenario. 
+    pub fn run_scenario(&mut self, sc: &DeviceScenario) -> ScenarioResult {
         let mut run = Run {
             started: Instant::now(),
             fault_log: Vec::new(),
@@ -713,17 +666,8 @@ impl<'a> Campaign<'a> {
             skipped: Vec::new(),
             error: None,
             stats: Default::default(),
-            runner: RunnerState {
-                heartbeat_ms: started_ms,
-                scenario: sc.name.clone(),
-                class: Some(sc.class.to_string()),
-                // The runner's own limit is enforced below; the guard's is 30 s later.
-                deadline_ms: Some(started_ms + sc.limit.as_millis() as u64 + 30_000),
-                ..Default::default()
-            },
         };
-        self.announce(&mut run);
-        let outcome = self.run_steps(sc, &mut run);
+        self.run_steps(sc, &mut run);
         // Always: clean-up, then the F1 end-of-scenario check.
         let mut problems = Vec::new();
         if self.execute() || self.rig_is_sim() {
@@ -734,28 +678,11 @@ impl<'a> Campaign<'a> {
         {
             problems.push(format!("strace processes left over: {left:?}"));
         }
-        run.runner.injections.clear();
-        run.runner.hal_stop_until_ms = None;
-        run.runner.heater_presumed_on_since_ms = None;
-        run.runner.deadline_ms = None;
-        self.announce(&mut run);
         for p in problems {
             run.error.get_or_insert_with(|| p.clone());
             run.fail("cleanup", "end of scenario", p);
         }
-        match outcome {
-            Err(Abort::Tripped(reason)) => {
-                run.error = Some(format!("guard tripped: {reason}"));
-                let res = self.result(sc, run);
-                self.report.push(res);
-                return Err(Abort::Tripped(reason));
-            }
-            Err(Abort::Refused(m)) => {
-                run.error.get_or_insert(m);
-            }
-            Ok(()) => {}
-        }
-        Ok(self.result(sc, run))
+        self.result(sc, run)
     }
 
     fn rig_is_sim(&mut self) -> bool {
@@ -793,35 +720,27 @@ impl<'a> Campaign<'a> {
         }
     }
 
-    fn run_steps(&mut self, sc: &DeviceScenario, run: &mut Run) -> Result<(), Abort> {
+    fn run_steps(&mut self, sc: &DeviceScenario, run: &mut Run) {
         // Prerequisites (F3, F6, H2 ordering).
         for r in &sc.requires {
             if !self.execute() {
                 run.not_evaluated.push(format!("prerequisite '{r}' (not enforced in a dry run)"));
             } else if !self.passed.contains(r) {
                 run.error = Some(format!("prerequisite '{r}' has not passed in this campaign run"));
-                return Ok(());
+                return;
             }
         }
         for (i, step) in sc.steps.iter().enumerate() {
             if run.started.elapsed() > sc.limit {
                 run.error = Some(format!("scenario exceeded its time limit of {} s", sc.limit.as_secs()));
-                return Ok(());
+                return;
             }
-            if !self.state.guard_alive(now_ms()) {
-                if let Some(t) = self.state.read_trip() {
-                    return Err(Abort::Tripped(t.reason));
-                }
-                run.error = Some("the guard's heartbeat is stale: stopping".into());
-                return Ok(());
-            }
-            self.announce(run);
             *run.stats.entry("steps".into()).or_default() += 1;
             let live = self.execute() || self.rig_is_sim();
             match step {
                 Step::Wait(d) => {
                     if live {
-                        self.sleep(run, *d)?;
+                        self.sleep(*d);
                     } else {
                         run.skipped.push(format!("step {i}: wait {} s (dry run on the real backend)", d.as_secs_f64()));
                     }
@@ -850,7 +769,7 @@ impl<'a> Campaign<'a> {
                         // F3: no HAL lock-up with a heater that may be on before HW-0 passed.
                         if matches!(sc.class, HeaterClass::H1 | HeaterClass::H2) && !self.passed.contains("hw-0") {
                             run.error = Some("a HAL lock-up with a heater that may be on needs HW-0 to have passed (F3)".into());
-                            return Ok(());
+                            return;
                         }
                         // F6: and none while a pump runs before HW-0b.
                         if !self.passed.contains("hw-0b") && sc.name != "hw-0b" && sc.name != "hw-0" {
@@ -859,7 +778,7 @@ impl<'a> Campaign<'a> {
                                     && o.pump_busy_or_planned
                                 {
                                     run.error = Some(format!("a pump of {slot} runs: no HAL lock-up before HW-0b has passed (F6)"));
-                                    return Ok(());
+                                    return;
                                 }
                             }
                         }
@@ -868,61 +787,53 @@ impl<'a> Campaign<'a> {
                         run.skipped.push(format!("step {i}: {sig:?} {process:?} {} s (dry run on the real backend)", hold.as_secs_f64()));
                         continue;
                     }
-                    self.do_signal(run, *process, *sig, *hold)?;
+                    self.do_signal(run, *process, *sig, *hold);
                 }
                 Step::Strace { slots, pattern, secs } => {
-                    self.do_strace(sc, run, slots.as_deref(), *pattern, *secs)?;
+                    self.do_strace(sc, run, slots.as_deref(), *pattern, *secs);
                 }
             }
             if run.error.is_some() {
-                return Ok(());
+                return;
             }
         }
-        Ok(())
     }
 
-    fn do_signal(&mut self, run: &mut Run, process: Process, sig: Sig, hold: Duration) -> Result<(), Abort> {
+    fn do_signal(&mut self, run: &mut Run, process: Process, sig: Sig, hold: Duration) {
         let t = run.t();
-        let announce_hal = process == Process::Hal;
-        if announce_hal {
-            run.runner.hal_stop_until_ms = Some(now_ms() + hold.as_millis() as u64);
-            self.announce(run);
-        }
         run.fault_log.push(FaultLogEntry { t, reactor: None, what: format!("{sig:?} {process:?} (hold {} s)", hold.as_secs_f64()), kind: "inject" });
         if let Err(e) = self.rig.signal(process, sig) {
             run.error = Some(format!("signal {sig:?} to {process:?}: {e}"));
-            return Ok(());
+            return;
         }
         if sig == Sig::Stop {
-            let r = self.sleep(run, hold);
+            self.sleep(hold);
             // Whatever happens, continue the process.
             let c = self.rig.signal(process, Sig::Cont);
             let t = run.t();
             run.fault_log.push(FaultLogEntry { t, reactor: None, what: format!("Cont {process:?}"), kind: "clear" });
-            r?;
             if let Err(e) = c {
                 run.error = Some(format!("SIGCONT to {process:?}: {e}"));
             }
         } else {
-            self.sleep(run, Duration::from_secs(2))?;
+            self.sleep(Duration::from_secs(2));
         }
-        Ok(())
     }
 
     /// Checks the rules, then attaches (or, in a dry run, prints the commands).
-    fn do_strace(&mut self, sc: &DeviceScenario, run: &mut Run, slots: Option<&[String]>, pattern: Pattern, secs: u64) -> Result<(), Abort> {
+    fn do_strace(&mut self, sc: &DeviceScenario, run: &mut Run, slots: Option<&[String]>, pattern: Pattern, secs: u64) {
         let health = match self.rig.health() {
             Ok(h) => h,
             Err(e) => {
                 run.error = Some(format!("cannot read HalHealth before attaching: {e}"));
-                return Ok(());
+                return;
             }
         };
         let pid = match self.rig.hal_pid() {
             Ok(p) => p,
             Err(e) => {
                 run.error = Some(format!("no HAL pid: {e}"));
-                return Ok(());
+                return;
             }
         };
         let slots_wanted: Option<Vec<String>> = slots.map(|s| s.to_vec());
@@ -930,7 +841,7 @@ impl<'a> Campaign<'a> {
             Ok(t) => t,
             Err(r) => {
                 run.error = Some(r.to_string());
-                return Ok(());
+                return;
             }
         };
         // Observe every targeted reactor.
@@ -940,7 +851,7 @@ impl<'a> Campaign<'a> {
                 Ok(o) => obs.push(o),
                 Err(e) => {
                     run.error = Some(format!("cannot observe {}: {e}", t.slot));
-                    return Ok(());
+                    return;
                 }
             }
         }
@@ -948,7 +859,6 @@ impl<'a> Campaign<'a> {
             class: sc.class,
             profile_test: health.safety.profile == SafetyProfile::Test,
             backend_real: health.backend == chibio_api::hal::BackendKind::Real,
-            guard_alive: self.state.guard_alive(now_ms()),
             heat_off_asserted: obs.iter().all(|o| o.duty == 0.0),
             h1: obs
                 .iter()
@@ -962,7 +872,7 @@ impl<'a> Campaign<'a> {
         let plan = Plan { threads, pattern, secs };
         if let Err(r) = strace::check(&plan, &cx) {
             run.error = Some(r.to_string());
-            return Ok(());
+            return;
         }
         let cmds: Vec<String> = plan.threads.iter().map(|t| strace::build_command(&self.cfg.tools, t.tid, &plan.pattern, plan.secs).join(" ")).collect();
         if !self.execute() {
@@ -970,13 +880,11 @@ impl<'a> Campaign<'a> {
                 self.say(format!("  [{}] would run: {c}", sc.name));
             }
             run.skipped.push(format!("strace {} on {:?} for {} s (dry run): rules satisfied", plan.pattern, plan.threads.iter().map(|t| &t.slot).collect::<Vec<_>>(), plan.secs));
-            return Ok(());
+            return;
         }
-        // Execute: announce, attach, wait, detach, verify.
+        // Execute: attach, wait, detach, verify.
         let t = run.t();
         let what = format!("strace {} on {:?} tids {:?} for {} s", plan.pattern, plan.threads.iter().map(|t| &t.slot).collect::<Vec<_>>(), plan.threads.iter().map(|t| t.tid).collect::<Vec<_>>(), plan.secs);
-        run.runner.injections.push(what.clone());
-        self.announce(run);
         run.fault_log.push(FaultLogEntry { t, reactor: None, what: what.clone(), kind: "inject" });
         for c in &cmds {
             self.say(format!("  [{}] {c}", sc.name));
@@ -985,40 +893,60 @@ impl<'a> Campaign<'a> {
         let mut inj = match Injection::start(&tools, pid, plan) {
             Ok(i) => i,
             Err(r) => {
-                run.runner.injections.clear();
                 run.error = Some(r.to_string());
-                return Ok(());
+                return;
             }
         };
         if let Err(e) = inj.wait_attached(Duration::from_secs(5)) {
             let rep = inj.stop();
-            run.runner.injections.clear();
             run.error = Some(format!("attach failed: {e}"));
             let _ = rep;
-            return Ok(());
+            return;
         }
-        let mut tripped = None;
         while !inj.finished() {
-            self.announce(run);
-            if let Some(t) = self.state.read_trip() {
-                tripped = Some(t.reason);
-                break;
-            }
             std::thread::sleep(Duration::from_millis(250));
         }
         let rep = inj.stop();
-        run.runner.injections.clear();
         let t = run.t();
         run.fault_log.push(FaultLogEntry { t, reactor: None, what: format!("end of {what}; exit codes {:?}", rep.exit_codes), kind: "clear" });
-        if let Some(r) = tripped {
-            return Err(Abort::Tripped(r));
-        }
         if !rep.clean() {
             run.error = Some(format!("strace left something behind: still traced {:?}, strace pids {:?}", rep.still_traced, rep.leftover_strace));
         }
         *run.stats.entry("attachments".into()).or_default() += 1;
-        Ok(())
     }
+}
+
+fn comm_of(name: &str) -> String {
+    name.chars().take(15).collect()
+}
+
+/// Pids of processes whose `comm` is `name` (truncated to 15 characters as
+/// the kernel does) and, if given, whose command line contains `cmdline_match`.
+/// Never the calling process.
+fn find_pids(proc_root: &std::path::Path, name: &str, cmdline_match: Option<&str>) -> Vec<u32> {
+    let want = comm_of(name);
+    let me = std::process::id();
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(proc_root) else { return out };
+    for e in rd.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
+        if pid == me {
+            continue;
+        }
+        let comm = std::fs::read_to_string(e.path().join("comm")).unwrap_or_default();
+        if comm.trim_end() != want {
+            continue;
+        }
+        if let Some(m) = cmdline_match {
+            let cl = String::from_utf8_lossy(&std::fs::read(e.path().join("cmdline")).unwrap_or_default()).replace('\0', " ");
+            if !cl.contains(m) {
+                continue;
+            }
+        }
+        out.push(pid);
+    }
+    out.sort();
+    out
 }
 
 /// Everything `--list` prints.
@@ -1081,8 +1009,7 @@ mod tests {
                             class: s.class,
                             profile_test: true,
                             backend_real: true,
-                            guard_alive: true,
-                            heat_off_asserted: true,
+                                            heat_off_asserted: true,
                             h1: threads.iter().map(|t| H1Obs { slot: t.slot.clone(), target_c: 30.0, ir_c: Some(29.5), ir_age_s: Some(0.5), heater_locked: false, heater_duty: 0.1 }).collect(),
                             pump_busy_or_planned: false,
                             hw0b_passed: true,
