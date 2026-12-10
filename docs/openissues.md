@@ -268,6 +268,26 @@ open and write a database that failed the check. (SQLite storage plan,
 
 ## HAL
 
+### The kernel's I2C driver can crash, and only a reboot helps
+After a power cut the driver's interrupt thread can crash (external abort
+0x1028 in `omap_i2c_xfer_data`); the kernel then disables the bus interrupt
+and every transfer times out until a reboot. Seen on the device once in the
+fault tests (2026-12-10) and once under the legacy software (Jan 14, 2026).
+Probable cause: the thread runs late, after runtime power management has
+switched off the idle controller's clock. Proposed fix, untested: keep the
+controller powered while the HAL runs (`power/control` = `on` in sysfs).
+(Fault campaign, device-h0, 2026-12-10.)
+
+### A bus fault that has cut the power never ends
+After 10 s of bus fault the watchdog stops, which also switches off the
+multiplexer (docs/hal.md 1.2). The power comes back only once a
+`Backend::recover_bus` succeeds, but that needs the multiplexer. So the HAL
+stays in the fault until it is restarted. Legacy restores the power and
+tries again. Proposed fix: the same. The maintenance thread also goes on
+using the dead bus while the core is paused (docs/hal.md 7.7). From the
+code; not tested by itself.
+(Fault campaign, device-h0, 2026-12-10.)
+
 ### A misrouted write can leave a stray actuator on another reactor
 If the multiplexer routes a write to the wrong reactor (e.g. M0's heater
 set lands on M2), the read-back and retry fix M0, but M2 keeps the stray

@@ -154,13 +154,12 @@ watchdog does. Only unplugging the reactor's 12 V supply stops it.
 * **`0x1b` is on the BeagleBone's side of the multiplexer [files].** It
   answers whichever channel is selected, so the "external" temperature is
   one value for all reactors, taken next to the BeagleBone. It says nothing
-  about a reactor or its culture. Three reactors read 36.75 °C at once with
-  the cultures at 24 °C **[device]**.
+  about a reactor or its culture.
 * **Kernel.** The device runs a Chi.Bio build of Linux 4.19.94-ti-r61
   whose patch of the I2C driver shortens the timeout of a failed transfer
   from about 2 s to about 50 ms
   ([forum](https://chi.bio/forums/topic/frequent-connection-errors-and-communication-failures/page/2/)).
-  Its source is not published. The driver can crash (section 7.6).
+  Its source is not published.
 
 #### Resets and the state after a boot
 
@@ -919,7 +918,7 @@ they happen:
 A timeout is `ETIMEDOUT`, `EBUSY` or `EAGAIN` from the kernel. The backend
 takes all three to mean that SDA or SCL is held low. That is right for
 `EBUSY`; `ETIMEDOUT` can also mean that the kernel's I2C driver has crashed
-(7.6), which the backend cannot tell from a jam. Distinguishing a jam from a
+(7.6). Distinguishing a jam from a
 NACK is the key step: a NACK is retried, a jam is not, because every retry
 would stall all reactors for a kernel timeout.
 
@@ -1126,7 +1125,7 @@ stays jammed with no channel selected even after a reset. Causes:
 | Cause | Error | What ends it |
 |---|---|---|
 | The power is cut (watchdog not toggled) | `EBUSY`, at first `ETIMEDOUT` | toggling again |
-| The kernel's I2C driver has crashed (below) | `ETIMEDOUT` while powered, `EBUSY` while not | a reboot |
+| The kernel's I2C driver has crashed | `ETIMEDOUT` while powered, `EBUSY` while not | a reboot |
 | A fault on the BeagleBone's side of the multiplexer | either | a repair |
 | A jammed slot on a control board without the RESET line (V1.1) | either | freeing the slot |
 
@@ -1137,40 +1136,11 @@ stays jammed with no channel selected even after a reset. Causes:
   HAL is unhealthy: the watchdog stops toggling and every reactor loses
   power. `BusHealth::state` is `fault`. Recovery attempts continue, and
   toggling resumes once one succeeds.
-* **On this hardware no attempt can succeed once the power is off:** it needs
-  the multiplexer, which is unpowered while the watchdog is stopped. So a
-  bus fault that has cut the power lasts until the HAL is restarted (or, if
-  the kernel driver has crashed, until a reboot).
 * `BusHealth::state` is `degraded` while the bus is unusable for less than
   that, and for 60 s after any multiplexer error, reset or jam (real
   backend).
 
 A per-reactor `Faulted` state never affects the watchdog.
-
-**A crash of the kernel's I2C driver.** Seen on our device on 2026-12-10 at
-19:00, around a deliberate power cut. The kernel log shows, in order:
-
-1. "sched: RT throttling activated" and "SCL is stuck low, exit recovery";
-2. 2 s later, "external abort on non-linefetch (0x1028)" in
-   `omap_i2c_xfer_data`, called from the driver's interrupt thread
-   `irq/38-4819c000`; the thread dies;
-3. "irq 38: nobody cared" and "Disabling IRQ #38". Without the interrupt no
-   transfer can complete;
-4. from then on only "controller timed out" (`ETIMEDOUT`) while powered and
-   "timeout waiting for bus ready" (`EBUSY`) while not. Multiplexer resets
-   and power cycles did not help; a reboot did.
-
-The same crash is in the device's log of Jan 14, from before the rewrite,
-and other Chi.Bio users have reported it
-([example](https://chi.bio/forums/topic/several-reactors-failing-to-connect-to-bb-control-board/)).
-Four deliberate 5 s power cuts and several cuts in the fault campaign
-recovered normally, so a cut does not always cause it.
-
-The cause is inferred, not proven: the interrupt thread ran late, after
-runtime power management had switched off the controller's clock (the
-autosuspend delay is 30 ms on our device, 1 s in the unpatched driver), and
-accessing a controller without a clock aborts. The HAL does not detect the
-crash and cannot recover from it: it ends in the bus fault above.
 
 ### 7.7 Pause while unpowered
 
@@ -1183,9 +1153,6 @@ is dead (section 1.2). So the core **pauses** device traffic:
 * the output bookkeeping of every device is reset (the chips are off after
   the power loss); leases are kept; running tagged actions complete with
   `fault`.
-
-The bus recovery of 7.6 is not paused: while the bus is marked unusable it
-keeps trying, in vain, on the unpowered bus.
 
 When the HAL is healthy again, the watchdog resumes, the maintenance thread
 waits `boot_wait` and runs a scan with forced re-initialisation of every
