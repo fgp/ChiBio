@@ -24,7 +24,7 @@ element.**
   HAL's test profile on M0 and M2 (soak, 2026-12-09: 6.7 h at 30 °C,
   IR 29.7–30.2 °C; docs/measurements/validation-2026-12-09.md §1). Regulated runs of that script at
   any target up to 35 °C are therefore allowed, as long as the other points
-  below hold (test profile, independent cut-off, nothing left running). The
+  below hold (test profile, short TTL, nothing left running). The
   1-second rule still applies to new heating code and to reactors not
   listed here.
 - **The target temperature must never exceed 35 °C.** You work unsupervised
@@ -37,14 +37,13 @@ element.**
     `--config` is given. Never pass a config with the production profile.
   - Heating tests must check `HalHealth::safety.profile == Test` and refuse to
     run otherwise.
-- **Every test that heats must have its own hard cut-off,** independent of the
-  regulation under test:
-  - switch the heater off if the IR temperature goes above 36 °C;
-  - switch it off if a temperature reading is missing, stale or implausible;
-  - switch it off when the test ends, errors or is interrupted.
-
-  Always set the heater with a short TTL, so the HAL switches it off by itself
-  if your code dies.
+- **Backstops:** the HAL's test-profile cut-off (heater locked above 36 °C),
+  the heater TTL and the hardware watchdog (a stopped or killed HAL stops
+  toggling it, and the reactors lose power within about 2 s). No separate
+  cut-off process is needed (user decision, 2026-12-10). Still:
+  - switch the heater off when the test ends, errors or is interrupted;
+  - always set the heater with a short TTL, so the HAL switches it off by
+    itself if your code dies.
 - **Start with low duty cycles.** Watch the temperature throughout, and never
   leave the heater running unattended or after a test finishes.
 - **If anything looks wrong,** switch the heater off at once
