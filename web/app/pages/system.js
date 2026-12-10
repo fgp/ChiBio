@@ -33,7 +33,7 @@ function Hal({ h }) {
       ['Max heater duty / stir', `${num(s.max_heater_duty)} / ${num(s.max_stir)}`],
       ['Bus', html`<${Badge} tone=${busTone}>${bus.state || '–'}<//>`],
       ['Bus counters', `mux resets ${bus.mux_resets ?? '–'}, transient errors ${bus.transient_errors ?? '–'}, failed bursts ${bus.failed_bursts ?? '–'}`],
-      bus.unusable_since && ['Bus unusable since', dateTime(bus.unusable_since)],
+      bus.unusable_for != null && ['Bus unusable for', duration(bus.unusable_for)],
       bus.last_error && ['Last bus error', bus.last_error],
       ['Watchdog', wd.enabled
         ? html`<${Badge} tone=${wd.kicking ? 'ok' : 'bad'}>${wd.kicking ? 'kicking' : 'not kicking'}<//> ${wd.kicks ?? 0} kicks`

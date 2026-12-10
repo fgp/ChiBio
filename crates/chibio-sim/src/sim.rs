@@ -189,8 +189,7 @@ pub(crate) struct BusSim {
     direct: bool,
     /// Number of active engine `BusUnusable` faults.
     pub(crate) engine: u32,
-    unusable_since: Option<chibio_clock::EpochMs>,
-    unusable_since_mono: Option<MonoTime>,
+    unusable_since: Option<MonoTime>,
     mux_resets: u64,
     transient_errors: u64,
     failed_bursts: u64,
@@ -315,11 +314,9 @@ impl World {
     pub(crate) fn refresh_unusable(&mut self) {
         let on = self.bus.direct || self.bus.engine > 0;
         if on && !self.bus.unusable {
-            self.bus.unusable_since = Some(self.clock.wall());
-            self.bus.unusable_since_mono = Some(self.clock.now());
+            self.bus.unusable_since = Some(self.clock.now());
         } else if !on {
             self.bus.unusable_since = None;
-            self.bus.unusable_since_mono = None;
         }
         self.bus.unusable = on;
     }
@@ -774,7 +771,7 @@ impl Backend for SimBackend {
         let now = w.clock.now();
         let b = &w.bus;
         let state = if b.unusable {
-            let since = b.unusable_since_mono.unwrap_or(now);
+            let since = b.unusable_since.unwrap_or(now);
             if now.saturating_duration_since(since) > BUS_FAULT_AFTER { BusState::Fault } else { BusState::Degraded }
         } else if b.last_jam.is_some_and(|j| now.saturating_duration_since(j) < JAM_DEGRADED_FOR) {
             BusState::Degraded
@@ -786,7 +783,7 @@ impl Backend for SimBackend {
             mux_resets: b.mux_resets,
             transient_errors: b.transient_errors,
             failed_bursts: b.failed_bursts,
-            unusable_since: b.unusable_since,
+            unusable_for: b.unusable_since.map(|since| now.saturating_duration_since(since)),
             last_error: b.last_error.clone(),
         }
     }

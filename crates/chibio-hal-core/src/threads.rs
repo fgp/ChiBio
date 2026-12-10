@@ -169,7 +169,7 @@ impl<B: Backend> Inner<B> {
             let bh = self.backend.bus_health();
             let unusable = {
                 let mut st = self.lock();
-                if bh.unusable_since.is_some() || bh.state == BusState::Fault {
+                if bh.unusable_for.is_some() || bh.state == BusState::Fault {
                     st.bus_unusable_since.get_or_insert(now);
                 }
                 st.bus_unusable_since.is_some()

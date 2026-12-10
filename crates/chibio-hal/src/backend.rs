@@ -121,7 +121,7 @@ impl Backend for RealBackend {
     }
 
     fn recover_bus(&self) -> Result<(), BackendError> {
-        self.bus.recover().map_err(|detail| BackendError::Mux { detail })
+        self.bus.recover_or_reload().map_err(|detail| BackendError::Mux { detail })
     }
 }
 

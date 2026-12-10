@@ -526,14 +526,15 @@ fn fault_bus_unusable_and_recovery() {
     assert!(matches!(sim.recover_bus(), Err(BackendError::Mux { .. })));
     let h = sim.bus_health();
     assert_eq!(h.state, BusState::Degraded);
-    assert_eq!(h.unusable_since, Some(START));
+    assert_eq!(h.unusable_for, Some(Duration::ZERO));
     c.advance(secs(11));
+    assert_eq!(sim.bus_health().unusable_for, Some(secs(11)));
     assert_eq!(sim.bus_health().state, BusState::Fault);
     sim.set_bus_unusable(false);
     assert!(sim.recover_bus().is_ok());
     assert!(m0.probe().unwrap());
     let h = sim.bus_health();
-    assert_eq!((h.state, h.unusable_since), (BusState::Ok, None));
+    assert_eq!((h.state, h.unusable_for), (BusState::Ok, None));
     assert!(h.mux_resets >= 2);
 }
 

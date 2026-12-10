@@ -92,7 +92,7 @@ fn slot_jam_is_busjam_for_that_slot_only() {
     let s = be.bus().stats();
     assert_eq!((s.jams, s.mux_resets), (2, 2));
     assert_eq!(be.bus_health().state, BusState::Degraded);
-    assert!(be.bus_health().unusable_since.is_none());
+    assert!(be.bus_health().unusable_for.is_none());
     // Fixed (re-plugged): the back-off re-probe succeeds.
     fake.set_jam(Slot::M2, false);
     assert!(m2.probe().unwrap());
@@ -147,7 +147,7 @@ fn global_jam_is_mux_error_and_recovers() {
     assert!(matches!(e, BackendError::Mux { .. }), "{e:?}");
     assert!(matches!(m2.probe(), Err(BackendError::Mux { .. })));
     let h = be.bus_health();
-    assert!(h.unusable_since.is_some());
+    assert!(h.unusable_for.is_some());
     assert_eq!(h.state, BusState::Degraded);
     assert!(be.recover_bus().is_err());
     // Power back (watchdog toggling again): recover_bus succeeds, chips have
@@ -155,7 +155,7 @@ fn global_jam_is_mux_error_and_recovers() {
     fake.set_global_jam(false);
     fake.with_reactor(Slot::M0, |r| r.power_cycle());
     be.recover_bus().unwrap();
-    assert!(be.bus_health().unusable_since.is_none());
+    assert!(be.bus_health().unusable_for.is_none());
     assert!(m0.power_lost().unwrap());
     m0.init().unwrap();
     assert!(!m0.power_lost().unwrap());
@@ -222,7 +222,7 @@ fn no_bus_traffic_while_the_power_is_off_or_only_just_back() {
     }
     assert!(m0.probe().unwrap());
     let h = be.bus_health();
-    assert!(h.unusable_since.is_none() && h.mux_resets == 0, "{h:?}");
+    assert!(h.unusable_for.is_none() && h.mux_resets == 0, "{h:?}");
 }
 
 #[test]
@@ -235,7 +235,19 @@ fn crashed_driver_is_reloaded_after_some_failed_recoveries() {
     assert!(matches!(m0.probe(), Err(BackendError::Mux { .. })));
     assert!(be.recover_bus().is_err());
     assert_eq!(be.bus().stats().driver_reloads, 0);
-    be.recover_bus().unwrap();
+    // The reload (the third failure). Others fail at once meanwhile.
+    fake.state().reload_takes = Duration::from_millis(500);
+    let be = Arc::new(be);
+    let be2 = be.clone();
+    let reload = std::thread::spawn(move || be2.recover_bus());
+    std::thread::sleep(Duration::from_millis(100));
+    let t0 = std::time::Instant::now();
+    assert!(matches!(m0.probe(), Err(BackendError::Mux { .. })));
+    assert!(be.recover_bus().is_err());
+    assert!(be.bus_health().unusable_for.is_some());
+    assert!(t0.elapsed() < Duration::from_millis(200), "{:?}", t0.elapsed());
+    reload.join().unwrap().unwrap();
+    assert!(be.bus_health().unusable_for.is_none());
     assert_eq!(be.bus().stats().driver_reloads, 1);
     assert!(m0.probe().unwrap());
 }
@@ -259,7 +271,7 @@ fn mux_never_verifies_is_mux_error() {
     // Retries, then one reset, whose verification fails too.
     assert_eq!(be.bus().stats().mux_resets, 1);
     assert_eq!(be.bus().stats().mux_errors, 4);
-    assert!(be.bus_health().unusable_since.is_some());
+    assert!(be.bus_health().unusable_for.is_some());
 }
 
 #[test]

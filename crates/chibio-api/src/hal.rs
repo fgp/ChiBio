@@ -440,8 +440,10 @@ pub struct BusHealth {
     pub transient_errors: u64,
     /// Bursts that failed after all retries since start.
     pub failed_bursts: u64,
-    /// When the bus last became unusable, if it currently is.
-    pub unusable_since: Option<EpochMs>,
+    /// How long the bus has been unusable, if it currently is (seconds in
+    /// JSON). Not affected by changes of the clock.
+    #[serde(with = "opt_secs")]
+    pub unusable_for: Option<Duration>,
     pub last_error: Option<String>,
 }
 
@@ -453,7 +455,7 @@ impl BusHealth {
             mux_resets: 0,
             transient_errors: 0,
             failed_bursts: 0,
-            unusable_since: None,
+            unusable_for: None,
             last_error: None,
         }
     }

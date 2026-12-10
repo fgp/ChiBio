@@ -480,6 +480,8 @@ pub struct FakeState {
     pub stuck: bool,
     /// The driver has crashed: every transfer fails until it is reloaded.
     pub driver_crashed: bool,
+    /// How long a driver reload takes (real time).
+    pub reload_takes: Duration,
     /// Every transfer times out, reset or not.
     pub global_jam: bool,
     pub transfers: u64,
@@ -509,6 +511,7 @@ impl FakeBus {
             jam_slots: BTreeSet::new(),
             stuck: false,
             driver_crashed: false,
+            reload_takes: Duration::ZERO,
             global_jam: false,
             transfers: 0,
             watchdog_edges: 0,
@@ -671,6 +674,8 @@ impl FakeState {
 
 impl I2cBus for FakeBus {
     fn reload_driver(&mut self) -> std::io::Result<()> {
+        let took = self.state().reload_takes;
+        std::thread::sleep(took);
         self.state().driver_crashed = false;
         Ok(())
     }

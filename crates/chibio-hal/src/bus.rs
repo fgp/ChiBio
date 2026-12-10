@@ -32,7 +32,6 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use chibio_api::EpochMs;
 use chibio_api::backend::BackendError;
 use chibio_api::hal::{BusHealth, BusState};
 use chibio_api::ids::Slot;
@@ -64,8 +63,8 @@ pub struct BusConfig {
     /// How long the bus stays unused after the power returned (the core
     /// waits longer, `boot_wait`).
     pub power_up: Duration,
-    /// Every that many failed recoveries in a row, the I2C driver is
-    /// reloaded.
+    /// After that many failed recoveries in a row, the I2C driver is
+    /// reloaded (and after as many more, again).
     pub reload_after: u32,
 }
 
@@ -159,6 +158,8 @@ enum AttemptErr {
 struct Inner {
     i2c: Box<dyn I2cBus>,
     recovering: bool,
+    /// The I2C driver is being reloaded (`i2c` is a [`NoBus`] meanwhile).
+    reloading: bool,
     /// Failed recoveries in a row.
     failed_recoveries: u32,
 }
@@ -175,7 +176,7 @@ struct Power {
 #[derive(Default)]
 struct Track {
     stats: BusStats,
-    unusable_since: Option<(Instant, EpochMs)>,
+    unusable_since: Option<Instant>,
     last_trouble: Option<Instant>,
     last_error: Option<String>,
 }
@@ -241,7 +242,7 @@ impl Bus {
     ) -> std::io::Result<Bus> {
         reset_pin.set(true)?;
         Ok(Bus {
-            inner: Mutex::new(Inner { i2c, recovering: false, failed_recoveries: 0 }),
+            inner: Mutex::new(Inner { i2c, recovering: false, reloading: false, failed_recoveries: 0 }),
             ready: Condvar::new(),
             reset_pin: Mutex::new(reset_pin),
             sleeper,
@@ -443,9 +444,7 @@ impl Bus {
         t.stats.failed_bursts += 1;
         t.last_error = Some(detail.clone());
         t.last_trouble = Some(Instant::now());
-        if t.unusable_since.is_none() {
-            t.unusable_since = Some((Instant::now(), EpochMs::from_system_time(std::time::SystemTime::now())));
-        }
+        t.unusable_since.get_or_insert_with(Instant::now);
         BackendError::Mux { detail }
     }
 
@@ -473,11 +472,25 @@ impl Bus {
     /// Other bursts wait during the reset (they cannot use the bus anyway),
     /// but the bus mutex itself is not held across the pulse's sleeps.
     pub fn recover(&self) -> Result<(), String> {
+        self.try_recover(false)
+    }
+
+    /// As [`Bus::recover`], and after every `reload_after`-th failure in a
+    /// row also reloads the I2C driver. That may take very long; other bursts
+    /// fail at once meanwhile.
+    pub fn recover_or_reload(&self) -> Result<(), String> {
+        self.try_recover(true)
+    }
+
+    fn try_recover(&self, may_reload: bool) -> Result<(), String> {
         if let Some(why) = self.unpowered() {
             return Err(format!("not tried: {why}"));
         }
         {
             let mut g = self.lock_ready();
+            if g.reloading {
+                return Err(RELOADING.into());
+            }
             g.recovering = true;
         }
         let pulse = {
@@ -496,20 +509,33 @@ impl Bus {
             let mut g = lock(&self.inner);
             let mut r = self.verify(&mut g);
             g.failed_recoveries = if r.is_ok() { 0 } else { g.failed_recoveries + 1 };
-            if r.is_err() && g.failed_recoveries % self.cfg.reload_after == 0 {
+            let reload = may_reload && g.failed_recoveries >= self.cfg.reload_after;
+            g.recovering = false;
+            g.reloading = reload;
+            if reload {
+                {
+                    let mut t = lock(&self.track);
+                    t.stats.driver_reloads += 1;
+                    t.unusable_since.get_or_insert_with(Instant::now);
+                }
                 tracing::error!(failed = g.failed_recoveries, "the bus stays unusable: reloading the I2C driver");
-                lock(&self.track).stats.driver_reloads += 1;
-                match g.i2c.reload_driver() {
+                let mut i2c = std::mem::replace(&mut g.i2c, Box::new(NoBus));
+                self.ready.notify_all();
+                drop(g);
+                let reloaded = i2c.reload_driver();
+                g = lock(&self.inner);
+                g.i2c = i2c;
+                g.reloading = false;
+                g.failed_recoveries = 0;
+                match reloaded {
                     Ok(()) => {
+                        tracing::info!("I2C driver reloaded");
                         r = self.verify(&mut g);
-                        if r.is_ok() {
-                            g.failed_recoveries = 0;
-                        }
                     }
                     Err(e) => tracing::error!(error = %e, "reloading the I2C driver failed"),
                 }
             }
-            g.recovering = false;
+            drop(g);
             self.ready.notify_all();
             r
         };
@@ -521,9 +547,7 @@ impl Bus {
             Ok(()) => t.unusable_since = None,
             Err(e) => {
                 t.last_error = Some(e.clone());
-                if t.unusable_since.is_none() {
-                    t.unusable_since = Some((Instant::now(), EpochMs::from_system_time(std::time::SystemTime::now())));
-                }
+                t.unusable_since.get_or_insert_with(Instant::now);
             }
         }
         r
@@ -532,7 +556,8 @@ impl Bus {
     /// Checks that the bus works with no channel selected.
     fn verify(&self, g: &mut Inner) -> Result<(), String> {
         let _in = InBurst::enter();
-        match g.i2c.exec(MUX_ADDR, I2cOp::WriteByteData(0x00, 0x00)).and_then(|_| g.i2c.exec(MUX_ADDR, I2cOp::ReadByte)) {
+        let mut i2c = Guarded { bus: self, i2c: &mut *g.i2c };
+        match i2c.exec(MUX_ADDR, I2cOp::WriteByteData(0x00, 0x00)).and_then(|_| i2c.exec(MUX_ADDR, I2cOp::ReadByte)) {
             Ok(0) => Ok(()),
             Ok(v) => Err(format!("multiplexer reads 0x{v:02x} after reset, expected 0")),
             Err(e) => Err(format!("no channel selected, but the bus fails: {e}")),
@@ -544,7 +569,7 @@ impl Bus {
         let t = lock(&self.track);
         let now = Instant::now();
         let state = match (t.unusable_since, t.last_trouble) {
-            (Some((since, _)), _) if now.duration_since(since) > self.cfg.fault_after => BusState::Fault,
+            (Some(since), _) if now.duration_since(since) > self.cfg.fault_after => BusState::Fault,
             (Some(_), _) => BusState::Degraded,
             (None, Some(lt)) if now.duration_since(lt) < self.cfg.degraded_for => BusState::Degraded,
             _ => BusState::Ok,
@@ -554,7 +579,7 @@ impl Bus {
             mux_resets: t.stats.mux_resets,
             transient_errors: t.stats.transient_errors,
             failed_bursts: t.stats.failed_bursts,
-            unusable_since: t.unusable_since.map(|(_, e)| e),
+            unusable_for: t.unusable_since.map(|since| now.duration_since(since)),
             last_error: t.last_error.clone(),
         }
     }
@@ -562,6 +587,17 @@ impl Bus {
     /// Diagnostic counters.
     pub fn stats(&self) -> BusStats {
         lock(&self.track).stats.clone()
+    }
+}
+
+const RELOADING: &str = "the I2C driver is being reloaded";
+
+/// Stands in for the raw bus while its driver is being reloaded.
+struct NoBus;
+
+impl I2cBus for NoBus {
+    fn exec(&mut self, _addr: u8, _op: I2cOp) -> Result<u16, I2cError> {
+        Err(I2cError::Timeout(RELOADING.into()))
     }
 }
 

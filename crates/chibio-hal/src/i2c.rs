@@ -100,6 +100,8 @@ struct SmbusData {
 /// `/dev/i2c-N` through the SMBus ioctls.
 pub struct LinuxI2c {
     path: PathBuf,
+    /// The device number: how other users of the bus are recognised.
+    rdev: u64,
     /// `None` if the bus did not come back after a driver reload.
     file: Option<File>,
     current_addr: Option<u8>,
@@ -133,17 +135,47 @@ impl Controller {
         }
     }
 
-    /// Unbinds the driver from the controller and binds it again. No program
-    /// may have the bus open: the unbind waits for all to close it.
-    fn rebind(&self) -> std::io::Result<()> {
+    /// Unbinds the driver from the controller and binds it again. The unbind
+    /// lasts until no program has the bus open any more; `free_bus` is called
+    /// every 100 ms until then, to make them close it. Unbinding first means
+    /// that (almost) nobody can open the bus anew meanwhile.
+    fn rebind(&self, mut free_bus: impl FnMut()) -> std::io::Result<()> {
         let id = self.device.file_name().ok_or(std::io::ErrorKind::NotFound)?.to_string_lossy().into_owned();
+        let (path, id2) = (self.driver.join("unbind"), id.clone());
+        let unbind = std::thread::Builder::new().name("i2c-unbind".into()).spawn(move || std::fs::write(path, id2))?;
+        loop {
+            free_bus();
+            std::thread::sleep(Duration::from_millis(100));
+            if unbind.is_finished() {
+                break;
+            }
+        }
         // Fails if it is unbound already (an earlier bind failed).
-        if let Err(e) = std::fs::write(self.driver.join("unbind"), &id) {
+        if let Ok(Err(e)) = unbind.join() {
             tracing::warn!(error = %e, "unbinding the I2C driver");
         }
-        std::thread::sleep(Duration::from_millis(100));
         std::fs::write(self.driver.join("bind"), &id)
     }
+}
+
+/// The other processes that have the character device `rdev` open. Goes by
+/// the device number, as the device file may be gone already.
+fn users_of(rdev: u64) -> Vec<libc::pid_t> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let Ok(procs) = std::fs::read_dir("/proc") else { return Vec::new() };
+    procs
+        .flatten()
+        .filter_map(|p| p.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| *pid != std::process::id())
+        .filter(|pid| {
+            std::fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|fds| {
+                fds.flatten()
+                    .filter_map(|fd| std::fs::metadata(fd.path()).ok())
+                    .any(|m| m.file_type().is_char_device() && m.rdev() == rdev)
+            })
+        })
+        .map(|pid| pid as libc::pid_t)
+        .collect()
 }
 
 /// How long a reloaded driver may take to bring the bus device back.
@@ -155,6 +187,7 @@ impl LinuxI2c {
     pub fn open(path: impl AsRef<Path>) -> std::io::Result<LinuxI2c> {
         let path = path.as_ref().to_path_buf();
         let file = Self::open_dev(&path)?;
+        let rdev = std::os::unix::fs::MetadataExt::rdev(&file.metadata()?);
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let controller = Controller::find(Path::new("/sys"), &name)
             .inspect_err(|e| tracing::warn!(bus = name, error = %e, "cannot find the I2C controller in sysfs"))
@@ -162,7 +195,7 @@ impl LinuxI2c {
         if let Some(c) = &controller {
             c.keep_awake();
         }
-        Ok(LinuxI2c { path, file: Some(file), current_addr: None, controller })
+        Ok(LinuxI2c { path, rdev, file: Some(file), current_addr: None, controller })
     }
 
     fn open_dev(path: &Path) -> std::io::Result<File> {
@@ -206,10 +239,20 @@ impl I2cBus for LinuxI2c {
         let Some(c) = self.controller.clone() else {
             return Err(std::io::Error::other("the I2C controller was not found in sysfs"));
         };
-        // The unbind waits until nobody has the bus open.
-        self.file = None;
         self.current_addr = None;
-        c.rebind()?;
+        let (file, rdev) = (&mut self.file, self.rdev);
+        let mut killed = std::collections::BTreeSet::new();
+        c.rebind(|| {
+            *file = None;
+            for pid in users_of(rdev) {
+                if killed.insert(pid) {
+                    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+                    tracing::error!(pid, name = name.trim(), "killing a process that keeps the I2C bus open: the driver must be reloaded");
+                }
+                // SAFETY: plain syscall.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        })?;
         c.keep_awake();
         let t0 = std::time::Instant::now();
         self.file = loop {
@@ -274,10 +317,25 @@ mod tests {
         assert_eq!(c, Controller { device: dev.clone(), driver: drv.clone() });
         c.keep_awake();
         assert_eq!(std::fs::read_to_string(dev.join("power/control")).unwrap(), "on");
-        c.rebind().unwrap();
+        let mut calls = 0;
+        c.rebind(|| calls += 1).unwrap();
+        assert!(calls >= 1);
         assert_eq!(std::fs::read_to_string(drv.join("unbind")).unwrap(), "4819c000.i2c");
         assert_eq!(std::fs::read_to_string(drv.join("bind")).unwrap(), "4819c000.i2c");
         assert!(Controller::find(&sys, "i2c-9").is_err());
+    }
+
+    #[test]
+    fn finds_the_users_of_a_device() {
+        use std::os::unix::fs::MetadataExt;
+        let full = File::open("/dev/full").unwrap();
+        let rdev = full.metadata().unwrap().rdev();
+        assert!(!users_of(rdev).contains(&(std::process::id() as i32)));
+        let mut child = std::process::Command::new("sleep").arg("30").stdin(full).spawn().unwrap();
+        let found = users_of(rdev).contains(&(child.id() as i32));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(found);
     }
 
     #[test]

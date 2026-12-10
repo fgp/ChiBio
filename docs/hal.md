@@ -366,7 +366,7 @@ resources, `expires_in`), `outputs` (the non-zero ones: level,
 
 `HalHealth`: `backend` (`real`/`sim`), `version`, `started_at`, `uptime`,
 `safety` (the active `SafetyConfig`), `healthy` (section 8), `bus` (`state` = `ok`/`degraded`/`fault`,
-`mux_resets`, `transient_errors`, `failed_bursts`, `unusable_since`,
+`mux_resets`, `transient_errors`, `failed_bursts`, `unusable_for`,
 `last_error`), `watchdog` (`enabled`, `kicking`, `kicks`,
 `stopped_reason`), `slots`, `executors` (per slot: `current_op`,
 `busy_for`, `queue_len`, `stuck`).
@@ -1140,9 +1140,21 @@ stays jammed with no channel selected even after a reset. Causes:
 * While the bus is unusable, the maintenance thread calls
   `Backend::recover_bus` (reset pulse and verification) at most once per
   second.
-* After every fifth failed recovery in a row the real backend also reloads
-  the kernel's I2C driver: it closes the bus, unbinds the driver from the
-  controller in sysfs, binds it again, and reopens the bus.
+* After five failed recoveries in a row (and every five more) the
+  maintenance thread's recovery also **reloads the kernel's I2C driver**:
+  1. it starts to unbind the driver from the controller in sysfs, on a
+     thread of its own, because this lasts until no program has the bus open
+     any more;
+  2. it closes the bus, and kills (SIGKILL) every other process that has it
+     open, again every 100 ms until the unbind is done. Unbinding first
+     means that (almost) nobody can open the bus anew meanwhile;
+  3. it binds the driver again and reopens the bus.
+
+  There is no time limit. Other operations fail at once meanwhile, so the
+  HAL keeps answering, and the watchdog works as usual.
+* `BusHealth::unusable_for` says how long the bus has been unusable, whatever
+  is being done about it, until it works again. It is measured with the
+  monotonic clock. The HAL has no notion of a bus that is beyond recovery.
 * If the bus stays unusable for longer than `bus_fault_after` (10 s), there
   is a bus fault. The HAL then **cycles the power until the bus works
   again**, as legacy does by exiting and being restarted: the watchdog stops

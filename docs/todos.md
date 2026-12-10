@@ -303,6 +303,14 @@ fail. Two guards do not fit the 32-requests-in-flight limit as it stands.
 
 ## Control API and backend
 
+### Reboot the device when nothing else helps
+The supervisor could reboot the device (a) when the bus has been unusable for
+longer than X s (`BusHealth::unusable_for`), or (b) when the HAL still does
+not report after a few restarts (counting again from zero once it has
+reported normally for a while). Case (b) includes a HAL that cannot be
+killed because it is stuck in the kernel. Leaving the reactors off until
+someone notices is no option: cultures spoil quickly. (User, 2026-12-10.)
+
 ### `ScriptStatus.active` from the backend
 `web/app/states.js:16-20` derives "switched on" as "state is not inactive,
 failed or loaded"; any new state would count as on. Add `active: bool` to

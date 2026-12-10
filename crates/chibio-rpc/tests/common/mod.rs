@@ -143,7 +143,7 @@ pub fn hal_health() -> HalHealth {
             mux_resets: 3,
             transient_errors: 17,
             failed_bursts: 1,
-            unusable_since: Some(EpochMs(5)),
+            unusable_for: Some(Duration::from_millis(5500)),
             last_error: Some("ETIMEDOUT".into()),
         },
         watchdog: WatchdogStatus { enabled: true, kicking: true, kicks: 123_456, stopped_reason: None },
