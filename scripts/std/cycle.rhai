@@ -184,7 +184,7 @@ option("fp3_gain", #{ min: 0, max: 10, default: 10, label: "FP 3 gain", group: "
 
 export("od", #{ default: 0.0, unit: "OD", label: "OD", group: "Measurements", precision: 3,
                 description: "last OD (mean of 4 readings)" });
-export("growth_rate", #{ default: 0.0, unit: "1/h", label: "Growth rate", group: "Measurements", precision: 3,
+export("growth_rate", #{ default: 2.0, unit: "1/h", label: "Growth rate", group: "Measurements", precision: 3,
                          description: "zigzag growth-rate estimate" });
 export("fp1_base", #{ default: 0.0, label: "FP 1 base", group: "FP 1", precision: 1 });
 export("fp1_emit1", #{ default: 0.0, label: "FP 1 emission 1", group: "FP 1", precision: 4 });
@@ -206,6 +206,7 @@ persist.have_last = false;
 persist.p1_hist = [];            // signed pump1 rates of the last 10 cycles, oldest first
 persist.zz_target = 0.0;
 persist.zz_switch = 0;
+persist.zz_on = false;          // zigzag was on at the last regulation step
 state.started = 0;             // number of the cycle in progress
 state.ev_dt = 0.0;             // time since the previous cycle's start (0: unknown)
 state.ev_dt_reliable = false;
@@ -382,6 +383,13 @@ fn regulate_step(n, od) {
     i.p1_hist = persist.p1_hist;
     i.chemostat = mode == "chemostat";
     i.chemostat_p1 = cycle.chemostat_p1;
+    // Legacy (app.py SetOutputOn, item 'Zigzag'): switching zigzag on sets
+    // its target to 5.0 and the switch point to the current cycle count.
+    if cycle.zigzag && !persist.zz_on {
+        persist.zz_target = 5.0;
+        persist.zz_switch = persist.cycles;
+    }
+    persist.zz_on = cycle.zigzag;
     i.zigzag = cycle.zigzag;
     i.zig = cycle.zigzag_width;
     i.zz_target = persist.zz_target;
