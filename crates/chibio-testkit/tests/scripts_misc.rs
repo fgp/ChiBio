@@ -1244,7 +1244,6 @@ fn in2_manual_control_cannot_take_what_a_script_owns_in_any_cycle_phase() {
         ("pump2.rate", 0.5),
         ("led_d.level", 0.5),
         ("uv.level", 0.5),
-        ("heater.duty", 0.5),
     ];
     let mut sc = c_base("in2-manual-vs-scripts", &["c2", "light"]).run_for(mins(3.0));
     let mut n = 0;
@@ -1352,30 +1351,21 @@ fn in2_an_output_is_free_again_after_its_script_is_switched_off() {
 }
 
 #[test]
-fn in2_a_manual_heater_obeys_its_ttl_and_the_thermostat_takes_it_over() {
-    // Low duty for a few seconds only (this is the simulator, but the habit
-    // is the device rule): the heater is manual while the thermostat is off.
+fn in2_the_heater_is_never_manual() {
+    // The heater is driven only by a script: a manual write is refused whether
+    // the thermostat is active or not, and the heater stays off without it.
     let sc = base("in2-manual-heater")
         .at(secs(0.0), deactivate("thermostat"))
         .at(secs(1.0), manual("ui", "heater.duty", 0.1))
-        .at(secs(3.0), expect_within(secs(2.0), on(Output::Heat)))
-        .at(secs(6.0), release("ui", "heater"))
-        .at(secs(6.0), expect_within(secs(2.0), off(Output::Heat)))
-        // Taken again and abandoned: off by the TTL.
-        .at(secs(20.0), manual("ui", "heater.duty", 0.1))
-        .at(secs(22.0), expect_within(secs(2.0), on(Output::Heat)))
-        .at(secs(22.0), expect_within(secs(20.0), off(Output::Heat)))
-        // The thermostat takes the heater after the session's end; the session cannot take it back.
-        .at(secs(50.0), activate("thermostat"))
-        .at(secs(52.0), manual("ui", "heater.duty", 0.1))
-        .at(secs(100.0), manual("ui", "heater.duty", 0.1))
-        .run_for(mins(2.0));
+        .during(secs(1.0)..secs(19.0), never(on(Output::Heat)))
+        .at(secs(20.0), activate("thermostat"))
+        .at(secs(30.0), manual("ui", "heater.duty", 0.1))
+        .run_for(mins(1.0));
     let (r, w) = Wrap::run(&sc);
     r.assert_ok();
     let ops = w.ops();
-    assert_eq!(ops.len(), 5, "{ops:?}");
-    assert!(ops[..3].iter().all(|o| o.ends_with(": ok")), "{ops:?}");
-    assert!(ops[3..].iter().all(|o| o.starts_with("manual ui heater.duty: err") && o.contains("script:thermostat")), "{ops:?}");
+    assert_eq!(ops.len(), 2, "{ops:?}");
+    assert!(ops.iter().all(|o| o.starts_with("manual ui heater.duty: err") && o.contains("manually")), "{ops:?}");
 }
 
 // --- IN3: all-off -----------------------------------------------------------------

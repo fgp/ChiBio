@@ -765,63 +765,24 @@ fn heat_level(rig: &mut InProcRig) -> f64 {
 }
 
 #[test]
-fn th10_manual_control_and_the_thermostat_never_drive_the_heater_together() {
+fn th10_the_heater_is_never_manual() {
+    // Refused while the thermostat owns the heater and while it is off; the
+    // heater level is untouched and the session holds nothing.
     let base = thermo("th10-a", 30.0).run_for(mins(3.0));
     let mut rig = InProcRig::for_scenario(&base);
     base.run(&mut rig).assert_ok();
-
-    // 1. the thermostat owns the heater: a manual write is refused, naming the owner
-    let e = manual_heater(&rig, 1.0).expect_err("the heater is owned by the thermostat");
-    assert!(e.contains("thermostat"), "the refusal names the owner: {e}");
+    let e = manual_heater(&rig, 1.0).expect_err("never manual");
+    assert!(e.contains("manually"), "{e}");
     let l = heat_level(&mut rig);
     assert!(l < 0.9, "heater level {l} unchanged by the refused write");
-    assert!(rig.coordinator(0).manual_keepalive(&manual()).unwrap().is_empty(), "a refused session holds nothing");
-
-    // 2. thermostat off: the session can take the heater
     rig.apply(&deactivate("thermostat")).unwrap();
-    manual_heater(&rig, 0.4).expect("the heater is free");
-    let keep = after_restart("th10-b")
-        .at(Duration::ZERO, always(cond("manual 0.4", |cx| cx.reactor_obs(0).unwrap().truth.as_ref().unwrap().level(chibio_api::ids::Output::Heat) > 0.3)))
-        .waive(Inv::V6) // V6 is about scripts' outputs; the manual session is the owner here
-        .run_for(secs(5.0));
-    keep.run(&mut rig).assert_ok();
-    assert_eq!(rig.coordinator(0).manual_keepalive(&manual()).unwrap(), vec!["heater".to_string()]);
-
-    // 3. the thermostat is activated: the manual session yields; exactly one owner drives HEAT
-    rig.apply(&activate("thermostat")).unwrap();
-    assert!(rig.coordinator(0).manual_keepalive(&manual()).unwrap().is_empty(), "the session lost the heater");
-    let e = manual_heater(&rig, 1.0).expect_err("owned again");
-    assert!(e.contains("thermostat"), "{e}");
-    let after = after_restart("th10-c")
-        // the script's next run applies its duty (the manual 0.4 is gone)
-        .at(Duration::ZERO, expect_within(secs(35.0), cond("script duty applied", |cx| {
-            let h = cx.reactor_obs(0).unwrap().truth.as_ref().unwrap().level(chibio_api::ids::Output::Heat);
-            let d = cx.var_f64(0, "heater.duty").unwrap_or(-1.0);
-            (h - d).abs() < 0.01 && (d - 0.4).abs() > 0.02
-        })))
-        .at(secs(36.0), always(cond("HEAT follows the script", |cx| {
-            let h = cx.reactor_obs(0).unwrap().truth.as_ref().unwrap().level(chibio_api::ids::Output::Heat);
-            (h - cx.var_f64(0, "heater.duty").unwrap_or(-1.0)).abs() < 0.01
-        })))
-        .run_for(mins(3.0));
-    after.run(&mut rig).assert_ok();
-}
-
-#[test]
-fn th10_an_unrenewed_manual_session_expires_and_the_heater_goes_off() {
-    let base = Scenario::new("th10-expire").scripts(Scripts::Std).initial_temp(30.0).run_for(secs(2.0));
-    let mut rig = InProcRig::for_scenario(&base);
-    base.run(&mut rig).assert_ok();
-    manual_heater(&rig, 0.4).expect("free");
-    let l = after_restart("th10-expire-2")
-        .at(Duration::ZERO, expect_within(secs(2.0), cond("heating", |cx| cx.reactor_obs(0).unwrap().truth.as_ref().unwrap().level(chibio_api::ids::Output::Heat) > 0.3)))
-        // session ttl 10 s without renewal: released, outputs safe, `manual_released` recorded
-        .at(Duration::ZERO, expect_within(secs(25.0), truth_off("heater")))
-        .at(Duration::ZERO, expect_within(secs(25.0), event("manual_released")))
-        .waive(Inv::V6)
-        .run_for(secs(30.0));
-    l.run(&mut rig).assert_ok();
-    assert!(rig.coordinator(0).manual_keepalive(&manual()).unwrap().is_empty());
+    let e = manual_heater(&rig, 0.4).expect_err("never manual, also when free");
+    assert!(e.contains("manually"), "{e}");
+    assert!(rig.coordinator(0).manual_keepalive(&manual()).unwrap().is_empty(), "a refused session holds nothing");
+    let off = after_restart("th10-b")
+        .at(secs(2.0), always(truth_off("heater")))
+        .run_for(secs(10.0));
+    off.run(&mut rig).assert_ok();
 }
 
 // ---------------------------------------------------------------------------
