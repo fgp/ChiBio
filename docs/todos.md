@@ -110,14 +110,6 @@ for a display API: an HTTP route in `chibio-web`, a live tail, and the list
 of distinct names and sources per experiment, so that the UI only displays
 what it gets. (User, 2026-12-09; reworded 2026-12-10.)
 
-### Web UI: charts and overview from metadata, not from script names
-`web/app/reactor/dashboard.js:10-31` and `web/app/pages/overview.js:34-57`
-name `od.*`, `turbidostat.target`, `chemostat.*`, `thermostat.target` and `hw.temp.*`;
-a custom script's recorded values are never charted. Backend extension:
-chart hints in `VarMeta` (e.g. `chart: "Temperatures"`, `overview: true`),
-also for `record()` keys such as `od.raw`; the UI then plots every
-recorded variable by group. (Post-merge review, 2026-12-10.)
-
 ### Web UI: alerts and the heater lock on the reactor page
 `status.alerts` shows only on the overview card (last two, no time,
 `web/app/pages/overview.js:32`); the heater lock only under System →

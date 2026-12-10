@@ -48,6 +48,8 @@ fn meta(name: &str, kind: VarKind, ty: VarType, default: Value) -> VarMeta {
         choices: Vec::new(),
         step: None,
         precision: None,
+        plot: None,
+        overview: false,
     }
 }
 
@@ -92,14 +94,18 @@ fn sensor(name: &str, unit: &str, desc: &str) -> VarMeta {
 /// All standard variables, for the given safety config.
 pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
     let mut v = vec![
-        raw(
-            "hw.heater.duty",
-            0.0,
-            safety.max_heater_duty,
-            0.0,
-            true,
-            "heater duty (applied with a TTL, renewed while the owner is healthy)",
-        ),
+        VarMeta {
+            label: Some("Heater duty".into()),
+            plot: Some("Heater".into()),
+            ..raw(
+                "hw.heater.duty",
+                0.0,
+                safety.max_heater_duty,
+                0.0,
+                true,
+                "heater duty (applied with a TTL, renewed while the owner is healthy)",
+            )
+        },
         raw(
             "hw.stir.level",
             0.0,
@@ -158,14 +164,17 @@ pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
             )
         });
     }
-    for (n, d) in [
-        ("internal", "reactor board thermometer"),
-        ("external", "air / media reference thermometer"),
-        ("ir", "culture (IR) thermometer"),
+    for (n, label, d) in [
+        ("internal", "Internal", "reactor board thermometer"),
+        ("external", "External", "air / media reference thermometer"),
+        ("ir", "Culture (IR)", "culture (IR) thermometer"),
     ] {
         // Recorded at the source: every sample (after each handler run) carries them.
         v.push(VarMeta {
             record: true,
+            label: Some(label.into()),
+            plot: Some("Temperature".into()),
+            overview: n == "ir",
             ..sensor(&format!("hw.temp.{n}"), "°C", d)
         });
     }

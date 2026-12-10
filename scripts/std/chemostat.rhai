@@ -11,9 +11,9 @@ describe(#{ title: "Chemostat", standard: true,
 own(["stir", "pump1", "pump2"]);
 option("stir_level", #{ default: 0.5, min: 0.0, max: 1.0, label: "Stirring level", group: "Stirring", step: 0.1, precision: 2 });
 export("pump1_rate", #{ default: 0.0, min: 0.0, max: 1.0, writable: true, record: true,
-                        label: "Medium pump rate", group: "Pumps", precision: 4, description: "share of the time that pump 1 runs" });
+                        label: "Medium pump rate", group: "Pumps", plot: "Pumps", precision: 4, description: "share of the time that pump 1 runs" });
 export("pump2_rate", #{ default: 0.0, min: 0.0, max: 1.0, writable: true, record: true,
-                        label: "Waste pump rate", group: "Pumps", precision: 4, description: "share of the time that pump 2 runs" });
+                        label: "Waste pump rate", group: "Pumps", plot: "Pumps", precision: 4, description: "share of the time that pump 2 runs" });
 condition("settled");                    // still: measure now
 
 const PERIOD = 60.0;

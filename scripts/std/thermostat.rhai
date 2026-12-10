@@ -34,7 +34,7 @@ own(["heater"]);
 
 export("target", #{ unit: "°C", min: 0.0, max: 50.0, default: 37.0,
                     writable: true, record: true, role: "temperature_setpoint",
-                    label: "Target temperature", group: "Temperature", step: 0.5, precision: 1,
+                    label: "Target temperature", group: "Temperature", plot: "Temperature", overview: true, step: 0.5, precision: 1,
                     description: "Culture temperature set-point" });
 export("thermalized", #{ default: false, persist: false, label: "At target", group: "Status",
                          description: "the temperature has been at the target for the hold time" });

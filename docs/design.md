@@ -754,7 +754,7 @@ script threads, API threads, the adapters and the recorder.
 | `persist` | saved in checkpoints and restored on resume |
 | `role` | `temperature_setpoint` triggers the set-point cap |
 | `owner` | who may write it now: `runtime`, `none`, `script:<name>`, `manual:<session>` |
-| `unit`, `label`, `group`, `description`, `advanced`, `step`, `precision` | presentation: the UI generates its controls from these |
+| `unit`, `label`, `group`, `description`, `advanced`, `step`, `precision`, `plot`, `overview` | presentation: the UI generates its controls, charts and overview from these |
 
 | Kind | Examples | Written by |
 |---|---|---|
@@ -1741,11 +1741,6 @@ The consequences in the design: the web service keeps no experiment data
 and does not open the database; controls for scripts are generated from
 the variable metadata and the script library; refusals show the backend's
 own messages; and the web service can be restarted during an experiment.
-
-A few places in the browser app still know the standard scripts by name
-(the dashboard charts, the overview tiles, the calibration tab). They are
-listed in [todos.md](todos.md) with the backend extensions that would
-remove them.
 
 ### 9.2 `chibio-web`
 

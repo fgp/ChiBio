@@ -230,6 +230,8 @@ pub fn var_snapshot() -> VarSnapshot {
         choices: Vec::new(),
         step: Some(0.5),
         precision: Some(1),
+        plot: Some("Temperature".into()),
+        overview: true,
     };
     VarSnapshot {
         version: 77,
@@ -241,7 +243,7 @@ pub fn var_snapshot() -> VarSnapshot {
                 updated: Some(EpochMs(9)),
             },
             VarEntry {
-                meta: VarMeta { unit: None, min: None, max: None, role: None, description: None, label: None, group: None, advanced: false, step: None, precision: None, choices: vec![Value::Int(0), Value::Int(1)], ..meta("cycle.count", VarKind::Exported, VarType::Int, Value::Int(0), Owner::Runtime) },
+                meta: VarMeta { unit: None, min: None, max: None, role: None, description: None, label: None, group: None, advanced: false, step: None, precision: None, plot: None, overview: false, choices: vec![Value::Int(0), Value::Int(1)], ..meta("cycle.count", VarKind::Exported, VarType::Int, Value::Int(0), Owner::Runtime) },
                 value: Value::Int(-5),
                 updated: None,
             },
@@ -281,6 +283,8 @@ pub fn library_script() -> LibraryScript {
         choices: vec![Value::String("off".into()), Value::String("turbidostat".into())],
         step: None,
         precision: None,
+        plot: None,
+        overview: false,
     };
     LibraryScript {
         name: "cycle".into(),

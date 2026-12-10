@@ -1,19 +1,18 @@
 // Overview page: one card per reactor, banners for problems, a summary.
 import { html } from '../lib.js';
-import { reactorList, experiment, val, health } from '../store.js';
-import { Badge, Banner, Metric } from '../ui.js';
+import { reactorList, experiment, val, overviewVars, health } from '../store.js';
+import { Banner, VarMetric } from '../ui.js';
 import { StateBadges, scriptStates } from '../states.js';
-import { num, reactorName, words } from '../format.js';
+import { reactorName, words } from '../format.js';
 import { href } from '../main.js';
 
-/** Tiny inline SVG polyline of the first of `name` that has recent values. */
+const COLORS = ['var(--accent)', 'var(--warn)'];
+
+/** Tiny inline SVG polyline of the recent values of variable `name`. */
 function Spark({ updates, name, color }) {
-  const names = Array.isArray(name) ? name : [name];
-  const has = (k) => (updates || []).some((u) => u.name === k && typeof u.value === 'number');
-  const k = names.find(has);
   const pts = [];
   for (const u of updates || []) {
-    if (u.name === k && typeof u.value === 'number' && Number.isFinite(u.value)) pts.push([u.t_exp, u.value]);
+    if (u.name === name && typeof u.value === 'number' && Number.isFinite(u.value)) pts.push([u.t_exp, u.value]);
   }
   const W = 120, H = 30;
   if (pts.length < 2) return html`<svg class="spark" viewBox="0 0 ${W} ${H}" aria-hidden="true"></svg>`;
@@ -31,9 +30,8 @@ function Spark({ updates, name, color }) {
 function ReactorCard({ r }) {
   const alerts = (r.status?.alerts || []).slice(-2);
   const ctl = scriptStates(r);
-  const odStatus = val(r, 'od.status');
-  const od = val(r, 'od.value'), ir = val(r, 'hw.temp.ir');
-  const tt = val(r, 'thermostat.target'), odt = val(r, 'turbidostat.target');
+  const shown = overviewVars(r);
+  const lines = shown.filter((m) => m.plot && !m.writable); // (a set-point has no trend worth showing)
   return html`<a class="card ov-card" href=${r.status && !r.status.joined ? href('reactor', r.id, 'setup') : href('reactor', r.id)}>
     <header>
       <h3>${reactorName(r)} <span class="muted ov-slot">${r.entry?.slot || ''}</span></h3>
@@ -43,18 +41,14 @@ function ReactorCard({ r }) {
       ${r.status && !r.status.joined && html`<div class="muted">Not in the experiment</div>`}
       ${r.status && html`
         <div class="row ov-metrics">
-          ${od != null && html`<${Metric} label=${odt != null ? `OD (target ${num(odt)})` : 'OD'} value=${num(od, 3)} />`}
-          ${ir != null && html`<${Metric} label=${tt != null ? `IR temp (target ${num(tt, 1)})` : 'IR temp'} value=${num(ir, 1)} unit="°C" />`}
-          ${od == null && ir == null && html`<span class="muted">No measurements yet</span>`}
+          ${shown.map((m) => html`<${VarMetric} key=${m.name} m=${m} value=${val(r, m.name)} />`)}
         </div>
-        ${(r.updates || []).length > 0 && html`<div class="ov-sparks">
-          <div><${Spark} updates=${r.updates} name="od.value" color="var(--accent)" /><span class="muted">OD</span></div>
-          <div><${Spark} updates=${r.updates} name="hw.temp.ir" color="var(--warn)" /><span class="muted">IR temp</span></div>
+        ${(r.updates || []).length > 0 && lines.length > 0 && html`<div class="ov-sparks">
+          ${lines.map((m, i) => html`<div key=${m.name}><${Spark} updates=${r.updates} name=${m.name} color=${COLORS[i % COLORS.length]} /><span class="muted">${m.label || m.name}</span></div>`)}
         </div>`}`}
       ${ctl.length > 0 && html`<div class="row ov-ctl">${ctl.map((c) => html`
         <span class="ov-dot-label" title=${c.lastRunFailed ? ('last run failed: ' + (c.error || '')) : words(c.state || '')}>
-          <span class="ov-dot ${c.lastRunFailed ? 'errored' : c.on ? 'on' : ''}"></span>${c.name}${c.name === 'od' && odStatus
-            ? html`<span class="muted">: ${odStatus}</span>` : ''}</span>`)}</div>`}
+          <span class="ov-dot ${c.lastRunFailed ? 'errored' : c.on ? 'on' : ''}"></span>${c.name}</span>`)}</div>`}
       ${alerts.length > 0 && html`<ul class="ov-alerts">${alerts.map((a) => html`<li>${a}</li>`)}</ul>`}
     </div>
   </a>`;

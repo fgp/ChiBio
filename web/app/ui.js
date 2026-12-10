@@ -3,6 +3,7 @@
 
 import { html, signal, useState, useEffect, useRef } from './lib.js';
 import { describe } from './api.js';
+import { num } from './format.js';
 
 // --- toasts ----------------------------------------------------------------
 
@@ -122,6 +123,15 @@ export function Metric({ label, value, unit, tone, title }) {
     <div class="metric-value">${value}${unit && html`<span class="unit">${unit}</span>`}</div>
     <div class="metric-label">${label}</div>
   </div>`;
+}
+
+/** The value of a variable, with metadata `m`. */
+export function VarMetric({ m, value }) {
+  const v = typeof value === 'boolean' ? (value ? 'yes' : 'no')
+    : typeof value !== 'number' ? value
+    : num(value, m.precision ?? (m.type === 'int' ? 0 : 2));
+  if (m.type === 'string') return v ? html`<span class="muted">${m.label || m.name}: ${v}</span>` : null;
+  return html`<${Metric} label=${m.label || m.name} value=${v ?? '–'} unit=${m.unit && m.unit !== m.label ? m.unit : ''} title=${m.description} />`;
 }
 
 /** Re-renders every `ms` (for clocks and ages). */

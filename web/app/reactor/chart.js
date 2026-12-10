@@ -1,6 +1,5 @@
 // A uPlot line chart over rows [{t (h), values, tent}], with series
-// given as {names: [candidate variable names], label, color, dash}.
-// The first candidate that has data is plotted.
+// given as {name: variable name, label, color}.
 
 import { html, useRef, useEffect, useMemo, useState } from '../lib.js';
 import { num } from '../format.js';
@@ -15,14 +14,19 @@ export function noteSeen(seen, rows) {
   }
 }
 
-/** Resolves each series spec to the first candidate in `seen`. */
-export function resolveSeries(specs, seen) {
-  const out = [];
-  specs.forEach((s, i) => {
-    const name = s.names.find((n) => seen.has(n));
-    if (name) out.push({ ...s, name, color: s.color || COLORS[i % COLORS.length] });
-  });
-  return out;
+/** The charts of the variables `metas`, one per value of the key `plot`:
+ *  [{title, unit, series}]. First those with a variable of the overview. */
+export function chartsOf(metas) {
+  const charts = new Map();
+  for (const m of metas) {
+    if (!m.plot) continue;
+    let c = charts.get(m.plot);
+    if (!c) charts.set(m.plot, (c = { title: m.plot, unit: '', first: false, series: [] }));
+    c.unit ||= m.unit || '';
+    c.first ||= m.overview;
+    c.series.push({ name: m.name, label: m.label || m.name, color: COLORS[c.series.length % COLORS.length] });
+  }
+  return [...charts.values()].sort((a, b) => !!b.first - !!a.first || a.title.localeCompare(b.title));
 }
 
 function toData(series, rows) {
@@ -79,7 +83,6 @@ export function Chart({ title, unit, series, rows, height = 220, xRange, onZoom 
         {},
         ...series.map((s) => ({
           label: s.label, stroke: s.color, width: 2, spanGaps: true, points: { show: false },
-          dash: s.dash ? [6, 4] : undefined,
         })),
       ],
       hooks: {

@@ -11,10 +11,10 @@ option("medium_od", #{ default: 0.0, min: 0.0, max: 10.0, unit: "OD", label: "OD
                        description: "what the medium reads as; used by the calibration only" });
 option("tolerance", #{ default: 0.01, min: 0.0001, max: 1.0, unit: "OD", label: "Settling tolerance", group: "Calibration", precision: 4, advanced: true });
 option("window",    #{ default: 20, min: 3, max: 200, label: "Readings that must agree", group: "Calibration", advanced: true });
-export("value",      #{ default: 0.0, unit: "OD", record: true, label: "OD", group: "OD", precision: 3 });
+export("value",      #{ default: 0.0, unit: "OD", record: true, label: "OD", group: "OD", plot: "OD", overview: true, precision: 3 });
 export("calibrated", #{ default: false, label: "Calibrated", group: "Calibration" });
 export("zero",       #{ default: 0.0, label: "Zero (raw reading at OD 0)", group: "Calibration", precision: 0 });
-export("status",     #{ default: "", persist: false, label: "Status", group: "OD" });
+export("status",     #{ default: "", persist: false, label: "OD status", group: "OD", overview: true });
 export("readings",   #{ default: 0, persist: false, label: "Readings", group: "Calibration" });
 export("error",      #{ default: 0.0, persist: false, unit: "OD", label: "Error", group: "Calibration", precision: 4 });
 export("drift",      #{ default: 0.0, persist: false, unit: "OD", label: "Drift", group: "Calibration", precision: 4 });

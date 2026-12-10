@@ -178,11 +178,10 @@ reactors"). Problems appear as coloured banners above the cards:
   that cannot work keeps showing it; switch it off if you want it to stop.
 
 Each card shows the reactor's name and slot, badges for its device and run
-state, the latest OD (with the target), the IR
-temperature (with the temperature target), two small
-trend lines (OD and IR temperature), a dot per controller (green: on, red:
-its last run failed, with the calibration status next to `od`) and the last
-two alerts. Clicking a card opens the reactor; a reactor that is not in the
+state, the culture temperature and the values that the controllers choose
+for the overview (with the standard ones: OD, calibration status, OD target
+and temperature target), small trend lines of the measured ones, a dot per
+controller (green: on, red: its last run failed) and the last two alerts. Clicking a card opens the reactor; a reactor that is not in the
 experiment opens its Setup tab and says "Not in the experiment".
 
 Note: until the OD controller has produced its first value, the OD shows its
@@ -288,15 +287,14 @@ The options of the standard controllers are described in section 4.
 
 The Dashboard tab (the default) shows:
 
-* a row of current values: OD, OD target, growth rate, temperatures (IR =
-  culture, internal, external), temperature target, stirring, and the
-  experiment time;
+* a row of current values: those of the Overview, the internal and external
+  temperature, stirring, and the experiment time;
 * range buttons **Last hour**, **Last 6 h**, **Last 24 h**, **Whole run**
   (times are experiment time, hours from the start). Drag across a chart to
   zoom in; the view then stays where it is until **Reset zoom**, which goes
   back and follows "now" again;
-* charts: *Optical density* (with target), *Growth rate*, *Temperatures*
-  (with target), *Heater* (duty) and *Pumps*. A chart appears once its
+* charts: *Temperature* and *Heater*, and those of the attached controllers,
+  for example *OD* (with target) and *Pumps*. A chart appears once its
   values have been recorded.
 
 The chart data come from the experiment's records: older data is averaged

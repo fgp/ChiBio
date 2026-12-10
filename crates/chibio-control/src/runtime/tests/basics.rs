@@ -437,7 +437,7 @@ needs(["other", "third"]);
 own(["stir"]);
 option("mode", #{ default: "a", choices: ["a", "b"], label: "Mode", group: "Main" });
 option("gain", #{ default: 3, choices: [1, 3, 5], advanced: true });
-option("x", #{ default: 0.5, min: 0.0, max: 1.0, step: 0.05, precision: 2, unit: "OD" });
+option("x", #{ default: 0.5, min: 0.0, max: 1.0, step: 0.05, precision: 2, unit: "OD", plot: "OD", overview: true });
 export("n", #{ default: 0, label: "Count", group: "Status", advanced: true });
 "##,
         )])
@@ -455,6 +455,8 @@ export("n", #{ default: 0, label: "Count", group: "Status", advanced: true });
     assert!(v("gain").advanced && v("gain").label.is_none());
     assert_eq!((v("x").step, v("x").precision), (Some(0.05), Some(2)));
     assert!(v("n").advanced);
+    assert_eq!((v("x").plot.as_deref(), v("x").overview), (Some("OD"), true));
+    assert_eq!((v("n").plot.as_deref(), v("n").overview), (None, false));
     h.host.start(StartOptions::default()).unwrap();
     // The store enforces the choices.
     let w = |n: &str, v: Value| h.store.write(n, v, Writer::Api);
@@ -476,6 +478,8 @@ fn bad_presentation_metadata_is_a_load_error() {
         (r#"option("a", #{ default: "x", step: 1.0 });"#, "only allowed for numbers"),
         (r#"option("a", #{ default: 1.0, step: 0.0 });"#, "must be positive"),
         (r#"option("a", #{ default: 1.0, precision: 12 });"#, "0..9"),
+        (r#"option("a", #{ default: "x", plot: "OD" });"#, "only allowed for numbers"),
+        (r#"option("a", #{ default: 1.0, overview: 1 });"#, "must be a bool"),
         (r#"option("a", #{ default: 1.0, label: 3 });"#, "must be a string"),
         (r#"option("a", #{ default: 1.0, advanced: 1 });"#, "must be a bool"),
         (r#"needs(["w"]);"#, "cannot need itself"),

@@ -329,6 +329,14 @@ pub struct VarMeta {
     /// Number of decimals shown when a number is displayed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub precision: Option<u32>,
+    /// The chart that shows the variable ("OD", "Pumps"); variables with the
+    /// same name share one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plot: Option<String>,
+    /// One of the few values that sum up the reactor (the overview page, the
+    /// top of the dashboard).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub overview: bool,
 }
 
 fn is_false(b: &bool) -> bool {

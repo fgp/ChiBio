@@ -104,6 +104,8 @@ mod tests {
                 choices: Vec::new(),
                 step: None,
                 precision: None,
+                plot: None,
+                overview: false,
             },
             value: Value::Float(0.0),
             updated: None,

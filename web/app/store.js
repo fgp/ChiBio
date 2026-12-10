@@ -171,6 +171,13 @@ export function tExpNow(r) {
   return r.t_exp ?? null;
 }
 
+/** The metadata of the variables with the key `overview`, by chart and name. */
+export function overviewVars(r) {
+  const key = (m) => m.plot || '~';
+  return Object.values(r?.vars || {}).map((v) => v.meta).filter((m) => m.overview)
+    .sort((a, b) => key(a).localeCompare(key(b)) || a.name.localeCompare(b.name));
+}
+
 /** The value of variable `name` of reactor `r`, or undefined. */
 export function val(r, name) {
   return r?.vars?.[name]?.value;

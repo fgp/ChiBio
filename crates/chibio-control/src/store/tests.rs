@@ -54,6 +54,8 @@ fn export(name: &str, ty: VarType, default: Value, owner: &str) -> VarMeta {
         choices: Vec::new(),
         step: None,
         precision: None,
+        plot: None,
+        overview: false,
     }
 }
 

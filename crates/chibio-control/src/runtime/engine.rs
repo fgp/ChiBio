@@ -572,6 +572,8 @@ fn meta_from_map(script: &str, name: &str, m: &Map, option: bool) -> Result<VarM
             "choices",
             "step",
             "precision",
+            "plot",
+            "overview",
         ]
         .contains(&k.as_str())
         {
@@ -662,6 +664,10 @@ fn meta_from_map(script: &str, name: &str, m: &Map, option: bool) -> Result<VarM
             _ => return Err(bad("'precision' must be an integer 0..9".into())),
         },
     };
+    let plot = get_str("plot")?;
+    if plot.is_some() && !matches!(ty, VarType::Float | VarType::Int) {
+        return Err(bad("'plot' is only allowed for numbers".into()));
+    }
     let writable = get_bool("writable", option)?;
     if option && !writable {
         return Err(bad("options are always writable".into()));
@@ -686,6 +692,8 @@ fn meta_from_map(script: &str, name: &str, m: &Map, option: bool) -> Result<VarM
         choices,
         step,
         precision,
+        plot,
+        overview: get_bool("overview", false)?,
     })
 }
 

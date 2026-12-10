@@ -2,40 +2,16 @@
 
 import { html, useState, useEffect, useMemo, useRef } from '../lib.js';
 import { get, describe } from '../api.js';
-import { Metric, Banner, useTicker } from '../ui.js';
-import { experiment, val, tExpNow } from '../store.js';
+import { Metric, VarMetric, Banner, useTicker } from '../ui.js';
+import { experiment, val, overviewVars, tExpNow } from '../store.js';
 import { num, duration } from '../format.js';
-import { Chart, noteSeen, resolveSeries } from './chart.js';
+import { Chart, noteSeen, chartsOf } from './chart.js';
 
-const CHARTS = [
-  { title: 'Optical density', unit: 'OD', series: [
-    { names: ['od.value', 'legacy_control.od'], label: 'OD' },
-    { names: ['turbidostat.target', 'legacy_control.od_target'], label: 'target', color: '#c2571a', dash: true },
-  ] },
-  { title: 'Growth rate', unit: '1/h', series: [
-    { names: ['legacy_control.growth_rate'], label: 'growth rate' },
-  ] },
-  { title: 'Temperatures', unit: '°C', series: [
-    { names: ['hw.temp.ir'], label: 'IR (culture)' },
-    { names: ['hw.temp.internal'], label: 'internal', color: '#2f8f46' },
-    { names: ['hw.temp.external'], label: 'external', color: '#8a4fb0' },
-    { names: ['thermostat.target'], label: 'target', color: '#c2571a', dash: true },
-  ] },
-  { title: 'Heater', unit: 'duty', series: [
-    { names: ['hw.heater.duty'], label: 'heater duty' },
-  ] },
-  { title: 'Pumps', unit: 'rate', series: [
-    { names: ['chemostat.pump1_rate', 'legacy_control.pump1_rate'], label: 'pump 1' },
-    { names: ['chemostat.pump2_rate', 'legacy_control.pump2_rate'], label: 'pump 2', color: '#c2571a' },
-  ] },
-];
-
-const NAMES = [...new Set(CHARTS.flatMap((c) => c.series.flatMap((x) => x.names)))];
 const RANGES = [['1h', 'Last hour', 3600], ['6h', 'Last 6 h', 6 * 3600], ['24h', 'Last 24 h', 24 * 3600], ['all', 'Whole run', Infinity]];
 
 /** Rows (t in hours): the history's bucket means, then the live updates
  *  after its `last_seq`. */
-function buildRows(hist, updates, from, to) {
+function buildRows(hist, updates, names, from, to) {
   const byT = new Map();
   for (const s of hist.series) {
     for (const p of s.points) {
@@ -46,7 +22,7 @@ function buildRows(hist, updates, from, to) {
     }
   }
   const rows = [...byT.values()].sort((x, y) => x.t - y.t);
-  const want = new Set(NAMES);
+  const want = new Set(names);
   let row = null;
   for (const u of updates) {
     if (u.seq <= hist.last_seq || !want.has(u.name) || typeof u.value !== 'number') continue;
@@ -76,6 +52,11 @@ export function Dashboard({ r }) {
   const t = tExpNow(r);
   const spec = RANGES.find((x) => x[0] === rangeKey);
 
+  // The variables with the key `plot`; they change with the attached scripts.
+  const all = chartsOf(Object.values(r.vars || {}).map((v) => v.meta));
+  const names = all.flatMap((c) => c.series.map((s) => s.name));
+  const namesKey = names.join(',');
+
   // The visible window (s). Following = it ends at "now".
   const follow = !zoom;
   const to = zoom ? zoom[1] : (t ?? 0);
@@ -89,7 +70,7 @@ export function Dashboard({ r }) {
     ? !loaded || loaded.follow !== true || loaded.key !== rangeKey || from - loaded.from > 0.05 * span || to - loaded.to > 0.05 * span
     : !loaded || loaded.from !== from || loaded.to !== to;
   // A new updates epoch: the live values restarted, reload the history.
-  const reqKey = `${r.id}|${expKey}|${rangeKey}|${zoom ? zoom.join(',') : ''}|${r.updatesEpoch}`;
+  const reqKey = `${r.id}|${expKey}|${rangeKey}|${zoom ? zoom.join(',') : ''}|${r.updatesEpoch}|${namesKey}`;
   const lastReq = useRef('');
   const pending = useRef(0);
   const windowRef = useRef();
@@ -97,7 +78,7 @@ export function Dashboard({ r }) {
   const needLoad = lastReq.current !== reqKey || (follow && loaded && stale);
 
   useEffect(() => {
-    if (!needLoad) return;
+    if (!needLoad || !namesKey) return;
     const w = windowRef.current;
     lastReq.current = reqKey;
     const id = ++pending.current;
@@ -106,7 +87,7 @@ export function Dashboard({ r }) {
     const lo = Math.max(0, w.from - pad), hi = w.to + pad;
     const pts = Math.min(1000, Math.max(100, Math.round(width.current)));
     // Following: no `to`, the backend answers up to its newest value.
-    const q = `/experiments/current/history?device=${encodeURIComponent(r.id)}&names=${NAMES.join(',')}&from=${lo}${w.follow ? '' : `&to=${hi}`}&points=${pts}`;
+    const q = `/experiments/current/history?device=${encodeURIComponent(r.id)}&names=${namesKey}&from=${lo}${w.follow ? '' : `&to=${hi}`}&points=${pts}`;
     if (!exp) { setErr(null); setHist({ error: true, series: [], last_seq: 0 }); return; }
     get(q)
       .then((h) => { if (id === pending.current) { setErr(null); setHist({ ...h, from: w.from, to: w.to, lo, hi, follow: w.follow, key: rangeKey }); } })
@@ -115,34 +96,27 @@ export function Dashboard({ r }) {
 
   const rows = useMemo(() => {
     if (!hist || hist.error) return [];
-    return buildRows(hist, r.updates, hist.lo, follow ? Infinity : hist.hi);
-  }, [hist, r.updates]);
+    return buildRows(hist, r.updates, names, hist.lo, follow ? Infinity : hist.hi);
+  }, [hist, r.updates, namesKey]);
   const xRange = useMemo(() => [from / 3600, to / 3600], [Math.round(from), Math.round(to)]);
   // A chart that had data stays when the window moves to where it has none.
   const seen = useRef({});
   const seenKey = `${r.id}|${expKey}`;
   if (seen.current.key !== seenKey) seen.current = { key: seenKey, names: new Set() };
   noteSeen(seen.current.names, rows);
-  const charts = CHARTS.map((c) => ({ ...c, resolved: resolveSeries(c.series, seen.current.names) })).filter((c) => c.resolved.length);
+  const charts = all.map((c) => ({ ...c, series: c.series.filter((s) => seen.current.names.has(s.name)) })).filter((c) => c.series.length);
   const tentative = rows.some((x) => x.tent);
   const onZoom = (a, b) => { if (b - a > 1 / 3600) setZoom([a * 3600, b * 3600]); };
 
-  const od = latest(r, 'od.value');
-  const odT = latest(r, 'turbidostat.target');
-  const ir = latest(r, 'hw.temp.ir');
   const ti = latest(r, 'hw.temp.internal');
   const te = latest(r, 'hw.temp.external');
-  const tt = latest(r, 'thermostat.target');
   const stir = val(r, 'hw.stir.level');
 
   return html`
     <div class="rp-metrics card"><div class="card-body row">
-      <${Metric} label="OD" value=${num(od, 3)} />
-      ${odT !== undefined && html`<${Metric} label="OD target" value=${num(odT, 3)} />`}
-      <${Metric} label="IR (culture)" value=${num(ir, 2)} unit="°C" />
+      ${overviewVars(r).map((m) => html`<${VarMetric} key=${m.name} m=${m} value=${val(r, m.name)} />`)}
       <${Metric} label="Internal" value=${num(ti, 2)} unit="°C" />
       <${Metric} label="External" value=${num(te, 2)} unit="°C" />
-      ${tt !== undefined && html`<${Metric} label="Temp. target" value=${num(tt, 1)} unit="°C" />`}
       <${Metric} label="Stirring" value=${num(stir, 2)} />
       <${Metric} label="Experiment time" value=${t == null ? '–' : duration(t)} />
     </div></div>
@@ -156,6 +130,6 @@ export function Dashboard({ r }) {
     ${hist === null && html`<p class="muted">Loading history…</p>`}
     ${hist !== null && !charts.length && html`<p class="muted">No recorded data in this range. Charts appear when the reactor has recorded samples.</p>`}
     <div class="rp-charts" ref=${(el) => { if (el && el.clientWidth) width.current = el.clientWidth / 2; }}>
-      ${charts.map((c) => html`<${Chart} key=${c.title} title=${c.title} unit=${c.unit} series=${c.resolved} rows=${rows} xRange=${xRange} onZoom=${onZoom} />`)}
+      ${charts.map((c) => html`<${Chart} key=${c.title} title=${c.title} unit=${c.unit} series=${c.series} rows=${rows} xRange=${xRange} onZoom=${onZoom} />`)}
     </div>`;
 }

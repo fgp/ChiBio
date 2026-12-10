@@ -108,13 +108,13 @@ on(updated("legacy_control.light_level"), "handle_light_level");
 // DEVIATION: legacy's "Experiment start" switches the thermostat on; here this option decides.
 option("thermostat_on", #{ default: true, label: "Thermostat", group: "Temperature" });
 export("thermostat_target", #{ unit: "°C", min: 0.0, max: 50.0, default: 37.0, writable: true, record: true,
-                               role: "temperature_setpoint", label: "Target temperature", group: "Temperature",
+                               role: "temperature_setpoint", label: "Target temperature", group: "Temperature", plot: "Temperature", overview: true,
                                step: 0.5, precision: 1 });
 
 // DEVIATION: legacy's "Experiment stop" also switches this off; a script cannot write its options.
 option("od_on", #{ default: false, label: "OD regulation", group: "Regulation",
                    description: "turbidostat, or chemostat if that is on too; off: pumps off" });
-export("od_target", #{ unit: "OD", min: 0.0, max: 10.0, default: 0.5, writable: true, label: "OD target",
+export("od_target", #{ unit: "OD", min: 0.0, max: 10.0, default: 0.5, writable: true, label: "OD target", plot: "OD", overview: true,
                        group: "Regulation", step: 0.05, precision: 3 });
 // DEVIATION: at least 1 ml; legacy accepted 0 and crashed (division by zero).
 option("volume", #{ unit: "ml", min: 1.0, max: 50.0, default: 20.0, label: "Culture volume", group: "Regulation", step: 1.0 });
@@ -175,22 +175,22 @@ option("fp3_gain", #{ min: 0, max: 10, default: 10, label: "Gain", group: "FP 3"
 
 // ---- results ----
 
-export("od", #{ default: 0.0, unit: "OD", label: "OD", group: "Measurements", precision: 3 });
+export("od", #{ default: 0.0, unit: "OD", label: "OD", group: "Measurements", plot: "OD", overview: true, precision: 3 });
 export("od_raw", #{ default: 65000.0, label: "OD raw reading", group: "Measurements", precision: 0 });
-export("growth_rate", #{ default: 2.0, unit: "1/h", label: "Growth rate", group: "Measurements", precision: 3,
+export("growth_rate", #{ default: 2.0, unit: "1/h", label: "Growth rate", plot: "Growth rate", group: "Measurements", precision: 3,
                          description: "zigzag estimate" });
-export("pump1_rate", #{ default: 0.0, persist: false, label: "Pump 1 rate", group: "Measurements", precision: 4 });
-export("pump2_rate", #{ default: 0.0, persist: false, label: "Pump 2 rate", group: "Measurements", precision: 4 });
+export("pump1_rate", #{ default: 0.0, persist: false, label: "Pump 1 rate", plot: "Pumps", group: "Measurements", precision: 4 });
+export("pump2_rate", #{ default: 0.0, persist: false, label: "Pump 2 rate", plot: "Pumps", group: "Measurements", precision: 4 });
 export("cycles", #{ default: 0, label: "Cycles", group: "Measurements" });
 export("fp1_base", #{ default: 0.0, label: "FP 1 base", group: "FP 1", precision: 1 });
-export("fp1_emit1", #{ default: 0.0, label: "FP 1 emission 1", group: "FP 1", precision: 4 });
-export("fp1_emit2", #{ default: 0.0, label: "FP 1 emission 2", group: "FP 1", precision: 4 });
+export("fp1_emit1", #{ default: 0.0, label: "FP 1 emission 1", group: "FP 1", plot: "Fluorescence", precision: 4 });
+export("fp1_emit2", #{ default: 0.0, label: "FP 1 emission 2", group: "FP 1", plot: "Fluorescence", precision: 4 });
 export("fp2_base", #{ default: 0.0, label: "FP 2 base", group: "FP 2", precision: 1 });
-export("fp2_emit1", #{ default: 0.0, label: "FP 2 emission 1", group: "FP 2", precision: 4 });
-export("fp2_emit2", #{ default: 0.0, label: "FP 2 emission 2", group: "FP 2", precision: 4 });
+export("fp2_emit1", #{ default: 0.0, label: "FP 2 emission 1", group: "FP 2", plot: "Fluorescence", precision: 4 });
+export("fp2_emit2", #{ default: 0.0, label: "FP 2 emission 2", group: "FP 2", plot: "Fluorescence", precision: 4 });
 export("fp3_base", #{ default: 0.0, label: "FP 3 base", group: "FP 3", precision: 1 });
-export("fp3_emit1", #{ default: 0.0, label: "FP 3 emission 1", group: "FP 3", precision: 4 });
-export("fp3_emit2", #{ default: 0.0, label: "FP 3 emission 2", group: "FP 3", precision: 4 });
+export("fp3_emit1", #{ default: 0.0, label: "FP 3 emission 1", group: "FP 3", plot: "Fluorescence", precision: 4 });
+export("fp3_emit2", #{ default: 0.0, label: "FP 3 emission 2", group: "FP 3", plot: "Fluorescence", precision: 4 });
 
 // ---- private memory: `persist` is what legacy kept in sysData across a stop and start ----
 
