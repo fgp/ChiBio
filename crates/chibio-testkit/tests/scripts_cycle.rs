@@ -572,3 +572,243 @@ fn cy4_a_failing_external_or_ir_thermometer_does_not_stop_the_cycle() {
         tap.assert_stirrer_returns(&format!("{sensor:?}"), 40.0, None);
     }
 }
+
+// ---------------------------------------------------------------------------
+// CY5: a cycle longer than the period
+// ---------------------------------------------------------------------------
+
+/// Interval between consecutive `measured` samples, in seconds.
+fn intervals(tap: &Tap) -> Vec<f64> {
+    let s = tap.samples();
+    s.windows(2).map(|w| w[1].t - w[0].t).collect()
+}
+
+#[test]
+fn cy5_a_long_pump_out_delays_the_next_cycle_instead_of_overlapping_it() {
+    // Chemostat with p1 = 0.5: pump 2 = 4 * 0.5 + 0.07 -> clamped to 1.0: it runs 63 s per cycle.
+    let tap = Tap::default();
+    let r = base("cy5-chemostat-long-pump-out", &tap)
+        .set("cycle.mode", "chemostat")
+        .set("cycle.chemostat_p1", 0.5)
+        .waive(Inv::V13) // V13 expects the 60 s grid
+        .run_for(mins(9.0))
+        .run_in_proc();
+    r.assert_ok();
+    let iv = intervals(&tap);
+    assert!(iv.len() >= 5);
+    let samples = tap.samples();
+    for (i, d) in iv.iter().enumerate() {
+        // The cycle measured at `t` pumps out for 63 s * p2 right after it (flush cycles: 0.25).
+        let pump_out = samples[i].p2().abs() * 63.0;
+        let min = (5.8 + pump_out + 0.5).max(58.0);
+        assert!(*d >= min - 1.0 && *d <= min + 22.0, "interval {i}: {d:.1} s, expected >= {min:.1} (measure 5.8 s + pump-out {pump_out:.1} s + 0.5 s), 5 s tick grid");
+    }
+    assert!(iv.iter().any(|d| *d >= 70.0), "the pump-out of 63 s delayed cycles: {iv:?}");
+    // No overlap: the stirrer is never on while pump 2 runs, a measurement never during a pump-out (V4 + this).
+    for s in tap.snaps() {
+        if s.pumps[1] != PumpDrive::Off {
+            assert!(s.stir() < 1e-9, "stirrer on while pump 2 runs (t={:.1})", s.t);
+        }
+    }
+    for sh in tap.shots() {
+        let before = tap.snaps().into_iter().rev().find(|x| x.t <= sh.t + 1e-9).expect("snapshot before the shot");
+        assert!(before.pumps[1] == PumpDrive::Off, "spectrum shot at {:.1} while pump 2 runs", sh.t);
+    }
+    // One warning per delayed cycle, and not more.
+    let w = tap.logs("warn", "delayed");
+    let uniq: std::collections::BTreeSet<&String> = w.iter().map(|(_, m)| m).collect();
+    assert_eq!(w.len(), uniq.len(), "one warning per delayed cycle: {w:?}");
+    assert!(w.len() >= iv.len().saturating_sub(1), "a warning for each delayed cycle: {} for {} intervals", w.len(), iv.len());
+}
+
+#[test]
+fn cy5_min_mix_s_longer_than_the_period_delays_the_cycles() {
+    let tap = Tap::default();
+    let r = base("cy5-min-mix-100-s", &tap).set("cycle.min_mix_s", 100.0).waive(Inv::V13).run_for(mins(10.0)).run_in_proc();
+    r.assert_ok();
+    let s = tap.samples();
+    assert_eq!(s[0].t.round(), 6.0, "the first cycle does not wait");
+    for d in intervals(&tap) {
+        assert!((100.0..=140.0).contains(&d), "interval {d:.1} s with 100 s of mixing before each cycle");
+    }
+    let w = tap.logs("warn", "delayed");
+    let uniq: std::collections::BTreeSet<&String> = w.iter().map(|(_, m)| m).collect();
+    assert_eq!(w.len(), uniq.len(), "one warning per delayed cycle: {w:?}");
+    assert!(!w.is_empty() && w.iter().all(|(_, m)| m.contains("min_mix_s")));
+}
+
+#[test]
+fn cy5_min_mix_s_is_ignored_while_stirring_is_off() {
+    let tap = Tap::default();
+    let r = base("cy5-min-mix-no-stirring", &tap).set("cycle.min_mix_s", 100.0).set("cycle.stir_on", false).run_for(mins(5.0)).run_in_proc();
+    r.assert_ok();
+    for d in intervals(&tap) {
+        assert!((d - 60.0).abs() <= 2.0, "interval {d:.1} s");
+    }
+}
+
+#[test]
+#[ignore = "finding (testkit/sim, not the script): Fault::Slow stalls the VirtualClock (participants did not all block within 60 s) ~30 s of virtual time after the injection, even for 0.2 s; the test fails after 60 s of real time"]
+fn cy5_a_slow_bus_does_not_overlap_cycles() {
+    // Every bus operation takes 1 s more: the 4 readings, the temperature reads and the LED / pump / stirrer
+    // switching all take longer.
+    let tap = Tap::default();
+    let r = base("cy5-slow-bus", &tap)
+        .at(secs(100.0), inject(Fault::Slow { delay: secs(0.2) }, for_(mins(4.0))))
+        .waive(Inv::V13)
+        .waive(Inv::V10)
+        .run_for(mins(9.0))
+        .run_in_proc();
+    r.assert_ok();
+    for d in intervals(&tap) {
+        assert!(d >= 58.0, "interval {d:.1} s: cycles do not overlap");
+    }
+    assert!(tap.samples().len() >= 7, "the cycle keeps running: {}", tap.samples().len());
+    for s in tap.snaps() {
+        if s.pumps[1] != PumpDrive::Off {
+            assert!(s.stir() < 1e-9, "stirrer on while pump 2 runs (t={:.1})", s.t);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CY6: stirring options
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cy6_stirring_off_keeps_the_stirrer_off_in_all_phases() {
+    let tap = Tap::default();
+    let r = base("cy6-stir-off", &tap).set("cycle.stir_on", false).run_for(mins(5.0)).run_in_proc();
+    r.assert_ok();
+    assert!(tap.snaps().iter().filter(|s| s.t > 1.0).all(|s| s.stir() < 1e-9), "stirrer on although stir_on is false");
+    assert!(tap.samples().len() >= 4);
+}
+
+#[test]
+fn cy6_stir_level_zero_and_one() {
+    for level in [0.0, 1.0] {
+        let tap = Tap::default();
+        let r = base(&format!("cy6-stir-level-{level}"), &tap).set("cycle.stir_level", level).run_for(mins(5.0)).run_in_proc();
+        r.assert_ok();
+        // The HAL spins the stirrer up (1.0, 0.5, 0.7, then the level) for about 4 s after each start.
+        let (mut on, mut on_since) = (0, None::<f64>);
+        for s in tap.snaps().iter().filter(|s| s.t > 1.0) {
+            if s.stir() < 1e-9 {
+                on_since = None;
+                continue;
+            }
+            let since = *on_since.get_or_insert(s.t);
+            if s.t - since > 4.5 {
+                assert!((s.stir() - level).abs() < 0.01, "level {level}: stirrer at {} (t={:.1}, on since {since:.1})", s.stir(), s.t);
+                on += 1;
+            }
+        }
+        assert_eq!(on > 100, level > 0.0, "level {level}: on for {on} observations");
+    }
+}
+
+#[test]
+fn cy6_stirring_options_changed_mid_run_apply_at_the_next_restore() {
+    let tap = Tap::default();
+    let r = base("cy6-stir-toggled", &tap)
+        .at(secs(100.0), set("cycle.stir_level", 1.0))
+        .at(secs(250.0), set("cycle.stir_on", false))
+        .at(secs(400.0), set("cycle.stir_on", true))
+        .run_for(mins(10.0))
+        .run_in_proc();
+    r.assert_ok();
+    let snaps = tap.snaps();
+    let at = |t: f64| tap.snap_at(t).stir();
+    // The level change does not touch the running stirrer; the next restore uses it (no spin-up: a step to 1.0).
+    assert!((at(110.0) - 0.5).abs() < 0.01, "stirrer {}", at(110.0));
+    assert!((at(170.0) - 1.0).abs() < 0.01, "stirrer {}", at(170.0));
+    // Off: after the cycle that follows the switch-off, 0 in all phases until it is switched on again.
+    assert!(snaps.iter().filter(|s| s.t > 330.0 && s.t < 420.0).all(|s| s.stir() < 1e-9));
+    // On again: the next restore brings it back.
+    assert!((at(500.0) - 1.0).abs() < 0.01, "stirrer {}", at(500.0));
+    // Never on during a spectrum shot (the OD measurement), whatever the option.
+    assert!(tap.shots().len() >= 9);
+    assert!(tap.shots().iter().all(|s| s.stir_start < 1e-9 && s.stir_end < 1e-9), "stirrer on during a shot");
+}
+
+// ---------------------------------------------------------------------------
+// CY7-CY10: the OD measurement under odd readings
+// ---------------------------------------------------------------------------
+
+fn spectrum_from(t: f64, f: SpectrumFault, name: &str, tap: &Tap) -> ScenarioResult {
+    base(name, tap).at(secs(t), inject(Fault::Spectrum(f), None::<For>)).waive(Inv::V10).run_for(mins(9.0)).run_in_proc()
+}
+
+#[test]
+fn cy7_a_dead_laser_reads_od_zero_and_pump_1_stays_off() {
+    let tap = Tap::default();
+    let r = spectrum_from(130.0, SpectrumFault::Stuck(0), "cy7-raw-zero", &tap);
+    r.assert_ok();
+    let s = tap.samples();
+    let faulty: Vec<&Samp> = s.iter().filter(|x| x.t > 150.0).collect();
+    assert!(faulty.len() >= 5);
+    assert!(faulty.iter().all(|x| x.od() == 0.0), "OD 0 for a raw reading of 0 (legacy: no division by zero)");
+    // The turbidostat sees OD below the target: no dilution (the safe direction); pump 2 still at its base rate.
+    assert!(faulty.iter().all(|x| x.p1() == 0.0), "pump 1 stays off");
+    assert!(faulty.iter().all(|x| x.p2() == 0.07 || x.p2() == 0.25));
+}
+
+#[test]
+fn cy8_a_raw_reading_above_the_zero_gives_a_negative_od_and_no_pumping() {
+    let tap = Tap::default();
+    let r = spectrum_from(130.0, SpectrumFault::Stuck(50000), "cy8-negative-od", &tap);
+    r.assert_ok();
+    let s = tap.samples();
+    let faulty: Vec<&Samp> = s.iter().filter(|x| x.t > 150.0).collect();
+    assert!(faulty.len() >= 5);
+    assert!(faulty.iter().all(|x| x.od() < -0.1 && x.od() > -3.7), "negative OD in the legacy range: {:?}", faulty.iter().map(|x| x.od()).collect::<Vec<_>>());
+    assert!(faulty.iter().all(|x| x.p1() == 0.0), "growth 0 (log of a negative ratio is not taken); integrals reset: pump 1 off");
+    assert!(faulty.iter().all(|x| x.p1().is_finite() && x.p2().is_finite()));
+}
+
+#[test]
+fn cy9_saturated_stuck_and_garbage_readings() {
+    // Saturated: 65535 on every channel is just a reading far above the zero (legacy has no saturation check):
+    // negative OD, pump 1 off. Stuck low (raw 1): a huge OD, a one-cycle spike guard, then the clamp, steady.
+    // Garbage: a random OD every cycle (no outlier rejection: plain mean of 4), always finite and in range.
+    let tap = Tap::default();
+    spectrum_from(130.0, SpectrumFault::Saturated, "cy9-saturated", &tap).assert_ok();
+    let s: Vec<Samp> = tap.samples().into_iter().filter(|x| x.t > 150.0).collect();
+    assert!(s.len() >= 5 && s.iter().all(|x| x.od() < 0.0 && x.p1() == 0.0 && x.od() == s[0].od()), "{s:?}");
+
+    let tap = Tap::default();
+    spectrum_from(130.0, SpectrumFault::Stuck(1), "cy9-stuck-low", &tap).assert_ok();
+    let all = tap.samples();
+    let first = all.iter().find(|x| x.t > 150.0).unwrap();
+    assert!(first.od() > 5.0, "{}", first.od());
+    assert_eq!(first.p1(), 0.0, "the jump of the OD is a noisy jump: spike guard (legacy L2025)");
+    for x in all.iter().filter(|x| x.t > 200.0) {
+        assert_eq!(x.od(), first.od(), "stuck: constant OD");
+        assert!((x.p1() - 0.02).abs() < 1e-9, "stuck: pumps steady at the clamp: {}", x.p1());
+    }
+
+    let tap = Tap::default();
+    spectrum_from(130.0, SpectrumFault::Garbage, "cy9-garbage", &tap).assert_ok();
+    let g: Vec<Samp> = tap.samples().into_iter().filter(|x| x.t > 150.0).collect();
+    assert!(g.len() >= 5);
+    assert!(g.iter().all(|x| x.od().is_finite() && (-5.0..=20.0).contains(&x.od())), "{:?}", g.iter().map(|x| x.od()).collect::<Vec<_>>());
+    assert!(g.iter().all(|x| (0.0..=0.02 + 1e-9).contains(&x.p1()) && (0.0..=1.0).contains(&x.p2())));
+}
+
+#[test]
+fn cy10_od_beyond_the_calibrated_range() {
+    for od in [3.0, 10.0] {
+        let tap = Tap::default();
+        let r = base(&format!("cy10-od-{od}"), &tap).od(od).bound("pump1.rate", 0.0, 0.02).run_for(mins(8.0)).run_in_proc();
+        r.assert_ok(); // V8: every export finite and in its range; V7: no script error
+        let s = tap.samples();
+        assert!(s.iter().all(|x| x.od().is_finite() && x.od() >= 0.0), "{:?}", s.iter().map(|x| x.od()).collect::<Vec<_>>());
+        for x in s.iter().skip(2) {
+            assert!(x.p1() <= 0.02 + 1e-9);
+            let n = tap.n_of(x);
+            if n % 5 != 1 {
+                assert!((x.p2() - (4.0 * x.p1() + 0.07)).abs() < 1e-9, "pump 2 = 4 p1 + 0.07 (cycle {n})");
+            }
+        }
+    }
+}
