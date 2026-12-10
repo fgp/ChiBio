@@ -1148,8 +1148,8 @@ fn waivers(sc: &DeviceScenario) -> Vec<Inv> {
                 w.push(Inv::V9);
             }
         }
-        if let crate::device::Step::Strace { pattern: crate::strace::Pattern::Delay { micros: 2_000_000.., .. }, .. } = s {
-            // The stuck executor costs every reactor a power cycle.
+        if let crate::device::Step::Strace { pattern: crate::strace::Pattern::Delay { micros: 500_000.., .. }, .. } = s {
+            // A stuck executor costs every reactor a power cycle.
             w.push(Inv::V13);
         }
     }

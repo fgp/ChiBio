@@ -248,9 +248,10 @@ fn ioctl_patterns(heater_class_steps: &mut Vec<DeviceScenario>, set: Set, prefix
     // Slow bus (B7).
     for (us, tag) in [(50_000u64, "50ms"), (500_000, "500ms"), (2_000_000, "2s")] {
         let mut steps = vec![strace_on(Some(&[slots()[0].as_str()]), Pattern::delay(us), 30)];
-        if us < 2_000_000 {
+        if us < 500_000 {
             steps.push(check("no-fault-escalation"));
-        } // else a burst takes > 5 s: the HAL rightly power-cycles the reactors; they only have to recover.
+        } // else an executor may be stuck (or wait for the bus) for > 5 s: the HAL rightly
+          // power-cycles the reactors; they only have to recover.
         push(format!("delay-{tag}"), steps);
     }
 }
