@@ -70,7 +70,7 @@ function Stirring({ r }) {
     ${html`<details class="rp-adv"><summary>Other level</summary>
       <${Slider} r=${r} name=${name} disabled=${locked} step=${0.05} />
       <div class="muted">Normal use is 0.5; the stirrer spins up first.</div></details>`}
-    ${scriptOf(o) && html`<div class="muted">Controlled by ${scriptOf(o)}: release it there first.</div>`}
+    ${scriptOf(o) && html`<div class="muted">Controlled by ${scriptOf(o)}: switch it off on the Controllers tab first.</div>`}
   </div>`;
 }
 
