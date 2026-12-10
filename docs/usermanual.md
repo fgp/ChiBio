@@ -912,7 +912,7 @@ example `/sys/block/mmcblk1/stat`, field 7: sectors written).
 The control stack and the web service are the systemd units
 `chibio-control.service` and `chibio-web.service` (installed in
 `/etc/systemd/system/`). The control unit stops the legacy service
-`chibio.service` when it starts, and the other way round. Stopping the
+`chibio-legacy.service` when it starts, and the other way round. Stopping the
 control unit stops its children in order (reactors write a final checkpoint,
 then the HAL switches everything off); allow up to two minutes. Logs are in
 journald (`journalctl -u chibio-control`, `-u chibio-web`). Software is

@@ -76,8 +76,9 @@ envelope"); `chibioctl` and
   `chibio` is a proper hostname, so use it for HTTP from the dev machine too
   (web UI at `http://chibio:5000`, a dev `chibio-web` on another port).
 - `/root/chibio` is a git checkout of fgp/ChiBioSquared (formerly fgp/ChiBio), initially on the legacy code (then `master`, now the `legacy` branch). The
-  legacy software runs from it through `chibio.service`
-  (`/etc/systemd/system/chibio.service`, still **enabled**).
+  legacy software runs from it through `chibio-legacy.service`
+  (`/etc/systemd/system/chibio-legacy.service`; called `chibio.service` until
+  2026-12-10), which is **disabled**: it doesn't start at boot.
 - Old data lives in `/root/chibio.old*` (not repositories). **Never modify or
   delete it.**
 - **Reactors:** **M0**, device ID `49163623021729157794`, and **M2**, device
@@ -100,9 +101,9 @@ Several agents may use the device at the same time.
   `/tmp/chibio-hw.lock`: `flock /tmp/chibio-hw.lock <cmd>` (or `flock -w 600`).
   `chibio-hal` takes the lock itself for its lifetime and refuses to start if
   it is held. Pure test binaries (FakeBus, serde, logic) need no lock.
-- **Only one stack drives the bus.** Never run the legacy `chibio` service, a
+- **Only one stack drives the bus.** Never run the legacy `chibio-legacy` service, a
   `chibio-hal`, or a hardware test concurrently. Check before you start:
-  `systemctl is-active chibio chibio-control; pgrep -a 'chibio-|app.py|gunicorn'`.
+  `systemctl is-active chibio-legacy chibio-control; pgrep -a 'chibio-|app.py|gunicorn'`.
 - **Your directory:** `/root/chibio/dev/<your-branch>/` (untracked). Use `/tmp`
   for throwaway files. Don't change tracked files of the `/root/chibio`
   checkout unless your task says so.
@@ -112,10 +113,10 @@ Several agents may use the device at the same time.
 - Running test code and the new binaries on the device, under `/root/chibio`
   (e.g. `/root/chibio/bin/`, `/root/chibio/dev/<branch>/`) and `/tmp`.
 - git in `/root/chibio` (fetch, pull, switch branches).
-- `systemctl stop|start|status chibio` (the legacy service). **Stop it at the
-  start of your work and leave it stopped.** It restarts after a reboot; stop
-  it again then. Don't disable it without asking.
-- Unit files named `chibio-*.service` in `/etc/systemd/system/`,
+- `systemctl stop|start|status chibio-legacy` (the legacy service). It is
+  disabled, so it normally isn't running; **if it is, stop it at the start of
+  your work and leave it stopped.** Don't enable it without asking.
+- Unit files named `chibio-*.service` (except `chibio-legacy.service`) in `/etc/systemd/system/`,
   `systemctl daemon-reload`, and starting/stopping/restarting those units.
 - Rebooting — allowed, but **avoid it** (see §8).
 - The system clock (`date -s`, `clock_settime`, stopping/starting
@@ -130,7 +131,7 @@ Several agents may use the device at the same time.
 ### Needs the user's explicit permission, every time
 Any change outside `/root/chibio`, `/tmp` and the `chibio-*` unit files:
 packages, other systemd units, the rest of `/etc`, users, network settings,
-system-wide pip, and disabling/enabling the legacy `chibio.service`. Ask;
+system-wide pip, and disabling/enabling the legacy `chibio-legacy.service`. Ask;
 don't invent workarounds. Each approval covers only that one change.
 
 ## 6. Building and deploying
@@ -160,7 +161,7 @@ Before replacing binaries that a running service uses, stop that service.
 it spawns `chibio-hal` (which takes the lock and toggles the watchdog) and one
 `chibio-reactor` per device.
 ```bash
-ssh chibio 'systemctl stop chibio; D=/root/chibio/dev/<branch>; \
+ssh chibio 'systemctl stop chibio-legacy; D=/root/chibio/dev/<branch>; \
   $D/bin/chibio-supervisor --backend real --socket-dir /tmp/chibio \
   --data-dir $D/data --script-dir $D/scripts'
 ```
@@ -169,9 +170,9 @@ Or the HAL alone: `chibio-hal --backend real --socket-dir /tmp/chibio`, with
 
 **As services:** `deploy/chibio-control.service` (supervisor, sockets in
 `/run/chibio`, binaries from `/root/chibio/bin`, test safety profile, 
-`Conflicts=chibio.service`) and `deploy/chibio-web.service` (port 5000). They
+`Conflicts=chibio-legacy.service`) and `deploy/chibio-web.service` (port 5000). They
 are installed but **disabled**; enabling them is cutover (docs/todos.md) and needs
-permission because it goes with disabling the legacy unit.
+permission.
 ```bash
 scp deploy/chibio-*.service chibio:/etc/systemd/system/ && ssh chibio systemctl daemon-reload
 ssh chibio 'systemctl start chibio-control chibio-web'
@@ -201,7 +202,8 @@ Only when nothing else helps (e.g. a wedged I2C bus or kernel driver).
 - **After:** ssh usually returns within ~1 minute, but can take much longer.
   Retry for **at least 30 minutes** (every 30 s at first, then every few
   minutes) before reporting the device as unreachable.
-- **Once back:** the legacy `chibio` service has started again — stop it. The
+- **Once back:** check that no stack is running (the legacy service is
+  disabled, so it should not have started). The
   clock may be wrong until NTP syncs.
 
 ## 9. When you finish

@@ -10,12 +10,12 @@
 #   the new supervisor ADOPTS the still-running HAL and reactor processes
 #   (docs/design.md, "Supervisor"); their sockets must survive, hence
 #   RuntimeDirectoryPreserve=yes.
-# * Conflicts=chibio.service: the legacy stack and this one must never drive
+# * Conflicts=chibio-legacy.service: the legacy stack and this one must never drive
 #   the I2C bus at the same time (starting one stops the other).
 [Unit]
 Description=Chi.Bio control stack (supervisor, HAL, reactors)
-Conflicts=chibio.service
-After=network.target chibio.service
+Conflicts=chibio-legacy.service
+After=network.target chibio-legacy.service
 
 [Service]
 Type=simple

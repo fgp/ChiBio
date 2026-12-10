@@ -194,7 +194,7 @@ impl Stats {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     if legacy_running() {
-        bail!("the legacy app.py is running: stop it first (systemctl stop chibio)");
+        bail!("the legacy app.py is running: stop it first (systemctl stop chibio-legacy)");
     }
     let _lock = hardware_lock()?;
     let be = Arc::new(RealBackend::open_linux(LinuxConfig::default()).context("opening the hardware")?);

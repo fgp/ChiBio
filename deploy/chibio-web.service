@@ -3,8 +3,8 @@
 # independently of the control stack. Install to /etc/systemd/system/.
 [Unit]
 Description=Chi.Bio web service (port 5000)
-Conflicts=chibio.service
-After=network.target chibio-control.service chibio.service
+Conflicts=chibio-legacy.service
+After=network.target chibio-control.service chibio-legacy.service
 
 [Service]
 Type=simple

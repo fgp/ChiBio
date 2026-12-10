@@ -105,7 +105,7 @@ CHIBIO_TEST_WRAP="flock -w 600 /tmp/chibio-hw.lock" deploy/device-test.sh -p chi
 Test binaries go to `/root/chibio/dev/<branch>/tests/`. Pure tests
 (FakeBus, serde, logic) need no lock. **Anything that touches I2C or GPIO
 must hold the hardware lock** (`flock /tmp/chibio-hw.lock …`), needs the
-legacy service stopped (`systemctl stop chibio`), and — because the reactors
+legacy service stopped (`systemctl stop chibio-legacy`), and — because the reactors
 are only powered while the watchdog GPIO toggles — must run with the HAL's
 watchdog (or an equivalent toggler) active. Hardware tests should be
 `#[ignore]`d by default so a plain `cargo test` never touches the bus.
@@ -140,7 +140,7 @@ cargo run -p chibio-hal -- --backend sim --socket-dir /tmp/chibio
 cargo run -p chibio-hal --bin chibio-hal-client -- devices
 
 # On the device (legacy service stopped; holds /tmp/chibio-hw.lock for its lifetime):
-systemctl stop chibio
+systemctl stop chibio-legacy
 /root/chibio/dev/<branch>/bin/chibio-hal --backend real --socket-dir /tmp/chibio
 ```
 Options: `--backend real|sim` (default `real`), `--config <hal.toml>` (a

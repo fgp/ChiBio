@@ -207,7 +207,7 @@ fn start_core<B: Backend>(
 /// legacy `app.py` runs, and takes the hardware lock for the whole lifetime.
 pub fn start_real(cfg: HalConfig, socket_dir: &Path) -> Result<RunningHal<RealBackend>> {
     if legacy_running() {
-        bail!("the legacy app.py is running: stop it first (systemctl stop chibio)");
+        bail!("the legacy app.py is running: stop it first (systemctl stop chibio-legacy)");
     }
     let lock = HwLock::try_acquire(Path::new(HW_LOCK_PATH)).map_err(|e| {
         if e.kind() == std::io::ErrorKind::WouldBlock {

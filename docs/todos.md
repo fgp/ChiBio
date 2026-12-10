@@ -8,10 +8,11 @@ from the text; those need the user's sign-off (CLAUDE.md).
 ## Before production use
 
 ### Cutover: retire the legacy stack on the device
-Not done. The device still boots the legacy `chibio.service`;
+Partly done. The legacy service was renamed to `chibio-legacy.service` and
+disabled on 2026-12-10, so the device boots with neither stack running;
 `deploy/chibio-control.service` and `deploy/chibio-web.service` are
 installed there but disabled. Left to do, each step with the user's
-permission: enable the two units, disable (keep) `chibio.service`, test the
+permission: enable the two units, test the
 rollback (disable the new units, enable the old one), update `/root/chibio` from `legacy` to `master` (done in
 the repository on 2026-12-10: `master` = new software, `legacy` = old).
 The procedure is not written down yet;
