@@ -27,7 +27,7 @@ nothing was changed. The deviations with a documented, accepted reason are
 in docs/controlscripts.md, "The standard scripts". Three more were found
 and are handled elsewhere: pump 1's restart grid (docs/todos.md, "Review
 chemostat mode"), and the zigzag start target and the growth-rate start
-value, which are being changed to legacy's values.
+value, which now follow legacy (5.0 and 2.0).
 
 **A level change on a running stirrer skips the spin-up.**
 * Legacy: `SetOutputTarget` on a running output switches it off and on

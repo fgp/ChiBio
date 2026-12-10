@@ -302,6 +302,18 @@ open and write a database that failed the check. (SQLite storage plan,
 
 ## HAL
 
+### A misrouted write can leave a stray actuator on another reactor
+If the multiplexer routes a write to the wrong reactor (e.g. M0's heater
+set lands on M2), the read-back and retry fix M0, but M2 keeps the stray
+duty with no owner, TTL or bookkeeping, and nothing clears it. A write that
+is misrouted for a whole attempt passes the read-back unnoticed, and pump
+writes have no read-back at all. Legacy `setPWM` has the same limitation
+(read-back and retry on the target only). Test:
+`crates/chibio-hal/tests/fakebus_faults.rs`,
+`stray_heater_write_on_the_wrong_reactor_is_cleared` (`#[ignore]`). Option:
+a read-back mismatch triggers a defensive all-off on the other slots.
+(FT-2, 2026-12-10.)
+
 ### A pump stop can be up to one shot late during a single-shot measurement
 Pump stops and spin-up steps fire within milliseconds and are serviced
 between the shots of a multi-shot spectrum

@@ -5,7 +5,7 @@ loop (std script) behaves correctly in every corner case; **(2)** the stack
 tolerates faults: failed hardware communication and short process lock-ups,
 on the simulator and on the real device.
 
-Device rules (the `deploy-and-run-on-device` skill, docs/SAFETY.md) take
+Device rules (the `deploy-and-run-on-device` skill, docs/hal.md) take
 precedence over everything here. §5 adds rules for fault injection on
 hardware; they only tighten the existing ones.
 
@@ -53,7 +53,7 @@ listed for completeness of the matrix.
 | TH7 | deactivate while heating; activate while hot (IR > target); deactivate/activate faster than one period [new] | deactivation: HEAT 0 at once (owner released), `heater.duty` 0; re-activation: first run resets the integral only if `last_target` differs by > 2 (it is persisted), so a quick off/on continues with the old integral | sim HEAT level within one safety tick |
 | TH8 | over-temperature trip while the script is healthy (ambient pushed up in the sim; `heater_cutoff_c` 36) [new at script level] | HAL locks the heater; the script's `heater.duty` write fails in the adapter, script stays healthy (no `Failed`), `heater_locked` event; after the lock clears (< 34 °C) heating resumes without user action | `heater_locked` record; `ReactorInfo::heater_lock`; duty after clearing |
 | TH9 | reactor restart / kill −9 / clean stop, mid-heating and during a blind phase; resume after 10 s, 10 min, 2 h, with a trusted and an unconfirmed clock [new] | integral and `last_target` restored from the checkpoint; `state.*` (faults, smoothing, hold) reset → `thermalized` false for ≥ 300 s; first run after a long gap regulates on a fresh reading (no jump from stale state); heater off during the downtime (TTL ≤ 30 s) | checkpoint (`chibioctl checkpoint`), `resume` event, HEAT ground truth during the gap |
-| TH10 | manual session takes `heater` while the thermostat is active, then releases / expires [new] | defined by the ownership rules (script owns → manual `set` refused, or take-over ends the script's hold): assert whichever SCRIPTING.md specifies, and that after release exactly one owner drives HEAT and the script's next run re-applies its duty | `owner` of `heater`, `manual_released`, HEAT level |
+| TH10 | manual session takes `heater` while the thermostat is active, then releases / expires [new] | defined by the ownership rules (script owns → manual `set` refused, or take-over ends the script's hold): assert whichever controlscripts.md specifies, and that after release exactly one owner drives HEAT and the script's next run re-applies its duty | `owner` of `heater`, `manual_released`, HEAT level |
 | TH11 | `all-off`, experiment end, device `Faulted`/`Absent` → pause → resume [partly exists] | HEAT 0 at once; after `all-off` the script stays active and re-applies on its next run (or is deactivated: assert the documented behaviour); paused run: no handler runs, deadlines suspended | HEAT level; `device_unavailable` / `device_ready` |
 
 ### 2.2 od_calibration (replaces legacy `CalibrateOD`, L1915ff)
@@ -131,7 +131,7 @@ listed for completeness of the matrix.
 | # | Case | Expected |
 |---|---|---|
 | IN1 | full standard set + light + one C-program, 48 h, with random option changes every few minutes within the declared ranges (seeded) | invariants of §6.2 hold; no `Failed` |
-| IN2 | manual session takes / releases / lets expire each output a script owns (stir, pumps, heater, LEDs, UV) in each cycle phase | ownership exactly as SCRIPTING.md; after the session ends (10 s TTL) the script's value is re-applied; a session never outlives its TTL at the HAL |
+| IN2 | manual session takes / releases / lets expire each output a script owns (stir, pumps, heater, LEDs, UV) in each cycle phase | ownership exactly as controlscripts.md; after the session ends (10 s TTL) the script's value is re-applied; a session never outlives its TTL at the HAL |
 | IN3 | `all-off` in each cycle phase and during a C5 dose | every output and pump 0 within 1 s; scripts stay in a consistent state and the next cycle is normal |
 | IN4 | experiment end in each phase; end while a script is `Failed`; end while paused (device absent); new experiment right after | all outputs 0, leases gone, final checkpoint, DB invariants (`full_stack` checks), new run starts uncalibrated |
 | IN5 | script fails (throws 3×) while owning outputs: each std script with an injected throw (test-only wrapper script that owns the same outputs is enough) | ownership released, HAL safes the outputs, other scripts continue; `needs` dependants (light, C-programs when cycle fails) go quiet (LI2) |
@@ -350,7 +350,7 @@ kernel's I2C fault injector (only `i2c-gpio` buses; the BBB uses the OMAP
 controller: device-tree change); eBPF / `LD_PRELOAD` (kernel 4.19, static
 musl); holding the mux reset pin or unbinding the driver from outside (a
 second actor on the HAL's hardware); physical unplugging (needs the user
-present: one supervised session, VALIDATION.md §7).
+present: one supervised session, docs/measurements/validation-2026-12-09.md).
 
 `FakeBus` gains a `Misroute` action (B5) and "fail after N of 4 register
 writes" (A2) for host tests.
@@ -535,7 +535,7 @@ recovery ends the campaign and is reported (a reboot is the operator's call).
 (`chibio-hal-core/src/threads.rs::watchdog_loop`: high 50 ms, low 150 ms,
 only while `HalCore::gate` is `Ok`). SIGSTOP stops every thread of the
 process, so the toggling stops, whichever level the pin is at. Measured on
-the device (SAFETY.md §6.5): the reactors drop out **about 1.5–1.9 s after
+the device (docs/hal.md, watchdog): the reactors drop out **about 1.5–1.9 s after
 the last toggle**. The reactor's PWM chips come back from power-on reset with
 all outputs off. So a stopped HAL leaves the heater on for at most about 2 s
 at its current duty; no software is needed for that.
@@ -657,7 +657,7 @@ parallel. Branch names `rust-wp-ft<n>-<topic>`.
 
 | WP | Stage | Content | Touches | Needs |
 |---|---|---|---|---|
-| **FT-0** contracts | 0 | `chibio_api::fault` (`FaultSpec`, `Schedule`, `SimSnapshot`), `HalAdmin::{fault_inject, fault_clear, fault_list, sim_snapshot}` (simulator only), `Backend` defaults; RPC service/client/server plumbing; RPC.md, SAFETY.md §11 (= §5.2 here) | `chibio-api`, `chibio-rpc`, `chibio-hal-core/src/lib.rs` (admin pass-through only), docs | **user sign-off** (§8) |
+| **FT-0** contracts | 0 | `chibio_api::fault` (`FaultSpec`, `Schedule`, `SimSnapshot`), `HalAdmin::{fault_inject, fault_clear, fault_list, sim_snapshot}` (simulator only), `Backend` defaults; RPC service/client/server plumbing; docs/design.md (RPC) and docs/hal.md (new section "Fault injection" = §5.2 here) | `chibio-api`, `chibio-rpc`, `chibio-hal-core/src/lib.rs` (admin pass-through only), docs | **user sign-off** (§8) |
 | **FT-1** sim fault engine | 1 | schedules, new fault kinds, separate RNG stream, `Backend::fault_inject` + `sim_snapshot` for the sim, pump on-time totals in the snapshot; tests | `chibio-sim` | FT-0 (types); the direct Rust API can start before |
 | **FT-2** FakeBus faults (host) | 1 | FakeBus `Misroute` and partial register writes, tests for B5/A2 against the real backend's bus layer. **No change to the production HAL binary** | `chibio-hal` (`src/fake.rs`, `tests/faults.rs`) | — |
 | **FT-3** testkit core | 1 | new crate `chibio-testkit`: `Scenario`, `Rig` trait, `InProcRig`, invariant checker V1–V10/V13, JSON report | `crates/chibio-testkit` (new), root `Cargo.toml` (member) | — (uses today's sim hooks; switches to schedules when FT-1 lands) |
@@ -668,7 +668,7 @@ parallel. Branch names `rust-wp-ft<n>-<topic>`.
 | **FT-6** fault matrix + chaos (T1) | 2 | §3.1–3.4, `chaos` generator | `…/tests/faults.rs`, `…/tests/chaos.rs`, `chibio-testkit/src/chaos.rs` | FT-1, FT-3 |
 | **FT-7** `StackRig` + lock-ups (T2) | 2 | process rig (from `full_stack.rs`; that file stays), signals, V11/V12, `lockups`, `stack-faults`, storage/clock | `chibio-testkit/src/stack.rs`, `…/tests/lockups.rs`, `…/tests/stack_faults.rs` | FT-0, FT-1, FT-3 |
 | **FT-8** guard + campaign runner + `strace` injector | 3 | bins `chibio-fault-guard`, `chibio-fault-campaign` (armv7); the `strace` driver (`src/strace.rs`: thread lookup by name, limits and H1 pre-checks of F1/F2 enforced in code, `timeout`, clean-up check; unit-tested on the host against `chibio-hal --backend sim` for the process handling, and against a small test binary doing I2C-like ioctls on a pty/regular fd for the injection itself); `deploy/fault-campaign.sh` (incl. the `strace` install step of §4.2); device scenario sets with heater classes enforced in code; dry run of every non-`strace` step on the sim (`device-sim`) | `chibio-testkit/src/bin/*`, `chibio-testkit/src/{device,strace}.rs`, `deploy/` | FT-7 |
-| **FT-9** device campaign | 4 | install `strace` (§4.2 steps 1–6, disk space reported), HW-S0 overhead check, then `device-sim`, `device-h0`, `device-h1` `device-h2`; report in docs/VALIDATION.md §fault campaign | device; docs | FT-8; one agent at a time on the device |
+| **FT-9** device campaign | 4 | install `strace` (§4.2 steps 1–6, disk space reported), HW-S0 overhead check, then `device-sim`, `device-h0`, `device-h1` `device-h2`; report in docs/measurements/ (new fault-campaign report) | device; docs | FT-8; one agent at a time on the device |
 | **FT-fix-*** | any | one package per confirmed finding, in the owning crate / script | as found | triage |
 
 FT-5a–c and FT-6 are the bulk of goal (1) and need no contract change: they
@@ -692,8 +692,8 @@ stay untouched; the contract changes serve only the simulator in T2.
    `fault_list(&self) -> HalResult<Vec<ActiveFault>>`,
    `sim_snapshot(&self, device: &DeviceId) -> HalResult<SimSnapshot>`.
 3. **`Backend` trait**: the same four with defaults returning `Unsupported`.
-4. **RPC** (`HalService`, docs/RPC.md): the four calls.
-5. **docs/SAFETY.md**: new §11 "Fault injection on the device" = rules
+4. **RPC** (`HalService`, docs/design.md, RPC section, and docs/hal.md): the four calls.
+5. **docs/hal.md**: new section "Fault injection on the device" = rules
    F1–F8 of §5.2 and the residual risks of §5.3; skill: a pointer to it and
    the `strace` install note. **docs/DEVELOPMENT.md**: `chibioctl fault …`,
    `chibioctl sim snapshot`, the campaign runner.

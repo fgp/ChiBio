@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Quick end-to-end smoke test on the simulated HAL (no hardware, no lock).
+# Starts the supervisor (HAL + reactor), creates an experiment, joins M0 with
+# the standard scripts, activates the thermostat, checks that variables update
+# and records appear, then ends the experiment and exports it.
+# Usage: scripts/ci/sim-smoke.sh [BIN_DIR]   (default: target/debug; build first)
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+BIN=${1:-$ROOT/target/debug}
+WORK=$(mktemp -d /tmp/chibio-smoke.XXXXXX)   # sockets must be short paths
+SOCK=$WORK/s DATA=$WORK/d
+mkdir -p "$SOCK" "$DATA"
+SUP_PID=
+
+fail() { echo "SMOKE FAIL: $*" >&2; echo "--- supervisor log ---" >&2; tail -n 60 "$WORK/sup.log" >&2 || true; exit 1; }
+cleanup() {
+    if [ -n "$SUP_PID" ] && kill -0 "$SUP_PID" 2>/dev/null; then
+        kill -TERM "$SUP_PID" 2>/dev/null || true
+        for _ in $(seq 1 100); do kill -0 "$SUP_PID" 2>/dev/null || break; sleep 0.2; done
+        kill -KILL -- "-$SUP_PID" 2>/dev/null || kill -KILL "$SUP_PID" 2>/dev/null || true
+    fi
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+ctl() { timeout 30 "$BIN/chibioctl" --socket-dir "$SOCK" "$@"; }
+step() { echo "== $*"; }
+
+# Poll a command until it succeeds (max SECS seconds).
+wait_for() {
+    local secs=$1 what=$2; shift 2
+    for _ in $(seq 1 $((secs * 5))); do "$@" >/dev/null 2>&1 && return 0; sleep 0.2; done
+    fail "timeout waiting for: $what"
+}
+
+step "start supervisor on the simulator"
+setsid "$BIN/chibio-supervisor" --backend sim --sim-reactors M0 --sim-initial-temp 25 \
+    --socket-dir "$SOCK" --data-dir "$DATA" --script-dir "$ROOT/scripts" \
+    --ntp-flag "$WORK/ntp" --no-timedatectl --no-set-system-clock \
+    >"$WORK/sup.log" 2>&1 &
+SUP_PID=$!
+touch "$WORK/ntp"    # pretend the clock is NTP-synchronised
+wait_for 60 "supervisor control socket" test -S "$SOCK/control.sock"
+wait_for 60 "reactor M0 to appear" bash -c "'$BIN/chibioctl' --socket-dir '$SOCK' reactors | grep -q M0"
+
+step "experiment + join with the standard scripts"
+ctl experiment create "ci smoke" || fail "create experiment"
+ctl reactor M0 join --std || fail "join --std"
+
+step "thermostat to 30 C"
+ctl reactor M0 set thermostat.target 30 || fail "set target"
+ctl reactor M0 set cycle.mode off || fail "set cycle.mode"
+ctl reactor M0 activate thermostat || fail "activate thermostat"
+
+step "variables update"
+vars() { ctl reactor M0 vars --all; }
+vars | grep -q 'thermostat.target' || fail "thermostat.target not among the variables"
+vars | grep -Eq '^heater.duty +[0-9.]*[1-9]' || fail "thermostat does not drive the heater (heater.duty is 0)"
+# The reactor samples the temperatures every few seconds: wait for a change.
+temps() { vars | grep -E '^temp\.(internal|external|ir) '; }
+t0=$(temps)
+changed=
+for _ in $(seq 1 60); do
+    sleep 0.5
+    [ "$(temps)" = "$t0" ] || { changed=1; break; }
+done
+[ -n "$changed" ] || fail "temperature variables did not change within 30 s"
+
+step "records appear"
+recs=$(ctl reactor M0 records --tail --limit 50) || fail "records"
+printf '%s\n' "$recs" | grep -q 'sample' || fail "no sample records"
+printf '%s\n' "$recs" | grep -q 'script_activated' || fail "no script_activated event"
+
+step "end experiment and export"
+ctl reactor M0 deactivate thermostat || fail "deactivate"
+ctl experiment end || fail "end experiment"
+ctl export --data-dir "$DATA" || fail "export"
+find "$DATA/experiments" -name '*.csv' | grep -q . || fail "no CSV exported"
+
+step "stop supervisor"
+kill -TERM "$SUP_PID"
+for _ in $(seq 1 100); do kill -0 "$SUP_PID" 2>/dev/null || break; sleep 0.2; done
+! kill -0 "$SUP_PID" 2>/dev/null || fail "supervisor did not exit on SIGTERM"
+wait "$SUP_PID" || fail "supervisor exit status $?"
+SUP_PID=
+echo "SMOKE OK"
