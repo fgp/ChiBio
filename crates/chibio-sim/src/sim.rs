@@ -12,6 +12,7 @@ use chibio_api::ids::{Band, DeviceId, Output, PumpId, Slot};
 use chibio_clock::{Clock, MonoTime, Signal, WaitOutcome};
 
 use crate::faults::{ActiveHang, FailKind, FailSpec, HangSpec, OpKind, ReactorFaults, SensorFault, SlotFaults, SpectrumFault};
+use crate::inject::Fx;
 use crate::physics::{PhysicsParams, ReactorState, output_index, pump_index};
 use crate::rng::Rng;
 
@@ -165,6 +166,7 @@ impl SimBuilder {
             slot_of: [None; 8],
             slot_faults: Default::default(),
             bus: BusSim::default(),
+            engine: crate::inject::Engine::new(self.seed),
             watchdog: WatchdogStats::default(),
             op_counts: HashMap::new(),
             wd_trip: self.watchdog_trip,
@@ -175,13 +177,18 @@ impl SimBuilder {
             assert!(world.slot_of[slot.index()].is_none(), "two reactors in slot {slot}");
             world.add_reactor(slot, cfg, now);
         }
-        SimBackend { world: Arc::new(Mutex::new(world)), clock: self.clock, injected: Default::default() }
+        SimBackend { world: Arc::new(Mutex::new(world)), clock: self.clock }
     }
 }
 
 #[derive(Default)]
-struct BusSim {
+pub(crate) struct BusSim {
+    /// Effective: `direct || engine > 0`.
     unusable: bool,
+    /// Set through `set_bus_unusable`.
+    direct: bool,
+    /// Number of active engine `BusUnusable` faults.
+    pub(crate) engine: u32,
     unusable_since: Option<chibio_clock::EpochMs>,
     unusable_since_mono: Option<MonoTime>,
     mux_resets: u64,
@@ -191,28 +198,41 @@ struct BusSim {
     last_error: Option<String>,
 }
 
-struct Reactor {
-    id: DeviceId,
+pub(crate) struct Reactor {
+    pub(crate) id: DeviceId,
     led_version: LedVersion,
-    params: PhysicsParams,
-    state: ReactorState,
+    pub(crate) params: PhysicsParams,
+    pub(crate) state: ReactorState,
     rng: Rng,
+    /// Randomness of injected faults (garbage, noise): separate from `rng`,
+    /// so that installing a fault does not change the physics noise.
+    frng: Rng,
     faults: ReactorFaults,
     /// Chip state was reset since the last `init`.
-    lost_power: bool,
-    /// Electrically dead: jams the bus.
+    pub(crate) lost_power: bool,
+    /// Electrically dead (direct hook): jams the bus.
     unpowered: bool,
+    /// Number of active engine `Unpowered` faults on this reactor.
+    pub(crate) engine_unpowered: u32,
     last_temp: HashMap<TempSensor, f64>,
 }
 
-struct World {
-    clock: Arc<dyn Clock>,
+impl Reactor {
+    pub(crate) fn dead(&self) -> bool {
+        self.unpowered || self.engine_unpowered > 0
+    }
+}
+
+pub(crate) struct World {
+    pub(crate) clock: Arc<dyn Clock>,
     seed: u64,
     nominal_latency: bool,
-    reactors: Vec<Reactor>,
-    slot_of: [Option<usize>; 8],
+    pub(crate) reactors: Vec<Reactor>,
+    pub(crate) slot_of: [Option<usize>; 8],
     slot_faults: [SlotFaults; 8],
-    bus: BusSim,
+    pub(crate) bus: BusSim,
+    /// Faults installed through `Backend::fault_inject` (see `inject.rs`).
+    pub(crate) engine: crate::inject::Engine,
     watchdog: WatchdogStats,
     op_counts: HashMap<(Slot, OpKind), u64>,
     /// Watchdog power model ([`SimBuilder::watchdog_powers_reactors`]).
@@ -225,8 +245,19 @@ struct World {
 
 /// What an operation must do before it executes.
 struct Wait {
-    hang: Option<(Signal, Option<Duration>)>,
+    hangs: Vec<HangWait>,
     delay: Duration,
+    /// The operation takes effect but is reported as failed.
+    applied_but_failed: bool,
+}
+
+/// One hang an operation must sit through.
+pub(crate) struct HangWait {
+    pub signal: Signal,
+    /// Give up (with `Timeout`) after this long.
+    pub timeout: Option<Duration>,
+    /// The hang ends by itself at this time (its fault's window closes).
+    pub until: Option<MonoTime>,
 }
 
 enum Gate {
@@ -253,9 +284,11 @@ impl World {
             params: cfg.physics,
             state,
             rng: Rng::stream(self.seed, idx as u64),
+            frng: Rng::stream(self.seed, 0x4641_5554_0000 + idx as u64),
             faults: ReactorFaults::default(),
             lost_power: false,
             unpowered: false,
+            engine_unpowered: 0,
             last_temp: HashMap::new(),
         });
         self.slot_of[slot.index()] = Some(idx);
@@ -275,6 +308,20 @@ impl World {
             r.state.switch_off();
             r.lost_power = true;
         }
+    }
+
+    /// Recomputes the effective "bus unusable" state from the direct hook
+    /// and the engine faults.
+    pub(crate) fn refresh_unusable(&mut self) {
+        let on = self.bus.direct || self.bus.engine > 0;
+        if on && !self.bus.unusable {
+            self.bus.unusable_since = Some(self.clock.wall());
+            self.bus.unusable_since_mono = Some(self.clock.now());
+        } else if !on {
+            self.bus.unusable_since = None;
+            self.bus.unusable_since_mono = None;
+        }
+        self.bus.unusable = on;
     }
 
     fn jam_error(&mut self, slot: Slot, now: MonoTime, why: &str) -> BackendError {
@@ -304,8 +351,8 @@ impl World {
         }
         self.wd_check(now);
         let ridx = self.slot_of[slot.index()];
-        let unpowered = ridx.is_some_and(|i| self.reactors[i].unpowered || self.wd_down);
-        if self.slot_faults[slot.index()].bus_jam {
+        let unpowered = ridx.is_some_and(|i| self.reactors[i].dead() || self.wd_down);
+        if self.slot_faults[slot.index()].bus_jam || self.fx(slot).jam {
             return Gate::Fail(self.jam_error(slot, now, "holds SDA/SCL low"));
         }
         if unpowered {
@@ -327,14 +374,24 @@ impl World {
                 };
             }
         }
-        let mut wait = Wait { hang: None, delay: Duration::ZERO };
+        let eg = self.engine_gate(slot, op, now);
+        if let Some(kind) = eg.fail {
+            let detail = format!("injected {kind:?} on slot {slot} ({op:?})");
+            self.note_failure(&detail);
+            return match kind {
+                FailKind::Nack => Gate::Nack,
+                k => Gate::Fail(k.error(detail)),
+            };
+        }
+        let f = &mut self.slot_faults[slot.index()];
+        let mut wait = Wait { hangs: eg.hangs, delay: eg.delay, applied_but_failed: eg.applied_but_failed };
         if let Some(h) = &mut f.hang {
             let hangs = h.remaining.is_none_or(|n| n > 0);
             if hangs {
                 if let Some(n) = &mut h.remaining {
                     *n -= 1;
                 }
-                wait.hang = Some((h.signal.clone(), h.timeout));
+                wait.hangs.push(HangWait { signal: h.signal.clone(), timeout: h.timeout, until: None });
             }
             if h.remaining == Some(0) {
                 f.hang = None;
@@ -363,8 +420,6 @@ impl World {
 pub struct SimBackend {
     world: Arc<Mutex<World>>,
     clock: Arc<dyn Clock>,
-    /// Faults installed through `Backend::fault_inject` (see `inject.rs`).
-    pub(crate) injected: Arc<Mutex<crate::inject::Registry>>,
 }
 
 impl std::fmt::Debug for SimBackend {
@@ -374,8 +429,13 @@ impl std::fmt::Debug for SimBackend {
 }
 
 impl SimBackend {
-    fn w(&self) -> MutexGuard<'_, World> {
-        self.world.lock().unwrap_or_else(|e| e.into_inner())
+    /// Locks the world, with the fault engine brought up to the clock's
+    /// current time.
+    pub(crate) fn w(&self) -> MutexGuard<'_, World> {
+        let mut g = self.world.lock().unwrap_or_else(|e| e.into_inner());
+        let now = g.clock.now();
+        g.tick(now);
+        g
     }
 
     /// The clock the physics runs on.
@@ -479,7 +539,7 @@ impl SimBackend {
             board_c: r.state.board_c,
             ext_c: r.state.ext_c,
             ambient_c: r.state.ambient_c,
-            powered: !r.unpowered && !wd_down,
+            powered: !r.dead() && !wd_down,
             pumps: r.state.pumps,
         })
     }
@@ -512,6 +572,12 @@ impl SimBackend {
     /// The H-bridge state of a pump.
     pub fn pump_drive(&self, slot: Slot, pump: PumpId) -> Option<PumpDrive> {
         self.with_reactor(slot, |r| r.state.pumps[pump_index(pump)])
+    }
+
+    /// Total time (seconds on the clock) the pump of the reactor in `slot`
+    /// has been driven, forward or reverse, since the simulation started.
+    pub fn pump_on_total_s(&self, slot: Slot, pump: PumpId) -> Option<f64> {
+        self.with_reactor(slot, |r| r.state.pump_on_s[pump_index(pump)])
     }
 
     /// How many times `op` was called on `slot` (including failed calls).
@@ -568,14 +634,8 @@ impl SimBackend {
     /// with `Mux`, `recover_bus` fails), or usable again.
     pub fn set_bus_unusable(&self, on: bool) {
         let mut w = self.w();
-        if on && !w.bus.unusable {
-            w.bus.unusable_since = Some(w.clock.wall());
-            w.bus.unusable_since_mono = Some(w.clock.now());
-        } else if !on {
-            w.bus.unusable_since = None;
-            w.bus.unusable_since_mono = None;
-        }
-        w.bus.unusable = on;
+        w.bus.direct = on;
+        w.refresh_unusable();
     }
 
     // ---------------------------------------------------------------
@@ -666,19 +726,19 @@ impl Backend for SimBackend {
     }
 
     fn fault_inject(&self, spec: chibio_api::fault::FaultSpec) -> Result<chibio_api::fault::FaultId, BackendError> {
-        self.inject_stub(spec)
+        self.inject(spec)
     }
 
     fn fault_clear(&self, id: Option<chibio_api::fault::FaultId>) -> Result<u32, BackendError> {
-        self.clear_stub(id)
+        self.clear(id)
     }
 
     fn fault_list(&self) -> Result<Vec<chibio_api::fault::ActiveFault>, BackendError> {
-        self.list_stub()
+        self.list()
     }
 
     fn sim_snapshot(&self, slot: Slot) -> Result<chibio_api::fault::SimSnapshot, BackendError> {
-        self.snapshot_stub(slot)
+        self.sim_snapshot_of(slot)
     }
 
     fn set_watchdog_pin(&self, high: bool) -> Result<(), BackendError> {
@@ -758,7 +818,7 @@ impl SimSlot {
         op: OpKind,
         extra: Duration,
         empty: impl FnOnce() -> Result<T, BackendError>,
-        f: impl FnOnce(&mut Reactor) -> Result<T, BackendError>,
+        f: impl FnOnce(&mut Reactor, &Fx) -> Result<T, BackendError>,
     ) -> Result<T, BackendError> {
         let slot = self.slot;
         let gate = self.backend.w().gate(slot, op, extra);
@@ -769,9 +829,15 @@ impl SimSlot {
             Gate::Nack => return Err(BackendError::NoDevice { detail: format!("NACK on slot {slot}") }),
         };
         let clock = self.backend.clock.clone();
-        if let Some((signal, timeout)) = wait.hang {
-            let deadline = timeout.map(|t| clock.now() + t);
-            if clock.wait_until(deadline, Some(&signal)) == WaitOutcome::DeadlineReached {
+        for h in wait.hangs {
+            let timeout_at = h.timeout.map(|t| clock.now() + t);
+            let deadline = match (timeout_at, h.until) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            if clock.wait_until(deadline, Some(&h.signal)) == WaitOutcome::DeadlineReached
+                && timeout_at.is_some_and(|t| clock.now() >= t)
+            {
                 let detail = format!("operation on slot {slot} hung (ETIMEDOUT)");
                 self.backend.w().note_failure(&detail);
                 return Err(BackendError::Timeout { detail });
@@ -786,14 +852,30 @@ impl SimSlot {
             drop(w);
             return empty();
         };
+        let fx = w.fx(slot);
         let r = &mut w.reactors[i];
         r.state.advance(&r.params, now);
-        f(r)
+        let out = f(r, &fx);
+        if wait.applied_but_failed && out.is_ok() {
+            // Lost ack: the chip did what it was told, the caller never knows.
+            let detail = format!("injected partial write on slot {slot} ({op:?}): applied, but reported failed");
+            w.note_failure(&detail);
+            return Err(BackendError::Bus { detail });
+        }
+        out
     }
 
     fn empty_err(&self) -> BackendError {
         BackendError::NoDevice { detail: format!("no device answered on slot {}", self.slot) }
     }
+}
+
+/// What replaces a thermometer's reading (the last installed fault wins).
+enum Replace {
+    Stuck,
+    Fixed(f64),
+    Garbage { min: f64, max: f64, own_rng: bool },
+    Fail(FailKind),
 }
 
 fn quantise(x: f64, step: f64) -> f64 {
@@ -807,7 +889,7 @@ impl SlotBackend for SimSlot {
 
     fn probe(&mut self) -> Result<bool, BackendError> {
         // A clean NACK (empty slot or injected) is `Ok(false)`.
-        match self.exec(OpKind::Probe, Duration::ZERO, || Ok(false), |_| Ok(true)) {
+        match self.exec(OpKind::Probe, Duration::ZERO, || Ok(false), |_, _| Ok(true)) {
             Err(BackendError::NoDevice { .. }) => Ok(false),
             other => other,
         }
@@ -820,8 +902,8 @@ impl SlotBackend for SimSlot {
             OpKind::ReadId,
             Duration::ZERO,
             move || Err(empty),
-            move |r| {
-                if r.faults.id_unreadable {
+            move |r, fx| {
+                if r.faults.id_unreadable || fx.id_unreadable {
                     Err(BackendError::Bus { detail: format!("slot {slot}: cannot read ID words 0x3C-0x3F") })
                 } else {
                     Ok(r.id.clone())
@@ -836,10 +918,10 @@ impl SlotBackend for SimSlot {
             OpKind::Init,
             Duration::ZERO,
             move || Err(empty),
-            |r| {
+            |r, fx| {
                 r.state.switch_off();
                 r.lost_power = false;
-                Ok(if r.faults.led_ambiguous {
+                Ok(if r.faults.led_ambiguous || fx.led_ambiguous {
                     SlotInit { led_version: LedVersion::V1, led_version_guessed: true }
                 } else {
                     SlotInit { led_version: r.led_version, led_version_guessed: false }
@@ -850,7 +932,7 @@ impl SlotBackend for SimSlot {
 
     fn power_lost(&mut self) -> Result<bool, BackendError> {
         let empty = self.empty_err();
-        self.exec(OpKind::PowerLost, Duration::ZERO, move || Err(empty), |r| Ok(r.lost_power))
+        self.exec(OpKind::PowerLost, Duration::ZERO, move || Err(empty), |r, _| Ok(r.lost_power))
     }
 
     fn set_output(&mut self, output: Output, level: f64) -> Result<(), BackendError> {
@@ -858,7 +940,7 @@ impl SlotBackend for SimSlot {
             return Err(BackendError::InvalidArgument { detail: format!("level {level} outside [0, 1]") });
         }
         let empty = self.empty_err();
-        self.exec(OpKind::SetOutput, Duration::ZERO, move || Err(empty), move |r| {
+        self.exec(OpKind::SetOutput, Duration::ZERO, move || Err(empty), move |r, _| {
             r.state.set_level(output, level);
             Ok(())
         })
@@ -866,7 +948,7 @@ impl SlotBackend for SimSlot {
 
     fn set_pump(&mut self, pump: PumpId, drive: PumpDrive) -> Result<(), BackendError> {
         let empty = self.empty_err();
-        self.exec(OpKind::SetPump, Duration::ZERO, move || Err(empty), move |r| {
+        self.exec(OpKind::SetPump, Duration::ZERO, move || Err(empty), move |r, _| {
             r.state.pumps[pump_index(pump)] = drive;
             Ok(())
         })
@@ -875,22 +957,54 @@ impl SlotBackend for SimSlot {
     fn read_temperature(&mut self, sensor: TempSensor) -> Result<f64, BackendError> {
         let slot = self.slot;
         let empty = self.empty_err();
-        self.exec(OpKind::ReadTemperature, Duration::ZERO, move || Err(empty), move |r| {
+        self.exec(OpKind::ReadTemperature, Duration::ZERO, move || Err(empty), move |r, fx| {
             let (truth, noise, step) = match sensor {
                 TempSensor::Ir => (r.state.temp_c, r.params.ir_noise_c, 0.02),
                 TempSensor::Internal => (r.state.board_c, r.params.mcp_noise_c, 1.0 / 16.0),
                 TempSensor::External => (r.state.ext_c, r.params.mcp_noise_c, 1.0 / 16.0),
             };
-            let value = match r.faults.sensors.get(&sensor).copied() {
+            // Faults in order of precedence: the direct hook, then the engine's.
+            let direct = r.faults.sensors.get(&sensor).copied();
+            let injected = fx.sensors.iter().filter(|(s, _)| *s == sensor).map(|(_, f)| *f);
+            let (mut offset, mut noise_sd) = (0.0, 0.0);
+            let mut replace: Option<Replace> = direct.map(|f| match f {
+                SensorFault::Stuck => Replace::Stuck,
+                SensorFault::Fixed(v) => Replace::Fixed(v),
+                SensorFault::Garbage { min, max } => Replace::Garbage { min, max, own_rng: false },
+                SensorFault::Fail(k) => Replace::Fail(k),
+            });
+            for f in injected {
+                match f {
+                    chibio_api::fault::SensorFault::Offset { delta } => offset += delta,
+                    chibio_api::fault::SensorFault::Noise { sd } => noise_sd = f64::hypot(noise_sd, sd),
+                    chibio_api::fault::SensorFault::Stuck => replace = Some(Replace::Stuck),
+                    chibio_api::fault::SensorFault::Fixed { value } => replace = Some(Replace::Fixed(value)),
+                    chibio_api::fault::SensorFault::Garbage { min, max } => {
+                        replace = Some(Replace::Garbage { min, max, own_rng: true })
+                    }
+                    chibio_api::fault::SensorFault::Fail { failure } => {
+                        replace = Some(Replace::Fail(crate::inject::fail_kind(failure)))
+                    }
+                }
+            }
+            // What the chip reports (before offset and noise).
+            let chip = match replace {
                 None => quantise(truth + r.rng.noise(noise), step),
-                Some(SensorFault::Stuck) => *r.last_temp.entry(sensor).or_insert_with(|| quantise(truth, step)),
-                Some(SensorFault::Fixed(v)) => v,
-                Some(SensorFault::Garbage { min, max }) => r.rng.range(min, max),
-                Some(SensorFault::Fail(k)) => {
+                Some(Replace::Stuck) => *r.last_temp.entry(sensor).or_insert_with(|| quantise(truth, step)),
+                Some(Replace::Fixed(v)) => v,
+                Some(Replace::Garbage { min, max, own_rng }) => {
+                    if own_rng { r.frng.range(min, max) } else { r.rng.range(min, max) }
+                }
+                Some(Replace::Fail(k)) => {
                     return Err(k.error(format!("slot {slot}: {sensor:?} thermometer read failed")));
                 }
             };
-            r.last_temp.insert(sensor, value);
+            r.last_temp.insert(sensor, chip);
+            let value = if offset == 0.0 && noise_sd == 0.0 {
+                chip
+            } else {
+                quantise(chip + offset + r.frng.noise(noise_sd), step)
+            };
             Ok(value)
         })
     }
@@ -905,26 +1019,53 @@ impl SlotBackend for SimSlot {
         let empty = self.empty_err();
         let integration = Duration::from_secs_f64((shot.steps as f64 + 1.0) * 0.00278 + 0.2);
         let shot = shot.clone();
-        self.exec(OpKind::ReadSpectrum, integration, move || Err(empty), move |r| {
-            match r.faults.spectrum {
-                Some(SpectrumFault::Fail(k)) => {
+        self.exec(OpKind::ReadSpectrum, integration, move || Err(empty), move |r, fx| {
+            use chibio_api::fault::SpectrumFault as F;
+            let mut replace: Option<&F> = None;
+            let mut scale = 1.0;
+            let mut fail = None;
+            for f in &fx.spectrum {
+                match f {
+                    F::Fail { failure } => {
+                        fail.get_or_insert(*failure);
+                    }
+                    F::Scale { factor } => scale *= factor,
+                    other => replace = Some(other),
+                }
+            }
+            if let Some(k) = fail {
+                return Err(crate::inject::fail_kind(k).error(format!("slot {slot}: spectrometer read failed")));
+            }
+            let (mut counts, mut saturated) = match (replace, r.faults.spectrum) {
+                (Some(F::Stuck { counts }), _) => (vec![*counts; n], *counts == u16::MAX),
+                (Some(F::Saturated), _) => (vec![u16::MAX; n], true),
+                (Some(F::Dark), _) => (vec![0; n], false),
+                (Some(F::Garbage), _) => {
+                    let counts: Vec<u16> = (0..n).map(|_| (r.frng.next_u64() & 0xFFFF) as u16).collect();
+                    let saturated = counts.contains(&u16::MAX);
+                    (counts, saturated)
+                }
+                (_, Some(SpectrumFault::Fail(k))) => {
                     return Err(k.error(format!("slot {slot}: spectrometer read failed")));
                 }
-                Some(SpectrumFault::Stuck(v)) => {
-                    return Ok(ShotResult { counts: vec![v; n], saturated: v == u16::MAX });
-                }
-                Some(SpectrumFault::Saturated) => {
-                    return Ok(ShotResult { counts: vec![u16::MAX; n], saturated: true });
-                }
-                Some(SpectrumFault::Garbage) => {
+                (_, Some(SpectrumFault::Stuck(v))) => (vec![v; n], v == u16::MAX),
+                (_, Some(SpectrumFault::Saturated)) => (vec![u16::MAX; n], true),
+                (_, Some(SpectrumFault::Garbage)) => {
                     let counts: Vec<u16> = (0..n).map(|_| (r.rng.next_u64() & 0xFFFF) as u16).collect();
                     let saturated = counts.contains(&u16::MAX);
-                    return Ok(ShotResult { counts, saturated });
+                    (counts, saturated)
                 }
-                None => {}
+                _ => {
+                    let expected = r.state.expected_counts(&r.params, r.led_version, &shot);
+                    ReactorState::noisy_counts(&r.params, &mut r.rng, &expected)
+                }
+            };
+            if scale != 1.0 {
+                for c in &mut counts {
+                    *c = (*c as f64 * scale).round().clamp(0.0, u16::MAX as f64) as u16;
+                }
+                saturated = counts.contains(&u16::MAX);
             }
-            let expected = r.state.expected_counts(&r.params, r.led_version, &shot);
-            let (counts, saturated) = ReactorState::noisy_counts(&r.params, &mut r.rng, &expected);
             Ok(ShotResult { counts, saturated })
         })
     }
@@ -933,7 +1074,7 @@ impl SlotBackend for SimSlot {
     /// be reached), like the real hardware.
     fn emergency_off(&mut self) -> Result<(), BackendError> {
         let empty = self.empty_err();
-        self.exec(OpKind::EmergencyOff, Duration::ZERO, move || Err(empty), |r| {
+        self.exec(OpKind::EmergencyOff, Duration::ZERO, move || Err(empty), |r, _| {
             for o in Output::ALL {
                 if !matches!(o, Output::Laser650) {
                     r.state.set_level(o, 0.0);
@@ -945,7 +1086,7 @@ impl SlotBackend for SimSlot {
 
     fn all_off(&mut self) -> Result<(), BackendError> {
         let empty = self.empty_err();
-        self.exec(OpKind::AllOff, Duration::ZERO, move || Err(empty), |r| {
+        self.exec(OpKind::AllOff, Duration::ZERO, move || Err(empty), |r, _| {
             r.state.switch_off();
             Ok(())
         })

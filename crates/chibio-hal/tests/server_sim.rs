@@ -287,19 +287,20 @@ fn fault_injection_and_snapshot_over_rpc() {
     assert!(jam > id);
     let bad = FaultSpec::new(FaultTarget::Bus, FaultKind::Jam).with_schedule(Schedule::with_probability(2.0));
     assert!(matches!(client.fault_inject(bad), Err(HalError::InvalidArgument { .. })));
-    let unsupported = FaultSpec::new(FaultTarget::Bus, FaultKind::Jam).with_schedule(Schedule::for_duration(Duration::from_secs(1)));
-    assert!(matches!(client.fault_inject(unsupported), Err(HalError::InvalidArgument { .. })));
+    // Schedules are supported by the sim's fault engine (FT-1).
+    let scheduled = FaultSpec::new(FaultTarget::Bus, FaultKind::Jam).with_schedule(Schedule::for_duration(Duration::from_secs(1)));
+    client.fault_inject(scheduled).unwrap();
     let unknown = FaultSpec::new(
         FaultTarget::Device { device: chibio_api::DeviceId::new("999").unwrap() },
         FaultKind::Fail { failure: FailKind::Bus, only: None },
     );
     assert!(matches!(client.fault_inject(unknown), Err(HalError::InvalidArgument { .. })));
-    assert_eq!(client.fault_list().unwrap().len(), 2);
+    assert_eq!(client.fault_list().unwrap().len(), 3);
 
     // Clear one, then the rest.
     assert_eq!(client.fault_clear(Some(jam)).unwrap(), 1);
     assert_eq!(client.fault_clear(Some(jam)).unwrap(), 0);
-    assert_eq!(client.fault_clear(None).unwrap(), 1);
+    assert_eq!(client.fault_clear(None).unwrap(), 2);
     assert!(client.fault_list().unwrap().is_empty());
     assert!(!client.device(&m2).read_temperatures().unwrap().ir_glitch);
 }
