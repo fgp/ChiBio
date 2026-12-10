@@ -10,7 +10,7 @@ precedence over everything here. §5 adds rules for fault injection on
 hardware; they only tighten the existing ones.
 
 Contents: 1 tiers · 2 script corner cases · 3 fault catalogue · 4 injection
-mechanisms · 5 hardware safety rules · 6 harness · 7 work packages ·
+mechanisms (incl. options for I2C faults on hardware) · 5 hardware safety rules (incl. HAL lock-ups) · 6 harness · 7 work packages ·
 8 contract changes · 9 suspected weaknesses to confirm first.
 
 ---
@@ -278,6 +278,37 @@ including every guard of §5.2.
 `FakeBus` gains a `Misroute` action (B5) and "fail after N of 4 register
 writes" (A2); those stay host-only.
 
+**Options evaluated for I2C faults on the real hardware.** The real backend
+talks to `/dev/i2c-2` with exactly two syscalls per transfer, both `ioctl`s
+on one fd (`crates/chibio-hal/src/i2c.rs`): `I2C_SLAVE` (set the address) and
+`I2C_SMBUS` (the transfer; address, register and data are behind a pointer).
+GPIO (watchdog, mux reset) is `pwrite` on sysfs files.
+
+| Option | What it can do | Limits | Verdict |
+|---|---|---|---|
+| **(a) Compiled-in wrapper** (`FaultyI2c`, above) | per address / register / direction: NACK, timeout, wrong data, delay; schedules; knows an off-write from an on-write, so rule F2 is enforceable in code | faults are made above the kernel: the driver's own states (a real `ETIMEDOUT` takes the adapter timeout, about 1 s) are emulated (`Timeout` + `Delay`), not real; test-only code in the production binary (behind the flag; F1) | **primary**: the only option that can guarantee "never blocks an off" |
+| **(b) `strace` syscall injection** — `strace -p <tid> -P /dev/i2c-2 -e trace=ioctl -e inject=ioctl:error=EREMOTEIO:when=F+S` (`error=ETIMEDOUT`; `delay_enter=<µs>` for a slow bus) | no code change: faults reach the unmodified production binary exactly where kernel errors do; independent of our own injector (a cross-check of (a)) | cannot see the I2C address or the data: it fails *any* transfer, **including off-writes and the mux select**; `when=first+step` only (ranges need a newer strace than Debian 10's 4.26; `inject` needs ≥ 4.16, `delay_enter` ≥ 4.22: check the version); ptrace cost per traced syscall on the single core (to measure first; expect 50–200 µs per ioctl); `I2C_SLAVE` calls are hit too (fine: also a failed transfer) | **secondary**, under rule F9 |
+| (c) `gdb` breakpoints / return-value patching | anything | all-stop mode halts the watchdog thread at every breakpoint (a stop > 1.5 s cuts power); non-stop mode with a static musl binary and threads is fragile; slow on the BBB; hard to script | no (interactive debugging only) |
+| (d) kernel I2C fault injector (`CONFIG_I2C_GPIO_FAULT_INJECTOR`, debugfs) | real electrical faults (SDA/SCL held, lost arbitration) | only for `i2c-gpio` buses; the BBB bus is the OMAP controller: needs a device-tree overlay moving the bus to bit-banged GPIO (changes timing; a system change outside `/root/chibio`) | no |
+| (e) eBPF `bpf_override_return`, `LD_PRELOAD` | — | kernel 4.19, `BPF_KPROBE_OVERRIDE` unlikely; static musl binaries ignore `LD_PRELOAD` | no |
+| (f) holding the multiplexer in reset from outside (`gpio47` low for a burst), or unbinding the `omap_i2c` driver in sysfs | a *real* "mux does not switch" (B4) / "bus gone" | a second actor on hardware the HAL owns; blocks every off; the unbind is a system change outside `/root/chibio` | only with the user's explicit go-ahead, H0 only, bursts ≤ 2 s; not planned by default |
+| (g) physically unplugging a reactor / cable | the real R1, B6 | needs the user present (VALIDATION.md §7 lists it as open) | one supervised session, outside this campaign |
+
+**Recommendation:** (a) for the systematic matrix, (b) as an independent
+cross-check on the unmodified binary, (g) once, supervised.
+
+**How (b) is used safely.** `strace -p <tid>` *without* `-f` attaches to one
+thread. The runner attaches only to the slot executor threads (tids by
+thread name from `/proc/<hal>/task/*/comm`) and **never to `hal-watchdog`**,
+so the toggling is not slowed by ptrace. If `strace` dies, the kernel
+detaches the tracee and it continues. If `strace` hangs with a thread in a
+ptrace stop, that executor makes no progress: the HAL's 5 s stuck gate stops
+the watchdog and the reactors lose power — a safe failure. Prerequisite to
+check on the device (not checked: no ssh in this task): is `strace`
+installed, and which version. Installing a package needs the user's
+permission; a static `strace` binary under `/root/chibio/dev/<branch>/bin/`
+needs none.
+
 ### 4.3 Process lock-ups (T2, T3)
 
 `kill(pid, SIGSTOP)` … `SIGCONT` (and `SIGKILL`, `SIGTERM`) by the harness;
@@ -419,6 +450,16 @@ cut: space them ≥ 30 s apart). LEDs ≤ 0.1, laser ≤ 0.5 at the legacy
 scaling. No UV (C2–C6 are sim-only). PWM frequencies untouched: HW scenarios
 assert the prescale after every re-initialisation (R2).
 
+**F9 — `strace` injection** (option (b) of §4.2) cannot spare off-writes, so:
+* **H0:** any pattern (`when=1+1` for a burst, ended by killing `strace`
+  after ≤ 10 s; `delay_enter` ≤ 2 s).
+* **H1:** only isolated failures that the backend's retries absorb:
+  `when=F+S` with step `S ≥ 20` (the backend retries a burst 3× within
+  70 ms, so one failed ioctl can never fail an off), `delay_enter ≤ 100 ms`;
+  total attachment ≤ 10 min, the guard running. No bursts.
+* Never attached to `hal-watchdog`, never with `-f`. The runner starts
+  `strace` under `timeout <n>` so it ends by itself.
+
 **F8 — Procedure.** The skill's rules unchanged: legacy service stopped,
 hardware lock (taken by the HAL), own directory, everything under
 `/root/chibio/dev/<branch>/` and `/tmp`. The runner refuses to start unless
@@ -427,6 +468,48 @@ alive. At the end (or on any trip or runner error): `all-off`, stop the
 stack, verify heater/stirrer/pumps off, leave the legacy service stopped.
 No reboot as part of a scenario. A wedged bus that survives the HAL's own
 recovery ends the campaign and is reported (a reboot is the operator's call).
+
+### 5.3 HAL lock-ups on hardware (SIGSTOP / SIGCONT / SIGKILL)
+
+**Why it is safe (verified in the code).** The pin is toggled by the
+`hal-watchdog` thread inside the HAL process
+(`chibio-hal-core/src/threads.rs::watchdog_loop`: high 50 ms, low 150 ms,
+only while `HalCore::gate` is `Ok`). SIGSTOP stops every thread of the
+process, so the toggling stops, whichever level the pin is at. Measured on
+the device (SAFETY.md §6.5): the reactors drop out **about 1.5–1.9 s after
+the last toggle**. The reactor's PWM chips come back from power-on reset with
+all outputs off. So a stopped HAL leaves the heater on for at most about 2 s
+at its current duty; no software is needed for that.
+
+**Expected sequence** (asserted step by step: first in T2 with
+`--sim-watchdog-powers-reactors`, then HW-0 on the device, then in H1):
+
+| Time | Expected | Observe |
+|---|---|---|
+| stop + ≈ 2 s | reactors unpowered: heater, stirrer, LEDs, pumps off | T2: sim snapshot; T3: `gpio45` static (sysfs read), IR falling |
+| stop + ≈ 15 s | reactor processes: 3 failed `info` polls (3 s deadline) → run paused, `device_unavailable`; scripts not failed (but see W2/W3 for handlers caught mid-call) | reactor records |
+| stop + 30–90 s | supervisor: 6 failed health polls → SIGTERM (stays pending while stopped) → 30 s → SIGKILL → respawn | supervisor health |
+| SIGCONT before that | the HAL does not know it was stopped. Its monotonic clock ran on: heater TTLs and leases have expired → safe-off writes are queued. The watchdog toggles again **at once, without `boot_wait`** (the loop has no "I was late" check) → the reactors power up while the first writes arrive | HAL log |
+| first operations | chips at power-on defaults: `power_lost()` on `renew` → re-init (prescale restored) → `boot_epoch` + 1; reactor processes re-lease, `outputs_reapplied`, `device_ready`; the thermostat's next run heats again with its persisted integral; the cycle starts a new cycle after `cycle_ended` | `ReactorInfo::boot_epoch`, records, PWM prescale |
+| ≤ 3 cycle periods later | V10: everything as before the stop, no process restarted | |
+
+**Stop durations:** 0.5 s and 1 s (below the trip: no power loss, nothing
+but a late timer), 1.5–2.5 s in 0.25 s steps (**the edge**: one reactor may
+drop and the other not, or brown out without a clean reset; `power_lost`
+must catch each reactor by itself), 5 s, 20 s (runs paused), 45 s (leases
+gone), 120 s (the supervisor kills and respawns the HAL). Each in H0 with
+stirrer and an LED on first, then in H1.
+
+**Residual risks**
+
+| | Risk | Mitigation / test |
+|---|---|---|
+| RR1 | **Hold time of the watchdog circuit:** up to ≈ 2 s of heater at its duty after the stop. Repeated stops shorter than the hold time (stop 1 s, run 0.3 s, …) keep the reactors powered while the HAL is mostly frozen; TTL and interlock then run only in the gaps, but on monotonic time, so the heater still goes off ≤ TTL + one stop | scenario "stutter" (1 s stop / 0.3 s run for 2 min) in H0 with an LED under a 5 s TTL: off at ≈ 5–6 s; then in H1 |
+| RR2 | **Resume without `boot_wait`:** the first transfers after SIGCONT hit chips that are just powering up. Outcomes: retries absorb it; or failures count towards `Faulted`; or a timeout after the select is classified as a **slot jam** → 30 s quarantine (and, with HEAT desired > 0, emergency off / controlled power cycle of all reactors). Safe in each branch, but a 3 s stop should not cost a much longer outage. Candidate fix: the watchdog loop notices it was late by more than the trip time and treats it as a watchdog pause (bookkeeping reset, `boot_wait`, forced re-init) | recovery time asserted per stop length; W10 |
+| RR3 | **Only non-watchdog threads lock up** (the pin keeps toggling). Covered: a slot executor stuck in a backend call > 5 s, and a bus unusable > 10 s, stop the watchdog. **Not covered:** the `hal-safety` thread (lease expiry, TTLs, pump stops, interlock reads): `gate()` does not look at it. A panic there aborts the process (covered); a deadlock or livelock does not (W4). `gate()` takes the state lock, so a thread stuck *holding that lock* blocks the watchdog loop too (covered, by accident). The RPC threads do not matter for safety. So the 5 s executor gate is necessary but not sufficient: add a safety-tick heartbeat to the gate (older than ≈ 2 s → stop toggling) | hal-core test with a stall hook; cannot be produced with signals (SIGSTOP is per process) |
+| RR4 | Covered lock-ups still take 5 s (stuck gate) + ≈ 2 s (hold) to cut power: up to ≈ 7 s of heater beyond its TTL | acceptable at any duty the regulator uses; stated for completeness |
+| RR5 | Pump board power: assumed to drop with the reactor; unproven | HW-0b (F6) before any HAL lock-up with a pump running |
+| RR6 | Pin level while stopped (high or low): assumed irrelevant (the circuit wants edges) | HW-0 stops the HAL at random phases, ≥ 20 repetitions: both levels occur |
 
 ---
 
@@ -485,8 +568,8 @@ where meaningful and are skipped otherwise.
 | `lockups` | §3.5 × durations × cycle phases × targets (≈ 60, 1–4 min each, 4 stacks in parallel on separate socket dirs) | T2 | ≈ 45 min |
 | `stack-faults` | a 20-scenario subset of `faults` over RPC + storage/clock (§3.6) | T2 | ≈ 30 min |
 | `device-sim` | `lockups` subset on the BeagleBone with `--backend sim` (1 core: real timing margins, no hardware) | T2 on device | ≈ 40 min |
-| `device-h0` | HW-0, HW-0b; B1–B4, B7 bursts, R1 not possible (no unplugging: emulated by NACK-all on a slot → `Faulted` → recovery), S1/S2/S5; all signals × {0.5, 3, 15, 45 s} | T3 | ≈ 60 min |
-| `device-h1` | thermostat at 30 °C + cycle `mode off` (stir, OD, no pumping): IR faults (TH3), AS7341 faults (CY4), reactor/supervisor/web signals, HAL STOP 3 s and 15 s and KILL, low-rate random read faults for 2 h | T3 | ≈ 3.5 h |
+| `device-h0` | HW-0, HW-0b, the stop-length sweep and "stutter" of §5.3; `strace` bursts (F9); B1–B4, B7 bursts, R1 not possible (no unplugging: emulated by NACK-all on a slot → `Faulted` → recovery), S1/S2/S5; all signals × {0.5, 3, 15, 45 s} | T3 | ≈ 60 min |
+| `device-h1` | thermostat at 30 °C + cycle `mode off` (stir, OD, no pumping): IR faults (TH3), AS7341 faults (CY4), reactor/supervisor/web signals, HAL STOP 3 s and 15 s and KILL, low-rate random read faults for 2 h (wrapper), isolated `strace` failures for 10 min | T3 | ≈ 3.5 h |
 | `device-h2` | jam with heater (needs go-ahead) | T3 | 10 min |
 
 `cargo test` (the CI-free host run) includes `scripts`, `faults` and 10
@@ -525,7 +608,7 @@ parallel. Branch names `rust-wp-ft<n>-<topic>`.
 | **FT-5c** scripts: light, custom, interactions | 2 | §2.4–2.6 | `…/tests/scripts_misc.rs` | FT-3 |
 | **FT-6** fault matrix + chaos (T1) | 2 | §3.1–3.4, `chaos` generator | `…/tests/faults.rs`, `…/tests/chaos.rs`, `chibio-testkit/src/chaos.rs` | FT-1, FT-3 |
 | **FT-7** `StackRig` + lock-ups (T2) | 2 | process rig (from `full_stack.rs`; that file stays), signals, V11/V12, `lockups`, `stack-faults`, storage/clock | `chibio-testkit/src/stack.rs`, `…/tests/lockups.rs`, `…/tests/stack_faults.rs` | FT-0, FT-1, FT-3 |
-| **FT-8** guard + campaign runner | 3 | bins `chibio-fault-guard`, `chibio-fault-campaign` (armv7), `deploy/fault-campaign.sh`, device scenario sets with heater classes enforced in code; dry-run of the whole T3 set on the sim (`device-sim`) | `chibio-testkit/src/bin/*`, `chibio-testkit/src/device.rs`, `deploy/` | FT-2, FT-7 |
+| **FT-8** guard + campaign runner | 3 | bins `chibio-fault-guard`, `chibio-fault-campaign` (armv7), `deploy/fault-campaign.sh`, the `strace` injector driver (thread selection, F9), device scenario sets with heater classes enforced in code; dry-run of the whole T3 set on the sim (`device-sim`) | `chibio-testkit/src/bin/*`, `chibio-testkit/src/device.rs`, `deploy/` | FT-2, FT-7 |
 | **FT-9** device campaign | 4 | run `device-sim`, `device-h0`, `device-h1` (and `h2` if allowed); report in docs/VALIDATION.md §fault campaign | device; docs | FT-8; one agent at a time on the device |
 | **FT-fix-*** | any | one package per confirmed finding, in the owning crate / script | as found | triage |
 
@@ -552,7 +635,7 @@ can start as soon as FT-3 exists. Only FT-0 changes shared contracts.
 4. **`HalHealth`**: new field `fault_injection: bool` (and the number of
    active faults), so clients and heating tests can see it.
 5. **RPC** (`HalService`, docs/RPC.md): the four calls above.
-6. **docs/SAFETY.md**: new §11 "Fault injection" = rules F1–F8 of §5.2;
+6. **docs/SAFETY.md**: new §11 "Fault injection" = rules F1–F9 of §5.2;
    skill: a pointer to it. **docs/DEVELOPMENT.md**: `--fault-injection`,
    `chibioctl fault …`, `chibioctl sim snapshot`.
 7. **Decision, not a contract:** whether scenario H2 (heater on up to ≈ 3 s
@@ -577,4 +660,5 @@ These are hypotheses; each has a scenario above. None was changed.
 | W6 | Supervisor detection of a **stopped** HAL takes 30–90 s, and its SIGTERM stays pending on a stopped process (30 s more until SIGKILL); meanwhile every run is paused. Acceptable? A stopped HAL is already a power cut on hardware | P2 120 s |
 | W7 | kill −9 of a reactor within 60 s after an activation loses the active set (known, `full_stack.rs` works around it) — a std script the user just switched on is silently off after the respawn | P1 KILL right after `activate` |
 | W8 | Load-dependent timing failures in HAL tests (openissues) "may hide a real timing bug" | P6 on host and `device-sim` |
+| W10 | After SIGCONT the HAL resumes toggling without `boot_wait` and without resetting its bookkeeping; the first transfers may be counted as failures or as a slot jam (§5.3 RR2) | P2 on T2 with the power model; HW-0 |
 | W9 | The full-stack tests run the sim **without** the watchdog power model, so HAL-kill recovery has never been exercised with outputs really lost while the HAL was down (re-init + re-apply path, R3) | all P2 scenarios (T2 always enables it) |
