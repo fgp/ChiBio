@@ -1625,7 +1625,9 @@ are options: `thermostat_on` (default on), `od_on`, `chemostat_on` (has an
 effect only with `od_on`), `zigzag_on`, `light_on`, `fpN_on` (default
 off). To calibrate, put a medium of known OD into the vial, wait for a
 cycle, and write its OD to `calibrate_od`; until then `od_zero` is
-legacy's 65 000.
+legacy's 65 000. The switches, `stir_level` and `light_level` act at once
+(`on(updated(..))`), as in legacy; the set-points act where legacy reads
+them, at the next regulation step.
 
 It keeps what `cycle` and `thermostat` deliberately changed: for example
 the cycle time (no `min_mix_s`), the growth term's one-cycle-old time

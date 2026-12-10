@@ -26,11 +26,13 @@
 //          -> handle_cycle_due            60 s after the cycle's start, or when the
 //                                         stirrer has spun up if that is later:
 //                                         light off, start_cycle
-//   a switch of the UI -> handle_tick     polled every 5 s; it also restarts a chain that
-//                                         lost a link (a failed run, a restart)
+//   a control of the UI is operated -> handle_switch, handle_stir_level, handle_light_level:
+//                                         act at once (SetOutput, SetLightActuation, ..)
+//   every 30 s -> handle_tick             not legacy: restarts a chain that lost a link (a
+//                                         failed run, a restart)
 //
-// Legacy's `threadCount` check (a superseded thread ends itself) is the due time in
-// `state`: a one-shot that is not the expected one does nothing.
+// Legacy's `threadCount`: each one-shot carries the number of its chain as an argument, so
+// that a superseded one is recognised.
 //
 // Pumps (`PumpModulation`, app.py:766): |target| x 63 s on, repeated every 63 s, and
 // RESTARTED by every regulation step (app.py:2051-2052), so normally one run per 60 s
@@ -38,26 +40,37 @@
 // restart: an unchanged rate just goes on. There is no "restart" command, so `set_pumps`
 // changes the period by 1 us each time, which restarts it.
 //
+// Comments in the code:
+//   // legacy: "..."    a comment of app.py, copied (spelling included)
+//   // QUIRK: ...       odd, but as in legacy
+//   // DEVIATION: ...   not as in legacy, and why
+//
 // Legacy quirks kept (beyond the control laws):
 //   * The growth term uses the time between the PREVIOUS two cycle starts: the current
-//     cycle is appended to `time.record` only after the regulation (app.py:1988, 2228).
+//     cycle is appended to `time.record` only after the regulation (app.py:1986, 2234).
 //   * Pump 2's target is not clamped (4 x p1 + 0.07 can exceed 1): the pump then runs
-//     continuously, and the cycle waits target x 63 s, without stirring (app.py:2217).
+//     continuously, and the cycle waits target x 63 s, without stirring (app.py:2225).
 //   * A late cycle starts the next one right after the stirrer's spin-up.
 //   * The thermostat's feed-forward uses the external temperature of the last cycle, and
 //     is 0 before the first (app.py:859).
+//   * Thermostat switched off and on again within 30 s: the old chain's last step switches
+//     the heater off until the new chain's next step (app.py:912-915).
+//   * The records of a cycle (for the growth term and `pastpumping`) are made after the
+//     pump-out: pumps switched off by then count as no pumping (app.py:2234-2246).
 //   * A failed OD measurement counts as a raw reading of 1 (OD about 14), a failed FP
 //     measurement as base 1 and emission 0 (app.py:1090-1095).
-//   * The zigzag growth rate assumes 60 cycles per hour (app.py:2091).
+//   * The zigzag growth rate assumes 60 cycles per hour (app.py:2093).
 //   * Experiment counters and integrals survive switching off and on.
 //   * OD zero 65000 until calibrated. Calibrate: with the medium of known OD in the vial,
 //     wait for a cycle, then write that OD to `calibrate_od` (CalibrateOD, app.py:1543).
 //
 // Deviations that remain, and why:
-//   * A change of a switch takes effect within 5 s (legacy: at once): there is no event
-//     for a changed option. od_target, chemostat_p1 etc. take effect where legacy
-//     reads them, at the next regulation step.
-//   * A change of the stirring level while stirring has no spin-up kick (the HAL's).
+//   * Changing the stirring level while stirring does not stop and spin up the stirrer: in
+//     legacy a side effect of restarting any output (SetOutputTarget, app.py:623-625).
+//   * Thermostat switched off during its temperature reading: the heater stays off (legacy:
+//     on until the next step, by a race).
+//   * "Experiment stop" does not switch OD regulation off, and the pump directions are kept:
+//     a script cannot write its options.
 //   * No usable IR reading: heater off (legacy: 10 retries, then it ended the program, which
 //     powers every reactor off).
 //   * Legacy crashes do not: volume >= 1, od_target >= 0, `od_zero` = 0 reads as OD 0,
@@ -72,30 +85,43 @@ own(["heater", "stir", "pump1", "pump2", "laser",
      "led_a", "led_b", "led_c", "led_d", "led_e", "led_f", "led_g", "led_h", "led_i", "led_v"]);
 
 const CYCLE_S = 60.0;         // Experiment.cycleTime
-const PUMP_PERIOD_S = 63.0;   // cycleTime * 1.05 (app.py:785)
+// legacy: "We make this marginally longer than the experiment cycle time to avoid too much
+// chaos when you come back around to pumping again."
+const PUMP_PERIOD_S = 63.0;   // cycleTime * 1.05 (app.py:789)
 const SETTLE_S = 5.0;         // app.py:2172
 const THERMOSTAT_S = 30.0;    // Thermostat.cycleTime
+// DEVIATION: legacy has nothing like it; its threads lose no steps.
 const LOST_S = 120.0;         // a step this late is lost: the tick restarts the chain
 
 on(after(0.0), "handle_start");
-on(every(5.0), "handle_tick");
+// DEVIATION: not in legacy, see `handle_tick`.
+on(every(30.0), "handle_tick");
+for name in ["thermostat_on", "od_on", "zigzag_on", "light_on", "calibrate_od"] {
+    on(updated("legacy_control." + name), "handle_switch");
+}
+on(updated("legacy_control.stir_level"), "handle_stir_level");
+on(updated("legacy_control.light_level"), "handle_light_level");
 
 // ---- options and set-points (the controls of the legacy UI) ----
 
+// DEVIATION: legacy's "Experiment start" switches the thermostat on; here this option decides.
 option("thermostat_on", #{ default: true, label: "Thermostat", group: "Temperature" });
 export("thermostat_target", #{ unit: "°C", min: 0.0, max: 50.0, default: 37.0, writable: true, record: true,
                                role: "temperature_setpoint", label: "Target temperature", group: "Temperature",
                                step: 0.5, precision: 1 });
 
+// DEVIATION: legacy's "Experiment stop" also switches this off; a script cannot write its options.
 option("od_on", #{ default: false, label: "OD regulation", group: "Regulation",
                    description: "turbidostat, or chemostat if that is on too; off: pumps off" });
 export("od_target", #{ unit: "OD", min: 0.0, max: 10.0, default: 0.5, writable: true, label: "OD target",
                        group: "Regulation", step: 0.05, precision: 3 });
+// DEVIATION: at least 1 ml; legacy accepted 0 and crashed (division by zero).
 option("volume", #{ unit: "ml", min: 1.0, max: 50.0, default: 20.0, label: "Culture volume", group: "Regulation", step: 1.0 });
 option("chemostat_on", #{ default: false, label: "Chemostat", group: "Regulation",
                           description: "pump 1 at a fixed rate; needs OD regulation on" });
 option("chemostat_p1", #{ min: 0.0, max: 1.0, default: 0.0, label: "Chemostat pump 1 rate", group: "Regulation",
                           step: 0.01, precision: 3 });
+// DEVIATION: legacy's "Experiment start" resets both to 1; a script cannot write its options.
 option("pump1_direction", #{ default: 1, choices: [1, -1], label: "Pump 1 direction", group: "Regulation", advanced: true });
 option("pump2_direction", #{ default: 1, choices: [1, -1], label: "Pump 2 direction", group: "Regulation", advanced: true });
 
@@ -103,6 +129,8 @@ option("zigzag_on", #{ default: false, label: "Zigzag", group: "Zigzag",
                        description: "dither the OD and estimate the growth rate" });
 option("zigzag_width", #{ min: 0.0, max: 1.0, default: 0.04, label: "Zigzag width", group: "Zigzag", step: 0.01, precision: 3 });
 
+// legacy: "Stirring is initiated at a high speed for a couple of seconds to prevent the stir
+// motor from stalling (e.g. if it is started at an initial power of 0.3)". The HAL does this.
 option("stir_level", #{ min: 0.0, max: 1.0, default: 0.5, label: "Stirring level", group: "Stirring", step: 0.1, precision: 2 });
 
 export("od_zero", #{ min: 0.0, max: 100000.0, default: 65000.0, writable: true, label: "OD zero (raw)", group: "OD calibration",
@@ -167,6 +195,8 @@ persist.thermostat_integral = 0.0;   // Thermostat.Integral
 persist.thermostat_last = -1.0;      // Thermostat.last
 persist.external = 0.0;              // ThermometerExternal.current
 persist.cycles = 0;                  // Experiment.cycles: completed measurements
+// DEVIATION: only the records that the control needs. Legacy also thins out the older part of its
+// records (`downsample`, app.py:1886), but keeps the last 10, so control does not notice.
 persist.od_record = [];              // OD.record: the last entry
 persist.time_record = [];            // time.record: the last two cycle starts
 persist.pump1_record = [];           // Pump1.record: the last 10 entries
@@ -176,9 +206,14 @@ persist.zigzag_target = 0.0;         // Zigzag.target
 persist.zigzag_switch = 0;           // Zigzag.SwitchPoint
 persist.zigzag_was_on = false;       // the switch when last looked at
 
-state.step = "";               // the handler that continues the cycle
-state.due = 0.0;               // when it is due
-state.thermostat_due = 0.0;    // when the thermostat's next step is due
+state.thread = 0;              // number of the cycle's chain of handlers
+state.due = 0.0;               // when its next step is due
+state.measuring = false;       // the cycle waits for its measurement
+state.stirring = false;        // the cycle has the stirrer on
+state.pump1 = 0.0;             // the pumps' targets (not clamped), 0 when switched off
+state.pump2 = 0.0;
+state.thermostat_thread = 0;   // the same for the thermostat's chain
+state.thermostat_due = 0.0;
 state.cycle = 0;               // number of the cycle in progress
 state.cycle_start = 0.0;
 state.od_was_on = false;       // the switches when last looked at
@@ -190,17 +225,28 @@ state.light = "";              // the light that is on now
 // Thermostat
 // ---------------------------------------------------------------------------
 
-fn handle_thermostat(info) {
-    if now() >= state.thermostat_due - 0.05 { run_thermostat(); }   // else: superseded
+// legacy: "Function that implements thermostat temperature control using MPC algorithm."
+// The end of legacy `Thermostat`, app.py:908-915: go on, or, if switched off or
+// superseded, switch the heater off.
+fn handle_thermostat(info, thread) {
+    if legacy_control.thermostat_on && thread == state.thermostat_thread {
+        run_thermostat();
+    } else {
+        hw.heater.duty = 0.0;     // QUIRK: also when only superseded, while the new chain heats
+    }
 }
 
 // The head of legacy `Thermostat` (app.py:845-852): switched off: heater off, the chain
 // ends; else read the temperature.
 fn run_thermostat() {
+    state.thermostat_thread += 1;
     if legacy_control.thermostat_on {
-        if state.thermostat_reading { hw.heater.duty = 0.0; }    // the last reading was lost
+        // DEVIATION: the last reading was lost (a restart): heater off. Not possible in legacy.
+        if state.thermostat_reading { hw.heater.duty = 0.0; }
         state.thermostat_reading = true;
         state.thermostat_due = now() + THERMOSTAT_S;
+        // legacy: "Measures temperature - note that this may be happening DURING stirring."
+        // DEVIATION: reads all thermometers, legacy only the IR one; the others' values are not used.
         measure(#{ temperatures: true }, "handle_temperatures");
     } else {
         hw.heater.duty = 0.0;
@@ -211,7 +257,9 @@ fn run_thermostat() {
 
 // Control step, and again in 30 s (app.py:906-915).
 fn handle_temperatures(info, result) {
-    if !state.thermostat_reading { return; }    // switched off in the meantime
+    // DEVIATION: switched off during the reading: ends here. Legacy goes on and heats for one
+    // more step (a race).
+    if !state.thermostat_reading { return; }
     state.thermostat_reading = false;
     let current = ();
     if info.error == () {
@@ -221,25 +269,30 @@ fn handle_temperatures(info, result) {
     }
     thermostat_step(current);
     state.thermostat_due = now() + THERMOSTAT_S;
-    on(after(THERMOSTAT_S), "handle_thermostat");
+    on(after(THERMOSTAT_S), "handle_thermostat", state.thermostat_thread);
 }
 
 // One control step: app.py:855-904. `current`: the IR temperature.
 fn thermostat_step(current) {
     if current == () {
-        hw.heater.duty = 0.0;     // not in legacy, see the header
+        // DEVIATION: no IR reading: heater off. Legacy ends the whole program after 10 retries,
+        // which powers every reactor off.
+        hw.heater.duty = 0.0;
         return;
     }
     let target = legacy_control.thermostat_target;
 
+    // legacy: "MPC Controller Component"
     // Feed-forward for the cooling by incoming medium. app.py:858-865; hw.pump1.rate is
     // Pump1.target * Pump1.ON * OD.ON (0 while the regulation is off).
+    // QUIRK: the external temperature is that of the last cycle, 0 before the first.
     let mpc = 0.0;
     if persist.external > 0.0 {
         mpc = 2.5 * (current - persist.external) * hw.pump1.rate;
     }
 
-    // PI controller, app.py:868-885.
+    // legacy: "PI Controller Component"
+    // app.py:868-886.
     let e = target - current;
     let i = persist.thermostat_integral;
     let p = 0.0;
@@ -250,7 +303,7 @@ fn thermostat_step(current) {
         p = 0.5 * e;
     }
     if (target - persist.thermostat_last).abs() > 2.0 {
-        i = 0.0;                              // reset on a jump of the set-point
+        i = 0.0;    // legacy: "This resets integrator if we make a big jump in set point."
     } else {
         i = clamp(i, 0.0, 1.0);
     }
@@ -264,54 +317,81 @@ fn thermostat_step(current) {
 // The switches of the legacy UI
 // ---------------------------------------------------------------------------
 
-fn handle_tick(info) {
-    // Thermostat switched: a control step at once, or heater off (SetOutput, app.py:685).
-    if legacy_control.thermostat_on != state.thermostat_was_on
-       || (legacy_control.thermostat_on && now() > state.thermostat_due + THERMOSTAT_S) {
-        run_thermostat();
-    }
+fn handle_switch(info) {
     apply_switches();
-    // Stirring level changed while stirring (SetOutputTarget, app.py:623).
-    if state.step == "handle_cycle_due" && hw.stir.level != legacy_control.stir_level {
-        hw.stir.level = legacy_control.stir_level;
-    }
-    // The cycle's chain was lost.
-    if now() > state.due + LOST_S { start_cycle(); }
 }
 
 // What legacy does when a switch is operated (SetOutput, SetLightActuation, CalibrateOD).
 fn apply_switches() {
-    // OD regulation switched: pumps off, app.py:699.
+    // Thermostat switched: a control step at once, or heater off, app.py:692.
+    if legacy_control.thermostat_on != state.thermostat_was_on { run_thermostat(); }
+    // legacy: "We turn pumps off when we switch OD state"
+    // app.py:705.
     if legacy_control.od_on != state.od_was_on {
         set_pumps(0.0, 0.0);
         state.od_was_on = legacy_control.od_on;
     }
-    // Zigzag switched (on or off), app.py:702.
+    // Zigzag switched, app.py:708. QUIRK: on or off.
     if legacy_control.zigzag_on != persist.zigzag_was_on {
         persist.zigzag_target = 5.0;
         persist.zigzag_switch = max(persist.cycles, state.cycle);
         persist.zigzag_was_on = legacy_control.zigzag_on;
     }
-    // Light switched off, app.py:1327.
+    // legacy: "In case the current LED is on we need to make sure it turns off"
+    // app.py:1327
     if !legacy_control.light_on { light_off(); }
-    // OD calibration requested, app.py:1555-1572.
+    // legacy: "Used to calculate calibration value for OD measurements."
+    // app.py:1555-1572. DEVIATION: uses the raw reading of the last cycle; legacy that shown in
+    // the UI (the last one, also by hand). Legacy takes a negative OD as 0; here it means "none".
     if legacy_control.calibrate_od >= 0.0 {
         let h = hw.od.cal_b / (2.0 * hw.od.cal_a);
+        // legacy: "THis is performing the inverse function of the quadratic OD calibration."
         let r = (legacy_control.calibrate_od / hw.od.cal_a + h * h).sqrt() - h;
         legacy_control.od_zero = clamp((10.0 ** r) * legacy_control.od_raw, 0.0, 100000.0);
         legacy_control.calibrate_od = -1.0;
     }
 }
 
-// Sets (and restarts, see the header) the slow PWM of both pumps.
+// Stirring level changed while stirring (SetOutputTarget).
+// DEVIATION: legacy switches the stirrer off and on again, with the spin-up, but only as a side
+// effect ("Checking to see if our item is already running, in which case we turn it off and on
+// again to restart at new rate."). A spinning bar needs no spin-up.
+fn handle_stir_level(info) {
+    if state.stirring { hw.stir.level = legacy_control.stir_level; }
+}
+
+// Intensity of the light changed while it is on (SetOutputTarget).
+fn handle_light_level(info) {
+    if state.light != "" { set_light(state.light, legacy_control.light_level); }
+}
+
+// DEVIATION: not in legacy. Restarts a chain that lost a link: a handler run that failed, or a
+// measurement lost in a restart of the reactor process.
+fn handle_tick(info) {
+    if legacy_control.thermostat_on && now() > state.thermostat_due + THERMOSTAT_S { run_thermostat(); }
+    if now() > state.due + LOST_S { start_cycle(); }
+}
+
+// legacy, PumpModulation: "Responsible for turning pumps on/off with an appropriate duty cycle.
+// They are turned on for a fraction of each ~1minute cycle to achieve low pump rates."
+// The runtime does this for `hw.pumpN.rate`. Both pumps run at once. legacy: "Decided to remove
+// the below section [pump 1 waits for pump 2] in order to prevent media buildup in the device if
+// you are pumping in very rapidly. This check means that media is removed, then added. Removing
+// this code means these happen simultaneously."
 fn set_pumps(p1, p2) {
+    state.pump1 = p1;
+    state.pump2 = p2;
+    // DEVIATION: legacy restarts its pump threads; here a change of the period by 1 us does it.
     let period = if hw.pump1.period == PUMP_PERIOD_S { PUMP_PERIOD_S + 0.000001 } else { PUMP_PERIOD_S };
     hw.pump1.period = period;
     hw.pump2.period = period;
     hw.pump1.rate = clamp(p1, -1.0, 1.0);
-    hw.pump2.rate = clamp(p2, -1.0, 1.0);    // above 1: on continuously, as in legacy
+    hw.pump2.rate = clamp(p2, -1.0, 1.0);    // QUIRK: above 1 means on continuously
 }
 
+// legacy, LightActuation: "Another optogenetic function, turning LEDs on/off during experiment as
+// appropriate." DEVIATION: a change of `light_led` acts at the next measurement; in legacy the
+// LED is chosen when the light is switched on.
 fn light_on() {
     state.light = legacy_control.light_led;
     set_light(state.light, legacy_control.light_level);
@@ -343,52 +423,59 @@ fn set_light(led, level) {
 // ---------------------------------------------------------------------------
 
 // Experiment start: thermostat and cycle, app.py:2132-2135.
+// Legacy starts by switching everything off (`turnEverythingOff`); the runtime does that at the
+// activation. DEVIATION: in legacy that also starts a second thermostat thread, which may do one
+// extra control step at once (a race).
 fn handle_start(info) {
     run_thermostat();
+    apply_switches();
     start_cycle();
 }
 
 // Continue the cycle in `handler`, `delay` seconds from now.
 fn go_on(delay, handler) {
-    state.step = handler;
     state.due = now() + delay;
-    on(after(delay), handler);
+    on(after(delay), handler, state.thread);
 }
 
-// Whether a run of `handler` is the step that is due, and not a leftover of a chain that
-// was given up (possible after a long pause).
-fn is_due(handler) {
-    state.step == handler && now() >= state.due - 0.05
-}
-
-// app.py:2166-2172 (and the end of the previous cycle: light off, app.py:2293).
+// legacy, runExperiment: "Primary function for running an automated experiment."
+// app.py:2167-2172 (and the end of the previous cycle: light off, app.py:2293).
 fn start_cycle() {
-    light_off();
-    hw.stir.level = 0.0;
+    light_off();               // legacy: "Turn light actuation off if it is running."
+    hw.stir.level = 0.0;       // legacy: "Turning stirring off"
+    state.stirring = false;
+    state.measuring = false;
+    state.thread += 1;
     state.cycle = persist.cycles + 1;
     state.cycle_start = now();
     emit("started");
-    go_on(SETTLE_S, "handle_settled");
+    go_on(SETTLE_S, "handle_settled");    // legacy: "Wait for liquid to settle."
 }
 
-fn handle_settled(info) {
-    if !is_due("handle_settled") { return; }
-    // Measure: OD, temperatures, FP. app.py:2181-2193.
+fn handle_settled(info, thread) {
+    if thread != state.thread { return; }
+    // legacy: "We now meausre OD 4 times and take the average to reduce noise when in auto mode!",
+    // "Measuring all temperatures", "And now fluorescent protein concentrations."
+    // app.py:2181-2193. The same order and the same 0.25 s between the OD readings; DEVIATION:
+    // legacy also waits 0.25 s after the last one.
     let fp = #{};
     for k in 1..4 {
         if legacy_control["fp" + k + "_on"] { fp["fp" + k] = fp_request(k); }
     }
     measure(#{ od: 4, temperatures: true, fp: fp }, "handle_measured");
-    state.step = "handle_measured";
+    state.measuring = true;
     state.due = now();
 }
 
 fn handle_measured(info, result) {
-    if !is_due("handle_measured") { return; }
+    if !state.measuring { return; }
+    state.measuring = false;
     let n = state.cycle;
     if info.error != () { log_warn(`measurement failed: ${info.error}`); }
     let readings = result.od;
-    if readings == () { readings = [1.0, 1.0, 1.0, 1.0]; }    // legacy's value of a failed reading
+    // QUIRK: a failed reading counts as 1 count. legacy: "AS7341 measurement failed twice [..],
+    // setting unity values". DEVIATION: if one of the 4 fails, all 4 count as failed.
+    if readings == () { readings = [1.0, 1.0, 1.0, 1.0]; }
     let od_now = mean_od(readings);
     let t = result.temperatures;
     if t != () && t.external != () { persist.external = t.external; }
@@ -399,38 +486,47 @@ fn handle_measured(info, result) {
         let fp = "fp" + k;
         if fp in result.fp { export_fp(fp, result.fp[fp]); }
     }
-    apply_switches();                         // a switch operated since the last tick
+    // DEVIATION: not in legacy, where switches act immediately.
+    apply_switches();     // a switch operated just now, whose event is still waiting
 
-    // Regulate, app.py:2217. With the regulation off the pumps stay off.
-    let pumps = #{ p1: 0.0, p2: 0.0 };
+    // legacy: "Function that calculates new target pump rates, and sets pumps to desired rates."
+    // app.py:2214. With the regulation off the pumps stay off.
     if legacy_control.od_on {
-        pumps = regulate(n, od_now);
+        let pumps = regulate(n, od_now);
         set_pumps(pumps.p1, pumps.p2);
     }
-    if legacy_control.light_on { light_on(); }    // LightActuation, app.py:2219
+    if legacy_control.light_on { light_on(); }    // LightActuation, app.py:2217
 
-    // The records of this cycle, app.py:2238-2270.
     persist.cycles = n;
     legacy_control.cycles = n;
-    persist.od_record = [od_now];
-    persist.time_record.push(state.cycle_start);
-    if persist.time_record.len() > 2 { persist.time_record.remove(0); }
-    persist.pump1_record.push(pumps.p1);
-    if persist.pump1_record.len() > 10 { persist.pump1_record.remove(0); }
-    record_cycle(od_now, pumps);
-
+    // Legacy starts the custom program here. DEVIATION: none is included; scripts can use this event.
     emit("measured");
-    // No stirring while pump 2 pumps out, app.py:2227-2228.
-    go_on(PUMP_PERIOD_S * pumps.p2.abs() + 0.5, "handle_pumped_out");
+    // legacy: "The amount of time Pump2 is going to be on for following RegulateOD above.", "Pause
+    // here is to prevent output pumping happening at the same time as stirring." app.py:2225-2226.
+    // QUIRK: `state.pump2` is not clamped, so this may exceed the pump period of 63 s.
+    go_on(PUMP_PERIOD_S * state.pump2.abs() + 0.5, "handle_pumped_out");
 }
 
-fn handle_pumped_out(info) {
-    if !is_due("handle_pumped_out") { return; }
+fn handle_pumped_out(info, thread) {
+    if thread != state.thread { return; }
     let level = legacy_control.stir_level;
-    hw.stir.level = level;
+    hw.stir.level = level;     // legacy: "Start stirring again."
+    state.stirring = true;
     emit("pumped_out");
 
-    // Legacy waits for the spin-up sequence (SetOutput, app.py:670-682), then until the
+    // legacy: "Below stores all the results for plotting later"
+    // app.py:2234-2262.
+    persist.od_record = [legacy_control.od];
+    // QUIRK: only now, after the regulation, which hence sees the previous two cycle starts.
+    persist.time_record.push(state.cycle_start);
+    if persist.time_record.len() > 2 { persist.time_record.remove(0); }
+    persist.pump1_record.push(state.pump1);
+    if persist.pump1_record.len() > 10 { persist.pump1_record.remove(0); }
+    record_cycle();
+
+    // legacy: "Now we run this function again if the automated experiment is still going."
+    // QUIRK: no wait for mixing if the cycle took longer than 60 s.
+    // Legacy waits for the spin-up sequence (SetOutput, app.py:671-685), then until the
     // cycle time is over (app.py:2284-2292).
     let spin_up = 0.0;
     if level > 0.0 { spin_up = 1.5; }
@@ -439,14 +535,16 @@ fn handle_pumped_out(info) {
     go_on(max(spin_up, state.cycle_start + CYCLE_S - now()), "handle_cycle_due");
 }
 
-fn handle_cycle_due(info) {
-    if is_due("handle_cycle_due") { start_cycle(); }
+fn handle_cycle_due(info, thread) {
+    if thread == state.thread { start_cycle(); }
 }
 
+// legacy, MeasureOD: "Measures laser transmission and calculates calibrated OD from this."
 // The mean of the ODs of the single readings: MeasureOD, app.py:1649-1659.
 fn mean_od(readings) {
     let sum = 0.0;
     for raw in readings {
+        // legacy: "avoid devision by 0". DEVIATION: an `od_zero` of 0 gives OD 0, too (legacy crashed).
         if raw.abs() > 0.001 && legacy_control.od_zero > 0.0 {
             let r = (legacy_control.od_zero / raw).ln() / 2.302585092994046;   // log10
             sum += r * hw.od.cal_b + r * r * hw.od.cal_a;
@@ -455,6 +553,7 @@ fn mean_od(readings) {
     sum / readings.len()
 }
 
+// legacy, MeasureFP: "Responsible for measuring each of the active Fluorescent proteins."
 // The request for one fluorescence measurement: MeasureFP, app.py:1705-1724.
 fn fp_request(k) {
     let fp = "fp" + k;
@@ -467,15 +566,17 @@ fn fp_request(k) {
 
 // Exports the result `m` of the measurement "fp1", ...
 fn export_fp(fp, m) {
-    if m == () { m = #{ base: 1.0, emit: [0.0, 0.0] }; }    // legacy's value of a failed reading
+    // QUIRK: a failed measurement counts as base 1 and emission 0, as for the OD.
+    if m == () { m = #{ base: 1.0, emit: [0.0, 0.0] }; }
     legacy_control[fp + "_base"] = m.base;
     legacy_control[fp + "_emit1"] = m.emit[0];
     legacy_control[fp + "_emit2"] = if m.emit.len() > 1 { m.emit[1] } else { 0.0 };   // "OFF"
 }
 
+// DEVIATION: the row holds the results only; legacy's CSV also logs the set-points of all LEDs etc.
 // The data row of a cycle (csvData, app.py:1809, and the records for plotting).
-fn record_cycle(od_now, pumps) {
-    let row = #{ od: od_now, cycles: legacy_control.cycles, pump1: pumps.p1, pump2: pumps.p2,
+fn record_cycle() {
+    let row = #{ od: legacy_control.od, cycles: legacy_control.cycles, pump1: state.pump1, pump2: state.pump2,
                  od_target: 0.0, growth_rate: 0.0, zigzag_target: persist.zigzag_target,
                  od_zero: legacy_control.od_zero, light: legacy_control.light_on };
     if legacy_control.od_on { row.od_target = legacy_control.od_target; }
@@ -494,76 +595,106 @@ fn record_cycle(od_now, pumps) {
 // Regulation
 // ---------------------------------------------------------------------------
 
+// legacy: "Function responsible for turbidostat functionality (OD control)"
 // Pump targets for cycle `n`: RegulateOD, app.py:1949-2060. The result is not clamped.
 fn regulate(n, od_now) {
     let target = legacy_control.od_target;
     if legacy_control.zigzag_on { target = zigzag(n, od_now); }
+    // legacy: "There could be an error on the log operationif ODTarget is 0!"
     if target <= 0.0 { target = 0.000001; }
 
     let p1 = 0.0;
     let times = persist.time_record;
-    if n >= 3 && times.len() >= 2 {           // no pumping in the first cycles
+    // legacy: "In first few cycles we do precisely no pumping."
+    if n >= 3 && times.len() >= 2 {
         let od_past = persist.od_record[0];
-        let minutes = (times[1] - times[0]) / 60.0;       // sic, see the header
+        // legacy: "Amount of time betwix measurements in minutes"
+        // QUIRK: the time between the previous two cycle starts (see the header).
+        let minutes = (times[1] - times[0]) / 60.0;
         let growth = 0.0;
         if od_now > 0.0 && minutes != 0.0 { growth = (target / od_now).ln() / minutes; }
+        // legacy: "Gain parameter to convert from pump rate to rate of OD reduction."
         let percent_per_min = 4.0 * 60.0 / legacy_control.volume;
         p1 = -1.0 * growth / percent_per_min;
 
         let err = od_now - target;
         let d = od_now - od_past;
-        // Integrator 1: short-term, for an input pump with a poor seal. app.py:2008-2014.
+        // legacy: "Next Section is Integral Control", "Integrator 1 - resoponsible for short-term
+        // integration to overcome troubles if an input pump makes a poor seal."
+        // app.py:1999-2005.
         if err < 0.01 {
             persist.od_integral = 0.0;
         } else if d.abs() < 0.05 && err > 0.025 {
+            // legacy: "preventing massive accidental jumps causing trouble with this integral term."
             persist.od_integral += 0.1 * err;
         }
-        // Integrator 2, app.py:2016-2022.
+        // legacy: "Integrator 2"
+        // app.py:2006-2012.
         if err.abs() > 0.1 && d.abs() < 0.05 {
             persist.od_integral2 = 0.0;
         } else if d.abs() < 0.1 {
             persist.od_integral2 += 0.01 * err;
-            p1 *= 0.7;                        // smaller gain near the set-point
+            // legacy: "This is essentially enforcing a smaller Proportional gain when we are near to
+            // OD setpoint."
+            p1 *= 0.7;
         }
         p1 += persist.od_integral + persist.od_integral2;
-        if d > 0.04 { p1 = 0.0; }             // a noisy jump
+        // legacy: "This is to counteract noisy jumps in OD measurements from causing mayhem in the
+        // regulation algorithm."
+        if d > 0.04 { p1 = 0.0; }
     }
+    // legacy: "Make sure values are in appropriate range. We want to limit the maximum size of pump1
+    // to prevent it from overflowing."
     p1 = clamp(p1, 0.0, 0.02);
+    // QUIRK: the chemostat's rate is not limited.
     if legacy_control.chemostat_on { p1 = legacy_control.chemostat_p1; }
 
     let dir2 = legacy_control.pump2_direction;
     let p2 = (p1 * 4.0 + 0.07) * dir2;
     p1 *= legacy_control.pump1_direction;
-    if n % 5 == 1 { p2 = 0.25 * dir2; }       // a big output pump to keep the tubes clear
+    // legacy: "Every so often we do a big output pump to make sure tubes are clear."
+    if n % 5 == 1 { p2 = 0.25 * dir2; }
 
-    // No medium added recently: pump 2 is not needed. Legacy sums record[-10..-2]
-    // (not the newest entry), app.py:2036-2046.
+    // legacy: "This section is to check if we have added any liquid recently, if not, then we dont
+    // run pump 2 since it won't be needed."
+    // QUIRK: legacy sums record[-10..-2]
+    // (not the newest entry), app.py:2039-2047.
     if n > 15 {
         let sum = p1.abs();
         let h = persist.pump1_record;
+        // DEVIATION: with fewer than 10 records legacy crashed.
         for k in 0..(h.len() - 1) { sum += h[k].abs(); }
         if sum == 0.0 { p1 = 0.0; p2 = 0.0; }
     }
     #{ p1: p1, p2: p2 }
 }
 
+// legacy: "This function dithers OD in a "zigzag" pattern, and estimates growthrate. This function is
+// only called when ZigZag mode is active."
+// DEVIATION: returns the target; legacy overwrites OD.target and restores it after the regulation.
 // The OD target in zigzag mode, and the growth-rate estimate: Zigzag, app.py:2064-2097.
 fn zigzag(n, od_now) {
     let centre = legacy_control.od_target;
     let zig = legacy_control.zigzag_width;
     let last = od_now;
+    // legacy: "This will happen if you activate Zigzag in first control iteration!"
     if persist.od_record.len() > 0 { last = persist.od_record[0]; }
 
     if od_now < centre - zig && last < centre {
         if persist.zigzag_target != 5.0 { persist.zigzag_switch = n; }
-        persist.zigzag_target = 5.0;          // grow: an excessively high OD
+        persist.zigzag_target = 5.0;          // legacy: "an excessively high OD value."
     } else if od_now > centre + zig && last > centre + zig {
         persist.zigzag_target = centre - zig * 1.5;       // dilute
         persist.zigzag_switch = n;
     }
 
+    // legacy: "The reason we wait a few minutes after starting growth is that new media may still be
+    // introduced, it takes a while for the growth to get going."
     if n > 6 && n - persist.zigzag_switch > 5 && od_now > 0.0 && last > 0.0 && persist.zigzag_target == 5.0 {
-        let g = (od_now.ln() - last.ln()) * 60.0;         // 1/h
+        // legacy: "Converting to units of 1/hour". QUIRK: assumes 60 cycles per hour.
+        let g = (od_now.ln() - last.ln()) * 60.0;
+        // legacy: "We are essentially implementing an online growth rate estimator with learning
+        // rate 0.05"
         legacy_control.growth_rate = legacy_control.growth_rate * 0.95 + g * 0.05;
     }
     persist.zigzag_target

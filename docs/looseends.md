@@ -17,17 +17,6 @@ nothing was changed. The deviations with a documented, accepted reason are
 in docs/controlscripts.md, "The standard scripts". Pump 1's restart grid is
 in docs/todos.md, "Review chemostat mode".
 
-**A level change on a running stirrer skips the spin-up.**
-* Legacy: `SetOutputTarget` on a running output switches it off and on
-  again (app.py:623-625), so the stirrer goes through the spin-up sequence
-  at every change of its level.
-* Ours: the HAL writes the new level directly when the stirrer is running
-  (`crates/chibio-hal-core/src/ops.rs:248`); the spin-up runs only from
-  standstill.
-* Effect: none in the cycle (it always restarts from standstill). Manual
-  changes and scripts that change `hw.stir.level` between two non-zero values
-  get no kick.
-
 **The light goes off after 60 s when the next cycle is late.**
 * Legacy: the light stays on until the end of the cycle, however long
   (app.py:2293).

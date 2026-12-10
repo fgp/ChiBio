@@ -758,7 +758,9 @@ a target `t > 0`, the HAL runs the legacy sequence
 * A new `STIR` level during spin-up replaces the final target; 0 stops at
   once; a lease expiry or TTL cancels the sequence.
 * Changing the level of a running stirrer is applied directly. Legacy
-  re-ran the spin-up on every change; this is a deliberate difference.
+  re-ran the spin-up on every change, as a side effect of restarting any
+  output whose level changes; this is a deliberate difference: a spinning
+  bar needs no kick.
 * After a re-initialisation the stirrer counts as stopped, so re-applying
   its level runs the spin-up again.
 

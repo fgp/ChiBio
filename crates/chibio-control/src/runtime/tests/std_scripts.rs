@@ -1743,3 +1743,71 @@ fn legacy_control_cycle_chain() {
     }
     s.finish();
 }
+
+/// The controls of the legacy UI act at once, not at the next tick or cycle.
+#[test]
+fn legacy_control_switches_act_at_once() {
+    let s = sim(PhysicsParams::default(), 0.3, 5);
+    s.start(
+        &["legacy_control"],
+        &[
+            ("legacy_control.thermostat_target", Value::Float(33.0)),
+            ("legacy_control.od_zero", Value::Float(20_000.0)),
+            ("legacy_control.od_on", Value::Bool(true)),
+            ("legacy_control.light_on", Value::Bool(true)),
+        ],
+    );
+    let start = s.clock.now();
+    let until = |t: f64| s.run_for(t - (s.clock.now() - start).as_secs_f64());
+    let set = |k: &str, v: Value| {
+        crate::adapters::testutil::api_write(&s.store, &format!("legacy_control.{k}"), v).unwrap();
+        s.run_for(0.05);
+    };
+    let level = |o| s.sim.output_level(Slot::M0, o).unwrap_or(0.0);
+    let pump2 = || s.sim.pump_drive(Slot::M0, PumpId::P2) == Some(PumpDrive::Forward);
+
+    // OD regulation off during the pump-out (a flush, 15.75 s): the pumps stop. On again:
+    // they stay off until the next regulation step.
+    until(15.0);
+    assert!(pump2());
+    set("od_on", Value::Bool(false));
+    assert!(!pump2());
+    set("od_on", Value::Bool(true));
+    until(50.0);
+    assert!(!pump2());
+    // The records of the cycle are made after the pump-out: no pumping.
+    assert_eq!(s.host.script_state("legacy_control").unwrap()["pump1_record"], json!([0.0]));
+
+    // The stirring level, while stirring: at once, without a spin-up.
+    assert!((level(Output::Stir) - 0.5).abs() < 0.01);
+    set("stir_level", Value::Float(0.6));
+    assert!((level(Output::Stir) - 0.6).abs() < 0.01);
+
+    // Thermostat off: the heater is off at once. On: a step at once. The old chain's last
+    // step (due about 90 s) switches the heater off, until the new chain's step at 103 s.
+    until(70.0);
+    assert!(level(Output::Heat) > 0.0);
+    set("thermostat_on", Value::Bool(false));
+    assert_eq!(level(Output::Heat), 0.0);
+    until(73.0);
+    set("thermostat_on", Value::Bool(true));
+    until(75.0);
+    assert!(level(Output::Heat) > 0.0);
+    until(95.0);
+    assert_eq!(level(Output::Heat), 0.0, "switched off by the superseded chain");
+    until(105.0);
+    assert!(level(Output::Heat) > 0.0);
+
+    // The light's intensity, and the light off.
+    assert!((level(Output::Led(Led::D)) - 0.1).abs() < 0.01);
+    set("light_level", Value::Float(0.3));
+    assert!((level(Output::Led(Led::D)) - 0.3).abs() < 0.01);
+    set("light_on", Value::Bool(false));
+    assert_eq!(level(Output::Led(Led::D)), 0.0);
+
+    // The cycles are undisturbed.
+    until(175.0);
+    assert_eq!(s.store.get("legacy_control.cycles").unwrap(), Value::Int(3));
+    s.assert_healthy();
+    s.finish();
+}
