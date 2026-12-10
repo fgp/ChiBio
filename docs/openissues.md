@@ -36,3 +36,42 @@ Under heavy host load (load ≈ 18), hal-core's `completions` test
 `wait_events_times_out_empty` hung for over 20 minutes; `faults_scan` and
 `jam_escalation…` failed on timing assertions. They pass when run alone. A
 test that can hang that long under load may hide a real timing bug.
+
+## Web UI: a failed history load is not retried
+`web/app/reactor/dashboard.js:86-110`: after an error `hist` is
+`{error: true}`, so `needLoad` stays false until the range or the updates
+epoch changes; the charts stay empty. (Post-merge review, 2026-12-10.)
+
+## Web UI: overview shows defaults as measurements
+`web/app/pages/overview.js:35-49`: exports are never null (default 0), so
+"No measurements yet" cannot appear, and OD 0.000 / growth rate 0.000 show
+before the first cycle and while zigzag is off. Use
+`vars[name].updated == null`. (Post-merge review, 2026-12-10.)
+
+## Web UI: some settings cannot be set anywhere
+`od_calibration.stir_level` (the Controllers panel hides that script,
+`web/app/reactor/controllers.js:128`; `web/app/reactor/calibration.js:21`
+lists four of its five options), `pumpN.period` and `led_v.scale`.
+(Post-merge review, 2026-12-10.)
+
+## Web UI: hook inside a dialog body function
+`web/app/main.js:43-44`: `confirmTimeDialog`'s body calls `useTicker` and
+runs inside `Dialogs` (`web/app/ui.js:67`) after an early return, so the
+hook count of `Dialogs` varies and the 1 s interval probably survives the
+dialog. Make the body a component, as `NewExperimentForm` is. Found by
+reading; not reproduced in a browser. (Post-merge review, 2026-12-10.)
+
+## chibio-web: a new experiment during a failed status poll is missed
+The poller restarts the updates when the experiment folder in a reactor's
+status changes (`crates/chibio-web/src/stream.rs`, `poll_reactor`). If the
+status call failed on the tick before, there is no folder to compare with,
+and the old experiment's updates stay until the new `seq` passes the old
+one. Needs the stream id in `VariableUpdates` (docs/todos.md).
+(Post-merge review, 2026-12-10.)
+
+## Still open from docs/UI-BACKEND-REVIEW.md
+Minor 2 (memory tail capped at 1000, the unflushed backlog not,
+`crates/chibio-control/src/coordinator/sink.rs:258`) and 11 (a persisting
+database error floods the alerts,
+`crates/chibio-control/src/coordinator/mod.rs:1642`); 4, 8, 9 and 10 were
+not re-checked. (Post-merge review, 2026-12-10.)
