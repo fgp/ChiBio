@@ -270,6 +270,8 @@ pub struct Context {
     pub pump_busy_or_planned: bool,
     /// HW-0b has passed in this campaign run.
     pub hw0b_passed: bool,
+    /// Slots without a reactor (their executors have no heater to check).
+    pub empty_slots: Vec<String>,
 }
 
 /// One planned attachment.
@@ -346,7 +348,7 @@ pub fn check(plan: &Plan, cx: &Context) -> Result<(), Refusal> {
             if !cx.backend_real {
                 return refuse("H1 runs on the real backend only");
             }
-            for t in &plan.threads {
+            for t in plan.threads.iter().filter(|t| !cx.empty_slots.contains(&t.slot)) {
                 let Some(o) = cx.h1.iter().find(|o| o.slot == t.slot) else {
                     return refuse(format!("H1: no observation of {}", t.slot));
                 };
@@ -736,6 +738,7 @@ mod tests {
             h1: vec![H1Obs { slot: "M0".into(), target_c: 30.0, ir_c: Some(29.8), ir_age_s: Some(0.5), heater_locked: false, heater_duty: 0.1 }],
             pump_busy_or_planned: false,
             hw0b_passed: false,
+            empty_slots: Vec::new(),
         }
     }
 

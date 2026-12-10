@@ -248,6 +248,7 @@ fn rules_in_front_of_a_live_target() {
         h1: vec![],
         pump_busy_or_planned: false,
         hw0b_passed: false,
+        empty_slots: Vec::new(),
     };
     let plan = Plan { threads: p.threads.clone(), pattern: Pattern::burst(Errno::Ebusy), secs: 61 };
     assert!(strace::check(&plan, &cx).is_err());

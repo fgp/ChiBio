@@ -121,6 +121,8 @@ impl Invariant for V11 {
 #[derive(Default)]
 pub struct V12 {
     prev: Option<(f64, u64, bool)>,
+    /// The previous window was too slow as well.
+    slow: bool,
     reported_rate: bool,
     reported_stop: bool,
 }
@@ -148,10 +150,17 @@ impl Invariant for V12 {
             if dt >= 2.0 {
                 if h0 && healthy {
                     let rate = dk / dt;
-                    if !(3.0..=5.6).contains(&rate) && !self.reported_rate {
+                    // One slow window is a short stop that fell between two observations
+                    // (both healthy): only two in a row are a violation.
+                    let slow = rate < 3.0;
+                    let bad = rate > 5.6 || (slow && self.slow);
+                    self.slow = slow;
+                    if bad && !self.reported_rate {
                         self.reported_rate = true;
                         out.push(viol(Inv::V12, t, format!("watchdog kicks {k0} -> {kicks} in {dt:.1} s ({rate:.2}/s) while healthy (nominal 5/s)")));
                     }
+                } else if h0 != healthy {
+                    self.slow = false;
                 } else if !h0 && !healthy && dk > 1.0 && !self.reported_stop {
                     self.reported_stop = true;
                     out.push(viol(Inv::V12, t, format!("watchdog kicks advanced by {dk} in {dt:.1} s while the HAL was unhealthy")));

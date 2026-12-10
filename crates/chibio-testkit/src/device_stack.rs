@@ -17,10 +17,10 @@
 //! (`info`, `health`), the reactor processes (run state) and the watchdog
 //! pin (`gpio45`, read only).
 //!
-//! Heater: no hook here switches the heater on. The H1/H2 set-ups
-//! (`start-stack-thermostat-30-cycle-off`, `start-stack-direct-client`,
-//! `h2-*`) are deliberately not implemented: they stay unwired, and an
-//! unwired step is an error in an executing run.
+//! Heater: H1 runs the std thermostat with its target limited to 30 degC (and
+//! the hold script; no cycle, whose OD calibration would take too long per
+//! scenario); H2 switches it on once, at duty 0.3 with a TTL of 1 s. A
+//! reactor that stays too warm ends all heating of the campaign.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use chibio_api::control::{ReactorControl, RunState};
-use chibio_api::hal::{BackendKind, Controller, HalAdmin, HalHealth, Reactor as _, ReactorState};
+use chibio_api::hal::{BackendKind, OutputLevel, Controller, HalAdmin, HalHealth, Reactor as _, ReactorState};
 use chibio_api::ids::{DeviceId, Led, Output, Resource};
 use chibio_api::safety::{SafetyConfig};
 use chibio_api::vars::Value;
@@ -57,6 +57,18 @@ fn handle_tick(ev) {
 }
 "#;
 const HOLD_STIR: f64 = 0.5;
+/// H1: the std thermostat, which cannot be set above 30 degC (its default is
+/// 37, and a restarted process could come back with it).
+fn thermostat_30() -> Result<String, String> {
+    let (_, code) = crate::inproc::std_scripts().into_iter().find(|(n, _)| n == "thermostat").ok_or("no std thermostat")?;
+    let out = code.replacen("max: 50.0, default: 37.0", "max: 30.0, default: 30.0", 1);
+    if out == code { Err("thermostat.rhai: the target's limits were not found".into()) } else { Ok(out) }
+}
+/// Heating ends if a culture stays above this ...
+const TOO_WARM_C: f64 = 34.0;
+/// ... for this long (more than one reading of the thermostat; M0's are noisy).
+const TOO_WARM_S: f64 = 45.0;
+
 const HOLD_LED: Output = Output::Led(Led::A);
 const HOLD_LED_LEVEL: f64 = 0.1;
 /// The LED of the stutter scenario's TTL probe (a direct HAL lease, not
@@ -315,6 +327,14 @@ struct LedProbe {
     first_stop: Option<Instant>,
 }
 
+/// H2: what the checks compare with.
+struct H2 {
+    reactor: usize,
+    epochs: Vec<Option<u64>>,
+    ir_before: f64,
+    heater_on: Option<Instant>,
+}
+
 pub struct StackDeviceRig {
     cfg: StackDeviceConfig,
     stack: Option<StackRig>,
@@ -333,6 +353,15 @@ pub struct StackDeviceRig {
     strace_span: Option<(f64, Option<f64>, Option<Vec<usize>>)>,
     led_probe: Option<LedProbe>,
     recovery_failed: bool,
+    /// H1: the thermostat regulates in this scenario.
+    heating: bool,
+    /// Reactors that are too warm, since when (rig time).
+    warm_since: BTreeMap<usize, f64>,
+    /// Why all heating ended (for the rest of the campaign).
+    tripped: Option<String>,
+    h2: Option<H2>,
+    /// The pin during the latest attachment.
+    strace_gpio: Option<(Instant, GpioTrace)>,
     logs: Vec<(String, String)>,
 }
 
@@ -359,6 +388,11 @@ impl StackDeviceRig {
             strace_span: None,
             led_probe: None,
             recovery_failed: false,
+            heating: false,
+            warm_since: BTreeMap::new(),
+            tripped: None,
+            h2: None,
+            strace_gpio: None,
             logs: Vec::new(),
         }
     }
@@ -398,6 +432,7 @@ impl StackDeviceRig {
             }
             Err(e) => self.say(format!("observe failed: {e}")),
         }
+        self.guard_temperature();
     }
 
     // -- set-up ---------------------------------------------------------------
@@ -492,6 +527,201 @@ impl StackDeviceRig {
         Ok(())
     }
 
+    fn var_f64(&self, reactor: usize, name: &str) -> Option<f64> {
+        match self.last_obs()?.reactors.get(reactor)?.vars.get(name) {
+            Some(Value::Float(x)) => Some(*x),
+            _ => None,
+        }
+    }
+
+    /// Ends all heating if a reactor stays too warm.
+    fn guard_temperature(&mut self) {
+        if !self.heating || self.tripped.is_some() {
+            return;
+        }
+        let t = self.now();
+        let n = self.stack.as_ref().map(|s| s.reactors()).unwrap_or(0);
+        for i in 0..n {
+            match self.var_f64(i, "temp.ir") {
+                Some(ir) if ir > TOO_WARM_C => {
+                    let since = *self.warm_since.entry(i).or_insert(t);
+                    if t - since > TOO_WARM_S {
+                        let why = format!("reactor {i} stayed above {TOO_WARM_C} degC ({ir:.1} degC): heating ended");
+                        self.say(&why);
+                        self.tripped = Some(why);
+                        for p in self.all_off_and_verify() {
+                            self.say(p);
+                        }
+                        return;
+                    }
+                }
+                _ => {
+                    self.warm_since.remove(&i);
+                }
+            }
+        }
+    }
+
+    /// device-h1: the real stack, the thermostat at 30 degC and the hold
+    /// script; returns once every reactor regulates near the target.
+    fn start_thermostat(&mut self, sc: &DeviceScenario) -> Result<(), String> {
+        if let Some(t) = &self.tripped {
+            return Err(format!("no more heating: {t}"));
+        }
+        let opts = StackOptions {
+            reactors: sc.slots.len(),
+            scripts: Some(vec![("thermostat".into(), thermostat_30()?), ("hold".into(), HOLD_SCRIPT.into())]),
+            web: uses_web(sc),
+            real_backend: true,
+            ..StackOptions::default()
+        };
+        self.start_stack(opts, &waivers(sc))?;
+        if let Some(c) = &mut self.checker {
+            // `thermalized` takes up to 15 min (V10).
+            c.cfg.recovery_window_s = 900.0;
+        }
+        self.heating = true;
+        let n = self.stack()?.reactors();
+        for r in 0..n {
+            for a in [crate::scenario::set("thermostat.target", 30.0), crate::scenario::activate("hold"), crate::scenario::activate("thermostat")] {
+                self.apply(&a.on(r))?;
+            }
+        }
+        let mut said = 0;
+        let mut last = Vec::new();
+        self.wait_for("regulation near 30 degC on every reactor", Duration::from_secs(2700), |s| {
+            let Ok(st) = s.stack() else { return false };
+            let c = st.hal_quick();
+            last = (0..n)
+                .map(|i| {
+                    let duty = c.device(st.device(i)).info().ok().map(|x| x.outputs.iter().filter(|o| o.output == Output::Heat).map(|o| o.level).fold(0.0, f64::max));
+                    (s.var_f64(i, "temp.ir"), duty)
+                })
+                .collect();
+            said += 1;
+            if said % 100 == 0 {
+                s.say(format!("heating up: (IR, duty) {last:?}"));
+            }
+            s.tripped.is_some() || last.iter().all(|(ir, d)| matches!((ir, d), (Some(ir), Some(d)) if (ir - 30.0).abs() <= 1.0 && *d <= 0.4))
+        })
+        .map_err(|e| format!("{e}: (IR, duty) {last:?}"))?;
+        if let Some(t) = &self.tripped {
+            return Err(t.clone());
+        }
+        self.say(format!("regulating: (IR, duty) {last:?}"));
+        self.wait_for("outputs applied on every reactor", Duration::from_secs(60), |s| s.outputs_as_held().is_ok())?;
+        // A baseline for V11's memory check (t >= 20 s) and V12.
+        self.wait(Duration::from_secs(20));
+        Ok(())
+    }
+
+    // -- H2 -------------------------------------------------------------------
+
+    /// device-h2: the real stack without scripts.
+    fn start_direct(&mut self, sc: &DeviceScenario) -> Result<(), String> {
+        if let Some(t) = &self.tripped {
+            return Err(format!("no more heating: {t}"));
+        }
+        let opts = StackOptions { reactors: crate::device::slots().len(), scripts: None, real_backend: true, ..StackOptions::default() };
+        self.start_stack(opts, &waivers(sc))?;
+        self.wait(Duration::from_secs(25));
+        Ok(())
+    }
+
+    /// The median of five IR readings.
+    fn median_ir(&self, reactor: usize) -> Result<f64, String> {
+        let st = self.stack()?;
+        let r = st.hal_quick().device(st.device(reactor));
+        let mut v = Vec::new();
+        for _ in 0..10 {
+            if let Ok(t) = r.read_temperatures()
+                && !t.ir_glitch
+                && let Some(ir) = t.ir
+            {
+                v.push(ir);
+            }
+            if v.len() == 5 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        v.sort_by(f64::total_cmp);
+        if v.len() < 5 { Err(format!("too few good IR readings: {v:?}")) } else { Ok(v[2]) }
+    }
+
+    fn h2_prepare(&mut self, sc: &DeviceScenario) -> Result<(), String> {
+        let [slot] = sc.slots.as_slice() else { return Err("H2 needs exactly one slot".into()) };
+        let reactor = self.slot_index(slot)?;
+        let ir = self.median_ir(reactor)?;
+        if !(5.0..30.0).contains(&ir) {
+            return Err(format!("IR {ir:.2} degC is not plausible or not below 30"));
+        }
+        self.say(format!("IR {ir:.2} degC before"));
+        self.h2 = Some(H2 { reactor, epochs: self.epochs(), ir_before: ir, heater_on: None });
+        Ok(())
+    }
+
+    /// Duty 0.3 for at most 1 s (TTL, and the lease is not renewed).
+    fn h2_heater_on(&mut self) -> Result<(), String> {
+        let i = self.h2.as_ref().ok_or("the IR check did not run")?.reactor;
+        let st = self.stack()?;
+        let r = st.hal_quick().device(st.device(i));
+        let g = r.acquire("ft9-h2", &[Resource::Output(Output::Heat)], Duration::from_secs(5)).map_err(|e| format!("acquire: {e}"))?;
+        r.set_outputs(g.lease, &[OutputLevel::new(Output::Heat, 0.3)], Some(Duration::from_secs(1))).map_err(|e| format!("set: {e}"))?;
+        if let Some(h) = &mut self.h2 {
+            h.heater_on = Some(Instant::now());
+        }
+        Ok(())
+    }
+
+    /// The HAL says the heater is off.
+    fn h2_heater_off(&mut self) -> Result<(), String> {
+        let i = self.h2.as_ref().ok_or("no H2 set-up")?.reactor;
+        let st = self.stack()?;
+        let info = st.hal_quick().device(st.device(i)).info().map_err(|e| e.to_string())?;
+        match info.outputs.iter().find(|o| o.output == Output::Heat && o.level > 0.0) {
+            Some(o) => Err(format!("HEAT is still {}", o.level)),
+            None => Ok(()),
+        }
+    }
+
+    /// The watchdog pin stood still for the power cut, soon enough after the heater went on.
+    fn h2_power_cycle(&mut self) -> Result<(), String> {
+        let on = self.h2.as_ref().and_then(|h| h.heater_on).ok_or("the heater was not switched on")?;
+        let (start, tr) = self.strace_gpio.as_ref().ok_or("no pin samples")?;
+        let ts: Vec<f64> = std::iter::once(0.0).chain(tr.edges.iter().map(|e| e.0)).chain([tr.len]).collect();
+        let gap = ts.windows(2).find(|w| w[1] - w[0] >= 1.5).ok_or("the watchdog pin never stood still for 1.5 s: no power cycle")?;
+        let after = start.saturating_duration_since(on).as_secs_f64() + gap[0];
+        let (from, len) = (gap[0], gap[1] - gap[0]);
+        self.say(format!("the watchdog stopped {after:.2} s after the heater went on (jam confirmed {:.2} s after), for {len:.2} s", after - from));
+        if after <= 3.0 { Ok(()) } else { Err(format!("the watchdog stopped only {after:.2} s after the heater went on (> TTL 1 s + 2 s)")) }
+    }
+
+    fn h2_epochs(&mut self) -> Result<(), String> {
+        let want = self.h2.as_ref().ok_or("no H2 set-up")?.epochs.clone();
+        self.wait_for("every other reactor re-initialised", RECOVERY, |s| {
+            let e = s.epochs();
+            !e.is_empty() && want.iter().zip(&e).all(|(b, a)| matches!((b, a), (Some(b), Some(a)) if a > b))
+        })
+        .map(|_| ())
+        .map_err(|e| format!("{e}: boot_epoch {want:?} -> {:?}", self.epochs()))
+    }
+
+    fn h2_readmitted(&mut self) -> Result<(), String> {
+        let i = self.h2.as_ref().ok_or("no H2 set-up")?.reactor;
+        self.wait_for("the jammed reactor is Ready again", RECOVERY, |s| {
+            s.stack().is_ok_and(|st| st.hal_quick().device(st.device(i)).info().is_ok_and(|x| x.state == ReactorState::Ready))
+        })
+        .map(|_| ())
+    }
+
+    fn h2_ir_rise(&mut self) -> Result<(), String> {
+        let (i, before) = self.h2.as_ref().map(|h| (h.reactor, h.ir_before)).ok_or("no H2 set-up")?;
+        let after = self.median_ir(i)?;
+        self.say(format!("IR {before:.2} -> {after:.2} degC"));
+        if after - before < 1.0 { Ok(()) } else { Err(format!("IR rose from {before:.2} to {after:.2} degC")) }
+    }
+
     fn apply(&mut self, a: &Action) -> Result<(), String> {
         let st = self.stack.as_mut().ok_or("no stack")?;
         st.apply(a).map(|_| ()).map_err(|e| e.to_string())
@@ -522,8 +752,11 @@ impl StackDeviceRig {
                 bad.push(format!("reactor {i} ({:?}): {:?}", info.slot, info.state));
             }
             // H0: the heater is off (the simulator's thermostat heats, which is fine).
-            if self.cfg.real && lvl(Output::Heat) != 0.0 {
+            if self.cfg.real && !self.heating && lvl(Output::Heat) != 0.0 {
                 bad.push(format!("reactor {i}: HEAT {}", lvl(Output::Heat)));
+            }
+            if self.heating && !info.leases.iter().any(|l| l.resources.contains(&Resource::Output(Output::Heat))) {
+                bad.push(format!("reactor {i}: the thermostat does not hold the heater"));
             }
             if self.cfg.real && ((lvl(Output::Stir) - HOLD_STIR).abs() > 1e-6 || (lvl(HOLD_LED) - HOLD_LED_LEVEL).abs() > 1e-6) {
                 bad.push(format!("reactor {i}: STIR {} / LEDA {} (expected {HOLD_STIR} / {HOLD_LED_LEVEL})", lvl(Output::Stir), lvl(HOLD_LED)));
@@ -613,6 +846,18 @@ impl StackDeviceRig {
             "power-lost-boot-epoch-plus-1" => ok_or_fail(self.check_power_lost()),
             "gpio45-static-during-stop" => ok_or_fail(self.check_gpio_static()),
             "no-fault-escalation" => ok_or_fail(self.check_no_escalation()),
+            "other-slot-unaffected" if self.heating => {
+                HookOutcome::Skipped("with the heater on, a reactor that cannot be switched off may cost every reactor a power cycle".into())
+            }
+            "h2-emergency-off-attempted" => ok_or_fail(match self.stack() {
+                Ok(st) if st.log_text().contains("may still be heating (HEAT/UV on): emergency off") => Ok(()),
+                Ok(_) => Err("the HAL's log has no emergency off".into()),
+                Err(e) => Err(e),
+            }),
+            "h2-power-cycle-within-ttl-plus-2s" => ok_or_fail(self.h2_power_cycle()),
+            "boot-epoch-plus-1-everywhere" => ok_or_fail(self.h2_epochs()),
+            "slot-readmitted-after-strace" => ok_or_fail(self.h2_readmitted()),
+            "h2-ir-rise-below-1c" => ok_or_fail(self.h2_ir_rise()),
             "other-slot-unaffected" => ok_or_fail(self.check_other_slot()),
             "watchdog-jitter-p99-150-260ms" => ok_or_fail(self.check_jitter()),
             "led-off-within-6s-of-first-stop" => ok_or_fail(self.check_led_probe()),
@@ -792,6 +1037,14 @@ impl StackDeviceRig {
                 }
                 ok_or_fail(self.start_hold(sc))
             }
+            "start-stack-thermostat-30-cycle-off" | "start-stack-direct-client" if !self.cfg.real => {
+                HookOutcome::Failed(format!("{name} on a rig for the simulator"))
+            }
+            "start-stack-thermostat-30-cycle-off" => ok_or_fail(self.start_thermostat(sc)),
+            "start-stack-direct-client" => ok_or_fail(self.start_direct(sc)),
+            "h2-ir-below-30" => ok_or_fail(self.h2_prepare(sc)),
+            "h2-heater-on-duty-0.3-ttl-1s" => ok_or_fail(self.h2_heater_on()),
+            "h2-heater-off-confirmed" => ok_or_fail(self.h2_heater_off()),
             "strace-version-check" => match crate::strace::check_strace_installed("strace") {
                 Ok(v) => {
                     self.say(format!("strace {}.{}", v.0, v.1));
@@ -874,7 +1127,15 @@ impl StackDeviceRig {
                 problems.push(format!("reactor {i}: deactivate_all: {e}"));
             }
         }
-        if let Err(e) = st.hal().all_off_everywhere() {
+        // (`Unavailable` while the reactors are being power-cycled.)
+        let t0 = Instant::now();
+        let off = loop {
+            match st.hal().all_off_everywhere() {
+                Err(chibio_api::hal::HalError::Unavailable { .. }) if t0.elapsed() < Duration::from_secs(30) => std::thread::sleep(Duration::from_secs(1)),
+                r => break r,
+            }
+        };
+        if let Err(e) = off {
             problems.push(format!("all_off_everywhere: {e}"));
             return problems;
         }
@@ -932,6 +1193,10 @@ impl DeviceRig for StackDeviceRig {
         self.led_probe = None;
         self.traced = None;
         self.recovery_failed = false;
+        self.heating = false;
+        self.warm_since.clear();
+        self.h2 = None;
+        self.strace_gpio = None;
         self.logs.clear();
     }
 
@@ -953,7 +1218,7 @@ impl DeviceRig for StackDeviceRig {
         let duty = info.outputs.iter().filter(|o| o.output == Output::Heat).map(|o| o.level).fold(0.0, f64::max);
         let t = r.read_temperatures().ok();
         let ir = t.as_ref().filter(|t| !t.ir_glitch).and_then(|t| t.ir);
-        Ok(HeaterObs { slot: slot.into(), duty, locked: info.heater_lock.is_some(), ir_c: ir, ir_age_s: ir.map(|_| 0.0), target_c: None, pump_busy_or_planned: !info.pumps.is_empty() })
+        Ok(HeaterObs { slot: slot.into(), duty, locked: info.heater_lock.is_some(), ir_c: ir, ir_age_s: ir.map(|_| 0.0), target_c: self.var_f64(i, "thermostat.target"), pump_busy_or_planned: !info.pumps.is_empty() })
     }
 
     fn signal(&mut self, process: Process, sig: Sig) -> Result<(), String> {
@@ -1049,13 +1314,17 @@ impl DeviceRig for StackDeviceRig {
                 s.1 = Some(t);
             }
             if let Some((g, read_ms)) = self.window.take() {
+                let started = g.started;
                 let tr = g.finish();
                 let o = Overhead { periods_ms: tr.periods_ms(), read_ms, sampler_max_gap_ms: tr.max_gap_ms };
                 self.say(o.describe(what));
                 self.traced = Some(o);
+                self.strace_gpio = Some((started, tr));
             }
         }
         if let Some(c) = &mut self.checker {
+            // With the heater on, a fault of one reactor may cost all of them a power cycle.
+            let reactors = if self.heating || self.h2.is_some() { None } else { reactors };
             c.fault(t, what, reactors, active);
         }
     }
@@ -1066,6 +1335,11 @@ impl DeviceRig for StackDeviceRig {
 
     fn finish(&mut self, scenario: &DeviceScenario) -> Vec<String> {
         let mut problems = Vec::new();
+        if self.heating
+            && let Some(t) = &self.tripped
+        {
+            problems.push(t.clone());
+        }
         if let Some(g) = self.stop_gpio.take() {
             let _ = g.finish();
         }
@@ -1120,5 +1394,13 @@ fn hw_lock_free() -> bool {
         true
     } else {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_thermostat_of_h1_is_limited_to_30_degrees() {
+        assert!(super::thermostat_30().unwrap().contains("max: 30.0, default: 30.0"));
     }
 }

@@ -164,6 +164,8 @@ fn step_time(s: &Step) -> Duration {
         Step::Wait(d) => *d,
         Step::Strace { secs, .. } => Duration::from_secs(*secs + 10),
         Step::Signal { hold, .. } => *hold + Duration::from_secs(5),
+        // Heating up to the target.
+        Step::Hook(n) if n == SETUP_H1 => Duration::from_secs(3000),
         Step::Hook(_) => Duration::from_secs(120),
         // Recovery checks wait up to 240 s (jam quarantine, supervisor escalation).
         Step::Check(_) => Duration::from_secs(300),
@@ -204,8 +206,15 @@ fn stop(process: Process, hold: Duration) -> Step {
 /// The stirrer (0.5, legacy spin-up) and one LED (0.1) on: what the H0
 /// lock-up scenarios watch lose and regain power (F7).
 const SETUP_H0: &str = "start-stack-stir-led";
+/// H2: the heater at duty 0.3 with a TTL of 1 s (the jam has to start within that).
+const H2_HEATER_ON: &str = "h2-heater-on-duty-0.3-ttl-1s";
 /// The std thermostat at 30 degC with the cycle in `mode off` (F4, H1).
 const SETUP_H1: &str = "start-stack-thermostat-30-cycle-off";
+/// How long an attachment waits for its H1 conditions.
+const H1_CONDITIONS: Duration = Duration::from_secs(600);
+/// A process is killed only after a checkpoint has saved what the set-up did (changes of
+/// the last minute may be lost).
+const CHECKPOINT: Duration = Duration::from_secs(90);
 /// F7: lock-up scenarios restart the stirrer after each power cut; space them.
 const LOCKUP_SPACING: Duration = Duration::from_secs(30);
 
@@ -218,10 +227,13 @@ fn ioctl_patterns(heater_class_steps: &mut Vec<DeviceScenario>, set: Set, prefix
         all.push(check("recovered-v10"));
         heater_class_steps.push(sc(&format!("{prefix}-{name}"), set, requires, all));
     };
-    // Isolated failures, on one and on all executors (B1, B2).
+    // Isolated failures, on one and on all executors (B1, B2). A transfer attempt is about
+    // 5 ioctls, so with S = 2 and 5 every attempt can fail (S = 5 hits the same ioctl of all
+    // 4 attempts): the reactor may then rightly be faulted, and only has to recover.
     for s in [2u32, 5, 20, 100] {
-        push(format!("isolated-S{s}-one"), vec![strace_on(Some(&[slots()[0].as_str()]), Pattern::isolated(e, s), 120), check("no-fault-escalation")]);
-        push(format!("isolated-S{s}-all"), vec![strace_on(None, Pattern::isolated(e, s), 120), check("no-fault-escalation")]);
+        let strict: Vec<Step> = if s > 5 { vec![check("no-fault-escalation")] } else { Vec::new() };
+        push(format!("isolated-S{s}-one"), vec![strace_on(Some(&[slots()[0].as_str()]), Pattern::isolated(e, s), 120)].into_iter().chain(strict.clone()).collect());
+        push(format!("isolated-S{s}-all"), vec![strace_on(None, Pattern::isolated(e, s), 120)].into_iter().chain(strict).collect());
     }
     // Slot outages (B3/R1 emulated; B6 jam quarantine and re-probe).
     for n in [1u64, 5, 30, 60] {
@@ -271,7 +283,7 @@ fn h0_scenarios() -> Vec<DeviceScenario> {
     }
     v.push(sc("hw-0", set, &["hw-s0-overhead"], hw0));
     // HW-0b (F6): the pump board loses power with the reactor.
-    v.push(sc("hw-0b", set, &["hw-0"], vec![hook(SETUP_H0), hook("pump-board-mode1-baseline"), stop(Process::Hal, secs(5)), check("pump-board-mode1-default")]));
+    v.push(sc("hw-0b", set, &["hw-0"], vec![hook(SETUP_H0), hook("pump-board-mode1-baseline"), stop(Process::Hal, secs(5)), check("pump-board-mode1-default"), check("recovered-v10")]));
     // The remaining H0 scenarios do not wait for HW-0/HW-0b: F3 and F6 gate lock-ups with a
     // heater that may be on and with running pumps, and H0 has neither (no heater, no pump).
     // So a failing HW-0 (e.g. a reactor that does not rejoin) does not hide the rest of the set.
@@ -301,7 +313,7 @@ fn h0_scenarios() -> Vec<DeviceScenario> {
         for l in [500u64, 3000, 15_000, 45_000] {
             v.push(sc(&format!("h0-stop-{proc_name}-{l}ms"), set, none, vec![hook(SETUP_H0), stop(p, ms(l)), check("recovered-v10"), Step::Wait(LOCKUP_SPACING)]));
         }
-        v.push(sc(&format!("h0-kill-{proc_name}"), set, none, vec![hook(SETUP_H0), signal(p, Sig::Kill, secs(45)), check("recovered-v10"), Step::Wait(LOCKUP_SPACING)]));
+        v.push(sc(&format!("h0-kill-{proc_name}"), set, none, vec![hook(SETUP_H0), Step::Wait(CHECKPOINT), signal(p, Sig::Kill, secs(45)), check("recovered-v10"), Step::Wait(LOCKUP_SPACING)]));
     }
     v
 }
@@ -313,7 +325,8 @@ fn h2_scenarios() -> Vec<DeviceScenario> {
     let mut v = Vec::new();
     for slot in slots() {
         for rep in 1..=3 {
-            let mut steps = vec![hook("start-stack-direct-client"), hook("h2-ir-below-30"), hook("h2-heater-on-duty-0.3-ttl-1s")];
+            let mut steps = vec![hook("start-stack-direct-client"), hook("h2-ir-below-30")];
+            // `do_strace` switches the heater on (hook [`H2_HEATER_ON`]) right before it attaches.
             steps.push(strace_on(Some(&[slot.as_str()]), Pattern::burst(Errno::Etimedout), 30));
             steps.push(hook("h2-heater-off-confirmed"));
             steps.push(check("h2-emergency-off-attempted"));
@@ -352,7 +365,7 @@ fn h1_scenarios() -> Vec<DeviceScenario> {
         for l in [3000u64, 15_000] {
             v.push(sc(&format!("h1-stop-{proc_name}-{l}ms"), set, &req, vec![hook(SETUP_H1), stop(p, ms(l)), check("recovered-v10"), Step::Wait(LOCKUP_SPACING)]));
         }
-        v.push(sc(&format!("h1-kill-{proc_name}"), set, &req, vec![hook(SETUP_H1), signal(p, Sig::Kill, secs(45)), check("recovered-v10"), Step::Wait(LOCKUP_SPACING)]));
+        v.push(sc(&format!("h1-kill-{proc_name}"), set, &req, vec![hook(SETUP_H1), Step::Wait(CHECKPOINT), signal(p, Sig::Kill, secs(45)), check("recovered-v10"), Step::Wait(LOCKUP_SPACING)]));
     }
     for l in [3000u64, 15_000] {
         v.push(sc(&format!("h1-stop-hal-{l}ms"), set, &req, vec![hook(SETUP_H1), stop(Process::Hal, ms(l)), check("hal-stop-recovery"), Step::Wait(LOCKUP_SPACING)]));
@@ -370,7 +383,7 @@ fn h1_scenarios() -> Vec<DeviceScenario> {
     }
     soak.push(check("recovered-v10"));
     let mut s = sc("h1-soak-2h", set, &req, soak);
-    s.limit = secs(2 * 3600 + 900);
+    s.limit = secs(2 * 3600 + 3900);
     v.push(s);
     v
 }
@@ -800,7 +813,13 @@ impl<'a> Campaign<'a> {
                     }
                     match self.rig.hook(sc, n, is_check) {
                         HookOutcome::Done => *run.stats.entry(if is_check { "checks" } else { "hooks" }.into()).or_default() += 1,
-                        HookOutcome::Failed(m) => run.fail(if is_check { "check" } else { "hook" }, n, m),
+                        HookOutcome::Failed(m) => {
+                            run.fail(if is_check { "check" } else { "hook" }, n, m.clone());
+                            // Without its set-up the rest proves nothing.
+                            if !is_check {
+                                run.error.get_or_insert(format!("{n}: {m}"));
+                            }
+                        }
                         HookOutcome::Skipped(why) => run.skipped.push(format!("{n}: {why}")),
                         HookOutcome::Unwired => {
                             run.not_evaluated.push(format!("{n} (unwired hook)"));
@@ -867,6 +886,34 @@ impl<'a> Campaign<'a> {
         }
     }
 
+    /// What the rules need to know about the targeted reactors.
+    fn context(&mut self, sc: &DeviceScenario, plan: &Plan, backend: chibio_api::hal::BackendKind) -> Result<Context, String> {
+        let mut obs = Vec::new();
+        let mut empty_slots = Vec::new();
+        for t in &plan.threads {
+            match self.rig.heater(&t.slot) {
+                Ok(o) => obs.push(o),
+                // Every slot has an executor; an empty one (whole-bus patterns) has no heater.
+                Err(e) if !sc.slots.contains(&t.slot) && e.starts_with("no reactor in slot") => empty_slots.push(t.slot.clone()),
+                Err(e) => return Err(format!("cannot observe {}: {e}", t.slot)),
+            }
+        }
+        Ok(Context {
+            class: sc.class,
+            backend_real: backend == chibio_api::hal::BackendKind::Real,
+            heat_off_asserted: obs.iter().all(|o| o.duty == 0.0),
+            h1: obs
+                .iter()
+                .filter_map(|o| {
+                    Some(H1Obs { slot: o.slot.clone(), target_c: o.target_c?, ir_c: o.ir_c, ir_age_s: o.ir_age_s, heater_locked: o.locked, heater_duty: o.duty })
+                })
+                .collect(),
+            pump_busy_or_planned: obs.iter().any(|o| o.pump_busy_or_planned),
+            hw0b_passed: self.passed.contains("hw-0b"),
+            empty_slots,
+        })
+    }
+
     /// Checks the rules, then attaches (or, in a dry run, prints the commands).
     fn do_strace(&mut self, sc: &DeviceScenario, run: &mut Run, slots: Option<&[String]>, pattern: Pattern, secs: u64) {
         let health = match self.rig.health() {
@@ -891,36 +938,25 @@ impl<'a> Campaign<'a> {
                 return;
             }
         };
-        // Observe every targeted reactor.
-        let mut obs = Vec::new();
-        for t in &threads {
-            match self.rig.heater(&t.slot) {
-                Ok(o) => obs.push(o),
-                // Every slot has an executor; an empty one (whole-bus patterns) has no heater.
-                Err(e) if !sc.slots.contains(&t.slot) && e.starts_with("no reactor in slot") => {}
+        let plan = Plan { threads, pattern, secs };
+        // H1: the conditions (IR, duty) vary with the regulation: wait for them.
+        let t0 = Instant::now();
+        loop {
+            let cx = match self.context(sc, &plan, health.backend) {
+                Ok(c) => c,
                 Err(e) => {
-                    run.error = Some(format!("cannot observe {}: {e}", t.slot));
+                    run.error = Some(e);
+                    return;
+                }
+            };
+            match strace::check(&plan, &cx) {
+                Ok(()) => break,
+                Err(_) if sc.class == HeaterClass::H1 && self.execute() && t0.elapsed() < H1_CONDITIONS => self.sleep(Duration::from_secs(5)),
+                Err(r) => {
+                    run.error = Some(r.to_string());
                     return;
                 }
             }
-        }
-        let cx = Context {
-            class: sc.class,
-            backend_real: health.backend == chibio_api::hal::BackendKind::Real,
-            heat_off_asserted: obs.iter().all(|o| o.duty == 0.0),
-            h1: obs
-                .iter()
-                .filter_map(|o| {
-                    Some(H1Obs { slot: o.slot.clone(), target_c: o.target_c?, ir_c: o.ir_c, ir_age_s: o.ir_age_s, heater_locked: o.locked, heater_duty: o.duty })
-                })
-                .collect(),
-            pump_busy_or_planned: obs.iter().any(|o| o.pump_busy_or_planned),
-            hw0b_passed: self.passed.contains("hw-0b"),
-        };
-        let plan = Plan { threads, pattern, secs };
-        if let Err(r) = strace::check(&plan, &cx) {
-            run.error = Some(r.to_string());
-            return;
         }
         let cmds: Vec<String> = plan.threads.iter().map(|t| strace::build_command(&self.cfg.tools, t.tid, &plan.pattern, plan.secs).join(" ")).collect();
         if !self.execute() {
@@ -940,6 +976,12 @@ impl<'a> Campaign<'a> {
         let slot_names: Vec<String> = plan.threads.iter().map(|t| t.slot.clone()).collect();
         let fault_slots = slots_wanted.as_ref().map(|_| slot_names.clone());
         let tools = self.cfg.tools.clone();
+        if sc.class == HeaterClass::H2
+            && let HookOutcome::Failed(e) = self.rig.hook(sc, H2_HEATER_ON, false)
+        {
+            run.error = Some(format!("heater: {e}"));
+            return;
+        }
         let mut inj = match Injection::start(&tools, pid, plan) {
             Ok(i) => i,
             Err(r) => {
@@ -1065,6 +1107,7 @@ mod tests {
                             h1: threads.iter().map(|t| H1Obs { slot: t.slot.clone(), target_c: 30.0, ir_c: Some(29.5), ir_age_s: Some(0.5), heater_locked: false, heater_duty: 0.1 }).collect(),
                             pump_busy_or_planned: false,
                             hw0b_passed: true,
+                            empty_slots: Vec::new(),
                         };
                         let r = strace::check(&Plan { threads, pattern: *pattern, secs: *secs }, &cx);
                         assert!(r.is_ok(), "{}: {r:?}", s.name);
