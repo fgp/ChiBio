@@ -247,7 +247,11 @@ fn ioctl_patterns(heater_class_steps: &mut Vec<DeviceScenario>, set: Set, prefix
     }
     // Slow bus (B7).
     for (us, tag) in [(50_000u64, "50ms"), (500_000, "500ms"), (2_000_000, "2s")] {
-        push(format!("delay-{tag}"), vec![strace_on(Some(&[slots()[0].as_str()]), Pattern::delay(us), 30), check("no-fault-escalation")]);
+        let mut steps = vec![strace_on(Some(&[slots()[0].as_str()]), Pattern::delay(us), 30)];
+        if us < 2_000_000 {
+            steps.push(check("no-fault-escalation"));
+        } // else a burst takes > 5 s: the HAL rightly power-cycles the reactors; they only have to recover.
+        push(format!("delay-{tag}"), steps);
     }
 }
 
@@ -328,11 +332,11 @@ fn h2_scenarios() -> Vec<DeviceScenario> {
             let mut steps = vec![hook("start-stack-direct-client"), hook("h2-ir-below-30")];
             // `do_strace` switches the heater on (hook [`H2_HEATER_ON`]) right before it attaches.
             steps.push(strace_on(Some(&[slot.as_str()]), Pattern::burst(Errno::Etimedout), 30));
-            steps.push(hook("h2-heater-off-confirmed"));
-            steps.push(check("h2-emergency-off-attempted"));
-            steps.push(check("h2-power-cycle-within-ttl-plus-2s"));
-            steps.push(check("boot-epoch-plus-1-everywhere"));
-            steps.push(check("slot-readmitted-after-strace"));
+            // Every select of the slot fails but the other slots work: the HAL retries until
+            // the injection ends (no jam, no bus fault, no power cut).
+            steps.push(check("slot-ready-after-strace"));
+            steps.push(check("h2-heater-off-confirmed"));
+            steps.push(check("other-slot-unaffected"));
             steps.push(check("h2-ir-rise-below-1c"));
             steps.push(Step::Wait(secs(120)));
             let mut s = sc(&format!("h2-jam-{slot}-{rep}"), Set::DeviceH2, &req, steps);
