@@ -41,6 +41,12 @@ deploy/fault-campaign.sh --collect TS --out DIR       # also stops it and cleans
 The legacy service starts whenever the device boots. Stop it first:
 `ssh chibio systemctl stop chibio`.
 
+The GitHub repository is now called ChiBioSquared; the device's checkout
+still has the old address:
+`ssh chibio git -C /root/chibio remote set-url origin git@github.com:fgp/ChiBioSquared.git`
+(GitHub redirects the old one until then; check its current form with
+`remote -v` first).
+
 ## Decisions by the user (2026-12-10)
 
 - **Rejoin fix (implemented):** (1) a jam while the power is already cut is only logged;
@@ -107,7 +113,7 @@ If `~/.cargo/bin` is missing from `PATH`, open a new terminal.
 
 ```sh
 mkdir -p ~/Versioned && cd ~/Versioned
-git clone git@github.com:fgp/ChiBio.git && cd ChiBio
+git clone git@github.com:fgp/ChiBioSquared.git && cd ChiBioSquared
 git switch rust
 cargo test -p chibio-api      # checks the Rust set-up
 deploy/build.sh               # checks the cross-build for the device

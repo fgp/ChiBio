@@ -1,6 +1,6 @@
 # ChiBioSquared
 
-[![CI](https://github.com/fgp/ChiBio/actions/workflows/ci.yml/badge.svg?branch=rust)](https://github.com/fgp/ChiBio/actions/workflows/ci.yml?query=branch%3Arust)
+[![CI](https://github.com/fgp/ChiBioSquared/actions/workflows/ci.yml/badge.svg?branch=rust)](https://github.com/fgp/ChiBioSquared/actions/workflows/ci.yml?query=branch%3Arust)
 
 ChiBioSquared is new control software for the
 [Chi.Bio](https://chi.bio) bioreactor platform. It is a ground-up rewrite
