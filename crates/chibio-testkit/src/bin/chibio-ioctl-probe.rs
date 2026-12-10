@@ -7,13 +7,22 @@
 //!
 //! Output (stdout): `THREAD <name> <tid>` once per thread, then every 0.5 s
 //! `STATS <name> <total> <ENOTTY> <EREMOTEIO> <ETIMEDOUT> <other>`.
-//! Exits after `--secs` seconds (default 60) or when stdin closes.
+//! Exits after `--secs` seconds (default 60) or when stdin closes. Linux only.
+
+#![cfg_attr(not(target_os = "linux"), allow(unused_imports))]
 
 use std::os::fd::AsRawFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("chibio-ioctl-probe: needs Linux");
+    std::process::exit(1);
+}
+
+#[cfg(target_os = "linux")]
 fn main() {
     let mut args = std::env::args().skip(1);
     let path = args.next().expect("usage: chibio-ioctl-probe <file> [--secs N] [--period-ms N]");

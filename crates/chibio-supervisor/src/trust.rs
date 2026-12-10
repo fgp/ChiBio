@@ -90,6 +90,26 @@ pub struct ConfirmationFile {
 }
 
 /// The kernel's boot ID (changes at every boot).
+#[cfg(target_os = "macos")]
+pub fn boot_id() -> Option<String> {
+    let mut buf = [0u8; 64];
+    let mut len = buf.len();
+    // SAFETY: sysctlbyname with a C string and a buffer of `len` bytes.
+    let r = unsafe {
+        libc::sysctlbyname(
+            c"kern.bootsessionuuid".as_ptr(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let s = std::ffi::CStr::from_bytes_until_nul(&buf).ok()?.to_str().ok()?;
+    (r == 0 && !s.is_empty()).then(|| s.to_string())
+}
+
+/// The kernel's boot ID (changes at every boot).
+#[cfg(target_os = "linux")]
 pub fn boot_id() -> Option<String> {
     std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
         .ok()

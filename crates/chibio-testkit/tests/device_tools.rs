@@ -6,6 +6,8 @@
 //! `strace` tests are skipped (with a message) when `strace` is missing or
 //! may not attach on this host.
 
+#![cfg(target_os = "linux")] // strace, /proc
+
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};

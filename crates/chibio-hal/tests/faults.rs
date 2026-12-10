@@ -2,6 +2,8 @@
 //! and global jams, recovery, power loss, concurrency (docs/hal.md,
 //! "Faults and recovery"; docs/research/FORK-ROBUSTNESS.md §6.8).
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use std::sync::Arc;

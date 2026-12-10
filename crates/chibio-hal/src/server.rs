@@ -35,9 +35,13 @@ use chibio_rpc::server::{ServerHandle, serve_hal};
 use chibio_rpc::{hal_socket, sock};
 use chibio_sim::{ReactorConfig, SimBackend, SimBuilder};
 
+#[cfg(target_os = "linux")]
 use crate::backend::{LinuxConfig, RealBackend};
+#[cfg(target_os = "linux")]
 use crate::bus::BusConfig;
-use crate::hwlock::{HW_LOCK_PATH, HwLock, legacy_running};
+use crate::hwlock::HwLock;
+#[cfg(target_os = "linux")]
+use crate::hwlock::{HW_LOCK_PATH, legacy_running};
 
 /// Reads and validates the HAL configuration. `None` → the defaults. An unreadable, unparsable (unknown keys are
 /// errors) or invalid file is an error: the HAL refuses to start.
@@ -57,6 +61,7 @@ pub fn load_config(path: Option<&Path>) -> Result<HalConfig> {
 
 /// The bus timing derived from the HAL config (`i2c_retries`,
 /// `i2c_backoff` × 2^(n-1), `bus_fault_after`).
+#[cfg(target_os = "linux")]
 pub fn bus_config(cfg: &HalConfig) -> BusConfig {
     BusConfig {
         backoff: (0..cfg.i2c_retries).map(|n| cfg.i2c_backoff * 2u32.pow(n.min(16))).collect(),
@@ -203,6 +208,7 @@ fn start_core<B: Backend>(
 
 /// Starts the HAL on the real hardware. Needs the device: refuses while the
 /// legacy `app.py` runs, and takes the hardware lock for the whole lifetime.
+#[cfg(target_os = "linux")]
 pub fn start_real(cfg: HalConfig, socket_dir: &Path) -> Result<RunningHal<RealBackend>> {
     if legacy_running() {
         bail!("the legacy app.py is running: stop it first (systemctl stop chibio-legacy)");

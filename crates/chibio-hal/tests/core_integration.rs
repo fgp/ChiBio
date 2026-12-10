@@ -1,6 +1,8 @@
 //! `HalCore<RealBackend>` over `FakeBus`: the real drivers under the shared
 //! core (scan, routing, envelope, jam quarantine).
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use std::time::Duration;

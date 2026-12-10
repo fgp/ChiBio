@@ -8,6 +8,8 @@
 //! reload then fails, the device needs a reboot. To leave it out, add
 //! `--exact hw_driver_reload`.
 
+#![cfg(target_os = "linux")]
+
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};

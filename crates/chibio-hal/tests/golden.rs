@@ -18,6 +18,8 @@
 //!   slow PWM timing, argument clamping, the `OFF` placeholder) are covered
 //!   by their HAL-level equivalents only.
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use chibio_api::backend::{BackendError, PumpDrive, SlotBackend, SpectrumShot, TempSensor};

@@ -10,15 +10,26 @@
 //! | [`drivers`] | PCA9685, AS7341, MCP9808, MLX90614, DAC, LED detection |
 //! | [`backend`] | `RealBackend` / `RealSlot`: `chibio_api::backend` |
 //! | [`fake`] | `FakeBus` chip models, trace, fault injection |
+//!
+//! Elsewhere than on Linux only the simulator is built: the server without the
+//! real backend.
 
+#[cfg(target_os = "linux")]
 pub mod backend;
+#[cfg(target_os = "linux")]
 pub mod bus;
+#[cfg(target_os = "linux")]
 pub mod drivers;
+#[cfg(target_os = "linux")]
 pub mod fake;
+#[cfg(target_os = "linux")]
 pub mod gpio;
 pub mod hwlock;
+#[cfg(target_os = "linux")]
 pub mod i2c;
 pub mod server;
 
+#[cfg(target_os = "linux")]
 pub use backend::{LinuxConfig, RealBackend, RealSlot};
+#[cfg(target_os = "linux")]
 pub use bus::{Bus, BusConfig, BusStats};

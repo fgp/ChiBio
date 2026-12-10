@@ -262,6 +262,7 @@ fn newest_seq(rig: &StackRig) -> Option<u64> {
 /// the backlog is flushed and the database has every record, with no seq gap.
 /// W5: the alert and the log must not flood.
 #[test]
+#[cfg(target_os = "linux")]
 #[ignore = "finding W5: no `writing data failed` alert while the data dir is full"]
 fn data_dir_full_for_40s() {
     let sc = base("st-disk-full-40s").run_for(secs(300.0));

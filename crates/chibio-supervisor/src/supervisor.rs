@@ -1637,6 +1637,7 @@ mod tests {
     /// A fake `chibio-reactor` takes the pid lock, records each start, and
     /// leaves a lock-holding orphan behind when it is terminated.
     #[test]
+    #[cfg(target_os = "linux")] // needs flock(1)
     fn restart_fails_while_the_reactor_lock_is_still_held() {
         let d = tempfile::tempdir().unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();

@@ -9,6 +9,8 @@
 //! Host-only; test-support code only (nothing here exists in the production
 //! path).
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use std::sync::Arc;

@@ -191,7 +191,7 @@ impl Stats {
 
 // ---------------------------------------------------------------------------
 
-fn main() -> Result<()> {
+pub fn main() -> Result<()> {
     let cli = Cli::parse();
     if legacy_running() {
         bail!("the legacy app.py is running: stop it first (systemctl stop chibio-legacy)");

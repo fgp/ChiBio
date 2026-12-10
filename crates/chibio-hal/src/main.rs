@@ -123,6 +123,9 @@ fn run(cli: Cli) -> Result<()> {
     let cfg = server::load_config(cli.config.as_deref())?;
     let socket_dir = chibio_rpc::socket_dir(cli.socket_dir.as_deref());
     match cli.backend {
+        #[cfg(not(target_os = "linux"))]
+        BackendArg::Real => anyhow::bail!("the real backend needs Linux; use --backend sim"),
+        #[cfg(target_os = "linux")]
         BackendArg::Real => {
             let mut hal = server::start_real(cfg, &socket_dir)?;
             wait_for_signal();

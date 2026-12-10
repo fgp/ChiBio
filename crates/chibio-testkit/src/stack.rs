@@ -725,6 +725,7 @@ impl StackRig {
     /// Sets the file-size limit of reactor `i`'s process (`None`: unlimited).
     /// Writes beyond it fail with `EFBIG` (the stack runs with SIGXFSZ
     /// ignored): "data directory full" without root.
+    #[cfg(target_os = "linux")]
     pub fn set_fsize_limit(&self, i: usize, bytes: Option<u64>) -> Result<(), RigError> {
         let pid = self.pid(Process::Reactor(i)).ok_or_else(|| RigError::Failed("no pid".into()))?;
         let v = bytes.map(|b| b as libc::rlim_t).unwrap_or(libc::RLIM_INFINITY);
