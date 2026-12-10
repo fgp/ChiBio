@@ -63,12 +63,12 @@ with a pump board.
   `0x74`. Slot `Mi` (`M0`…`M7`) is multiplexer channel `i`, selected by
   writing the mask `1 << i`. All reactors use the same chip addresses, so
   only one can be on the bus at a time.
-* **Chips per reactor:**
+* **Chips per reactor.** The "external" thermometer `0x1b` is not one of
+  them: it sits on the control board (below).
 
 | Address | Chip | Use | Driver (`chibio-hal/src/drivers/`) |
 |---|---|---|---|
 | `0x18` | MCP9808 | internal (board) thermometer; also the presence probe | `mcp9808` |
-| `0x1b` | MCP9808 | external (air) thermometer | `mcp9808` |
 | `0x5a` | MLX90614 | IR thermometer (the culture); its ID words are the reactor's identity | `mlx90614` |
 | `0x39` | AS7341 | 11-channel spectrometer, six ADCs | `as7341` |
 | `0x48` | DAC | drive of the 650 nm laser | `dac` |
@@ -82,7 +82,7 @@ with a pump board.
 |---|---|---|
 | P8_11 | `gpio45` | hardware watchdog: **the reactors are powered only while it toggles** (section 8) |
 | P8_15 | `gpio47` | multiplexer RESET, active low, kept high (control board V1.2 and later) |
-| P8_17 | `gpio27` | D-latch input, set high at start-up as in legacy |
+| P8_17 | `gpio27` | data input of the power latch (below), set high at start-up as in legacy (control board V1.2 and later) |
 
 * **Reactor identity.** A reactor is identified by its `DeviceId`: the four
   ID words of its IR thermometer (SMBus `0x3C`–`0x3F`), concatenated as
@@ -90,6 +90,107 @@ with a pump board.
   `49163623021729157794`. The slot is only where the reactor is plugged in
   now. The HAL routes every operation by device ID to the device's current
   slot; no layer above addresses slots.
+
+The rest of this section describes the electronics. No schematic is public.
+The netlist was reconstructed from the published manufacturing files of
+control board V1.2 and reactor V1.3
+([BOM13.zip](https://chi.bio/wp-content/uploads/2021/05/BOM13.zip)). The
+version printed on our own control board has not been checked. Each fact
+carries its source:
+
+| Mark | Meaning |
+|---|---|
+| **[files]** | read from the manufacturing files or a datasheet; not measured on our device |
+| **[device]** | observed on our device |
+| **[inferred]** | concluded from the above, not confirmed |
+
+#### Power switching
+
+* **Watchdog chip: ST STWD100NYWY3F.**
+  Its input is P8_11. Without an edge for 1.6 s (1.12–2.24 s over the
+  tolerance) it pulls its output low for 140–280 ms **[files]**
+  ([datasheet](https://www.st.com/resource/en/datasheet/stwd100.pdf)). The
+  reactors drop out 1.5–1.9 s after the last toggle **[device]**.
+* **Latch: NC7SZ175**, a D flip-flop. The watchdog's output clears it; P8_11
+  is its clock and P8_17 its data input. A rising edge of P8_11 copies
+  P8_17 to the output, and the output switches the power **[files]**
+  ([datasheet](https://www.onsemi.com/pdf/datasheet/nc7sz175-d.pdf)).
+  Consequences **[inferred]**:
+  * After a trip the power stays off until the next rising edge of P8_11
+    that finds P8_17 high.
+  * P8_17 low cuts the power at the next rising edge of P8_11, although the
+    watchdog is being toggled. Nothing uses this, and it is untested.
+  * P8_17 alone changes nothing; it takes effect only at an edge.
+* **The latch output goes to two places [files]:** a load switch on the
+  control board, and every reactor's control socket. The control board
+  supplies no power to the reactors; each has its own 12 V supply. In the
+  reactor the signal enables the 3.3 V regulator, which in turn enables the
+  6 V regulator **[inferred]** from the wiring.
+
+| Rail | While the power is cut | Feeds |
+|---|---|---|
+| Reactor 3.3 V, 6 V | **off** | all chips of the reactor, LEDs, stirrer, pump board |
+| Control board, switched 3.3 V | **off** | multiplexer, **all** I2C pull-ups, thermometer `0x1b` |
+| Reactor 12 V | **stays on** | heater, UV LED, input of the regulators |
+| BeagleBone 3.3 V | **stays on** | watchdog chip, latch |
+
+**The power cut does not disconnect the heater or the UV LED [files].** Both
+keep their 12 V; only the drive of the transistor that switches them goes
+(the heater's MOSFET gate has a 10 kΩ pull-down). So a transistor that has
+failed short keeps the heater or the UV LED on, whatever the HAL or the
+watchdog does. Only unplugging the reactor's 12 V supply stops it.
+
+#### I2C path
+
+* P9_19 (SCL) and P9_20 (SDA) go straight to the multiplexer, and its
+  channels straight to the reactors: there is no buffer or level shifter in
+  between **[files]**. Pull-ups: 2.2 kΩ on the BeagleBone side, 1.5 kΩ on
+  each channel.
+* **While the power is cut, the whole bus is dead**, also with no channel
+  selected and after a multiplexer reset: every transfer fails with `EBUSY`
+  (the first one after the power drops with `ETIMEDOUT`) **[device]**. The multiplexer is unpowered, and the pull-ups lead to a
+  dead rail and hold the lines low **[inferred]**. The state of the reactors
+  has nothing to do with it.
+* **`0x1b` is on the BeagleBone's side of the multiplexer [files].** It
+  answers whichever channel is selected, so the "external" temperature is
+  one value for all reactors, taken next to the BeagleBone. It says nothing
+  about a reactor or its culture. Three reactors read 36.75 °C at once with
+  the cultures at 24 °C **[device]**.
+* **Kernel.** The device runs a Chi.Bio build of Linux 4.19.94-ti-r61
+  whose patch of the I2C driver shortens the timeout of a failed transfer
+  from about 2 s to about 50 ms
+  ([forum](https://chi.bio/forums/topic/frequent-connection-errors-and-communication-failures/page/2/)).
+  Its source is not published. The driver can crash (section 7.6).
+
+#### Resets and the state after a boot
+
+* **Multiplexer reset.** P8_15 drives RESET through 10 kΩ in series, with no
+  pull-up **[files]**. A reset deselects every channel. It frees the bus
+  from a reactor that holds it; it cannot help while the power is cut, nor
+  when the kernel driver has crashed. Cutting the power resets the
+  multiplexer too, as it loses its supply **[inferred]**.
+* **After a boot** the three pins are inputs **[device]** with nothing on
+  the board to pull P8_15 or P8_17 up **[files]**. The processor's pads
+  come out of reset pulled low **[files]**
+  ([datasheet](https://www.ti.com/lit/ds/symlink/am3358.pdf)). So until the
+  HAL has set them up, the power is off and the multiplexer is held in reset
+  **[inferred]**.
+* **Other lines.** P8_11, P8_15, P8_17 and the two I2C lines are the only
+  signals between the BeagleBone and the control board **[files]**.
+
+#### Control board versions
+
+| | V1.1 | V1.2 |
+|---|---|---|
+| P8_17 | not connected; the latch input is fixed high | latch input |
+| P8_15 | not connected; RESET is pulled high | RESET |
+| Multiplexer and pull-ups | always powered | off while the power is cut |
+| To recognise it | "Control Board V1.1" on the underside | "Control Board V1.2" on the underside; a six-pin chip (`Sw1`) next to P9 pins 1–4 |
+
+The table is **[files]** (V1.1:
+[BOM9.zip](https://chi.bio/wp-content/uploads/2019/09/BOM9.zip)). Since the
+bus is dead while the power is cut, ours behaves like V1.2
+**[inferred]**.
 
 ### 1.3 Processes and crates
 
@@ -164,7 +265,7 @@ Start-up with the real backend:
 3. open `/dev/i2c-2` and set up the GPIOs as the legacy start-up: make each
    pin an output driven low, in the order watchdog (then toggled once),
    multiplexer RESET (then high), D-latch (then high). This also resets the
-   multiplexer;
+   multiplexer (the pins' functions: section 1.2);
 4. refuse if another HAL already answers on the socket;
 5. start the core: validate the configuration, open the slots, start the
    watchdog thread, wait `watchdog.boot_wait` (2 s), start the executors and
@@ -281,7 +382,7 @@ must be re-applied (section 7.4).
 | `pulse(lease, output, level, duration, tag)` | Timed action: sets an LED, UV or laser output to `level` and back to 0 after `duration` (section 2.7) | `LeaseExpired`, `NotLeased`, `InvalidArgument`, `Bus` |
 | `stop_pumps(lease)` | Stops every pump covered by the lease at once | `LeaseExpired`, `Bus` |
 | `wait_events(after_seq, max_wait)` | Long poll for completions of tagged timed actions (section 2.8). Works for any known device | `InvalidArgument` (`max_wait` > 30 s) |
-| `read_temperatures()` | Reads the three thermometers (about 10 ms). Fails only if all three fail. A good IR read also feeds the interlock | `Bus` |
+| `read_temperatures()` | Reads the three thermometers (about 10 ms); `external` is the control board's, the same for every reactor (section 1.2). Fails only if all three fail. A good IR read also feeds the interlock | `Bus` |
 | `measure_spectrum(request)` | Atomic spectrometer measurement with optional illumination (section 6) | `InvalidArgument`, `Bus` |
 
 `set_outputs` details:
@@ -815,10 +916,12 @@ they happen:
 | Multiplexer write times out (bus stuck with nothing selected) | multiplexer reset at once, one more attempt | `Mux` |
 | A transfer **times out after the slot was selected** (including the read-back and the deselect) | no retry: multiplexer reset (RESET low 100 ms, high 100 ms), then verify that the bus works with no channel selected | `BusJam` if the bus is free again, else `Mux` |
 
-A timeout is `ETIMEDOUT`, `EBUSY` or `EAGAIN` from the kernel: SDA or SCL
-is held low. Distinguishing a jam from a NACK is the key step: a NACK is
-retried, a jam is not, because every retry would stall all reactors for a
-kernel timeout.
+A timeout is `ETIMEDOUT`, `EBUSY` or `EAGAIN` from the kernel. The backend
+takes all three to mean that SDA or SCL is held low. That is right for
+`EBUSY`; `ETIMEDOUT` can also mean that the kernel's I2C driver has crashed
+(7.6), which the backend cannot tell from a jam. Distinguishing a jam from a
+NACK is the key step: a NACK is retried, a jam is not, because every retry
+would stall all reactors for a kernel timeout.
 
 The core reacts by class:
 
@@ -941,9 +1044,11 @@ with a bus error, the lease stays extended and the call returns `Bus`.
 
 ### 7.5 Jammed slot
 
-A reactor that has lost power, or a wet or half-plugged connector, holds
-SDA or SCL low as soon as its channel is selected. Every transfer then
-times out, for every reactor.
+A reactor that has lost its own power, or a wet or half-plugged connector,
+holds SDA or SCL low as soon as its channel is selected. Every transfer then
+times out, for every reactor, until the multiplexer is reset. (That an
+unpowered reactor alone does this is inferred. When the watchdog cuts the
+power, the bus is dead for a different reason: section 1.2.)
 
 **Quarantine.** When the backend reports `BusJam` for a slot, the reactor
 there becomes `Faulted (bus jam)` at once and the slot is quarantined: it
@@ -994,9 +1099,10 @@ write pending):
    it only happens while the output may be on and the TTL has run out.
 
 **A jam while the HAL's own watchdog has cut the power is not a slot
-fault.** An unpowered reactor holds the bus, so a job that was still
-running when the watchdog stopped (or a call that arrives within the
-drop-out time after the last toggle) reports `BusJam` for every reactor. If
+fault.** The multiplexer loses its power together with the reactors and the
+whole bus is dead (section 1.2), so a job that was still running when the
+watchdog stopped (or a call that arrives within the drop-out time after the
+last toggle) can report `BusJam` for any reactor. If
 the core is paused, the watchdog is stopped, a controlled power cycle is
 running, or the last watchdog toggle is more than 1.5 s ago (the measured
 drop-out time), the jam is only logged: no quarantine, no fault, no
@@ -1015,8 +1121,14 @@ quarantined with the normal back-off.
 ### 7.6 Global bus fault
 
 Some faults are global: the multiplexer cannot be switched, or the bus
-stays jammed with no channel selected even after a reset (a fault upstream
-of the multiplexer, or a control board without the RESET line).
+stays jammed with no channel selected even after a reset. Causes:
+
+| Cause | Error | What ends it |
+|---|---|---|
+| The power is cut (watchdog not toggled) | `EBUSY`, at first `ETIMEDOUT` | toggling again |
+| The kernel's I2C driver has crashed (below) | `ETIMEDOUT` while powered, `EBUSY` while not | a reboot |
+| A fault on the BeagleBone's side of the multiplexer | either | a repair |
+| A jammed slot on a control board without the RESET line (V1.1) | either | freeing the slot |
 
 * While the bus is unusable, the maintenance thread calls
   `Backend::recover_bus` (reset pulse and verification) at most once per
@@ -1024,24 +1136,56 @@ of the multiplexer, or a control board without the RESET line).
 * If the bus stays unusable for longer than `bus_fault_after` (10 s), the
   HAL is unhealthy: the watchdog stops toggling and every reactor loses
   power. `BusHealth::state` is `fault`. Recovery attempts continue, and
-  toggling resumes once the bus works.
+  toggling resumes once one succeeds.
+* **On this hardware no attempt can succeed once the power is off:** it needs
+  the multiplexer, which is unpowered while the watchdog is stopped. So a
+  bus fault that has cut the power lasts until the HAL is restarted (or, if
+  the kernel driver has crashed, until a reboot).
 * `BusHealth::state` is `degraded` while the bus is unusable for less than
   that, and for 60 s after any multiplexer error, reset or jam (real
   backend).
 
 A per-reactor `Faulted` state never affects the watchdog.
 
+**A crash of the kernel's I2C driver.** Seen on our device on 2026-12-10 at
+19:00, around a deliberate power cut. The kernel log shows, in order:
+
+1. "sched: RT throttling activated" and "SCL is stuck low, exit recovery";
+2. 2 s later, "external abort on non-linefetch (0x1028)" in
+   `omap_i2c_xfer_data`, called from the driver's interrupt thread
+   `irq/38-4819c000`; the thread dies;
+3. "irq 38: nobody cared" and "Disabling IRQ #38". Without the interrupt no
+   transfer can complete;
+4. from then on only "controller timed out" (`ETIMEDOUT`) while powered and
+   "timeout waiting for bus ready" (`EBUSY`) while not. Multiplexer resets
+   and power cycles did not help; a reboot did.
+
+The same crash is in the device's log of Jan 14, from before the rewrite,
+and other Chi.Bio users have reported it
+([example](https://chi.bio/forums/topic/several-reactors-failing-to-connect-to-bb-control-board/)).
+Four deliberate 5 s power cuts and several cuts in the fault campaign
+recovered normally, so a cut does not always cause it.
+
+The cause is inferred, not proven: the interrupt thread ran late, after
+runtime power management had switched off the controller's clock (the
+autosuspend delay is 30 ms on our device, 1 s in the unpatched driver), and
+accessing a controller without a clock aborts. The HAL does not detect the
+crash and cannot recover from it: it ends in the bus fault above.
+
 ### 7.7 Pause while unpowered
 
 Whenever the watchdog stops toggling (bus fault, stuck executor, controlled
-power cycle), the reactors lose power, and selecting an unpowered reactor
-jams the bus. So the core **pauses** all bus traffic:
+power cycle), the reactors and the multiplexer lose power, and the whole bus
+is dead (section 1.2). So the core **pauses** device traffic:
 
 * device operations and scans fail with `Unavailable`; safety passes and
   re-probes are skipped;
 * the output bookkeeping of every device is reset (the chips are off after
   the power loss); leases are kept; running tagged actions complete with
   `fault`.
+
+The bus recovery of 7.6 is not paused: while the bus is marked unusable it
+keeps trying, in vain, on the unpowered bus.
 
 When the HAL is healthy again, the watchdog resumes, the maintenance thread
 waits `boot_wait` and runs a scan with forced re-initialisation of every
@@ -1122,17 +1266,21 @@ escalates, or states which path is responsible.
 | Bus unusable | everything | 10 s: watchdog stops |
 | HAL process dies, is killed, or a HAL thread panics | everything | the watchdog stops with the process: power lost about 2 s later |
 | HAL shut down cleanly | nothing | all-off, then the watchdog stops |
+| The transistor of the heater or the UV LED has failed short | heater, UV | **none**: a power loss does not cut their 12 V (1.2). Unplug the reactor's 12 V supply |
 | Watchdog disabled by configuration | a jammed reactor's heater | **none** beyond the emergency off: no power cycle is possible |
 
 ---
 
 ## 8. Watchdog
 
-The control board has a hardware watchdog on P8_11. **The reactors are
-powered only while that pin toggles.** Without toggling, every reactor
-loses power after about 1.5–1.9 s, and the bus jams when an unpowered
-reactor is selected. The HAL uses this both ways: as the dead-man's switch
-it was built as, and as its last resort for switching everything off.
+The control board has a hardware watchdog on P8_11 (the circuit: section
+1.2). **The reactors are powered only while that pin toggles.** Without
+toggling, after about 1.5–1.9 s every reactor loses its 3.3 V and 6 V, and
+the multiplexer and the I2C pull-ups lose their power too, so the whole bus
+is dead. The 12 V of the heaters and UV LEDs stay connected; they go off
+because their transistors are no longer driven. The HAL uses this both ways:
+as the dead-man's switch it was built as, and as its last resort for
+switching everything off.
 
 * **Timing** (legacy, `[watchdog]`): high 50 ms, low 150 ms, on the thread
   `hal-watchdog`.
@@ -1160,7 +1308,7 @@ it was built as, and as its last resort for switching everything off.
   per-reactor fault never stops the watchdog here.
 * **Disabled watchdog** (`enabled = false`): the pin is not driven and no
   boot wait is made. This is for backends without the power dependency. On
-  the real hardware the reactors would be unpowered.
+  the real hardware the reactors would be unpowered and the bus dead.
 * **Simulator.** It records the pin calls and by default keeps the reactors
   powered. `SimBuilder::watchdog_powers_reactors(trip)` (binary:
   `--sim-watchdog-powers-reactors`, trip 1.7 s) models the power
