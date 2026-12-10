@@ -114,6 +114,24 @@ Heating tests: see CLAUDE.md. They must check `HalHealth::safety.profile ==
 Test` and refuse to run otherwise; the default `SafetyConfig` is the test
 profile.
 
+### The device fault campaign (docs/FAULT-TEST-PLAN.md §6.3)
+
+```sh
+deploy/fault-campaign.sh --set device-sim                    # lock-ups on the simulator, on the device
+deploy/fault-campaign.sh --set device-h0 [--only a,b,...]    # heater off: strace I2C faults, signals
+deploy/fault-campaign.sh --set device-h0 --dry-run           # print what would run
+chibio-fault-campaign --list --set device-h0                 # the scenarios
+```
+The script builds, deploys to `/root/chibio/dev/<branch>/`, checks the
+device is free (legacy service stopped, no other stack, lock free) and that
+`strace` is there, runs `chibio-fault-campaign --execute` and fetches the
+report (`fault-report.md`, `campaign.stderr`, per-scenario process logs in
+`logs/<scenario>/`). The runner starts a fresh stack for every scenario
+(`StackDeviceRig` over `StackRig`; sockets in `/tmp/cbtk*`, data under the
+report directory) and stops it with SIGTERM at the end of the scenario, so
+nothing else may use the bus meanwhile. H1/H2 (heater on) set-ups are not
+implemented: those scenarios end with an "unwired" error.
+
 ## Running the HAL server (`chibio-hal`)
 
 ```sh

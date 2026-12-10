@@ -230,11 +230,12 @@ EOF
 
 stage_campaign() {
     say "== campaign: $SETS ($CAMPAIGN_MODE)"
-    local only=""
-    [ -n "$ONLY" ] && only="--only $ONLY"
+    # ssh joins the arguments into one command line: pass the value alone.
+    local only="${ONLY:-}"
     remote campaign "$DEST" "$SOCK" "$SETS" "$CAMPAIGN_MODE" "$TS" "$only" <<'EOF'
 set -u
-D=$1; S=$2; SETS=$3; M=$4; TS=$5; ONLY=${6:-}
+D=$1; S=$2; SETS=$3; M=$4; TS=$5; ONLY=""
+[ -n "${6:-}" ] && ONLY="--only $6"
 mkdir -p "$D/report/$TS"
 # --execute: the runner starts a stack per scenario from $D/bin (sockets in /tmp/cbtk*,
 # data and logs under the report directory); --dry-run: it plans against the stack in $S.
