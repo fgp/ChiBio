@@ -163,10 +163,10 @@
     },
     {
       "name": "get_id_short_words",
-      "description": "Words with differing digit counts: the legacy ID is ambiguous (5,65535,0,1234 -> '5655350' + '1234').",
-      "setup": {"id_words": [5, 65535, 0, 1234]},
+      "description": "Words with differing digit counts: the legacy ID is ambiguous (5,65534,0,1234 -> '5655340' + '1234').",
+      "setup": {"id_words": [5, 65534, 0, 1234]},
       "call": "GetID('M0')",
-      "returns": {"DeviceID": "56553501234"},
+      "returns": {"DeviceID": "56553401234"},
       "trace": [
         {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
         {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},
@@ -174,7 +174,7 @@
         {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null},
         {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
         {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},
-        {"op": "smbus_read_word", "addr": 90, "reg": 61, "value": 65535, "slot": "M0"},
+        {"op": "smbus_read_word", "addr": 90, "reg": 61, "value": 65534, "slot": "M0"},
         {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null},
         {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
         {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},

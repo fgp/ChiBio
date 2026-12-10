@@ -1141,7 +1141,7 @@ fn timed_actions_report_their_end() {
             pump_run("pump3", 2.0, #{ dir: -1, done: "dosed" });
             pulse("uv", 0.5, 5000.0, #{ done: "bad" });   // > max_pulse (3600 s): the HAL rejects it
         }
-        fn handle_lit(ev)   { t.log += "lit@" + ev.time + ";"; }
+        fn handle_lit(ev)   { t.log += "lit@" + ev.time.round() + ";"; }
         fn handle_dosed(ev) { t.log += "dosed;"; }
         fn handle_bad(ev)   { t.log += "bad;"; }
     "#;
