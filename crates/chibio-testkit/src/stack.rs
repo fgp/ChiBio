@@ -547,6 +547,7 @@ impl StackRig {
         &self.devices[i]
     }
     /// A HAL client with a long deadline (control calls).
+    #[allow(clippy::misnamed_getters)]
     pub fn hal(&self) -> &HalClient {
         &self.hal_ctl
     }
@@ -1040,23 +1041,21 @@ impl Rig for StackRig {
                         c.pid = pid;
                     }
                     c.status = s;
-                    if let Ok(v) = self.reactors_obs[i].variables() {
-                        c.vars = v;
-                    }
+                    // Records, then the variables, then the records again until
+                    // nothing new shows up: the variables then belong to the
+                    // records read (V9 compares `cycle.cycles` with them).
                     let mut after = c.last_seq;
-                    loop {
-                        let Ok(page) = self.reactors_obs[i].records(RecordQuery { after_seq: after, limit: 1000, ..Default::default() }) else {
-                            break;
-                        };
-                        if page.last_seq < after {
-                            after = page.last_seq;
-                            break;
+                    let flushed = c.status.last_flushed_seq;
+                    let cl = &self.reactors_obs[i];
+                    for _ in 0..4 {
+                        fetch_records(cl, &mut after, flushed, self.origin_wall, i, &mut new_records);
+                        if let Ok(v) = cl.variables() {
+                            c.vars = v;
                         }
-                        let Some(last) = page.records.last() else { break };
-                        after = last.seq;
-                        for r in page.records {
-                            let rt = (r.t_wall.0 - self.origin_wall) as f64 / 1000.0;
-                            new_records.push(ObsRecord { t: rt, reactor: i, record: r });
+                        let n = new_records.len();
+                        fetch_records(cl, &mut after, flushed, self.origin_wall, i, &mut new_records);
+                        if new_records.len() == n {
+                            break;
                         }
                     }
                     c.last_seq = after;
@@ -1103,6 +1102,27 @@ impl Rig for StackRig {
 
     fn process_logs(&self) -> Vec<(String, String)> {
         self.logs()
+    }
+}
+
+/// Reads the records after `*after` (all pages) into `out`. A stream that
+/// restarted below `*after` (a new process, which lost its unflushed tail)
+/// is read from what it kept.
+fn fetch_records(cl: &ReactorClient, after: &mut u64, flushed: u64, origin_wall: i64, reactor: usize, out: &mut Vec<ObsRecord>) {
+    loop {
+        let Ok(page) = cl.records(RecordQuery { after_seq: *after, limit: 1000, ..Default::default() }) else {
+            return;
+        };
+        if page.last_seq < *after {
+            *after = flushed.min(page.last_seq);
+            continue;
+        }
+        let Some(last) = page.records.last() else { return };
+        *after = last.seq;
+        for r in page.records {
+            let rt = (r.t_wall.0 - origin_wall) as f64 / 1000.0;
+            out.push(ObsRecord { t: rt, reactor, record: r });
+        }
     }
 }
 

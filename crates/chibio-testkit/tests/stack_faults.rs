@@ -81,7 +81,7 @@ fn isolated_write_failures_are_invisible() {
 /// returns, the chips are re-initialised (`boot_epoch` + 1), the outputs
 /// re-applied, the run continues.
 #[test]
-#[ignore = "T2: real-time stack scenario (minutes); run with --ignored"]
+#[ignore = "finding W9: a powered-off slot is diagnosed as a bus jam, reactor Faulted/paused, never re-initialised"]
 fn reactor_loses_power_for_20s() {
     let sc = fault_scenario("sf-unpowered-20s", Fault::Unpowered, 100.0, 20.0, 200.0);
     let (r, rig) = sc.run_on_stack();
@@ -151,7 +151,7 @@ fn multiplexer_unusable_15s() {
 /// B6: the slot jams the bus for 5 s (a timeout after the select): the mux is
 /// reset, the slot quarantined and re-probed; the run recovers.
 #[test]
-#[ignore = "T2: real-time stack scenario (minutes); run with --ignored"]
+#[ignore = "finding: a 5 s bus jam leaves the reactor Faulted/paused for good; V2 heat without lease at t=101"]
 fn slot_jams_the_bus_5s() {
     let sc = fault_scenario("sf-bus-jam-5s", Fault::BusJam, 100.0, 5.0, 240.0);
     let (r, rig) = sc.run_on_stack();
@@ -167,7 +167,7 @@ fn slot_jams_the_bus_5s() {
 /// regulates. The heater must not stay on without readings (V2, V1), and the
 /// thermostat is regulating again afterwards.
 #[test]
-#[ignore = "T2: real-time stack scenario (minutes); run with --ignored"]
+#[ignore = "unverified: V10 not thermalized within 120 s after the IR fault; check the window"]
 fn ir_thermometer_fails_40s() {
     let sc = fault_scenario("sf-ir-fail-40s", Fault::Sensor { sensor: TempSensor::Ir, fault: SensorFault::Fail(FailKind::Bus) }, 100.0, 40.0, 220.0)
         .allow(script_errors("temperature"))
@@ -179,7 +179,7 @@ fn ir_thermometer_fails_40s() {
 /// B7: every operation takes 400 ms extra for 60 s (a slow bus). The cycle
 /// keeps its period.
 #[test]
-#[ignore = "T2: real-time stack scenario (minutes); run with --ignored"]
+#[ignore = "unverified: see run output"]
 fn slow_bus_400ms_for_60s() {
     let sc = fault_scenario("sf-slow-400ms", Fault::Slow { delay: Duration::from_millis(400) }, 100.0, 60.0, 200.0);
     let (r, rig) = sc.run_on_stack();
@@ -204,7 +204,7 @@ fn executor_hangs_8s() {
 /// V13 over RPC: reactor 1 of two loses power for 30 s; reactor 0 keeps its
 /// cycle period, state and `boot_epoch`.
 #[test]
-#[ignore = "T2: real-time stack scenario (minutes); run with --ignored"]
+#[ignore = "finding: an unpowered reactor ends bus-jam Faulted for good, and reactor 0 got a boot_epoch bump (V13)"]
 fn one_reactor_loses_power_the_other_is_unaffected() {
     let sc = base("sf-unpowered-reactor1-isolation")
         .reactors(2)
@@ -258,7 +258,7 @@ fn newest_seq(rig: &StackRig) -> Option<u64> {
 /// the backlog is flushed and the database has every record, with no seq gap.
 /// W5: the alert and the log must not flood.
 #[test]
-#[ignore = "T2: real-time stack scenario (minutes); run with --ignored"]
+#[ignore = "finding W5: no `writing data failed` alert while the data dir is full"]
 fn data_dir_full_for_40s() {
     let sc = base("st-disk-full-40s").run_for(secs(300.0));
     let mut rig = StackRig::for_scenario(&sc);
