@@ -266,8 +266,10 @@ simulated power as on the device (not the default today).
 ### 4.2 Real hardware: `strace` syscall fault injection (T3)
 
 **Decision (user):** I2C faults on the device are injected with `strace`
-into the unmodified `chibio-hal`; no fault layer is compiled into the real
-backend, and `gdb` is not used. `strace` may be installed on the device (see
+into the unmodified `chibio-hal`. **No fault-injection layer is compiled
+into the HAL, now or later.** `gdb` is not used. That `strace` cannot spare
+off-writes is accepted as realistic: real bus faults hit any traffic too
+("we'll risk it"). `strace` may be installed on the device (see
 "Prerequisite" below).
 
 **What the HAL does on the bus.** Per transfer exactly two syscalls, both
@@ -307,7 +309,8 @@ stay in T1.
 * It cannot tell an off-write from any other transfer: an injected failure
   can hit the write that switches the heater or a pump off. An *isolated*
   failure is harmless (the backend retries a burst 3× within 70 ms); a
-  *burst* blocks offs for its length. Hence the pattern limits of rule F2.
+  *burst* blocks offs for its length. This is accepted (it is what a real
+  fault does); what bounds the heater then is listed in rule F2.
 * The watchdog thread is never traced, so toggling is not slowed.
 * If `strace` exits or is killed, the kernel detaches the thread and it
   continues normally: injection ends with the injector. `timeout` bounds it
@@ -341,9 +344,8 @@ report:
 Nothing else is installed; no `gdb`.
 
 **Options not chosen** (for the record): a compiled-in fault layer around
-the real I2C backend (could spare off-writes and corrupt data, but puts test
-code into the production HAL — it remains on the host as plain `FakeBus`
-faults); `gdb` (not approved; all-stop would halt the watchdog thread); the
+the real I2C backend (rejected by the user: no test code in the HAL; data
+corruption and partial writes are covered on the host with `FakeBus`); `gdb` (not approved; all-stop would halt the watchdog thread); the
 kernel's I2C fault injector (only `i2c-gpio` buses; the BBB uses the OMAP
 controller: device-tree change); eBPF / `LD_PRELOAD` (kernel 4.19, static
 musl); holding the mux reset pin or unbinding the driver from outside (a
@@ -403,7 +405,9 @@ There is no other external watchdog. Consequences for the design:
 * The dangerous cases are those where the HAL lives and toggles, but cannot
   switch off: a bus/mux fault or an off-write fault that the injector itself
   creates. `strace` cannot spare off-writes, so with the heater on an
-  injected fault may block an off only for a bounded, short time (F2), and
+  injected fault can block an off (accepted by the user as realistic); the
+  HAL's escalation, the guard and the power cut then bound the heater (F2:
+  ≈ 35 s by design, ≈ 65 s if the guard has to act), and
   every injection ends by itself (`timeout`).
 * Whatever happens, an independent process must be able to cut power.
   `kill -9 <hal>` does exactly that (even to a stopped HAL), provided nothing
@@ -421,21 +425,38 @@ is logged (start, tids, pattern, end) in the report and to the guard, and
 never happens from a systemd unit. At the end of every scenario the runner
 checks that no `strace` process is left (`pgrep strace`).
 
-**F2 — Pattern limits: an injected fault may delay an off only briefly.**
-`strace` cannot spare off-writes, so the patterns are limited by heater
-class (F4), enforced in the runner's code, not per scenario:
+**F2 — Patterns, and what bounds the heater.** `strace` cannot spare
+off-writes; that is accepted. No pattern limit exists merely to let
+off-writes through. The same patterns are allowed with the heater off (H0)
+and under the regulated thermostat (H1):
 
-| Pattern | H0 (heater off) | H1 (regulated heating) |
+| Pattern | Limit (H0 and H1) | Why the limit |
 |---|---|---|
-| isolated failures `when=F+S` | any `S ≥ 2` | `S ≥ 20` only: the backend's 3 retries (70 ms) always absorb one failed ioctl, so no off can fail |
-| burst `when=1+1` (outage of a slot or of all) | ≤ 60 s (to reach `Faulted`, `BusFault`, jam handling and recovery) | ≤ 2 s on, ≥ 10 s off, ≤ 5 bursts per scenario: a blocked heater-off is retried by the safety tick after the burst; worst case the heater runs ≤ 2 s beyond its TTL |
-| `delay_enter` | ≤ 2 s per ioctl, ≤ 60 s attached | ≤ 100 ms per ioctl |
-| total attachment | ≤ 10 min | ≤ 10 min |
-| pumps | no injection on a slot while one of its pumps runs or within 5 s before a planned run (legacy a959aa9: bus trouble over-pumps); pump stops are checked after every injection | same |
+| isolated failures `when=F+S` | any `S ≥ 2` | — |
+| burst `when=1+1` on one or all executors | ≤ 60 s | long enough for `Faulted`, jam quarantine, `BusFault` and their recovery; longer adds nothing |
+| `delay_enter` | ≤ 2 s per ioctl | beyond that every call is just a stuck executor (covered at 2 s) |
+| one attachment | `timeout` ≤ 10 min | the injector must end by itself |
+| pumps | until HW-0b has passed: no injection on a slot while one of its pumps runs or within 5 s before a planned run. Afterwards allowed, with runs ≤ 2 s | this limit is about over-pumping (legacy a959aa9), not the heater; the pump board's power cut is unproven (RR5) |
 
-Before each attachment in H1 the runner asserts: guard alive, last good IR
-read < 2 s old and ≤ target + 1 °C, no heater lock. After each: `strace`
-gone, HAL healthy, HEAT at the script's duty or 0.
+**What bounds the heater in H1 when an injected fault blocks its off**
+(target ≤ 30 °C, cap 35 °C, cut-off 36 °C, test profile):
+
+| Layer | Acts when | Heater on at its last duty for at most |
+|---|---|---|
+| HAL by design: failed/unconfirmed off → controlled power cycle after the remaining TTL (SAFETY §6.5–6.7); 5 failures → `Faulted` → all-off or the same escalation; all slots dead > 10 s → `BusFault` → watchdog stops | the HAL works as specified | **TTL 30 s + ≈ 5 s** (escalation latency + ≈ 2 s hold time of the watchdog circuit) ≈ 35 s after the last successful refresh; ≈ 12 s if the whole bus is hit |
+| Guard (F5), independent of the HAL's logic: `HEAT > 0` with no good IR read for 60 s, or IR > 36 °C → SIGKILL of the stack → power cut | the HAL's escalation has a bug | **≈ 65 s** (60 s + 2 s poll + ≈ 2 s hold) |
+| `timeout` on `strace` | runner and guard both dead | injection ends ≤ 10 min after its start; from then on the HAL's TTL / interlock work again (≤ 30 s more) |
+| Hardware watchdog | HAL dead, stopped or unhealthy | ≈ 2 s |
+
+So the worst case is **≈ 35 s of heater at its last regulated duty by
+design, ≈ 65 s if the HAL's own escalation fails** and the guard has to act.
+At a 30 °C target the regulated duty is small near the set-point (≈ 0.1 on
+the device) and at most 1.0 during warm-up, which the legacy thermostat
+holds for minutes anyway. To keep the exposure at the low end, the runner
+attaches in H1 only when: guard alive, last good IR read < 2 s old and
+≤ target + 1 °C, no heater lock, and (for bursts > 2 s) `heater.duty ≤ 0.5`.
+After each attachment: `strace` gone, HAL healthy (or recovering as the
+scenario expects), HEAT at the script's duty or 0.
 
 **F3 — Proof of the power cut first, without the heater.** Scenario HW-0:
 STIR 0.5 and one LED at 0.1 on M0 and M2, heater off; SIGSTOP the HAL for
@@ -451,13 +472,13 @@ combines a HAL lock-up with a heater that may be on.
   that F2 permits, and every signal, any duration.
 * **H1, regulated heating** (std thermostat, test profile asserted, target
   ≤ 30 °C; on M0/M2 only, where regulation is proven): allowed are
-  (a) `strace` patterns of the H1 column of F2 (wrong-data sensor faults,
-  incl. a stuck or low-reading IR sensor, are sim-only: TH4);
+  (a) every `strace` pattern of F2, including bursts, emulated slot
+  outages / jams and whole-bus outages (wrong-data sensor faults, incl. a
+  stuck or low-reading IR sensor, are sim-only: TH4);
   (b) signals to reactor, supervisor, web and clients (bounded by the HAL
   TTL ≤ 30 s);
   (c) signals to the HAL (bounded by the power cut, after F3);
-  Not allowed: an injected jam or bus-unusable state longer than a burst;
-  reactor-wide failure (`Faulted` by injection) while heating — do those in H0.
+  Every pattern is run in H0 first; H1 repeats it with the heater regulating.
 * **H2, the 1-second rule** (direct HAL client, no script; duty ≤ 0.3, TTL
   ≤ 1 s, IR < 30 °C before start): only for "heater on + emulated slot jam →
   emergency off / controlled power cycle" (SAFETY §6.5, the one path that
@@ -603,7 +624,7 @@ where meaningful and are skipped otherwise.
 | `stack-faults` | a 20-scenario subset of `faults` over RPC + storage/clock (§3.6) | T2 | ≈ 30 min |
 | `device-sim` | `lockups` subset on the BeagleBone with `--backend sim` (1 core: real timing margins, no hardware) | T2 on device | ≈ 40 min |
 | `device-h0` | `strace` install check and HW-S0 (overhead); HW-0, HW-0b, the stop-length sweep and "stutter" of §5.3; `strace`: isolated failures at S = 2, 5, 20, 100 on one and on all executors (B1, B2), slot outage 1/5/30/60 s with `EREMOTEIO` (B3, R1 emulated → `Faulted` → recovery) and with `ETIMEDOUT` (B6: jam quarantine and re-probe), all executors 3 s and 15 s (B4 → `BusFault` → watchdog stops → re-init), `delay_enter` 50 ms / 500 ms / 2 s (B7; pump stop precision with a 2 s pump run *before* the injection only); all signals × {0.5, 3, 15, 45 s} | T3 | ≈ 90 min |
-| `device-h1` | thermostat at 30 °C + cycle `mode off` (stir, OD, no pumping): `strace` isolated failures S = 20 and 100 for 10 min each, 2 s bursts on one slot timed into the thermostat's read (→ blind run, TH3) and into the cycle's measurement (→ CY4), `delay_enter` 100 ms; reactor/supervisor/web signals; HAL STOP 3 s and 15 s and KILL; 2 h soak with S = 200 in 10-min attachments | T3 | ≈ 3.5 h |
+| `device-h1` | thermostat at 30 °C + cycle `mode off` (stir, OD, no pumping), every `strace` pattern of `device-h0` repeated with the heater regulating: isolated failures S = 2 … 100; slot outages 1/5/30/60 s with `EREMOTEIO` and `ETIMEDOUT` (blocked heater-off → controlled power cycle; blind runs TH3; CY4); whole bus 3 s and 15 s; `delay_enter` up to 2 s; reactor/supervisor/web signals; HAL STOP 3 s and 15 s and KILL; 2 h soak with S = 200 and a random 5 s burst every 10 min | T3 | ≈ 4 h |
 | `device-h2` | jam with heater (needs go-ahead) | T3 | 10 min |
 
 `cargo test` (the CI-free host run) includes `scripts`, `faults` and 10
@@ -642,7 +663,7 @@ parallel. Branch names `rust-wp-ft<n>-<topic>`.
 | **FT-5c** scripts: light, custom, interactions | 2 | §2.4–2.6 | `…/tests/scripts_misc.rs` | FT-3 |
 | **FT-6** fault matrix + chaos (T1) | 2 | §3.1–3.4, `chaos` generator | `…/tests/faults.rs`, `…/tests/chaos.rs`, `chibio-testkit/src/chaos.rs` | FT-1, FT-3 |
 | **FT-7** `StackRig` + lock-ups (T2) | 2 | process rig (from `full_stack.rs`; that file stays), signals, V11/V12, `lockups`, `stack-faults`, storage/clock | `chibio-testkit/src/stack.rs`, `…/tests/lockups.rs`, `…/tests/stack_faults.rs` | FT-0, FT-1, FT-3 |
-| **FT-8** guard + campaign runner + `strace` injector | 3 | bins `chibio-fault-guard`, `chibio-fault-campaign` (armv7); the `strace` driver (`src/strace.rs`: thread lookup by name, pattern limits F1/F2 enforced in code, `timeout`, clean-up check; unit-tested on the host against `chibio-hal --backend sim` for the process handling, and against a small test binary doing I2C-like ioctls on a pty/regular fd for the injection itself); `deploy/fault-campaign.sh` (incl. the `strace` install step of §4.2); device scenario sets with heater classes enforced in code; dry run of every non-`strace` step on the sim (`device-sim`) | `chibio-testkit/src/bin/*`, `chibio-testkit/src/{device,strace}.rs`, `deploy/` | FT-7 |
+| **FT-8** guard + campaign runner + `strace` injector | 3 | bins `chibio-fault-guard`, `chibio-fault-campaign` (armv7); the `strace` driver (`src/strace.rs`: thread lookup by name, limits and H1 pre-checks of F1/F2 enforced in code, `timeout`, clean-up check; unit-tested on the host against `chibio-hal --backend sim` for the process handling, and against a small test binary doing I2C-like ioctls on a pty/regular fd for the injection itself); `deploy/fault-campaign.sh` (incl. the `strace` install step of §4.2); device scenario sets with heater classes enforced in code; dry run of every non-`strace` step on the sim (`device-sim`) | `chibio-testkit/src/bin/*`, `chibio-testkit/src/{device,strace}.rs`, `deploy/` | FT-7 |
 | **FT-9** device campaign | 4 | install `strace` (§4.2 steps 1–6, disk space reported), HW-S0 overhead check, then `device-sim`, `device-h0`, `device-h1` (and `h2` if allowed); report in docs/VALIDATION.md §fault campaign | device; docs | FT-8; one agent at a time on the device |
 | **FT-fix-*** | any | one package per confirmed finding, in the owning crate / script | as found | triage |
 
