@@ -260,6 +260,9 @@ chibioctl checkpoint <dev> [--experiment F] [--data-dir ROOT]
 chibioctl export [--experiment F] [--device D]... [--include-unresolved] [--data-dir ROOT (offline)]
 chibioctl hal devices | health | scan | info <dev> | temps <dev> | reprobe <slot> | all-off <dev>
 chibioctl hal reset-fault <dev> | reset-heater-lock <dev>
+chibioctl sim inoculate <dev> <od> | sim snapshot <dev>                  # simulator HAL only
+chibioctl fault inject <bus|M0|device:ID> <kind...> [--start-after D] [--duration D] [--burst ON/OFF] [--probability P] [--count N]
+chibioctl fault inject --json-spec '<FaultSpec JSON>' | fault clear [id] | fault list   # simulator HAL only
 chibioctl sim inoculate <dev> <od>
 chibioctl script test <file.rhai> --sim 30m [--lib std/light.rhai] [--init VAR=VALUE] [--temp 25]
 ```

@@ -535,6 +535,11 @@ chibioctl export
   directory on another machine, without the device running.
 * **`sim inoculate DEV OD`**: set the OD of a *simulated* vial (works only
   against the simulator).
+* **`sim snapshot DEV`**, **`fault inject TARGET KIND... | --json-spec J`**,
+  **`fault clear [ID]`**, **`fault list`**: inspect the true state of a
+  simulated reactor and inject faults into the simulated hardware (for
+  testing; the real HAL refuses them). `fault inject --help` lists the
+  kinds.
 * Joining with your own script file (`join --script NAME=FILE`) and a run
   configuration file (`--config`).
 * Reading and following the raw data stream (`records`, `updates`).

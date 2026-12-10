@@ -8,6 +8,7 @@
 //! The CLAUDE.md test limits are enforced here for every command that drives
 //! outputs (see `limits.rs`).
 
+mod fault;
 mod fmt;
 mod limits;
 mod manual;
@@ -107,6 +108,11 @@ enum Cmd {
         cmd: HalCmd,
     },
     /// Simulator control (direct to the HAL; fails against real hardware).
+    /// Fault injection into the simulated hardware (simulator HAL only).
+    Fault {
+        #[command(subcommand)]
+        cmd: FaultCmd,
+    },
     Sim {
         #[command(subcommand)]
         cmd: SimCmd,
@@ -356,6 +362,39 @@ enum SimCmd {
         /// True culture density (OD), 0 to 10.
         od: f64,
     },
+    /// Ground truth of a simulated reactor (true OD, temperatures, outputs,
+    /// pump on-times); simulator HAL only, the real HAL refuses.
+    Snapshot {
+        /// Slot (M0), device ID or readable name.
+        device: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum FaultCmd {
+    /// Install a fault in the simulated hardware (simulator HAL only; the
+    /// real HAL refuses). Prints the fault ID.
+    #[command(after_help = fault::KIND_HELP)]
+    Inject {
+        /// bus, a slot (M0) or device:ID.
+        target: Option<String>,
+        /// What goes wrong (see below), e.g. `sensor ir fixed 1000`.
+        #[arg(num_args = 0.., allow_negative_numbers = true)]
+        kind: Vec<String>,
+        #[command(flatten)]
+        schedule: fault::ScheduleArgs,
+        /// The whole FaultSpec as JSON instead of TARGET KIND and the
+        /// schedule options.
+        #[arg(long = "json-spec", value_name = "JSON")]
+        json_spec: Option<String>,
+    },
+    /// Remove one fault, or all faults; prints how many were removed.
+    Clear {
+        /// Fault ID (default: all faults).
+        id: Option<u64>,
+    },
+    /// List the installed faults with phase and hit count.
+    List,
 }
 
 #[derive(Subcommand)]
@@ -617,6 +656,31 @@ fn run(cli: Cli) -> Result<bool> {
             ctx.hal().sim_set_od(&ctx.hal_device(&device)?, od)?;
             println!("{device}: OD set to {od}");
         }
+        Cmd::Sim { cmd: SimCmd::Snapshot { device } } => {
+            let s = ctx
+                .hal()
+                .sim_snapshot(&ctx.hal_device(&device)?)
+                .map_err(|e| fault::sim_only("sim snapshot", e))?;
+            ctx.print(&s, || fault::print_snapshot(&s))?;
+        }
+        Cmd::Fault { cmd } => match cmd {
+            FaultCmd::Inject { target, kind, schedule, json_spec } => {
+                let spec = fault::build_spec(json_spec.as_deref(), target.as_deref(), &kind, &schedule)?;
+                let id = ctx.hal().fault_inject(spec).map_err(|e| fault::sim_only("fault inject", e))?;
+                ctx.print(&id, || println!("{id}"))?;
+            }
+            FaultCmd::Clear { id } => {
+                let n = ctx
+                    .hal()
+                    .fault_clear(id.map(chibio_api::fault::FaultId))
+                    .map_err(|e| fault::sim_only("fault clear", e))?;
+                ctx.print(&n, || println!("{n} fault(s) cleared"))?;
+            }
+            FaultCmd::List => {
+                let l = ctx.hal().fault_list().map_err(|e| fault::sim_only("fault list", e))?;
+                ctx.print(&l, || fault::print_faults(&l))?;
+            }
+        },
         Cmd::Script {
             cmd:
                 ScriptCmd::Test {

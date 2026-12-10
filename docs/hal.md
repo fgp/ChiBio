@@ -318,6 +318,13 @@ call these.
 | `reset_heater_lock(device)` | Takes a fresh IR reading and clears the heater lock if the clearing condition holds (section 5.4). No effect without a lock | `HeaterLocked` (condition does not hold; nothing changed) |
 | `reprobe_slot(slot) -> SlotStatus` | Runs the scan steps for one slot now, even if it is quarantined | `InvalidArgument` (slot not served) |
 | `sim_set_od(device, od)` | Simulator only: sets the true culture density (0–10) of the simulated vial | `InvalidArgument` (real backend, or out of range), `Absent` |
+| `fault_inject(spec) -> FaultId` | Simulator only (`mutate`): installs a fault (`chibio_api::fault::FaultSpec`: target, kind, schedule) in the simulated hardware | `InvalidArgument` (real backend, or an invalid spec) |
+| `fault_clear(id: Option<FaultId>) -> u32` | Simulator only (`mutate`): removes one fault, or all (`None`); returns how many were removed (0 for an unknown ID, not an error) | `InvalidArgument` (real backend) |
+| `fault_list() -> Vec<ActiveFault>` | Simulator only (`read`): the installed faults with their phase (`pending`, `active`, `idle`, `finished`) and hit count | `InvalidArgument` (real backend) |
+| `sim_snapshot(device) -> SimSnapshot` | Simulator only (`read`): the ground truth of the simulated reactor (true OD and temperatures, outputs, pump on-times, powered), whatever the sensors report | `InvalidArgument` (real backend), `Absent` |
+
+The fault calls do not change `HalHealth`. `chibioctl fault` and `chibioctl
+sim snapshot` are the command-line form (section 11.2).
 
 ### 2.6 Errors
 
@@ -1461,6 +1468,21 @@ Diagnostics straight to the HAL socket. A device is given as a slot name
 | `chibioctl hal reset-fault <device>` | `reset_fault` |
 | `chibioctl hal reset-heater-lock <device>` | `reset_heater_lock` |
 | `chibioctl sim inoculate <device> <od>` | `sim_set_od` |
+| `chibioctl sim snapshot <device>` | `sim_snapshot` |
+| `chibioctl fault inject <target> <kind...> [schedule options]` or `fault inject --json-spec <json>` | `fault_inject` (prints the fault ID) |
+| `chibioctl fault clear [id]` | `fault_clear` (no ID: all) |
+| `chibioctl fault list` | `fault_list` |
+
+The `fault` and `sim` commands work only against the simulator; the real
+HAL refuses them (`InvalidArgument`, shown as "refused by the HAL"). Target:
+`bus`, a slot (`M0`) or `device:<ID>`. Kinds: `fail [nack|bus|timeout]
+[op]`, `jam`, `slow <delay>`, `hang [timeout]`, `applied-but-failed [op]`,
+`bus-unusable`, `sensor <internal|external|ir> stuck|fixed V|garbage MIN
+MAX|fail [failure]|offset D|noise SD`, `spectrum stuck N|saturated|garbage|
+fail [failure]|scale F|dark`, `power-cycle`, `unpowered`, `unplugged`,
+`id-unreadable`, `led-ambiguous`. Schedule options: `--start-after`,
+`--duration`, `--burst ON/OFF`, `--probability`, `--count`. `chibioctl
+fault inject --help` lists everything. `--json` prints the result as JSON.
 
 The other `chibioctl` commands go through the supervisor and the reactor
 processes ([usermanual.md](usermanual.md), "chibioctl").

@@ -25,5 +25,9 @@ serde_json = { workspace = true }
 # `script test` keeps its experiment in a temporary directory.
 tempfile = { workspace = true }
 
+[dev-dependencies]
+# End-to-end tests of `fault` / `sim snapshot` against an in-process sim HAL.
+chibio-hal = { path = "../chibio-hal" }
+
 [lints]
 workspace = true
