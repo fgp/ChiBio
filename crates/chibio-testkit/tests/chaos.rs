@@ -26,32 +26,7 @@ fn hours() -> f64 {
 
 fn run_seed(seed: u64) -> Result<(), String> {
     let cfg = ChaosConfig::new(seed).hours(hours());
-    // Finding F-CLOCK-STALL: now and then the virtual clock stops advancing
-    // (a participant is counted as running while it is parked in a HAL call)
-    // and `run_in_proc` panics from the clock. That is not a verdict on the
-    // fault handling: such a run is repeated (up to 4 times).
-    let mut attempt = 1;
-    let r = loop {
-        let sc = chaos::scenario(&cfg);
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sc.run_in_proc())) {
-            Ok(r) => break r,
-            Err(e) => {
-                let text = e
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
-                    .unwrap_or_default();
-                if text.contains("VirtualClock: participants did not all block") && attempt < 4 {
-                    eprintln!(
-                        "chaos seed {seed}: virtual clock stalled (F-CLOCK-STALL), attempt {attempt}; repeating"
-                    );
-                    attempt += 1;
-                    continue;
-                }
-                std::panic::resume_unwind(e);
-            }
-        }
-    };
+    let r = chaos::scenario(&cfg).run_in_proc();
     if r.passed() {
         return Ok(());
     }
@@ -86,20 +61,16 @@ macro_rules! seeds {
 seeds! {
     #[ignore = "finding F-UNPOWERED (intermittent for this seed): slot stays unpowered / run paused after the faults ended; see report"]
     chaos_seed_01 => 1;
-    #[ignore = "finding F-CLOCK-STALL: for this seed the virtual clock stops advancing (a script thread counted as running while parked in a HAL call), every attempt; see report"]
     chaos_seed_02 => 2;
-    #[ignore = "finding F-CLOCK-STALL: for this seed the virtual clock stops advancing (a script thread counted as running while parked in a HAL call), every attempt; see report"]
     chaos_seed_03 => 3;
     chaos_seed_04 => 4;
     chaos_seed_05 => 5;
     #[ignore = "finding F-UNPOWERED: slot stays unpowered / run paused after the faults ended (no recovery, even 35+ min later); see report"]
     chaos_seed_06 => 6;
-    #[ignore = "finding F-CLOCK-STALL: for this seed the virtual clock stops advancing (a script thread counted as running while parked in a HAL call), every attempt; see report"]
     chaos_seed_07 => 7;
     #[ignore = "finding F-UNPOWERED: slot stays unpowered / run paused after the faults ended (no recovery, even 35+ min later); see report"]
     chaos_seed_08 => 8;
     chaos_seed_09 => 9;
-    #[ignore = "finding F-CLOCK-STALL: for this seed the virtual clock stops advancing (a script thread counted as running while parked in a HAL call), every attempt; see report"]
     chaos_seed_10 => 10;
 }
 

@@ -337,22 +337,18 @@ scenarios! {
 
     // B7: a slow bus: every transfer takes 50 ms extra for 2 minutes. The
     // cycle is delayed, never overlapped; pumps stop on time (V3).
-    #[ignore = "finding F-SLOW / F-CLOCK-STALL (flaky): the virtual clock sometimes stalls under a slow bus"]
     b7_slow_bus_50_ms => recovers(
         outage_noise(faulty("b7-slow-50ms", eng(FaultKind::Slow { delay: secs(0.05) }), 2.0)),
         2.0);
 
-    // With 0.2 s (and more) extra per transfer the in-process run no longer
-    // makes progress: virtual time stalls until the clock's 60 s quiesce
-    // timeout, over and over (the process is not busy: ~1 s CPU in 100 s).
-    // Either a real stall of the HAL / coordinator under a slow bus or a
-    // virtual-clock participant that blocks outside the clock: to be triaged.
-    #[ignore = "finding F-SLOW: a bus that is 0.2 s slower per transfer stalls the in-process simulation (virtual time does not advance; > 100 s wall per 5 virtual minutes)"]
+    // 0.2 s and 1.5 s extra per transfer. (These used to stall the virtual
+    // clock, F-CLOCK-STALL: the adapters' step lock was a plain mutex held
+    // across HAL calls that wait on virtual time.)
     b7_slow_bus_200_ms => recovers_within(
         outage_noise(faulty("b7-slow-200ms", eng(FaultKind::Slow { delay: secs(0.2) }), 2.0)),
         2.0, 5.0);
 
-    #[ignore = "finding F-SLOW (see b7_slow_bus_200_ms): 1.5 s per transfer"]
+    #[ignore = "finding F-SLOW-V3: with 1.5 s per transfer, pump stops (themselves a transfer) land 1-1.7 s after the commanded end (V3); no longer a clock stall"]
     b7_slow_bus_1_5_s => recovers_within(
         outage_noise(faulty("b7-slow-1.5s", eng(FaultKind::Slow { delay: secs(1.5) }), 2.0)).waive(Inv::V2),
         2.0, 5.0);
@@ -361,7 +357,6 @@ scenarios! {
     // a minute; or until cleared. Beyond 5 s the HAL stops the watchdog and
     // the reactors lose power (T1 with the power model): everything comes
     // back after the slot's re-probe.
-    #[ignore = "finding F-CLOCK-STALL (flaky): the virtual clock sometimes stalls"]
     b7_hang_4_s => recovers_within(
         outage_noise(faulty_long("b7-hang-4s", Fault::Hang { timeout: Some(secs(4.0)) }, 1.0)).waive(Inv::V2),
         1.0, 12.0);
