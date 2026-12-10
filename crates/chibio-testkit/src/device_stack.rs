@@ -628,8 +628,16 @@ impl StackDeviceRig {
     /// processes rejoin and re-apply is `recovered-v10`.
     fn check_power_lost(&mut self) -> Result<(), String> {
         let Some(sig) = &self.signal else { return Err("no HAL signal in this scenario".into()) };
-        let (want, kill) = (sig.epochs.clone(), sig.sig == Sig::Kill);
+        let (want, kill, old_pid) = (sig.epochs.clone(), sig.sig == Sig::Kill, sig.hal_pid);
         let ready = |s: &mut Self| {
+            if kill {
+                // The supervisor reports the new HAL's pid only a moment
+                // after that HAL answers; `observe` asks it.
+                s.observe();
+                if s.stack().is_ok_and(|st| st.pid(Process::Hal) == old_pid) {
+                    return false;
+                }
+            }
             let e = s.epochs();
             let st = match s.stack() {
                 Ok(st) => st,
@@ -646,8 +654,6 @@ impl StackDeviceRig {
             };
             return Err(format!("{e}; boot_epoch before {want:?}, now {:?}; states {states:?}", self.epochs()));
         }
-        // `observe` refreshes the pid table from the supervisor.
-        self.observe();
         let Some(sig) = &self.signal else { return Err("no HAL signal in this scenario".into()) };
         let after = self.epochs();
         let pid_now = self.stack()?.pid(Process::Hal);
