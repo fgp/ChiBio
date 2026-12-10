@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
+jobs:
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: clippy
+      # No `cargo fmt --check`: the tree is not rustfmt-clean (yet).
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+      - name: Build binaries
+        run: cargo build --workspace --bins
+      - name: Unit and integration tests (without the slow full-stack kill tests)
+        # chibio-supervisor's tests/full_stack.rs (~100 s: kill -9 of the HAL,
+        # reactors and supervisor, restarts) is skipped; the simulation smoke
+        # test below covers the supervisor start-up path.
+        run: |
+          cargo test --workspace --exclude chibio-supervisor
+          cargo test -p chibio-supervisor --lib --bins
+      - name: Simulation smoke test
+        run: scripts/ci/sim-smoke.sh
