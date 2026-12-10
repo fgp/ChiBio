@@ -1133,7 +1133,7 @@ stays jammed with no channel selected even after a reset. Causes:
 | Cause | Error | What ends it |
 |---|---|---|
 | The power is cut (watchdog not toggled) | `EBUSY`, at first `ETIMEDOUT` | toggling again |
-| The kernel's I2C driver has crashed | `ETIMEDOUT` while powered, `EBUSY` while not | reloading the driver (tried only with a healthy one), else a reboot |
+| The kernel's I2C driver has crashed | `ETIMEDOUT` while powered, `EBUSY` while not | reloading the driver |
 | A fault on the BeagleBone's side of the multiplexer | either | a repair |
 | A jammed slot on a control board without the RESET line (V1.1) | either | freeing the slot |
 

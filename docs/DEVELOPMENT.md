@@ -100,15 +100,21 @@ destinations outside `/root/chibio`.
 ```sh
 deploy/device-test.sh -p chibio-api                 # cross-build test binaries, copy, run
 deploy/device-test.sh -p chibio-hal -- fake_bus     # pass a filter to the test binaries
-CHIBIO_TEST_WRAP="flock -w 600 /tmp/chibio-hw.lock" deploy/device-test.sh -p chibio-hal -- --ignored
+deploy/device-test.sh -p chibio-hal --test hw_driver_reload -- --ignored   # a hardware test
 ```
-Test binaries go to `/root/chibio/dev/<branch>/tests/`. Pure tests
+Test binaries go to `/root/chibio/dev/<branch>/tests/` without debug symbols,
+one at a time, and are deleted after their run: **the device has very little
+disk space**. Pure tests
 (FakeBus, serde, logic) need no lock. **Anything that touches I2C or GPIO
 must hold the hardware lock** (`flock /tmp/chibio-hw.lock …`), needs the
 legacy service stopped (`systemctl stop chibio-legacy`), and — because the reactors
 are only powered while the watchdog GPIO toggles — must run with the HAL's
 watchdog (or an equivalent toggler) active. Hardware tests should be
 `#[ignore]`d by default so a plain `cargo test` never touches the bus.
+
+**After an upgrade of the device's OS** run `hw_driver_reload`: it checks that
+the HAL can still reload the kernel's I2C driver (docs/hal.md 7.6), with
+another program having the bus open. Stop the HAL first.
 
 Heating tests: see CLAUDE.md.
 
