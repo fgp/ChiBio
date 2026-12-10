@@ -1,6 +1,17 @@
 //! `FakeBus`: an in-memory I2C bus with the multiplexer and register-level
 //! chip models of up to eight reactors, a transfer trace, and fault injection
-//! (NACKs, timeouts, wrong read values, slot jams, a global jam).
+//! (NACKs, timeouts, wrong read values, slot jams, a global jam, misrouted
+//! transfers, writes that take effect although the call fails).
+//!
+//! This is test-support code only: nothing here is used by the production
+//! `RealBackend` path (it is generic over [`crate::i2c::I2cBus`]). Faults the
+//! kernel/`strace` cannot produce on the device (a *wrong* channel answering,
+//! a half-applied register write) are produced here
+//! (docs/FAULT-TEST-PLAN.md §3.1 B5, §3.4 A2, §4.2).
+//!
+//! "Fail after N of 4 register writes" is
+//! `inject_after(Match::addr(0x60).writes(), N, count, Fail(..))`: the first
+//! `N` matching writes land on the chip, the rest fail.
 //!
 //! The chip models follow `tools/legacy_harness/fakes.py` (the models that
 //! produced the golden traces), so the same setups give the same register
@@ -425,6 +436,15 @@ pub enum FaultAction {
     ReadValue(u16),
     /// A write is acknowledged but has no effect (legacy "write dropped").
     Drop,
+    /// The transfer takes effect on the chip, but the call fails with this
+    /// error (a lost ack: partial write, A2). For a read the value is
+    /// discarded.
+    AppliedButFail(I2cError),
+    /// The multiplexer (verifiably) selected the right channel, but the
+    /// transfer is served by the reactor in this other slot, or by nothing
+    /// (`None`: it NACKs) — a wrong/no channel (B5). Only for transfers to
+    /// chips, not to the multiplexer.
+    Misroute(Option<Slot>),
 }
 
 struct Fault {
@@ -524,6 +544,11 @@ impl FakeBus {
         self.state().faults.push(Fault { matcher, skip, remaining: count, action });
     }
 
+    /// Removes every injected fault (the jam flags are separate).
+    pub fn clear_faults(&self) {
+        self.state().faults.clear();
+    }
+
     pub fn set_jam(&self, slot: Slot, jams: bool) {
         let mut s = self.state();
         if jams {
@@ -567,6 +592,37 @@ impl FakeBus {
 }
 
 impl FakeState {
+    /// The normal model: the multiplexer, or the chips of the selected
+    /// reactor (`route`: `Some(target)` overrides the routing, `Some(None)`
+    /// = nothing answers).
+    fn serve(&mut self, addr: u8, op: I2cOp, route: Option<Option<Slot>>) -> Result<u16, I2cError> {
+        if addr == MUX_ADDR {
+            return match op {
+                I2cOp::WriteByteData(_, m) => {
+                    self.mux = m;
+                    if self.jam_slots.iter().any(|j| m & j.mux_mask() != 0) {
+                        self.stuck = true;
+                    }
+                    Ok(0)
+                }
+                I2cOp::ReadByte => Ok(u16::from(self.mux)),
+                _ => Err(I2cError::Nack("fake mux: unsupported op".into())),
+            };
+        }
+        let mux = self.mux;
+        let sel: Vec<usize> = match route {
+            Some(Some(to)) => vec![to.index()],
+            Some(None) => Vec::new(),
+            None => (0..8).filter(|i| mux & (1 << i) != 0).collect(),
+        };
+        let sel: Vec<usize> = sel.into_iter().filter(|i| self.reactors[*i].is_some()).collect();
+        match sel.as_slice() {
+            [] => Err(I2cError::Nack(format!("fake: no reactor selected for 0x{addr:02x}"))),
+            [i] => self.reactors[*i].as_mut().expect("checked").exec(addr, op),
+            _ => Err(I2cError::Other("fake: several reactors selected (collision)".into())),
+        }
+    }
+
     fn selected_slot(&self) -> Option<Slot> {
         if self.mux.count_ones() == 1 { Slot::from_index(self.mux.trailing_zeros() as usize) } else { None }
     }
@@ -628,29 +684,9 @@ impl I2cBus for FakeBus {
             Some(FaultAction::Fail(e)) => Err(e),
             Some(FaultAction::ReadValue(v)) => Ok(v),
             Some(FaultAction::Drop) => Ok(0),
-            None if addr == MUX_ADDR => match op {
-                I2cOp::WriteByteData(_, m) => {
-                    s.mux = m;
-                    if s.jam_slots.iter().any(|j| m & j.mux_mask() != 0) {
-                        s.stuck = true;
-                    }
-                    Ok(0)
-                }
-                I2cOp::ReadByte => Ok(u16::from(s.mux)),
-                _ => Err(I2cError::Nack("fake mux: unsupported op".into())),
-            },
-            None => {
-                let mux = s.mux;
-                let sel: Vec<usize> = (0..8).filter(|i| mux & (1 << i) != 0 && s.reactors[*i].is_some()).collect();
-                match sel.as_slice() {
-                    [] => Err(I2cError::Nack(format!("fake: no reactor selected for 0x{addr:02x}"))),
-                    [i] => {
-                        let i = *i;
-                        s.reactors[i].as_mut().expect("checked").exec(addr, op)
-                    }
-                    _ => Err(I2cError::Other("fake: several reactors selected (collision)".into())),
-                }
-            }
+            Some(FaultAction::AppliedButFail(e)) => s.serve(addr, op, None).and(Err(e)),
+            Some(FaultAction::Misroute(to)) if addr != MUX_ADDR => s.serve(addr, op, Some(to)),
+            Some(FaultAction::Misroute(_)) | None => s.serve(addr, op, None),
         };
         let value = *result.as_ref().unwrap_or(&attempted);
         let value = if matches!(op, I2cOp::WriteByteData(..)) { attempted } else { value };
