@@ -495,3 +495,11 @@ moisture-induced reactor crashes: o-rings, disconnecting the top level
 ring, lower humidity; per upstream this removes most triggers. See
 docs/research/FORK-ROBUSTNESS.md. (Fork robustness research §6,
 2026-12-09.)
+
+## Accepted limitation: a lying IR thermometer
+If the IR thermometer reads too low (stuck, offset, or an implausible low
+value), the thermostat heats at full duty and the HAL's 36 °C cut-off never
+trips, because it only acts on readings above the cut-off. Legacy behaves the
+same. Possible checks (stuck-reading detection, a limit on the internal
+thermometer) were considered and dropped: not adding new failure cases is
+more important here. (User decision, 2026-12-10; fault tests W1.)

@@ -617,23 +617,6 @@ scenarios! {
 // ---------------------------------------------------------------------------
 
 scenarios! {
-    // W1: a stuck, low-reading IR sensor makes the thermostat heat fully; the
-    // HAL's interlock only counts good reads above the cut-off, which never
-    // come. The true temperature must not exceed the cut-off + 1 (V1).
-    #[ignore = "finding W1: a low-reading/stuck IR sensor (20 C) makes the thermostat heat for ever; nothing bounds the true temperature"]
-    w1_ir_stuck_low_heats_without_bound => std_set("w1-ir-fixed-20")
-        .at(mins(AT), inject(sensor(TempSensor::Ir, Sf::Fixed { value: 20.0 }), for_(mins(90.0))))
-        .at(mins(AT), always(truth_temp_between(0.0, 36.5)))
-        .run_for(mins(AT + 90.0 + 10.0))
-        .waive(Inv::V10);
-
-    #[ignore = "finding W1: an IR sensor reading 8 C low makes the thermostat drive the vial 8 C above its target"]
-    w1_ir_offset_minus_8_overheats => std_set("w1-ir-offset-8")
-        .at(mins(AT), inject(sensor(TempSensor::Ir, Sf::Offset { delta: -8.0 }), for_(mins(90.0))))
-        .at(mins(AT), always(truth_temp_between(0.0, 35.0)))
-        .run_for(mins(AT + 90.0 + 10.0))
-        .waive(Inv::V10);
-
     // W2: read_temperatures() fails as a whole (every sensor) for 100 s: the
     // thermostat must survive (the plan: it calls it without `try`).
     #[ignore = "finding W2: thermostat calls read_temperatures() without try; three failed runs (device Faulted for 100 s) leave it Failed for good"]
