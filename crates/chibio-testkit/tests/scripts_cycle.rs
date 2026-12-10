@@ -29,7 +29,6 @@ use chibio_testkit::*;
 #[derive(Clone, Debug)]
 struct Snap {
     t: f64,
-    od_true: f64,
     volume: f64,
     outputs: Vec<(Output, f64)>,
     pumps: [PumpDrive; 4],
@@ -131,7 +130,7 @@ impl Tap {
                     .filter(|e| e.meta.name.as_str().starts_with("cycle.") || e.meta.name.as_str().starts_with("pump"))
                     .map(|e| (e.meta.name.to_string(), e.value.clone()))
                     .collect();
-                snaps.push(Snap { t, od_true: tr.od, volume: tr.volume_ml, outputs: tr.outputs.clone(), pumps: tr.pumps, vars });
+                snaps.push(Snap { t, volume: tr.volume_ml, outputs: tr.outputs.clone(), pumps: tr.pumps, vars });
             }
             true
         })
