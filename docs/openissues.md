@@ -530,12 +530,6 @@ gain should be about 65–75 °C per unit duty, with a matching time constant.
 its bus stays `Degraded` for 5 s where the real backend uses 60 s
 (`BusConfig::degraded_for`). (Documentation clean-up, 2026-12-10.)
 
-### Load-dependent test failures
-Under heavy host load (load ≈ 18), hal-core's `faults_scan` and
-`jam_escalation…` failed on timing assertions. They pass when run alone.
-Not analysed.
-(Existing entry, 2026-12-10.)
-
 ## Other
 
 ### Small things

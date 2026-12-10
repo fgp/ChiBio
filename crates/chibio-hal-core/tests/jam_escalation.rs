@@ -95,7 +95,7 @@ fn jam_with_uv_on_emergency_off_succeeds_no_power_cycle() {
     assert!(detail.contains("emergency off confirmed"), "{detail}");
     // No power cycle: the watchdog keeps toggling, M1 is not re-initialised.
     std::thread::sleep(ms(800));
-    assert!(last_kick(&r).elapsed() < ms(100));
+    assert!(eventually(ms(1000), || last_kick(&r).elapsed() < ms(100)));
     assert_eq!(r.w().wd_power_losses, 0);
     assert_eq!(r.hal.reactor(&id(ID1)).info().unwrap().boot_epoch, 1);
 }
@@ -158,8 +158,9 @@ fn jam_with_heater_on_and_failed_emergency_off_power_cycles_all_reactors() {
         0.0,
         "heater off after the power cycle"
     );
+    // (Right after the power cycle a call may still be `Unavailable`.)
+    assert!(eventually(ms(1000), || rx1.read_temperatures().is_ok()));
     assert_eq!(rx1.info().unwrap().state, ReactorState::Ready);
-    rx1.read_temperatures().unwrap();
     // The re-init scan after the watchdog resumed probed the jammed slot
     // too: it is still quarantined, with the normal back-off.
     assert!(

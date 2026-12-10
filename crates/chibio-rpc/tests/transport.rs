@@ -105,21 +105,21 @@ fn deadline_expiry_is_timeout_and_actuator_work_completes() {
     let _srv = h.start_hal(&hal);
     let client = HalClient::with_runtime(h.hal_path(), h.rt.handle());
     let fast = client.with_deadline(Duration::from_millis(150));
-    hal.beh.set_delay(Duration::from_millis(600));
+    hal.beh.set_delay(Duration::from_secs(3));
 
     // a read
     let t = Instant::now();
     let err = fast.reactor(&m0()).info().unwrap_err();
     assert!(matches!(err, HalError::Timeout { .. }), "{err:?}");
-    assert!(t.elapsed() < Duration::from_millis(500), "{:?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_millis(2500), "{:?}", t.elapsed());
 
     // an actuator call: the client times out, the HAL operation still completes
     let t = Instant::now();
     let err = fast.reactor(&m0()).set_outputs(LeaseId(1), &[OutputLevel::new(Output::Stir, 0.5)], None).unwrap_err();
     assert!(matches!(err, HalError::Timeout { .. }), "{err:?}");
-    assert!(t.elapsed() < Duration::from_millis(500));
+    assert!(t.elapsed() < Duration::from_millis(2500));
     let start = Instant::now();
-    while hal.beh.finished.load(Ordering::SeqCst) < 2 && start.elapsed() < Duration::from_secs(3) {
+    while hal.beh.finished.load(Ordering::SeqCst) < 2 && start.elapsed() < Duration::from_secs(20) {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(hal.beh.finished.load(Ordering::SeqCst), 2, "work was abandoned");
@@ -156,7 +156,7 @@ fn nothing_listening_is_unavailable() {
     let stale = sock_stale(&h.control_path());
     let sc = SupervisorClient::with_runtime(stale, h.rt.handle());
     assert!(matches!(sc.health().unwrap_err(), ControlError::Unavailable { .. }));
-    assert!(t.elapsed() < Duration::from_secs(1));
+    assert!(t.elapsed() < Duration::from_secs(5));
 }
 
 /// Leaves a socket file with no listener behind.
@@ -173,7 +173,7 @@ fn server_dies_mid_call() {
     let srv = h.start_hal(&hal);
     let client = HalClient::with_runtime(h.hal_path(), h.rt.handle());
     assert!(client.health().is_ok());
-    hal.beh.set_delay(Duration::from_secs(2));
+    hal.beh.set_delay(Duration::from_secs(5));
 
     let c2 = client.clone();
     let t = Instant::now();
@@ -184,7 +184,7 @@ fn server_dies_mid_call() {
     srv.shutdown();
     let err = caller.join().unwrap().unwrap_err();
     assert!(matches!(err, HalError::Unavailable { .. }), "{err:?}");
-    assert!(t.elapsed() < Duration::from_millis(1500), "{:?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
     assert!(!h.hal_path().exists(), "socket file should be removed on shutdown");
 }
 
@@ -309,7 +309,7 @@ fn calls_are_served_in_parallel() {
         t.join().unwrap();
     }
     // 16 x 200 ms in parallel, not in sequence
-    assert!(t.elapsed() < Duration::from_millis(1200), "{:?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
 }
 
 #[test]

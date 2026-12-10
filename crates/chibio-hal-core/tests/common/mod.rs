@@ -475,7 +475,10 @@ pub fn rig(reactors: Vec<(Slot, MockReactor)>) -> Rig {
 }
 
 /// Polls `f` every 5 ms until it is true or `timeout` passes.
+/// Whether `f` becomes true. `timeout` is what to expect; a loaded machine
+/// gets at least 15 s, which costs time only if the test fails.
 pub fn eventually(timeout: Duration, mut f: impl FnMut() -> bool) -> bool {
+    let timeout = timeout.max(Duration::from_secs(15));
     let t0 = Instant::now();
     loop {
         if f() {

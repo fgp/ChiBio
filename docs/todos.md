@@ -582,22 +582,9 @@ times and run in milliseconds. Calls from the test thread need a `Hold` or
 (Timing review section 5.2 item 1, 2026-12-09.)
 
 ### Remaining real-time assertions in tests
-Still present and load-dependent:
-- `chibio-hal-core/tests/jam_escalation.rs:100`, `faults_scan.rs:423`:
-  "last watchdog toggle less than 100 ms ago" with a 40 ms period;
-  `faults_scan.rs:350`: 20 reads within 300 ms; `faults_scan.rs` back-off
-  test: "exactly two probes" in a fixed window.
-- `eventually` budgets of 100-1000 ms in about 20 places in
-  `chibio-hal-core/tests`; they cost time only on failure: use 10 s, or one
-  constant scaled by an environment variable.
-- Negative assertions on real time ("no power cycle within 800 ms") pass
-  vacuously on a slow machine; keep them only on the virtual clock.
-- `chibio-rpc/tests/latency.rs:104`: median < 20 ms gates the suite; it is
-  a benchmark: mark it `#[ignore]`.
-- `chibio-rpc/tests/transport.rs:114,120,159,187,312`: upper bounds of
-  0.5-1.5 s; assert the error kind or "before 5 x deadline".
-- `chibio-control/src/runtime/tests/failures.rs:246`: "failed within
-  2.5 s" on the system clock.
+- Negative assertions on real time ("no power cycle within 800 ms",
+  `chibio-hal-core/tests`) pass vacuously on a slow machine; keep them only
+  on the virtual clock.
 - `chibio-supervisor/tests/full_stack.rs:187-194`: real processes with
   `--ping-interval 1 --max-poll-failures 5` and direct `.unwrap()` on RPCs;
   use the defaults (or 2 s / 15), wrap calls in `wait_for`, and run this
@@ -615,9 +602,8 @@ Rules: assert order and lower bounds, not durations; wait for the effect
 * `crates/chibio-hal/src/fake.rs` (717 lines) is a public module of the
   library, so it is compiled into the device binaries
   (`crates/chibio-hal/src/lib.rs:17`): gate it behind a feature.
-* `crates/chibio-rpc/tests/latency.rs` (wall-clock assertions) and
-  `crates/chibio-supervisor/tests/full_stack.rs` (real processes, real
-  time) are the first to fail on a loaded machine; the `chibio-control`
+* `crates/chibio-supervisor/tests/full_stack.rs` (real processes, real
+  time) is the first to fail on a loaded machine; the `chibio-control`
   tests take about 4 min, most of which could run on the virtual clock.
 (Independent review §6, 2026-12-09.)
 

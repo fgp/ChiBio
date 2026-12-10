@@ -600,7 +600,8 @@ fn cy5_a_long_pump_out_delays_the_next_cycle_instead_of_overlapping_it() {
         // The cycle measured at `t` pumps out for 63 s * p2 right after it (flush cycles: 0.25).
         let pump_out = samples[i].p2().abs() * 63.0;
         let min = (5.8 + pump_out + 0.5).max(58.0);
-        assert!(*d >= min - 1.0 && *d <= min + 22.0, "interval {i}: {d:.1} s, expected >= {min:.1} (measure 5.8 s + pump-out {pump_out:.1} s + 0.5 s), 5 s tick grid");
+        // Then 20 s of mixing, and the next tick of the 5 s grid.
+        assert!(*d >= min - 1.0 && *d <= min + 20.0 + 5.0 + 1.0, "interval {i}: {d:.1} s, expected >= {min:.1} (measure 5.8 s + pump-out {pump_out:.1} s + 0.5 s), 5 s tick grid");
     }
     assert!(iv.iter().any(|d| *d >= 70.0), "the pump-out of 63 s delayed cycles: {iv:?}");
     // No overlap: the stirrer is never on while pump 2 runs, a measurement never during a pump-out (V4 + this).
@@ -617,7 +618,8 @@ fn cy5_a_long_pump_out_delays_the_next_cycle_instead_of_overlapping_it() {
     let w = tap.logs("warn", "delayed");
     let uniq: std::collections::BTreeSet<&String> = w.iter().map(|(_, m)| m).collect();
     assert_eq!(w.len(), uniq.len(), "one warning per delayed cycle: {w:?}");
-    assert!(w.len() >= iv.len().saturating_sub(1), "a warning for each delayed cycle: {} for {} intervals", w.len(), iv.len());
+    let delayed = iv.iter().filter(|d| **d >= 70.0).count();
+    assert!(w.len() >= delayed, "a warning for each delayed cycle: {} for {iv:?}", w.len());
 }
 
 #[test]

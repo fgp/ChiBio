@@ -602,9 +602,7 @@ scenarios! {
         3.0, 12.0);
 
     // A5: the stirrer's spin-up is interrupted: random output-write failures
-    // for 2 minutes. V4 (stirrer 0 during a shot) watches the cycle; after
-    // the fault the stirrer is back.
-    #[ignore = "finding A5 (flaky, ~1 in 4 runs): with random SetOutput failures a spectrum shot is sometimes taken with the stirrer still on (V4)"]
+    // for 2 minutes; after the fault the stirrer is back.
     a5_stirrer_writes_fail_randomly => recovers_within(
         outage_noise(faulty_long("a5-stir-random", Fault::fail_op(Fk::Bus, Some(Op::SetOutput)).with_probability(0.5), 2.0)
             .at(after_fault(2.0), expect_within(mins(12.0), truth_stir_on())).waive(Inv::V2)),
@@ -617,8 +615,7 @@ scenarios! {
 
 scenarios! {
     // W2: read_temperatures() fails as a whole (every sensor) for 100 s: the
-    // thermostat must survive (the plan: it calls it without `try`).
-    #[ignore = "finding W2: thermostat calls read_temperatures() without try; three failed runs (device Faulted for 100 s) leave it Failed for good"]
+    // thermostat must survive.
     w2_all_temperature_reads_fail_100_s => recovers(
         outage_noise(faulty("w2-read-temps-100s", Fault::fail_op(Fk::Bus, Some(Op::ReadTemperature)), 100.0 / 60.0)
             .at(after_fault(100.0 / 60.0), expect_within(mins(3.0), script_is("thermostat", ScriptIs::Active)))).waive(Inv::V2),

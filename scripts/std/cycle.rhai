@@ -504,6 +504,9 @@ fn start_cycle(t) {
 }
 
 fn handle_settled(ev) {
+    // After a pause or an outage, the tick may start a new cycle before the
+    // interrupted one's handle_settled runs: that one is out of date.
+    if ev.now < state.start_t + SETTLE_S - 0.5 { return; }
     let n = state.started;
     let od = 0.0;
     try {

@@ -1080,7 +1080,7 @@ old continuation arrives. The remaining cases are the script's:
 
 | Case | Guard used by the standard scripts |
 |---|---|
-| A continuation arrives late (after a pause or a restart) and the script has moved on | number the sequence in `state` and check it: `handle_pumped_out` restores the stirrer only if `state.started == persist.cycles`, i.e. no newer cycle has started settling |
+| A continuation arrives late (after a pause or a restart) and the script has moved on | number the sequence in `state` and check it: `handle_pumped_out` restores the stirrer only if `state.started == persist.cycles`, i.e. no newer cycle has started settling. A cycle that was interrupted keeps its number, so `handle_settled` checks the time instead: it returns if the latest cycle started less than `SETTLE_S` ago |
 | A continuation never arrives (a step failed, a completion was lost in a restart) | record in `state` when the sequence is expected to be over (`state.cycle_ended`, with a bound on each step plus slack) and let the periodic tick start over once that time has passed |
 | A step fails half-way | catch what can fail (`try { measure } catch`), put the outputs into a sane state, mark the sequence as ended and return normally, so that these writes apply |
 | The first tick after a pause carries an old due time | decide on `ev.now`, not `ev.scheduled` (`handle_tick`) |

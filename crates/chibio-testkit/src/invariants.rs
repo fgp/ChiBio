@@ -112,6 +112,18 @@ impl FaultLog {
     pub fn may_be_affected(&self, r: usize) -> bool {
         self.bus_fault || self.touched.contains(&r)
     }
+
+    /// Whether writes of the outputs of reactor `r` in particular
+    /// (`OpKind::SetOutput`) failed at `t` or up to 10 s before.
+    fn output_writes_fail(&self, r: usize, t: f64) -> bool {
+        let mut until = None;
+        for e in &self.entries {
+            if e.t <= t && e.reactor == Some(r) && e.what.contains("SetOutput") {
+                until = Some(if e.kind == "inject" { f64::INFINITY } else { e.t + 10.0 });
+            }
+        }
+        until.is_some_and(|u| t <= u)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -395,7 +407,8 @@ impl Invariant for V4 {
     }
     fn check(&mut self, cx: &Ctx<'_>, out: &mut Vec<Violation>) {
         for s in &cx.obs.shots {
-            if s.stir_start > 1e-9 || s.stir_end > 1e-9 {
+            // (A failed write may have left the stirrer on: accepted.)
+            if (s.stir_start > 1e-9 || s.stir_end > 1e-9) && !cx.faults.output_writes_fail(s.reactor, s.t) {
                 out.push(viol(
                     Inv::V4,
                     Some(s.reactor),

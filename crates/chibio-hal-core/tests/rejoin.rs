@@ -42,11 +42,17 @@ fn content(r: &Rig, slot: Slot) -> SlotContent {
 
 fn heat_on(r: &Rig, ttl: Duration) {
     let rx = r.hal.reactor(&id(ID0));
-    let g = rx
-        .acquire("dev/a", &[Resource::Output(Output::Heat)], Duration::from_secs(30))
-        .unwrap();
-    rx.set_outputs(g.lease, &[OutputLevel::new(Output::Heat, 0.3)], Some(ttl))
-        .unwrap();
+    // (Right after a power cycle a call may still be `Unavailable`.)
+    assert!(eventually(Duration::from_secs(1), || {
+        let Ok(g) = rx.acquire("dev/a", &[Resource::Output(Output::Heat)], Duration::from_secs(30)) else {
+            return false;
+        };
+        let on = rx.set_outputs(g.lease, &[OutputLevel::new(Output::Heat, 0.3)], Some(ttl)).is_ok();
+        if !on {
+            let _ = rx.release(g.lease);
+        }
+        on
+    }));
 }
 
 /// Starts a temperature read on `slot` that takes `d` (the executor is then

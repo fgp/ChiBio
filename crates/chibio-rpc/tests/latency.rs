@@ -1,8 +1,8 @@
 //! Latency micro-benchmark of a call over the Unix socket (blocking facade,
 //! fake implementation). Prints a table; asserts only a very generous bound.
 //!
-//!   cargo test -p chibio-rpc --release --test latency -- --nocapture
-//!   deploy/device-test.sh -p chibio-rpc --release --test latency -- --nocapture
+//!   cargo test -p chibio-rpc --release --test latency -- --ignored --nocapture
+//!   deploy/device-test.sh -p chibio-rpc --release --test latency -- --ignored --nocapture
 //!
 
 mod common;
@@ -41,6 +41,7 @@ fn bench(name: &str, n: usize, mut f: impl FnMut()) -> Duration {
 }
 
 #[test]
+#[ignore = "benchmark"]
 fn call_latency() {
     let h = Harness::new();
     let hal = FakeHal::new();

@@ -679,7 +679,7 @@ impl RawAdapters {
     /// 0, so the PWM loop and the output reconciliation leave it alone; the
     /// believed state is set to "stopped / 0" accordingly (the action replaces
     /// whatever ran). Fails with the HAL's error, `NotLeased` if no lease of
-    /// `owner` covers the resource yet, or `InvalidArgument` for an unhealthy
+    /// `owner` covers the resource and none can be taken, or `InvalidArgument` for an unhealthy
     /// owner.
     pub fn start_action(
         &self,
@@ -699,14 +699,23 @@ impl RawAdapters {
             TimedAction::Pulse { output, .. } => Resource::Output(*output),
         };
         let mut st = self.lock_st();
-        let Some(id) = st
-            .leases
-            .iter()
-            .find(|l| &l.owner == owner && l.resources.contains(&resource))
-            .map(|l| l.id)
-        else {
+        let find = |st: &State| {
+            st.leases
+                .iter()
+                .find(|l| &l.owner == owner && l.resources.contains(&resource))
+                .map(|l| l.id)
+        };
+        let mut lease = find(&st);
+        if lease.is_none() {
+            // A script that was only just switched on: its first handler can
+            // run before the adapter thread has taken the lease.
+            self.reconcile(&mut st, self.clock.now(), &mut false);
+            self.publish(&st);
+            lease = find(&st);
+        }
+        let Some(id) = lease else {
             return Err(HalError::InvalidArgument {
-                message: format!("no lease of {owner} covers {resource} yet"),
+                message: format!("no lease of {owner} covers {resource}"),
             });
         };
         let r = match action {
