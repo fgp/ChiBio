@@ -456,6 +456,9 @@ fn wait_events_times_out_empty() {
     let rx = v.rx();
     let rx2 = rx.clone();
     let h = std::thread::spawn(move || rx2.wait_events(0, Duration::from_secs(2)));
+    // Let the waiter take its deadline before virtual time moves: if the
+    // thread started after `v.run`, its deadline would be 2 s past that.
+    std::thread::sleep(ms(200));
     v.run(ms(1500));
     std::thread::sleep(ms(100));
     assert!(!h.is_finished());
