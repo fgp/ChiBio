@@ -1,0 +1,206 @@
+{
+  "schema": "chibio-legacy-golden/1",
+  "fixture": "temperature",
+  "description": "MeasureTemp traces for the three thermometers.",
+  "legacy_source": {"file": "app.py", "last_commit": "fbf29be825e78442894e1294be506e2b1986ddac"},
+  "cases": [
+    {
+      "name": "internal_25.0C",
+      "description": "MeasureTemp('Internal'): readU16(0x05, little_endian=0) on the MCP9808 then the legacy decode float(int(bin(raw)[6:],2))/16. The *modelled register* is the physical value for 25.0 degC; compare decoded_c to see what the legacy decode actually returns.",
+      "setup": {"true_temperature_c": 25.0},
+      "call": "MeasureTemp('M0','Internal')",
+      "returns": {"decoded_c": 25.0, "previous_c": 0.0},
+      "trace": [
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
+        {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},
+        {"op": "read16", "addr": 24, "reg": 5, "value": 49552, "slot": "M0", "le": false},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null}
+      ],
+      "registers_after": {
+        "pca9685_0x60": {"0x00": 0, "0x04": 230, "0xFD": 0, "0xFE": 3},
+        "pca9685_0x61": {"0x00": 0, "0x04": 230, "0xFD": 0},
+        "dac_0x48_writes": [[0, 0]]
+      }
+    },
+    {
+      "name": "internal_37.5C",
+      "description": "MeasureTemp('Internal'): readU16(0x05, little_endian=0) on the MCP9808 then the legacy decode float(int(bin(raw)[6:],2))/16. The *modelled register* is the physical value for 37.5 degC; compare decoded_c to see what the legacy decode actually returns.",
+      "setup": {"true_temperature_c": 37.5},
+      "call": "MeasureTemp('M0','Internal')",
+      "returns": {"decoded_c": 37.5, "previous_c": 0.0},
+      "trace": [
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
+        {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},
+        {"op": "read16", "addr": 24, "reg": 5, "value": 49752, "slot": "M0", "le": false},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null}
+      ],
+      "registers_after": {
+        "pca9685_0x60": {"0x00": 0, "0x04": 230, "0xFD": 0, "0xFE": 3},
+        "pca9685_0x61": {"0x00": 0, "0x04": 230, "0xFD": 0},
+        "dac_0x48_writes": [[0, 0]]
+      }
+    },
+    {
+      "name": "internal_0.0625C",
+      "description": "MeasureTemp('Internal'): readU16(0x05, little_endian=0) on the MCP9808 then the legacy decode float(int(bin(raw)[6:],2))/16. The *modelled register* is the physical value for 0.0625 degC; compare decoded_c to see what the legacy decode actually returns.",
+      "setup": {"true_temperature_c": 0.0625},
+      "call": "MeasureTemp('M0','Internal')",
+      "returns": {"decoded_c": 0.0625, "previous_c": 0.0},
+      "trace": [
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
+        {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},
+        {"op": "read16", "addr": 24, "reg": 5, "value": 49153, "slot": "M0", "le": false},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null}
+      ],
+      "registers_after": {
+        "pca9685_0x60": {"0x00": 0, "0x04": 230, "0xFD": 0, "0xFE": 3},
+        "pca9685_0x61": {"0x00": 0, "0x04": 230, "0xFD": 0},
+        "dac_0x48_writes": [[0, 0]]
+      }
+    },
+    {
+      "name": "internal_-5.25C",
+      "description": "MeasureTemp('Internal'): readU16(0x05, little_endian=0) on the MCP9808 then the legacy decode float(int(bin(raw)[6:],2))/16. The *modelled register* is the physical value for -5.25 degC; compare decoded_c to see what the legacy decode actually returns.",
+      "setup": {"true_temperature_c": -5.25},
+      "call": "MeasureTemp('M0','Internal')",
+      "returns": {"decoded_c": 58.75, "previous_c": 0.0},
+      "trace": [
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
+        {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},
+        {"op": "read16", "addr": 24, "reg": 5, "value": 16300, "slot": "M0", "le": false},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null}
+      ],
+      "registers_after": {
+        "pca9685_0x60": {"0x00": 0, "0x04": 230, "0xFD": 0, "0xFE": 3},
+        "pca9685_0x61": {"0x00": 0, "0x04": 230, "0xFD": 0},
+        "dac_0x48_writes": [[0, 0]]
+      }
+    },
+    {
+      "name": "internal_100.0C",
+      "description": "MeasureTemp('Internal'): readU16(0x05, little_endian=0) on the MCP9808 then the legacy decode float(int(bin(raw)[6:],2))/16. The *modelled register* is the physical value for 100.0 degC; compare decoded_c to see what the legacy decode actually returns.",
+      "setup": {"true_temperature_c": 100.0},
+      "call": "MeasureTemp('M0','Internal')",
+      "returns": {"decoded_c": 100.0, "previous_c": 0.0},
+      "trace": [
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
+        {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},
+        {"op": "read16", "addr": 24, "reg": 5, "value": 50752, "slot": "M0", "le": false},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null}
+      ],
+      "registers_after": {
+        "pca9685_0x60": {"0x00": 0, "0x04": 230, "0xFD": 0, "0xFE": 3},
+        "pca9685_0x61": {"0x00": 0, "0x04": 230, "0xFD": 0},
+        "dac_0x48_writes": [[0, 0]]
+      }
+    },
+    {
+      "name": "external_21.25C",
+      "description": "MeasureTemp('External'): readU16(0x05, little_endian=0) on the MCP9808 then the legacy decode float(int(bin(raw)[6:],2))/16. The *modelled register* is the physical value for 21.25 degC; compare decoded_c to see what the legacy decode actually returns.",
+      "setup": {"true_temperature_c": 21.25},
+      "call": "MeasureTemp('M0','External')",
+      "returns": {"decoded_c": 21.25, "previous_c": 0.0},
+      "trace": [
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
+        {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},
+        {"op": "read16", "addr": 27, "reg": 5, "value": 49492, "slot": "M0", "le": false},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null}
+      ],
+      "registers_after": {
+        "pca9685_0x60": {"0x00": 0, "0x04": 230, "0xFD": 0, "0xFE": 3},
+        "pca9685_0x61": {"0x00": 0, "0x04": 230, "0xFD": 0},
+        "dac_0x48_writes": [[0, 0]]
+      }
+    },
+    {
+      "name": "external_40.0C",
+      "description": "MeasureTemp('External'): readU16(0x05, little_endian=0) on the MCP9808 then the legacy decode float(int(bin(raw)[6:],2))/16. The *modelled register* is the physical value for 40.0 degC; compare decoded_c to see what the legacy decode actually returns.",
+      "setup": {"true_temperature_c": 40.0},
+      "call": "MeasureTemp('M0','External')",
+      "returns": {"decoded_c": 40.0, "previous_c": 0.0},
+      "trace": [
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
+        {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},
+        {"op": "read16", "addr": 27, "reg": 5, "value": 49792, "slot": "M0", "le": false},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null}
+      ],
+      "registers_after": {
+        "pca9685_0x60": {"0x00": 0, "0x04": 230, "0xFD": 0, "0xFE": 3},
+        "pca9685_0x61": {"0x00": 0, "0x04": 230, "0xFD": 0},
+        "dac_0x48_writes": [[0, 0]]
+      }
+    },
+    {
+      "name": "ir_30.0C",
+      "description": "MeasureTemp('IR'): SMBus word read at 0x5A reg 0x07, decoded as raw*0.02-273.15.",
+      "setup": {"true_temperature_c": 30.0},
+      "call": "MeasureTemp('M0','IR')",
+      "returns": {"decoded_c": 29.99000000000001, "previous_c": 0.0},
+      "trace": [
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
+        {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},
+        {"op": "smbus_read_word", "addr": 90, "reg": 7, "value": 15157, "slot": "M0"},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null}
+      ],
+      "registers_after": {
+        "pca9685_0x60": {"0x00": 0, "0x04": 230, "0xFD": 0, "0xFE": 3},
+        "pca9685_0x61": {"0x00": 0, "0x04": 230, "0xFD": 0},
+        "dac_0x48_writes": [[0, 0]]
+      }
+    },
+    {
+      "name": "ir_37.0C",
+      "description": "MeasureTemp('IR'): SMBus word read at 0x5A reg 0x07, decoded as raw*0.02-273.15.",
+      "setup": {"true_temperature_c": 37.0},
+      "call": "MeasureTemp('M0','IR')",
+      "returns": {"decoded_c": 36.99000000000001, "previous_c": 0.0},
+      "trace": [
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
+        {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},
+        {"op": "smbus_read_word", "addr": 90, "reg": 7, "value": 15507, "slot": "M0"},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null}
+      ],
+      "registers_after": {
+        "pca9685_0x60": {"0x00": 0, "0x04": 230, "0xFD": 0, "0xFE": 3},
+        "pca9685_0x61": {"0x00": 0, "0x04": 230, "0xFD": 0},
+        "dac_0x48_writes": [[0, 0]]
+      }
+    },
+    {
+      "name": "ir_4.0C",
+      "description": "MeasureTemp('IR'): SMBus word read at 0x5A reg 0x07, decoded as raw*0.02-273.15.",
+      "setup": {"true_temperature_c": 4.0},
+      "call": "MeasureTemp('M0','IR')",
+      "returns": {"decoded_c": 3.990000000000009, "previous_c": 0.0},
+      "trace": [
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
+        {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},
+        {"op": "smbus_read_word", "addr": 90, "reg": 7, "value": 13857, "slot": "M0"},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null}
+      ],
+      "registers_after": {
+        "pca9685_0x60": {"0x00": 0, "0x04": 230, "0xFD": 0, "0xFE": 3},
+        "pca9685_0x61": {"0x00": 0, "0x04": 230, "0xFD": 0},
+        "dac_0x48_writes": [[0, 0]]
+      }
+    },
+    {
+      "name": "ir_glitch_1000C",
+      "description": "IR sensor returns an implausible 1000 degC: legacy keeps the previous value (29.0).",
+      "setup": {"raw_word": 63657, "sysData.M0.ThermometerIR.current": 29.0},
+      "call": "MeasureTemp('M0','IR')",
+      "returns": {"decoded_c": 29.0, "previous_c": 29.0},
+      "trace": [
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
+        {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},
+        {"op": "smbus_read_word", "addr": 90, "reg": 7, "value": 63657, "slot": "M0"},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null}
+      ],
+      "registers_after": {
+        "pca9685_0x60": {"0x00": 0, "0x04": 230, "0xFD": 0, "0xFE": 3},
+        "pca9685_0x61": {"0x00": 0, "0x04": 230, "0xFD": 0},
+        "dac_0x48_writes": [[0, 0]]
+      }
+    }
+  ]
+}

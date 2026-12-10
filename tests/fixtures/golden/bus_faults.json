@@ -1,0 +1,79 @@
+{
+  "schema": "chibio-legacy-golden/1",
+  "fixture": "bus_faults",
+  "description": "Retry behaviour of I2CCom on bus errors.",
+  "legacy_source": {"file": "app.py", "last_commit": "fbf29be825e78442894e1294be506e2b1986ddac"},
+  "cases": [
+    {
+      "name": "mux_readback_mismatch_once",
+      "description": "The multiplexer reads back the wrong mask once: sleep(0.02), rewrite mask, read again.",
+      "setup": {"fault": "first mux readRaw8 returns 0x02"},
+      "call": "MeasureTemp('M0','External')",
+      "returns": {"decoded_c": 22.0},
+      "trace": [
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
+        {"op": "mux_read", "addr": 116, "reg": null, "value": 2, "slot": null},
+        {"op": "sleep", "addr": null, "reg": null, "value": 0.02, "slot": null},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
+        {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},
+        {"op": "read16", "addr": 27, "reg": 5, "value": 49504, "slot": "M0", "le": false},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null}
+      ],
+      "registers_after": {
+        "pca9685_0x60": {"0x00": 0, "0x04": 230, "0xFD": 0, "0xFE": 3},
+        "pca9685_0x61": {"0x00": 0, "0x04": 230, "0xFD": 0},
+        "dac_0x48_writes": [[0, 0]]
+      }
+    },
+    {
+      "name": "mux_write_fails_6_times",
+      "description": "Multiplexer write raises 6 times: after 3 failures legacy tries to disconnect the mux (write 0), at 5 it toggles the watchdog pin and pulses P8_15 (mux reset).",
+      "setup": {"fault": "mux_write raises 6 times"},
+      "call": "MeasureTemp('M0','External')",
+      "returns": {"decoded_c": 22.0},
+      "trace": [
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null, "err": true},
+        {"op": "sleep", "addr": null, "reg": null, "value": 0.02, "slot": null},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null, "err": true},
+        {"op": "sleep", "addr": null, "reg": null, "value": 0.02, "slot": null},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null, "err": true},
+        {"op": "sleep", "addr": null, "reg": null, "value": 0.02, "slot": null},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null, "err": true},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null, "err": true},
+        {"op": "sleep", "addr": null, "reg": null, "value": 0.02, "slot": null},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null, "err": true},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
+        {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},
+        {"op": "read16", "addr": 27, "reg": 5, "value": 49504, "slot": "M0", "le": false},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null}
+      ],
+      "registers_after": {
+        "pca9685_0x60": {"0x00": 0, "0x04": 230, "0xFD": 0, "0xFE": 3},
+        "pca9685_0x61": {"0x00": 0, "0x04": 230, "0xFD": 0},
+        "dac_0x48_writes": [[0, 0]]
+      }
+    },
+    {
+      "name": "device_read_fails_twice",
+      "description": "ThermometerExternal read raises twice (IOError), succeeds on the third try; sleep(0.02) after each failure.",
+      "setup": {"fault": "read16 0x1B reg 5 raises twice"},
+      "call": "MeasureTemp('M0','External')",
+      "returns": {"decoded_c": 22.0},
+      "trace": [
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 1, "slot": null},
+        {"op": "mux_read", "addr": 116, "reg": null, "value": 1, "slot": null},
+        {"op": "read16", "addr": 27, "reg": 5, "value": null, "slot": "M0", "err": true, "le": false},
+        {"op": "sleep", "addr": null, "reg": null, "value": 0.02, "slot": null},
+        {"op": "read16", "addr": 27, "reg": 5, "value": null, "slot": "M0", "err": true, "le": false},
+        {"op": "sleep", "addr": null, "reg": null, "value": 0.02, "slot": null},
+        {"op": "read16", "addr": 27, "reg": 5, "value": 49504, "slot": "M0", "le": false},
+        {"op": "mux_write", "addr": 116, "reg": 0, "value": 0, "slot": null}
+      ],
+      "registers_after": {
+        "pca9685_0x60": {"0x00": 0, "0x04": 230, "0xFD": 0, "0xFE": 3},
+        "pca9685_0x61": {"0x00": 0, "0x04": 230, "0xFD": 0},
+        "dac_0x48_writes": [[0, 0]]
+      }
+    }
+  ]
+}
