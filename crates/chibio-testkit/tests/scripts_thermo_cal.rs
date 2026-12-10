@@ -72,12 +72,8 @@ fn state_tap(rig: &InProcRig, script: &str) -> (Cond, Tap<Map>) {
 }
 
 /// The duty the legacy PI + MPC formula gives for a sample of the state tap
-/// (the integral already updated by the run; `v.temp.ir` etc. of that run).
-fn expected_duty(m: &Map) -> f64 {
-    duty_for(m, num(m, "v.temp.ir"), true)
-}
-
-/// The formula for an IR reading `ir`; `mpc` false: without the MPC term.
+/// (the integral already updated by the run; `v.temp.external` etc. of that
+/// run) and an IR reading `ir`; `mpc` false: without the MPC term.
 fn duty_for(m: &Map, ir: f64, mpc: bool) -> f64 {
     let (ext, rate, target) = (num(m, "v.temp.external"), num(m, "v.pump1.rate"), num(m, "v.thermostat.target"));
     let e = target - ir;
@@ -1122,7 +1118,7 @@ fn progress_tap() -> (Cond, Tap<(String, i64)>) {
 
 #[test]
 fn oc0_baseline_settles_records_and_deactivates_itself() {
-    let (c_rec, recs) = tap(|cx| calib_records(cx));
+    let (c_rec, recs) = tap(calib_records);
     let r = oc("oc0-baseline")
         .at(Duration::ZERO, always(c_rec))
         .at(Duration::ZERO, expect_within(mins(12.0), calibrated_now()))
@@ -1353,7 +1349,7 @@ fn oc4_saturated_or_stuck_readings_are_accepted_as_the_zero() {
     // drift, so it "settles"; the zero is accepted as long as it lies in 0 .. 100000 (legacy
     // accepted any value). 65535 (saturated) and a stuck 1234 are both taken silently.
     for (name, f, want) in [("saturated", SpectrumFault::Saturated, 65535.0), ("stuck-1234", SpectrumFault::Stuck(1234), 1234.0)] {
-        let (c_rec, recs) = tap(|cx| calib_records(cx));
+        let (c_rec, recs) = tap(calib_records);
         let r = oc(&format!("oc4-{name}"))
             .at(Duration::ZERO, always(c_rec))
             .at(Duration::ZERO, inject(spectrum(f), None))
@@ -1405,4 +1401,139 @@ fn oc5_a_calibration_curve_without_a_solution_keeps_measuring_and_warns_once() {
         .run_in_proc();
     r.assert_ok();
     assert_eq!(warns.lock().unwrap().last().unwrap().1, 1, "warned once");
+}
+
+// ---------------------------------------------------------------------------
+// OC6: deactivation between `stir 0` and the sample
+// ---------------------------------------------------------------------------
+
+#[test]
+fn oc6_deactivating_during_the_settle_wait_cancels_the_sample_and_a_new_run_completes() {
+    let base = oc("oc6-deactivate-in-settle").run_for(mins(1.0));
+    let mut rig = InProcRig::for_scenario(&base);
+    base.run(&mut rig).assert_ok();
+    let o = step_until(&mut rig, 900.0, "a measurement under way after 2 readings", |o| measuring_now(o) && ovar_f64(o, "od_calibration.readings") >= 2.0);
+    assert_eq!(ovar_f64(&o, "stir.level"), 0.0);
+    rig.apply(&deactivate("od_calibration")).unwrap();
+
+    let (c_shots, shots) = shots_tap();
+    let (c_prog, prog) = progress_tap();
+    let off = after_restart("oc6-b")
+        .at(Duration::ZERO, always(c_shots))
+        .at(Duration::ZERO, always(c_prog))
+        // the stirrer is released (safe value 0) at once; the pending sample never happens
+        .at(Duration::ZERO, expect_within(secs(2.0), truth_off("stir").and(status_is("idle"))))
+        .during(secs(2.0)..secs(60.0), always(truth_off("stir").and(var_eq("od_calibration.readings", 0i64))))
+        .run_for(secs(60.0));
+    off.run(&mut rig).assert_ok();
+    assert_eq!(shots.lock().unwrap().last().map(|x| x.1), Some(0), "the cancelled sample was not taken");
+
+    // a new activation starts from a clean window (state was reset: not busy) and completes
+    rig.apply(&activate("od_calibration")).unwrap();
+    let again = after_restart("oc6-c")
+        .at(Duration::ZERO, expect_within(mins(5.0), calibrated_now()))
+        .run_for(mins(5.0));
+    again.run(&mut rig).assert_ok();
+    let _ = prog;
+}
+
+// ---------------------------------------------------------------------------
+// OC7: restart mid-calibration
+// ---------------------------------------------------------------------------
+
+fn crash_and_check(name: &str, wait: impl Fn(&Observation) -> bool, what: &str) {
+    let base = oc(name).run_for(mins(1.0));
+    let mut rig = InProcRig::for_scenario(&base);
+    base.run(&mut rig).assert_ok();
+    let before = step_until(&mut rig, 900.0, what, wait);
+    assert!(ovar_f64(&before, "od_calibration.readings") >= 2.0);
+    rig.apply(&restart_reactor(Restart::Crash)).unwrap();
+
+    let (c_prog, prog) = progress_tap();
+    let (c_shots, shots) = shots_tap();
+    let after = after_restart(&format!("{name}-b"))
+        .at(Duration::ZERO, always(c_prog))
+        .at(Duration::ZERO, always(c_shots))
+        .at(Duration::ZERO, always(script_is("od_calibration", ScriptIs::Active).or(calibrated_now())))
+        .at(Duration::ZERO, expect_within(mins(10.0), calibrated_now()))
+        .run_for(mins(10.0));
+    after.run(&mut rig).assert_ok();
+    // no double sample: the readings grow by one per measurement (4 laser shots each)
+    let p: Vec<i64> = rel(&prog).into_iter().map(|x| x.1.1).collect();
+    assert!(p.windows(2).all(|w| w[1] - w[0] <= 1), "readings jump: {p:?}");
+    let n_shots = shots.lock().unwrap().last().unwrap().1;
+    // A restart restarts the window: `thermostat.thermalized` (an export that is not persisted)
+    // is false until the thermostat's next run, and the calibration starts over (see the
+    // report). All the readings after the restart are fresh ones and nothing is measured twice.
+    let measured = p.iter().cloned().max().unwrap() + 1; // the settling reading is counted and reset in one run
+    assert!(measured >= 5, "{measured} readings after the restart (n_min 5)");
+    assert!((n_shots as i64 - 4 * measured).abs() <= 4, "{n_shots} shots for {measured} readings after the restart");
+}
+
+#[test]
+fn oc7_a_crash_between_readings_continues_the_window() {
+    crash_and_check("oc7-crash-between-readings", |o| ovar_f64(o, "od_calibration.readings") >= 2.0 && ovar_f64(o, "stir.level") == 0.5, "2 readings, stirrer on");
+}
+
+#[test]
+fn oc7_a_crash_between_settle_and_sample_takes_the_sample_once() {
+    crash_and_check("oc7-crash-in-settle", |o| measuring_now(o) && ovar_f64(o, "od_calibration.readings") >= 2.0, "a measurement under way");
+}
+
+#[test]
+fn oc7_the_result_survives_a_restart() {
+    let base = Scenario::new("oc7-result-survives").scripts(Scripts::Std).initial_temp(30.0).set("thermostat.target", 30.0).calibrated().run_for(secs(5.0));
+    let mut rig = InProcRig::for_scenario(&base);
+    base.run(&mut rig).assert_ok();
+    let before = rig.observe().unwrap();
+    let zero = ovar_f64(&before, "od_calibration.zero");
+    let at = ovar_f64(&before, "od_calibration.calibrated_at");
+    assert!(zero > 1000.0 && at >= 0.0);
+    rig.apply(&restart_reactor(Restart::Clean)).unwrap();
+    let after = after_restart("oc7-result-survives-b")
+        .at(Duration::ZERO, always(calibrated_now().and(var_eq("od_calibration.zero", zero)).and(var_eq("od_calibration.calibrated_at", at))))
+        .run_for(secs(30.0));
+    after.run(&mut rig).assert_ok();
+}
+
+// ---------------------------------------------------------------------------
+// OC8 / OC9: ownership and a new experiment
+// ---------------------------------------------------------------------------
+
+#[test]
+fn oc8_a_recalibration_while_the_cycle_runs_is_refused_and_the_cycle_is_undisturbed() {
+    let base = Scenario::new("oc8-cycle-active")
+        .scripts(Scripts::Std)
+        .initial_temp(30.0)
+        .set("thermostat.target", 30.0)
+        .calibrated()
+        .od(0.3)
+        .active(&["cycle"])
+        .run_for(mins(2.0));
+    let mut rig = InProcRig::for_scenario(&base);
+    base.run(&mut rig).assert_ok();
+    let err = rig.apply(&activate("od_calibration")).expect_err("both own the stirrer");
+    let msg = format!("{err:?}");
+    assert!(msg.contains("cycle") && msg.contains("stir"), "the refusal names the owner and the resource: {msg}");
+    let after = after_restart("oc8-b")
+        .at(Duration::ZERO, always(script_is("cycle", ScriptIs::Active).and(script_is("od_calibration", ScriptIs::Inactive))))
+        .at(Duration::ZERO, expect_within(secs(90.0), event("cycle.measured")))
+        .at(secs(100.0), expect_within(secs(90.0), event("cycle.measured")))
+        .run_for(mins(5.0));
+    after.run(&mut rig).assert_ok();
+}
+
+#[test]
+fn oc9_a_new_experiment_starts_uncalibrated_and_the_cycle_cannot_be_activated() {
+    let base = Scenario::new("oc9-uncalibrated").scripts(Scripts::Std).initial_temp(30.0).run_for(secs(10.0));
+    let mut rig = InProcRig::for_scenario(&base);
+    base.run(&mut rig).assert_ok();
+    let o = rig.observe().unwrap();
+    assert_eq!(ovar(&o, "od_calibration.calibrated"), Some(Value::Bool(false)));
+    assert_eq!(ovar_f64(&o, "od_calibration.calibrated_at"), -1.0);
+    assert_eq!(ovar_f64(&o, "od_calibration.zero"), 0.0);
+    let err = rig.apply(&activate("cycle")).expect_err("the cycle needs a calibration");
+    assert!(format!("{err:?}").contains("not calibrated"), "{err:?}");
+    let o = rig.observe().unwrap();
+    assert!(o.reactors[0].status.scripts.iter().all(|s| s.name != "cycle" || !matches!(s.state, chibio_api::control::ScriptState::Idle)), "the cycle stays inactive");
 }
