@@ -7,7 +7,8 @@ Rust rewrite (ChiBioSquared). Its design is described in
 [docs/usermanual.md](docs/usermanual.md). The legacy system is described in
 [docs/legacy-architecture.md](docs/legacy-architecture.md). Read the design
 and the legacy architecture before you start a work package. How to build
-and test is in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Known problems are
+and test is in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), how to trace the
+I2C bus on the device in [docs/debugging](docs/debugging/README.md). Known problems are
 in [docs/openissues.md](docs/openissues.md), planned work in
 [docs/todos.md](docs/todos.md), other background in
 [docs/looseends.md](docs/looseends.md).
