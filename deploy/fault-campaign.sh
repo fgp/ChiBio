@@ -13,6 +13,8 @@
 #   --set LIST          device-sim | device-h0 | device-h2 | device-h1 (comma
 #                       separated; device-sim cannot be mixed with the others:
 #                       it runs the stack on --backend sim)
+#   --slots LIST        the slots of all connected reactors, e.g. M0,M2 (required
+#                       for the hardware sets)
 #   --dry-run           print everything this script would do (and the remote
 #                       scripts it would run); run nothing, touch nothing
 #   --plan-only         run the campaign runner in its own dry-run mode (it
@@ -241,14 +243,15 @@ EOF
 stage_campaign_detached() {
     say "== campaign (detached): $SETS ($CAMPAIGN_MODE), report $DEST/report/$TS"
     local only="${ONLY:-}"
-    remote campaign-detached "$DEST" "$SOCK" "$SETS" "$CAMPAIGN_MODE" "$TS" "$only" <<'EOF'
+    remote campaign-detached "$DEST" "$SOCK" "$SETS" "$CAMPAIGN_MODE" "$TS" "${only:--}" "$SLOTS" <<'EOF'
 set -u
-D=$1; S=$2; SETS=$3; M=$4; TS=$5; ONLY=""
-[ -n "${6:-}" ] && ONLY="--only $6"
+D=$1; S=$2; SETS=$3; M=$4; TS=$5; ONLY=""; SLOTS=""
+[ "$6" != - ] && ONLY="--only $6"
+[ -n "${7:-}" ] && SLOTS="--slots $7"
 mkdir -p "$D/report/$TS" "$D/run"
 # shellcheck disable=SC2086
 setsid nohup "$D/bin/chibio-fault-campaign" --set "$SETS" --$M --socket-dir "$S" --report-dir "$D/report/$TS" \
-    --bin-dir "$D/bin" --script-dir "$D/scripts" $ONLY \
+    --bin-dir "$D/bin" --script-dir "$D/scripts" $ONLY $SLOTS \
     > "$D/report/$TS/campaign.stdout" 2> "$D/report/$TS/campaign.stderr" < /dev/null &
 echo $! > "$D/run/campaign.pid"
 echo "started campaign pid $! (report $D/report/$TS)"
@@ -272,16 +275,17 @@ stage_campaign() {
     say "== campaign: $SETS ($CAMPAIGN_MODE)"
     # ssh joins the arguments into one command line: pass the value alone.
     local only="${ONLY:-}"
-    remote campaign "$DEST" "$SOCK" "$SETS" "$CAMPAIGN_MODE" "$TS" "$only" <<'EOF'
+    remote campaign "$DEST" "$SOCK" "$SETS" "$CAMPAIGN_MODE" "$TS" "${only:--}" "$SLOTS" <<'EOF'
 set -u
-D=$1; S=$2; SETS=$3; M=$4; TS=$5; ONLY=""
-[ -n "${6:-}" ] && ONLY="--only $6"
+D=$1; S=$2; SETS=$3; M=$4; TS=$5; ONLY=""; SLOTS=""
+[ "$6" != - ] && ONLY="--only $6"
+[ -n "${7:-}" ] && SLOTS="--slots $7"
 mkdir -p "$D/report/$TS"
 # --execute: the runner starts a stack per scenario from $D/bin (sockets in /tmp/cbtk*,
 # data and logs under the report directory); --dry-run: it plans against the stack in $S.
 # shellcheck disable=SC2086
 "$D/bin/chibio-fault-campaign" --set "$SETS" --$M --socket-dir "$S" --report-dir "$D/report/$TS" \
-    --bin-dir "$D/bin" --script-dir "$D/scripts" $ONLY \
+    --bin-dir "$D/bin" --script-dir "$D/scripts" $ONLY $SLOTS \
     > "$D/report/$TS/campaign.stdout" 2> "$D/report/$TS/campaign.stderr" &
 echo $! > "$D/run/campaign.pid"
 wait $!
@@ -341,9 +345,11 @@ stage_fetch() {
 fc_main() {
     local sets="" no_build=0 only="" out="" cleanup_only=0 plan_only=0 branch="" detach=0 status_ts="" collect_ts=""
     INSTALL_STRACE=0
+    SLOTS=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --set) sets="$2"; shift ;;
+            --slots) SLOTS="$2"; shift ;;
             --dry-run) DRY=1 ;;
             --plan-only) plan_only=1 ;;
             --install-strace) INSTALL_STRACE=1 ;;
@@ -387,6 +393,7 @@ fc_main() {
     [ -n "$sets" ] || { say "--set is required"; fc_usage >&2; exit 2; }
     SETS="$sets"
     MODE="$(fc_check_sets "$sets")"
+    if [ "$MODE" = real ] && [ -z "$SLOTS" ]; then say "--slots is required for the hardware sets (all connected reactors)"; exit 2; fi
     CAMPAIGN_MODE=execute
     [ "$plan_only" = 1 ] && CAMPAIGN_MODE=dry-run
 

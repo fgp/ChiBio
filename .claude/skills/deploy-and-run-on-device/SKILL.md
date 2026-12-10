@@ -25,8 +25,9 @@ element.**
   IR 29.7–30.2 °C; docs/measurements/validation-2026-12-09.md §1). Regulated runs of that script at
   any target up to 35 °C are therefore allowed, as long as the other points
   below hold (test profile, short TTL, nothing left running). The
-  1-second rule still applies to new heating code and to reactors not
-  listed here.
+  1-second rule still applies to new heating code. By the user's decision
+  (2026-12-10) **all three reactors have the same limits**, including the
+  third one, which the soak did not cover.
 - **The target temperature must never exceed 35 °C.** You work unsupervised
   and the device isn't monitored.
   - The production HAL allows setpoints of 0–50 °C, the legacy range, but that
@@ -81,8 +82,10 @@ envelope"); `chibioctl` and
   2026-12-10), which is **disabled**: it doesn't start at boot.
 - Old data lives in `/root/chibio.old*` (not repositories). **Never modify or
   delete it.**
-- **Reactors:** **M0**, device ID `49163623021729157794`, and **M2**, device
-  ID `12296622731729157794` (verified 2026-12-08). More may be connected later.
+- **Reactors:** three are to be connected (user, 2026-12-10). Seen so far:
+  device IDs `49163623021729157794` (slot M4; M0 until the move) and
+  `12296622731729157794` (M3; before, M2). Reactors get re-plugged, so check
+  the slots first (`chibio-hal-client devices`).
   The standing actuation permission (§5) covers **every connected reactor**,
   each under the same safety rules (§1, §2).
 - **⚠️ The hardware watchdog powers the reactors.** If nobody toggles P8_11

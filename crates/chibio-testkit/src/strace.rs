@@ -49,7 +49,7 @@ pub const H2_MAX_SECS: u64 = 60;
 pub enum HeaterClass {
     /// Heater off (asserted before each injection).
     H0,
-    /// Regulated heating (std thermostat, target <= 30 degC, M0/M2).
+    /// Regulated heating (std thermostat, target <= 30 degC).
     H1,
     /// The 1-second rule exception: emulated slot jam with the heater on.
     H2,
@@ -371,8 +371,8 @@ pub fn check(plan: &Plan, cx: &Context) -> Result<(), Refusal> {
             if plan.secs > H2_MAX_SECS {
                 return refuse(format!("H2: attachment of {} s exceeds {H2_MAX_SECS} s", plan.secs));
             }
-            if !matches!(plan.threads[0].slot.as_str(), "M0" | "M2") {
-                return refuse("H2: M0 and M2 only");
+            if !crate::device::slots().contains(&plan.threads[0].slot) {
+                return refuse("H2: only reactors under test (--slots)");
             }
         }
     }
@@ -384,8 +384,8 @@ fn check_h1(o: &H1Obs, plan: &Plan) -> Result<(), Refusal> {
     if o.target_c.is_nan() || o.target_c > H1_MAX_TARGET_C {
         return refuse(format!("H1 {s}: target {} degC above {H1_MAX_TARGET_C}", o.target_c));
     }
-    if !matches!(s.as_str(), "M0" | "M2") {
-        return refuse(format!("H1 {s}: regulation is proven on M0 and M2 only"));
+    if !crate::device::slots().contains(s) {
+        return refuse(format!("H1 {s}: only reactors under test (--slots)"));
     }
     match (o.ir_c, o.ir_age_s) {
         (Some(ir), Some(age)) => {
@@ -840,7 +840,7 @@ mod tests {
         assert!(check(&plan(Pattern::burst(Errno::Eremoteio), 2), &c).is_ok());
         assert!(check(&plan(Pattern::isolated(Errno::Eremoteio, 5), 300), &c).is_ok());
         assert!(check(&plan(Pattern::burst(Errno::Eremoteio), 3), &c).is_err());
-        // Every targeted slot needs an observation; M0 and M2 only.
+        // Every targeted slot needs an observation; only slots under test.
         let both = Plan { threads: vec![thr("M0", 1), thr("M2", 2)], pattern: Pattern::burst(Errno::Eremoteio), secs: 3 };
         assert!(check(&both, &cx(HeaterClass::H1)).is_err());
         let m1 = Plan { threads: vec![thr("M1", 1)], pattern: Pattern::isolated(Errno::Ebusy, 3), secs: 3 };

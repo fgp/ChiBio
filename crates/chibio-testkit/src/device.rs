@@ -22,6 +22,7 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use chibio_api::hal::{Controller, HalHealth, Reactor as _, ReactorState};
@@ -110,13 +111,31 @@ pub enum Step {
     Check(String),
 }
 
+static SLOTS: OnceLock<Vec<String>> = OnceLock::new();
+
+/// The slots of the reactors under test. Reactors get re-plugged, so the
+/// hardware sets take them from `--slots`; the default is for listings and
+/// the host tests.
+pub fn slots() -> &'static [String] {
+    SLOTS.get_or_init(|| ["M0", "M2", "M4"].map(String::from).to_vec())
+}
+
+/// Sets [`slots`] from a comma separated list, before anything uses it.
+pub fn set_slots(list: &str) -> Result<(), String> {
+    let v: Vec<String> = list.split(',').map(|s| s.trim().to_string()).collect();
+    if v.iter().any(|s| !chibio_api::ids::Slot::ALL.iter().any(|x| x.to_string() == *s)) || v.iter().collect::<BTreeSet<_>>().len() != v.len() {
+        return Err(format!("bad slot list '{list}' (expected distinct slots, e.g. M0,M2)"));
+    }
+    SLOTS.set(v).map_err(|_| "the slots are already set".into())
+}
+
 /// A scenario of the campaign.
 #[derive(Clone, Debug)]
 pub struct DeviceScenario {
     pub name: String,
     pub set: Set,
     pub class: HeaterClass,
-    /// Slots the scenario uses (`M0`, `M2`).
+    /// Slots the scenario uses (normally [`slots`]).
     pub slots: Vec<String>,
     pub steps: Vec<Step>,
     /// Hard time limit.
@@ -159,7 +178,7 @@ fn sc(name: &str, set: Set, requires: &[&str], steps: Vec<Step>) -> DeviceScenar
         name: name.into(),
         set,
         class: set.class(),
-        slots: vec!["M0".into(), "M2".into()],
+        slots: slots().to_vec(),
         steps,
         limit,
         requires: requires.iter().map(|s| s.to_string()).collect(),
@@ -202,13 +221,13 @@ fn ioctl_patterns(heater_class_steps: &mut Vec<DeviceScenario>, set: Set, prefix
     };
     // Isolated failures, on one and on all executors (B1, B2).
     for s in [2u32, 5, 20, 100] {
-        push(format!("isolated-S{s}-M0"), vec![strace_on(Some(&["M0"]), Pattern::isolated(e, s), 120), check("no-fault-escalation")]);
+        push(format!("isolated-S{s}-one"), vec![strace_on(Some(&[slots()[0].as_str()]), Pattern::isolated(e, s), 120), check("no-fault-escalation")]);
         push(format!("isolated-S{s}-all"), vec![strace_on(None, Pattern::isolated(e, s), 120), check("no-fault-escalation")]);
     }
     // Slot outages (B3/R1 emulated; B6 jam quarantine and re-probe).
     for n in [1u64, 5, 30, 60] {
         for (errno, tag) in [(e, "eremoteio"), (t, "etimedout")] {
-            push(format!("outage-{tag}-{n}s"), vec![strace_on(Some(&["M0"]), Pattern::burst(errno), n), check("slot-recovers"), check("other-slot-unaffected")]);
+            push(format!("outage-{tag}-{n}s"), vec![strace_on(Some(&[slots()[0].as_str()]), Pattern::burst(errno), n), check("slot-recovers"), check("other-slot-unaffected")]);
         }
     }
     // Whole bus (B4 -> BusFault -> watchdog stops -> re-init).
@@ -217,7 +236,7 @@ fn ioctl_patterns(heater_class_steps: &mut Vec<DeviceScenario>, set: Set, prefix
     }
     // Slow bus (B7).
     for (us, tag) in [(50_000u64, "50ms"), (500_000, "500ms"), (2_000_000, "2s")] {
-        push(format!("delay-{tag}"), vec![strace_on(Some(&["M0"]), Pattern::delay(us), 30), check("no-fault-escalation")]);
+        push(format!("delay-{tag}"), vec![strace_on(Some(&[slots()[0].as_str()]), Pattern::delay(us), 30), check("no-fault-escalation")]);
     }
 }
 
@@ -293,10 +312,10 @@ fn h2_scenarios() -> Vec<DeviceScenario> {
     // After HW-0, HW-0b and the H0 jam scenarios (ETIMEDOUT outages).
     let req = ["hw-0", "hw-0b", "h0-outage-etimedout-1s", "h0-outage-etimedout-5s", "h0-outage-etimedout-30s", "h0-outage-etimedout-60s"];
     let mut v = Vec::new();
-    for slot in ["M0", "M2"] {
+    for slot in slots() {
         for rep in 1..=3 {
             let mut steps = vec![hook("start-stack-direct-client"), hook("h2-ir-below-30"), hook("h2-heater-on-duty-0.3-ttl-1s")];
-            steps.push(strace_on(Some(&[slot]), Pattern::burst(Errno::Etimedout), 30));
+            steps.push(strace_on(Some(&[slot.as_str()]), Pattern::burst(Errno::Etimedout), 30));
             steps.push(hook("h2-heater-off-confirmed"));
             steps.push(check("h2-emergency-off-attempted"));
             steps.push(check("h2-power-cycle-within-ttl-plus-2s"));
@@ -347,7 +366,7 @@ fn h1_scenarios() -> Vec<DeviceScenario> {
     for _ in 0..12 {
         let before = 60 + xorshift(&mut rng) % 480;
         soak.push(strace_on(None, Pattern::isolated(Errno::Eremoteio, 200), before));
-        soak.push(strace_on(Some(&["M0"]), Pattern::burst(Errno::Eremoteio), 5));
+        soak.push(strace_on(Some(&[slots()[0].as_str()]), Pattern::burst(Errno::Eremoteio), 5));
         soak.push(strace_on(None, Pattern::isolated(Errno::Eremoteio, 200), 595 - before));
     }
     soak.push(check("recovered-v10"));
@@ -1040,8 +1059,9 @@ mod tests {
                     }
                     if let Step::Strace { slots, pattern, secs } = st {
                         // Every planned attachment satisfies the static F2 limits.
-                        let threads: Vec<_> = (0..slots.as_ref().map_or(2, |s| s.len()))
-                            .map(|i| strace::ExecThread { tid: 10 + i as u32, slot: slots.as_ref().map(|s| s[i].clone()).unwrap_or_else(|| ["M0", "M2"][i].to_string()) })
+                        let slots_under_test = super::slots();
+                        let threads: Vec<_> = (0..slots.as_ref().map_or(slots_under_test.len(), |s| s.len()))
+                            .map(|i| strace::ExecThread { tid: 10 + i as u32, slot: slots.as_ref().map(|s| s[i].clone()).unwrap_or_else(|| slots_under_test[i].clone()) })
                             .collect();
                         let cx = Context {
                             class: s.class,
@@ -1075,9 +1095,9 @@ mod tests {
         for s in catalogue(Set::DeviceH2) {
             assert!(s.requires.iter().any(|r| r.starts_with("h0-outage-etimedout")), "{}", s.name);
         }
-        // H2: at most 3 repetitions per reactor, M0 and M2 only.
+        // H2: at most 3 repetitions per reactor.
         let h2 = catalogue(Set::DeviceH2);
-        assert_eq!(h2.len(), 6);
+        assert_eq!(h2.len(), 3 * slots().len());
         // H0 hw-0: >= 20 repetitions (RR6).
         let hw0 = catalogue(Set::DeviceH0).into_iter().find(|s| s.name == "hw-0").unwrap();
         assert!(hw0.steps.iter().filter(|s| matches!(s, Step::Signal { .. })).count() >= 20);

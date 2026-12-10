@@ -373,7 +373,7 @@ fn execute_without_prerequisites_is_refused_and_rules_are_enforced_in_the_run() 
     let mut rig = RpcRig::new(hal.sock_dir());
     let mut c = Campaign::new(campaign_cfg(rep.path(), Mode::Execute, "x"), &mut rig);
     // H1 scenario in Execute mode on the sim: its prerequisites have not passed.
-    let s = catalogue(Set::DeviceH1).into_iter().find(|s| s.name == "h1-isolated-S5-M0").unwrap();
+    let s = catalogue(Set::DeviceH1).into_iter().find(|s| s.name == "h1-isolated-S5-one").unwrap();
     let r = c.run_scenario(&s);
     assert_eq!(r.result, Outcome::Error);
     assert!(r.first_failure.unwrap().contains("prerequisite"), "no strace was attached");

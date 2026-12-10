@@ -51,6 +51,10 @@ struct Cli {
     /// Only scenarios whose name contains one of these (comma separated).
     #[arg(long)]
     only: Option<String>,
+    /// Slots of the reactors under test, e.g. `M3,M4` (required to `--execute`
+    /// a hardware set: all connected reactors).
+    #[arg(long)]
+    slots: Option<String>,
     /// Directory of the stack's binaries (`--execute`; default: this executable's).
     #[arg(long)]
     bin_dir: Option<PathBuf>,
@@ -71,6 +75,15 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if let Some(l) = &cli.slots {
+        if let Err(e) = device::set_slots(l) {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    } else if cli.execute && sets.iter().any(|s| s.backend_real()) {
+        eprintln!("refused: the hardware sets need --slots");
+        std::process::exit(2);
+    }
     if cli.list {
         for s in &sets {
             for l in device::describe(*s) {

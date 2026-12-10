@@ -21,7 +21,7 @@ mechanisms (incl. options for I2C faults on hardware) · 5 hardware safety rules
 |---|---|---|---|---|
 | **T1** in-process | `SimBackend` + `HalCore` + adapters + `Coordinator`/`ScriptHost` on a `VirtualClock` (as `std_scripts.rs::sim`, `coordinator/tests::Rig`, `chibioctl script test`) | virtual: 48 h in seconds | every sim hook, called directly; deterministic per seed | host, `cargo test` |
 | **T2** processes on the sim | real binaries (`chibio-supervisor` → `chibio-hal --backend sim`, `chibio-reactor`, `chibio-web`), as `full_stack.rs` | real time (the binaries run the sim on the system clock) | signals (STOP/CONT/KILL/TERM); sim faults over RPC (§4.1); storage and clock faults | host; also on the device with `--backend sim` (1 slow core, no lock needed) |
-| **T3** device | the stack with `--backend real` on M0/M2 | real time | signals; I2C faults by `strace` syscall injection into the unmodified HAL (§4.2, the user's decision), under §5 | device |
+| **T3** device | the stack with `--backend real` on all connected reactors | real time | signals; I2C faults by `strace` syscall injection into the unmodified HAL (§4.2, the user's decision), under §5 | device |
 
 All script-logic coverage belongs in T1 (only tier with accelerated time and
 ground truth). T2 covers what needs process boundaries. T3 repeats a small,
@@ -460,8 +460,8 @@ After each attachment: `strace` gone, HAL healthy (or recovering as the
 scenario expects), HEAT at the script's duty or 0.
 
 **F3 — Proof of the power cut first, without the heater.** Scenario HW-0:
-STIR 0.5 and one LED at 0.1 on M0 and M2, heater off; SIGSTOP the HAL for
-5 s; after SIGCONT assert `power_lost` handling (`boot_epoch` + 1 on both,
+STIR 0.5 and one LED at 0.1 on every reactor, heater off; SIGSTOP the HAL for
+5 s; after SIGCONT assert `power_lost` handling (`boot_epoch` + 1 on all,
 outputs re-applied by the reactor processes) and, during the stop, that
 `gpio45` does not change (read-only sysfs, as `wdjitter.py`). Repeat with
 SIGKILL. Until HW-0 has passed in the same campaign run, no scenario
@@ -472,7 +472,7 @@ combines a HAL lock-up with a heater that may be on.
   and `HEAT == 0` asserted before each injection): every fault of this plan
   that F2 permits, and every signal, any duration.
 * **H1, regulated heating** (std thermostat, test profile asserted, target
-  ≤ 30 °C; on M0/M2 only, where regulation is proven): allowed are
+  ≤ 30 °C; on every connected reactor): allowed are
   (a) every `strace` pattern of F2, including bursts, emulated slot
   outages / jams and whole-bus outages (wrong-data sensor faults, incl. a
   stuck or low-reading IR sensor, are sim-only: TH4);
@@ -487,7 +487,8 @@ combines a HAL lock-up with a heater that may be on.
   `chibio-hal-diag emergency-off`). With the jam emulated (`ETIMEDOUT` on every ioctl of that slot's
   executor), the HAL cannot write the off itself, so the heater stays on until the power cycle:
   expected ≤ 1 s TTL + ≈ 2 s ≈ 3 s on. This exceeds the letter of the 1-s
-  rule; **approved by the user** for exactly this scenario: M0/M2 only, test
+  rule; **approved by the user** for exactly this scenario (2026-12-10: on all
+  three connected reactors): test
   profile, and only after HW-0, HW-0b and the H0 jam scenarios
   (`ETIMEDOUT` slot outages with the heater off) have passed in the same
   campaign run. At most 3 repetitions per reactor, ≥ 2 min apart.
@@ -626,7 +627,7 @@ where meaningful and are skipped otherwise.
 | `device-sim` | `lockups` subset on the BeagleBone with `--backend sim` (1 core: real timing margins, no hardware) | T2 on device | ≈ 40 min |
 | `device-h0` | `strace` install check and HW-S0 (overhead); HW-0, HW-0b, the stop-length sweep and "stutter" of §5.3; `strace`: isolated failures at S = 2, 5, 20, 100 on one and on all executors (B1, B2), slot outage 1/5/30/60 s with `EREMOTEIO` (B3, R1 emulated → `Faulted` → recovery) and with `ETIMEDOUT` (B6: jam quarantine and re-probe), all executors 3 s and 15 s (B4 → `BusFault` → watchdog stops → re-init), `delay_enter` 50 ms / 500 ms / 2 s (B7; pump stop precision with a 2 s pump run *before* the injection only); all signals × {0.5, 3, 15, 45 s} | T3 | ≈ 90 min |
 | `device-h1` | thermostat at 30 °C + cycle `mode off` (stir, OD, no pumping), every `strace` pattern of `device-h0` repeated with the heater regulating: isolated failures S = 2 … 100; slot outages 1/5/30/60 s with `EREMOTEIO` and `ETIMEDOUT` (blocked heater-off → controlled power cycle; blind runs TH3; CY4); whole bus 3 s and 15 s; `delay_enter` up to 2 s; reactor/supervisor/web signals; HAL STOP 3 s and 15 s and KILL; 2 h soak with S = 200 and a random 5 s burst every 10 min | T3 | ≈ 4 h |
-| `device-h2` | (approved) emulated jam with the heater on per class H2, on M0 then M2, up to 3× each; runs after `device-h0` passed (HW-0, HW-0b, H0 jam scenarios), before `device-h1`. Asserts: emergency off attempted, controlled power cycle within TTL + ≈ 2 s, `boot_epoch` + 1 everywhere, slot re-admitted after `strace` ends, IR rise < 1 °C | T3 | ≈ 15 min |
+| `device-h2` | (approved) emulated jam with the heater on per class H2, on each reactor in turn, up to 3× each; runs after `device-h0` passed (HW-0, HW-0b, H0 jam scenarios), before `device-h1`. Asserts: emergency off attempted, controlled power cycle within TTL + ≈ 2 s, `boot_epoch` + 1 everywhere, slot re-admitted after `strace` ends, IR rise < 1 °C | T3 | ≈ 15 min |
 
 `cargo test` (the CI-free host run) includes `scripts`, `faults` and 10
 `chaos` seeds. `lockups` and `stack-faults` are `#[ignore]`d and run with
