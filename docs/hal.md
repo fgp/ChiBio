@@ -75,8 +75,8 @@ with a pump board.
 | `0x60` | PCA9685 | PWM: LEDs A–I, UV, stirrer, heater | `pca9685` |
 | `0x61` | PCA9685 (pump board) | PWM: two H-bridge inputs per pump, pumps 1–4 | `pca9685` |
 
-* **GPIOs** (sysfs, already exported as outputs; the HAL never exports a
-  pin or changes its direction):
+* **GPIOs** (sysfs; after a boot they are inputs, and the HAL sets them up
+  as outputs when it starts, as the legacy code does):
 
 | Pin | GPIO | Use |
 |---|---|---|
@@ -161,8 +161,10 @@ Start-up with the real backend:
 1. refuse to start if the legacy `app.py` (or gunicorn) is running;
 2. take the hardware lock `/tmp/chibio-hw.lock` without waiting; refuse if
    it is held (section 10.5);
-3. open `/dev/i2c-2` and the GPIOs; drive multiplexer RESET and the D-latch
-   high;
+3. open `/dev/i2c-2` and set up the GPIOs as the legacy start-up: make each
+   pin an output driven low, in the order watchdog (then toggled once),
+   multiplexer RESET (then high), D-latch (then high). This also resets the
+   multiplexer;
 4. refuse if another HAL already answers on the socket;
 5. start the core: validate the configuration, open the slots, start the
    watchdog thread, wait `watchdog.boot_wait` (2 s), start the executors and

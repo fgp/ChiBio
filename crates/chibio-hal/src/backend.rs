@@ -42,6 +42,9 @@ impl Default for LinuxConfig {
     }
 }
 
+/// Legacy `toggleWatchdog`: high for 50 ms.
+const WATCHDOG_HIGH: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// The real hardware backend.
 pub struct RealBackend {
     bus: Arc<Bus>,
@@ -49,14 +52,20 @@ pub struct RealBackend {
 }
 
 impl RealBackend {
-    /// Opens `/dev/i2c-2` and the GPIOs. Sets the multiplexer RESET and the
-    /// D-latch high (legacy start-up). Does not touch the watchdog pin and
-    /// does no I2C traffic.
+    /// Opens `/dev/i2c-2` and sets up the GPIOs in the order of the legacy
+    /// start-up: the watchdog pin is set up and toggled first; then the
+    /// multiplexer RESET and the D-latch are each driven low (by the set-up)
+    /// and then high. So every start also resets the multiplexer. The caller
+    /// goes on toggling the watchdog. Does no I2C traffic.
     pub fn open_linux(cfg: LinuxConfig) -> std::io::Result<RealBackend> {
         let i2c = LinuxI2c::open(&cfg.i2c_dev)?;
-        let watchdog = SysfsPin::open(cfg.watchdog_gpio)?;
-        let reset = SysfsPin::open(cfg.mux_reset_gpio)?;
-        let mut latch = SysfsPin::open(cfg.latch_gpio)?;
+        let mut watchdog = SysfsPin::setup(cfg.watchdog_gpio)?;
+        watchdog.set(true)?;
+        std::thread::sleep(WATCHDOG_HIGH);
+        watchdog.set(false)?;
+        let mut reset = SysfsPin::setup(cfg.mux_reset_gpio)?;
+        reset.set(true)?;
+        let mut latch = SysfsPin::setup(cfg.latch_gpio)?;
         latch.set(true)?;
         RealBackend::new(Box::new(i2c), Box::new(watchdog), Box::new(reset), Arc::new(RealSleeper), cfg.bus)
     }
