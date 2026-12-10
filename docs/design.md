@@ -886,7 +886,10 @@ The script author's view (the API, the rules, examples) is in
   `after(delay)`), because a named event of this reactor occurred (emitted
   by a script, or the completion of a HAL-timed action), because a
   measurement it started has ended, or as the activation check. An event or
-  one-shot can carry arguments (plain data), which are checkpointed with it. Timers run on experiment time. Missed runs execute
+  one-shot can carry arguments (plain data), which are checkpointed with it. A script can
+  declare an event as a *condition*: subscribers can hold it, each up to a
+  deadline, and the owner is told when nobody holds it any more
+  ([controlscripts.md](controlscripts.md), "Conditions"). Timers run on experiment time. Missed runs execute
   once, not once per missed tick; the handler sees the elapsed time and
   the number of skipped runs.
 * **There is no `sleep`.** A script that must wait (for the culture to

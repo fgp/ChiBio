@@ -28,7 +28,8 @@ use super::engine::{
     Compiled, Declarations, EventSpec, ScriptCtx, ScriptError, load, panic_message, var_error,
 };
 use super::convert::json_to_dynamic;
-use super::timers::{EPS, Fire, Timers};
+use super::conditions;
+use super::timers::{EPS, Emitted, Fire, Timers};
 use super::{Env, RuntimeEnv};
 
 pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -428,12 +429,16 @@ impl ScriptHost {
         if self.env.hardware.is_some() {
             // Detached: it ends after its current long poll once stopped.
             let (stop, sig) = (Arc::new(AtomicBool::new(false)), Signal::new());
+            let (reg_tx, reg_rx) = std::sync::mpsc::channel::<()>();
             let (env, all, st, sg) = (self.env.clone(), slots.clone(), stop.clone(), sig.clone());
             match std::thread::Builder::new()
                 .name("script-completions".into())
-                .spawn(move || completion_thread(env, all, st, sg))
+                .spawn(move || completion_thread(env, all, st, sg, reg_tx))
             {
-                Ok(_) => g.poller = Some((stop, sig)),
+                Ok(_) => {
+                    let _ = reg_rx.recv();
+                    g.poller = Some((stop, sig));
+                }
                 Err(e) => tracing::error!("spawning the completion thread: {e}"),
             }
         }
@@ -682,7 +687,7 @@ impl ScriptHost {
             .ok_or_else(|| ControlError::NotFound {
                 what: format!("script '{name}'"),
             })?;
-        Ok(deactivate_slot(&self.env, slot, by))
+        Ok(deactivate_slot(&self.env, slot, &g.slots, by))
     }
 
     /// Switches every active script off; returns their names.
@@ -691,7 +696,7 @@ impl ScriptHost {
         let g = lock(&self.inner);
         g.slots
             .iter()
-            .filter(|s| deactivate_slot(&self.env, s, by))
+            .filter(|s| deactivate_slot(&self.env, s, &g.slots, by))
             .map(|s| s.info.name.clone())
             .collect()
     }
@@ -1006,7 +1011,7 @@ fn build_timers(
 /// are dropped. `state` and
 /// exports stay. Never waits for the script thread. Returns whether the
 /// script was active.
-fn deactivate_slot(env: &Env, slot: &Slot, by: &str) -> bool {
+fn deactivate_slot(env: &Env, slot: &Slot, all: &[Arc<Slot>], by: &str) -> bool {
     if !slot.active.swap(false, Ordering::SeqCst) {
         return false;
     }
@@ -1018,8 +1023,11 @@ fn deactivate_slot(env: &Env, slot: &Slot, by: &str) -> bool {
         st.state = ScriptState::Inactive;
         let mut t = lock(&slot.timers);
         t.timers.clear();
+        t.holds.clear();
+        t.emitted.clear();
         t.cancel_measurements();
     }
+    conditions::check(env, all);
     if let Some(hw) = &env.hardware {
         let name = &slot.info.name;
         lock(&hw.actions).pending.retain(|_, p| &p.script != name);
@@ -1071,6 +1079,8 @@ fn report_failure(env: &Env, slot: &Slot, handler: &str, e: &ScriptError) {
 
 enum Next {
     Run(Fire),
+    /// Check the script's conditions (a hold expires).
+    Check,
     /// Wait until this monotonic time (`None`: for an event).
     Wait(Option<chibio_clock::MonoTime>),
 }
@@ -1097,15 +1107,19 @@ fn script_thread(
         let next = {
             let mut t = lock(&slot.timers);
             let now = env.timeline.exp_now();
+            let check = t.next_check();
             match t.earliest() {
                 _ if env.paused.load(Ordering::SeqCst) => Next::Wait(None),
+                _ if check.is_some_and(|c| c <= now + EPS) => Next::Check,
                 Some((i, due)) if due <= now + EPS => Next::Run(t.fire(i, now.max(due))),
                 // Converted here, under the `timers` lock: a time shift
                 // (which holds it) cannot fall between the due time and the
                 // timeline it is converted with (that gave a deadline in the
                 // past, which the monitor read as a stalled thread).
-                Some((_, due)) => Next::Wait(Some(env.timeline.mono_of(due))),
-                None => Next::Wait(None),
+                Some((_, due)) => {
+                    Next::Wait(Some(env.timeline.mono_of(check.map_or(due, |c| c.min(due)))))
+                }
+                None => Next::Wait(check.map(|c| env.timeline.mono_of(c))),
             }
         };
         match next {
@@ -1124,7 +1138,10 @@ fn script_thread(
                     report_failure(&env, &slot, &h, &e);
                     lock(&slot.status).state = ScriptState::Idle;
                 }
+                lock(&slot.timers).handling = None;
+                conditions::check(&env, &all);
             }
+            Next::Check => conditions::check(&env, &all),
             Next::Wait(at) => {
                 slot.set_phase(Phase::Waiting(at), &monitor);
                 env.clock.wait_until(at, Some(&slot.ctx.wake));
@@ -1264,7 +1281,15 @@ const POLL_WAIT: Duration = Duration::from_secs(2);
 
 /// Delivers the HAL's completions of this process's timed actions
 /// (docs/design.md, "Adapters"): long-polls `wait_events` until stopped.
-fn completion_thread(env: Arc<Env>, all: Arc<Vec<Arc<Slot>>>, stop: Arc<AtomicBool>, sig: Signal) {
+fn completion_thread(
+    env: Arc<Env>,
+    all: Arc<Vec<Arc<Slot>>>,
+    stop: Arc<AtomicBool>,
+    sig: Signal,
+    registered: std::sync::mpsc::Sender<()>,
+) {
+    let _p = env.clock.participant("script-completions");
+    let _ = registered.send(());
     let Some(hw) = env.hardware.clone() else { return };
     while !stop.load(Ordering::SeqCst) {
         let after = lock(&hw.actions).last_seq;
@@ -1333,6 +1358,11 @@ fn run_handler(
     };
     lock(&ctx.state).begin();
     ctx.begin_run(&f.handler, f.now);
+    {
+        let mut may: std::collections::BTreeSet<String> = lock(&slot.timers).holds.keys().cloned().collect();
+        may.extend(f.event.iter().filter(|e| conditions::is_condition(all, e)).cloned());
+        lock(&ctx.run).holdable = may;
+    }
     slot.set_phase(Phase::Busy(start), monitor);
     let res = c.call(&f.handler, args_of(ctx, &f));
     slot.set_phase(Phase::Busy(env.clock.now()), monitor);
@@ -1354,6 +1384,21 @@ fn run_handler(
         lock(&ctx.state)
             .check_size(env.limits.max_state_bytes)
             .map_err(ScriptError::plain)?;
+        // The conditions that the run emits. (Only this thread emits them, so
+        // this cannot change until the commit below.)
+        let mut conds: Vec<&str> = Vec::new();
+        for e in &effects.emits {
+            if !conditions::is_condition(all, &e.name) {
+                continue;
+            }
+            if conds.contains(&e.name.as_str()) || lock(&slot.timers).emitted.contains_key(&e.name) {
+                return Err(ScriptError::plain(format!(
+                    "emit: condition {} has not been released yet",
+                    e.name
+                )));
+            }
+            conds.push(&e.name);
+        }
         if !ctx.stopped() {
             env.store
                 .write_many(effects.writes, crate::store::Writer::Script(&ctx.name))
@@ -1382,10 +1427,36 @@ fn run_handler(
         if publish {
             for e in &effects.emits {
                 let time = exp + e.delay_s;
+                if conds.contains(&e.name.as_str()) {
+                    let released = conditions::released_event(&e.name);
+                    let handlers = ctx
+                        .decl_events()
+                        .into_iter()
+                        .filter(|(s, _)| *s == EventSpec::Event(released.clone()))
+                        .map(|(_, h)| h)
+                        .collect();
+                    for t in &mut ts {
+                        t.holds.remove(&e.name);       // (left from an earlier activation)
+                    }
+                    ts[own].emitted.insert(e.name.clone(), Emitted { time, handlers, check_at: None });
+                }
                 for (k, target) in all.iter().enumerate() {
                     if deliver_into(&mut ts[k], target, &e.name, time, &e.args) {
                         woken.push(k);
                     }
+                }
+            }
+        }
+        for (name, secs) in effects.holds {
+            let t = &mut ts[own];
+            match secs {
+                // (It may have expired while the run wanted to extend it.)
+                Some(s) if f.event.as_ref() == Some(&name) || t.holds.contains_key(&name) => {
+                    t.holds.insert(name, exp + s);
+                }
+                Some(_) => {}
+                None => {
+                    t.holds.remove(&name);
                 }
             }
         }
@@ -1409,7 +1480,7 @@ fn run_handler(
     }
     if ok && self_deactivate {
         // The run's state is committed: now the script switches itself off.
-        deactivate_slot(env, slot, "self");
+        deactivate_slot(env, slot, all, "self");
     }
     let duration_s = (env.clock.now() - start).as_secs_f64();
     match res {

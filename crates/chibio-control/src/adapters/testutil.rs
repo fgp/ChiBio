@@ -112,9 +112,16 @@ struct State {
 pub struct MockReactor {
     id: DeviceId,
     st: Mutex<State>,
+    /// `wait_events` waits on this clock, if set.
+    clock: std::sync::OnceLock<Arc<dyn Clock>>,
+    completed: Signal,
 }
 
 impl MockReactor {
+    pub fn set_clock(&self, c: Arc<dyn Clock>) {
+        let _ = self.clock.set(c);
+    }
+
     pub fn new() -> Arc<MockReactor> {
         Arc::new(MockReactor {
             id: DeviceId::new("dev1").unwrap(),
@@ -133,6 +140,8 @@ impl MockReactor {
                 spectrum_fn: Box::new(|r| vec![1000; r.bands.len()]),
                 events: Vec::new(),
             }),
+            clock: Default::default(),
+            completed: Signal::new(),
         })
     }
 
@@ -171,6 +180,8 @@ impl MockReactor {
         let mut g = self.st.lock().unwrap();
         c.seq = g.events.len() as u64 + 1;
         g.events.push(c);
+        drop(g);
+        self.completed.raise();
     }
     pub fn set_spectrum_fn(&self, f: impl Fn(&SpectrumRequest) -> Vec<u16> + Send + 'static) {
         self.st.lock().unwrap().spectrum_fn = Box::new(f);
@@ -358,6 +369,12 @@ impl Reactor for MockReactor {
     /// waits (in real time) at most 50 ms, so a polling thread does not spin.
     /// Calls are not recorded.
     fn wait_events(&self, after_seq: u64, max_wait: Duration) -> HalResult<ActionEvents> {
+        if let Some(c) = self.clock.get() {
+            self.completed.clear();
+            if !self.st.lock().unwrap().events.iter().any(|e| e.seq > after_seq) {
+                c.wait_until(Some(c.now() + max_wait), Some(&self.completed));
+            }
+        }
         let events: Vec<ActionCompletion> = self
             .st
             .lock()
@@ -367,7 +384,7 @@ impl Reactor for MockReactor {
             .filter(|e| e.seq > after_seq)
             .cloned()
             .collect();
-        if events.is_empty() {
+        if events.is_empty() && self.clock.get().is_none() {
             std::thread::sleep(max_wait.min(Duration::from_millis(50)));
         }
         Ok(ActionEvents {

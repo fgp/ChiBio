@@ -10,6 +10,7 @@ mod history;
 mod library;
 mod lifecycle;
 mod manual;
+mod nextgen;
 mod resume;
 mod standard;
 

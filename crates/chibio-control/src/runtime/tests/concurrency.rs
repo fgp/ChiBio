@@ -172,7 +172,8 @@ fn stop_does_not_wait_for_a_measurement() {
     h.host.stop(); // time has not advanced
     assert_eq!(h.f("hw.heater.duty"), 0.0);
     assert_eq!(h.store.owner_of("heater"), Some(Owner::None));
-    until("the measurement's thread has ended", || h.clock.participant_count() == base);
+    // (What is left is the completion thread, in its long poll.)
+    until("the measurement's thread has ended", || h.clock.participant_count() <= base + 1);
 }
 
 /// An activation right after a deactivation, while another script measures,

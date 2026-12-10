@@ -52,6 +52,16 @@ pub(crate) struct Fire {
     pub measured: Option<Measured>,
 }
 
+/// A condition that has been emitted and not released yet.
+#[derive(Clone, Debug)]
+pub(crate) struct Emitted {
+    pub time: f64,
+    /// The handlers to run when it is released.
+    pub handlers: Vec<String>,
+    /// When to look at it again if nothing happens before (a hold expires).
+    pub check_at: Option<f64>,
+}
+
 /// The timers of one script plus per-handler run history.
 #[derive(Clone, Default)]
 pub(crate) struct Timers {
@@ -63,6 +73,12 @@ pub(crate) struct Timers {
     /// The measurement in flight for each handler: the signal that cancels
     /// it. Raised only with the lock on these timers held.
     measuring: BTreeMap<String, Signal>,
+    /// The named event that the script is handling now.
+    pub handling: Option<String>,
+    /// The conditions (full names) that the script holds, and until when.
+    pub holds: BTreeMap<String, f64>,
+    /// This script's conditions (full names) that are not released yet.
+    pub emitted: BTreeMap<String, Emitted>,
     next_seq: u64,
 }
 
@@ -105,6 +121,11 @@ impl Timers {
         for cancel in std::mem::take(&mut self.measuring).into_values() {
             cancel.raise();
         }
+    }
+
+    /// When the script's conditions need a check (`conditions::check`).
+    pub fn next_check(&self) -> Option<f64> {
+        self.emitted.values().filter_map(|e| e.check_at).min_by(f64::total_cmp)
     }
 
     /// Number of queued named events.
@@ -167,6 +188,7 @@ impl Timers {
         if t.event.is_some() || t.measured.is_some() {
             // Not a timer: no run history, no missed-run rule.
             self.timers.remove(idx);
+            self.handling = t.event.clone();
             return Fire {
                 handler: t.handler,
                 now,
@@ -219,15 +241,33 @@ impl Timers {
         for v in self.last_run.values_mut() {
             *v += g;
         }
+        for v in self.holds.values_mut() {
+            *v += g;
+        }
+        for e in self.emitted.values_mut() {
+            e.time += g;
+            e.check_at = e.check_at.map(|t| t + g);
+        }
     }
 
     /// For checkpoints. `last_run_exp_s` is the start of the handler's
     /// previous run. (The run history of a handler without a pending timer,
     /// e.g. a completed one-shot, is not persisted, nor are the results of
-    /// measurements.)
+    /// measurements, nor holds: after a restart an emitted condition is
+    /// released at once.)
     pub fn persist(&self) -> Vec<TimerState> {
         let mut v: Vec<&Timer> = self.timers.iter().filter(|t| t.measured.is_none()).collect();
         v.sort_by_key(|t| t.seq);
+        let released = self.emitted.iter().flat_map(|(name, e)| {
+            e.handlers.iter().map(|h| TimerState {
+                handler: h.clone(),
+                period_s: None,
+                last_run_exp_s: None,
+                next_due_exp_s: e.time,
+                event: Some(super::conditions::released_event(name)),
+                args: Vec::new(),
+            })
+        });
         v.into_iter()
             .map(|t| TimerState {
                 handler: t.handler.clone(),
@@ -240,6 +280,7 @@ impl Timers {
                 event: t.event.clone(),
                 args: t.args.clone(),
             })
+            .chain(released)
             .collect()
     }
 

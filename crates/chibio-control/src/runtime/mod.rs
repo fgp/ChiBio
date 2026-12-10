@@ -28,6 +28,7 @@
 //! calls `RuntimeEnv::wedged` (default: the process exits and is respawned).
 //! Panics in native functions are caught and become script errors.
 
+mod conditions;
 mod convert;
 mod engine;
 mod host;

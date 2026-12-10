@@ -27,7 +27,7 @@
 //! in helpers), and re-declared at the start of every handler call so
 //! `global::NAME` works as in plain Rhai.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -52,6 +52,7 @@ use rhai::{
 };
 
 use super::Env;
+use super::conditions::released_event;
 use super::measure::Request;
 use super::convert::{dynamic_to_json, dynamic_to_value, num, type_name, value_to_dynamic};
 use super::state::{Kind, StateStore};
@@ -88,6 +89,8 @@ pub struct Declarations {
     pub owns: Vec<String>,
     /// `on(event, handler)` at the top level, in declaration order.
     pub events: Vec<(EventSpec, String)>,
+    /// `condition("name")`: the events of this script that can be held.
+    pub conditions: Vec<String>,
     /// Scripts that must be attached too (`needs([...])`).
     pub needs: Vec<String>,
     /// `describe(#{ title, description, standard })`.
@@ -131,6 +134,10 @@ pub(crate) struct RunInfo {
     pub pending_actions: Vec<ActionReq>,
     /// `measure` calls of this run, started when it commits.
     pub pending_measurements: Vec<Request>,
+    /// The conditions (full names) that this run may hold.
+    pub holdable: BTreeSet<String>,
+    /// `hold` (for so many seconds) and `release` (`None`) calls of this run.
+    pub pending_holds: Vec<(String, Option<f64>)>,
     /// `deactivate()` was called: the script switches itself off when the
     /// run has committed.
     pub deactivate: bool,
@@ -145,6 +152,7 @@ pub(crate) struct RunEffects {
     pub emits: Vec<Later>,
     pub actions: Vec<ActionReq>,
     pub measurements: Vec<Request>,
+    pub holds: Vec<(String, Option<f64>)>,
     pub deactivate: bool,
 }
 
@@ -310,6 +318,8 @@ impl ScriptCtx {
         r.pending_emits.clear();
         r.pending_actions.clear();
         r.pending_measurements.clear();
+        r.holdable.clear();
+        r.pending_holds.clear();
         r.deactivate = false;
     }
 
@@ -325,6 +335,7 @@ impl ScriptCtx {
             emits: std::mem::take(&mut r.pending_emits),
             actions: std::mem::take(&mut r.pending_actions),
             measurements: std::mem::take(&mut r.pending_measurements),
+            holds: std::mem::take(&mut r.pending_holds),
             deactivate: std::mem::take(&mut r.deactivate),
         }
     }
@@ -914,6 +925,55 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
             ))),
         }
     });
+    // ---- conditions (docs/controlscripts.md, "Conditions") ----
+    let c = ctx.clone();
+    engine.register_fn("condition", move |name: &str| -> RResult<()> {
+        c.check_stop()?;
+        if !c.is_loading() {
+            return Err(rt("condition() is only allowed at the top level"));
+        }
+        if !is_identifier(name) || RESERVED_EVENTS.contains(&name) {
+            return Err(rt(format!("condition(): '{name}' is not a valid event name")));
+        }
+        let mut d = lock(&c.decl);
+        if d.conditions.iter().any(|n| n == name) {
+            return Err(rt(format!("condition(\"{name}\") is declared twice")));
+        }
+        d.conditions.push(name.to_string());
+        Ok(())
+    });
+    let c = ctx.clone();
+    engine.register_fn("released", move |name: &str| -> RResult<EventSpec> {
+        c.check_stop()?;
+        if !is_identifier(name) {
+            return Err(rt(format!(
+                "released(\"{name}\"): the short name of a condition of this script is expected"
+            )));
+        }
+        Ok(EventSpec::Event(released_event(&format!("{}.{name}", c.name))))
+    });
+    let c = ctx.clone();
+    engine.register_fn("hold", move |full: &str, secs: Dynamic| -> RResult<()> {
+        c.runtime_call("hold")?;
+        let s = num(&secs)
+            .filter(|s| s.is_finite() && *s > 0.0 && *s <= MAX_EMIT_DELAY_S)
+            .ok_or_else(|| rt(format!("hold: seconds must be a number in (0, 86400], got {secs}")))?;
+        let mut r = lock(&c.run);
+        if !r.holdable.contains(full) {
+            return Err(rt(format!(
+                "hold(\"{full}\"): only possible in a handler of that condition (by its full name), \
+                 or while holding it already"
+            )));
+        }
+        r.pending_holds.push((full.to_string(), Some(s)));
+        Ok(())
+    });
+    let c = ctx.clone();
+    engine.register_fn("release", move |full: &str| -> RResult<()> {
+        c.runtime_call("release")?;
+        lock(&c.run).pending_holds.push((full.to_string(), None));
+        Ok(())
+    });
     fn emit(c: &ScriptCtx, what: &str, d: f64, name: &str, args: &[Dynamic]) -> RResult<()> {
         c.runtime_call(what)?;
         if !is_identifier(name) {
@@ -1021,6 +1081,9 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
                     let n = v.clone().into_string().map_err(|_| rt(format!("{what}: done must be a string")))?;
                     if !is_identifier(&n) || RESERVED_EVENTS.contains(&n.as_str()) {
                         return Err(rt(format!("{what}: '{n}' is not a valid event name")));
+                    }
+                    if lock(&c.decl).conditions.contains(&n) {
+                        return Err(rt(format!("{what}: done: '{n}' is a condition, it must be emitted")));
                     }
                     done = Some(n);
                 }
@@ -1354,7 +1417,6 @@ pub(crate) struct Compiled {
 
 impl Compiled {
     /// Calls a handler. Panics are caught.
-    /// Calls a handler.
     pub fn call(&mut self, handler: &str, args: Vec<Dynamic>) -> Result<(), ScriptError> {
         let opts = rhai::CallFnOptions::new()
             .eval_ast(true)
@@ -1427,6 +1489,27 @@ pub(crate) fn load(
                 format!("handler '{h}' named in on(..) does not exist")
             };
             return Err(ScriptError::plain(msg));
+        }
+    }
+    // Every condition has a handler for its release, and vice versa.
+    let handled = |e: &str| decl.events.iter().any(|(s, _)| matches!(s, EventSpec::Event(n) if n == e));
+    let mut known = Vec::new();
+    for n in &decl.conditions {
+        let e = released_event(&format!("{name}.{n}"));
+        if !handled(&e) {
+            return Err(ScriptError::plain(format!(
+                "condition \"{n}\" has no handler: on(released(\"{n}\"), ..) is missing"
+            )));
+        }
+        known.push(e);
+    }
+    for (s, h) in &decl.events {
+        if let EventSpec::Event(n) = s {
+            if n.contains(':') && !known.contains(n) {
+                return Err(ScriptError::plain(format!(
+                    "on(released(..), \"{h}\"): there is no such condition(..) in this script"
+                )));
+            }
         }
     }
     if decl.owns.iter().any(|n| n == "led_v") {

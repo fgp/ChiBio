@@ -6,6 +6,7 @@ mod activation;
 mod basics;
 mod bench;
 mod concurrency;
+mod conditions;
 mod e2e;
 mod events;
 mod failures;
@@ -89,6 +90,7 @@ pub(super) fn harness_full(
     )
     .unwrap();
     let reactor = MockReactor::new();
+    reactor.set_clock(c.clone());
     let health = HealthRegistry::new();
     let ad = RawAdapters::new(
         store.clone(),

@@ -77,6 +77,7 @@ process.
 | `own(["ns", ...])` | the raw resource namespaces the script controls while it is active (section 4) |
 | `export("name", meta)` | declares the exported variable `<script>.<name>` (2.1) |
 | `option("name", meta)` | declares the user option `<script>.<name>` (2.1) |
+| `condition("name")` | an event of this script that other scripts can hold (section 3.6) |
 | `on(event, "handler")` | registers a handler for a timer or an event (section 3) |
 | `on(activate, "handler")` | declares the activation check (section 8); at most once |
 | `persist.x = default;` / `state.x = default;` | declares a field of the private memory (section 6) |
@@ -206,6 +207,7 @@ stand out from helpers. The runtime does not enforce this.
 | `on(after(d), h)` | top level | a one-shot `d` seconds (`d` ≥ 0) after each activation |
 | `on(after(d), h)`, `on(after(d), h, args..)` | inside a handler | a one-shot `d` seconds after the start of the run, scheduled when the run returns. This is how a sequence continues after a wait |
 | `on(event("<script>.<name>"), h)` | top level only | `h` runs once for every occurrence of the named event. The full name is required. Any script of the reactor may subscribe to any script's events, including its own; subscribing to a script that is not attached is allowed (the handler never runs) |
+| `on(released("<name>"), h)` | top level only | `h` runs when a condition of this script is released (section 3.6) |
 | `on(activate, h)` | top level only | not an event: `h` is the activation check (section 8) |
 
 Named events come from two places:
@@ -331,6 +333,7 @@ A handler run is a transaction. Its **effects** are
 * events from `emit` / `emit_after`,
 * timed actions from `pump_run` / `pulse`,
 * measurements started with `measure`,
+* `hold` and `release` (section 3.6),
 * `deactivate()`.
 
 They take effect **together, when the handler returns normally**, in this
@@ -368,6 +371,58 @@ is lost, the next cycle starts anyway once the expected end of the old one
 has passed.
 
 ---
+
+### 3.6 Conditions
+
+A **condition** is an event that other scripts can hold, and whose owner is
+told when nobody holds it any more. It coordinates scripts that don't know
+each other. Here the stirrer pauses until everyone has measured:
+
+```rhai
+// stirring.rhai
+condition("settled");                                    // top level
+on(released("settled"), "handle_measured");              // top level
+
+fn handle_settled(info)  { emit("settled"); }            // the stirrer has been off for 5 s
+fn handle_measured(info) { hw.stir.level = stirring.level; }
+```
+
+```rhai
+// density.rhai
+on(event("stirring.settled"), "handle_settled");         // top level
+
+fn handle_settled(info) {
+    hold("stirring.settled", 10.0);                      // at most 10 s
+    measure(#{ od: 4 }, "handle_od");
+}
+fn handle_od(info, result) {
+    release("stirring.settled");
+    // ...
+}
+```
+
+* **Declaration.** `condition("name")` at the top level of the owner, with at
+  least one `on(released("name"), ..)`; either without the other is a load
+  error. Only the owner emits it (`emit` or `emit_after`), and only the owner
+  can react to its release.
+* **Release.** The condition is released once every handler subscribed to the
+  event has run and no script holds it. If nobody holds it, that is at once.
+* **`hold("<script>.<name>", seconds)`** is possible in a handler of that
+  event. The deadline counts from the start of the run. It is always kept:
+  then the hold is dropped, with a warning in the holder's log. While a
+  script holds a condition, it can call `hold` in any of its handlers to set
+  a new deadline. What the script is doing is not interrupted when a hold
+  expires, and the script is not told.
+* **`release("<script>.<name>")`** ends the script's hold early, in any
+  handler. Without a hold it does nothing.
+* A script has one hold per condition. `hold` and `release` are effects of
+  the run (section 3.4): a handler that fails neither holds nor releases.
+* A holder's deactivation ends its holds. The owner's deactivation ends the
+  condition; its release is then not reported.
+* Emitting a condition that has not been released yet is an error.
+* A restart of the reactor process drops all holds, because what they were
+  waiting for may be lost too; the condition is released at once.
+* Holds run out during a pause as well.
 
 ## 4. Device variables
 
@@ -512,6 +567,7 @@ Available in handlers and in the helpers they call. None of them waits.
 | `deactivate()` | `()` | the script switches itself off: after this run's effects have been applied, it is deactivated as if by the user |
 | `emit(name)`, `emit(name, args..)`, `emit_after(d, name)`, `emit_after(d, name, args..)` | `()` | section 3.1 |
 | `on(after(d), handler)`, `on(after(d), handler, args..)` | `()` | section 3.1 |
+| `hold(condition, seconds)`, `release(condition)` | `()` | section 3.6 |
 
 There is **no `sleep`**; calling it is an error that points to
 `on(after(..))`. Rhai's `timestamp()` is not available either: scripts get
@@ -741,6 +797,7 @@ the software is not upgraded during an experiment.
 | Script, variable, field, event and record-key names | `[a-z][a-z0-9_]{0,31}` |
 | `every(p)` | `p` ≥ 1.0 s |
 | `emit_after(d, ..)` | 0 ≤ `d` ≤ 86 400 s |
+| `hold` | (0, 86 400] s |
 | `pump_run` / `pulse` duration | (0, 86 400] s; HAL: pump run ≤ 300 s, pulse ≤ 3600 s |
 | OD readings of one measurement | 1 to 16 |
 | Events, timed actions and measurements issued by one run | 100 |
