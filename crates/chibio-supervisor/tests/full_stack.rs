@@ -4,7 +4,7 @@
 //! RPC like the web service or `chibioctl` would.
 //!
 //! * `kill_tests`: an experiment with M0, M2 joining later (a stub thermostat at
-//!   30 °C + std cycle with `mode = off` + a 1 s probe script); kill -9 of a
+//!   30 °C + the std chemostat and od + a 1 s probe script); kill -9 of a
 //!   reactor (others unaffected, respawned, resumes), of the HAL (reactors
 //!   keep their processes and state, HAL respawned, outputs re-applied), of
 //!   the supervisor (a new one adopts the children), a clean supervisor
@@ -327,8 +327,8 @@ fn run_config() -> RunConfig {
                 name: "thermostat".into(),
                 source: ScriptSource::Inline { code: THERMOSTAT_STUB.into() },
             },
-            lib("od_calibration"),
-            lib("cycle"),
+            lib("chemostat"),
+            lib("od"),
             ScriptSpec {
                 name: "probe".into(),
                 source: ScriptSource::Inline { code: PROBE.into() },
@@ -350,30 +350,31 @@ fn set(r: &ReactorClient, name: &str, v: Value) {
     r.set_variable(&VarName::new(name).unwrap(), v).unwrap();
 }
 
-/// Runs a real, fast OD calibration in the simulator (the stub thermostat
-/// is always thermalized; 3 readings 6 s apart) and then activates `cycle`, which refuses
-/// to start before.
-fn calibrate_and_activate_cycle(r: &ReactorClient) {
-    set(r, "od_calibration.n_min", Value::Int(3));
-    set(r, "od_calibration.interval_s", Value::Float(6.0));
-    set(r, "od_calibration.rel_tol", Value::Float(0.2));
-    r.activate_script("od_calibration").unwrap();
-    wait_for("the OD calibration settled", Duration::from_secs(120), || {
-        (var(r, "od_calibration.calibrated") == Some(Value::Bool(true))).then_some(())
+/// Activates the chemostat and `od`, which calibrates first: fast, 3 readings a minute apart
+/// (the stub thermostat is always thermalized).
+fn calibrate(r: &ReactorClient) {
+    set(r, "od.window", Value::Int(3));
+    set(r, "od.tolerance", Value::Float(0.2));
+    r.activate_script("chemostat").unwrap();
+    r.activate_script("od").unwrap();
+    wait_calibrated(r);
+}
+
+fn wait_calibrated(r: &ReactorClient) {
+    wait_for("the OD calibration settled", Duration::from_secs(300), || {
+        (var(r, "od.calibrated") == Some(Value::Bool(true))).then_some(())
     });
-    r.activate_script("cycle").unwrap();
 }
 
 /// Joins the experiment with the test's scripts, sets their options while
-/// they are inactive, and switches them on (the cycle after a calibration).
+/// they are inactive, and switches them on.
 fn join_and_activate(r: &ReactorClient) {
     r.join(run_config()).unwrap();
     set(r, "thermostat.target", Value::Float(30.0));
-    set(r, "cycle.mode", Value::String("off".into()));
     for n in ["thermostat", "probe"] {
         r.activate_script(n).unwrap();
     }
-    calibrate_and_activate_cycle(r);
+    calibrate(r);
 }
 
 fn all_records(r: &ReactorClient) -> Vec<Record> {
@@ -497,23 +498,12 @@ fn kill_tests() {
             x.name == n && matches!(x.state, chibio_api::control::ScriptState::Inactive)
         })
     };
-    for n in ["thermostat", "probe"] {
+    for n in ["thermostat", "probe", "chemostat", "od"] {
         if inactive(n) {
             r0.activate_script(n).unwrap();
         }
     }
-    if var(&r0, "od_calibration.calibrated") != Some(Value::Bool(true)) {
-        if inactive("od_calibration") {
-            calibrate_and_activate_cycle(&r0);
-        } else {
-            wait_for("the OD calibration settled", Duration::from_secs(120), || {
-                (var(&r0, "od_calibration.calibrated") == Some(Value::Bool(true))).then_some(())
-            });
-        }
-    }
-    if inactive("cycle") {
-        r0.activate_script("cycle").unwrap();
-    }
+    wait_calibrated(&r0);
     probe_advances(&r0, 3, "M0's probe after the respawn");
     assert!(
         events(&all_records(&r0), "resume") >= 1,
@@ -646,7 +636,7 @@ fn kill_tests() {
         let rc = r.run_config(d).unwrap().expect("run configuration");
         let mut names: Vec<&str> = rc.scripts.iter().map(|s| s.name.as_str()).collect();
         names.sort();
-        assert_eq!(names, ["cycle", "od_calibration", "probe", "thermostat"]);
+        assert_eq!(names, ["chemostat", "od", "probe", "thermostat"]);
         let ckpts: i64 = r
             .connection()
             .query_row(

@@ -17,7 +17,7 @@ and to be easy for users to extend.
   overview of every reactor, a page per reactor with live values and plots,
   manual control of the stirrer, pumps and LEDs, and a system page.
 * **Control scripts.** Temperature control, optical density (OD) regulation
-  (turbidostat and chemostat), light programs and the measurement cycle are
+  (turbidostat and chemostat) and measurements are
   all small scripts. Ready-made standard scripts cover the usual
   experiments. You can switch scripts on and off individually, change their
   settings while an experiment runs, and copy and modify them or write your

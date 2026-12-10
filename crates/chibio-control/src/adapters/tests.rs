@@ -8,7 +8,7 @@ use chibio_api::safety::SafetyConfig;
 use chibio_api::vars::{Owner, Value};
 use chibio_clock::SystemClock;
 
-use super::measure::{Measure, od_from_raw};
+use super::measure::Measure;
 use super::testutil::{Call, MockReactor, TestClock};
 use super::vars::{DeviceFacts, declare_standard};
 use super::*;
@@ -755,18 +755,6 @@ fn measure_od_raw_returns_the_mean_raw_reading() {
         },
     );
     assert!(matches!(m.measure_od_raw(1), Err(HalError::Bus { .. })));
-}
-
-#[test]
-fn od_from_raw_is_the_legacy_formula() {
-    // r = log10(65000/32500); od = b r + a r²  (legacy, a = 0.226, b = 1.833)
-    let (a, b) = (0.226, 1.833);
-    let rr = 2.0_f64.log10();
-    let expect = b * rr + a * rr * rr;
-    assert!((od_from_raw(32500.0, 65000.0, a, b) - expect).abs() < 1e-12);
-    assert_eq!(od_from_raw(32500.0, 32500.0, a, b), 0.0);
-    // raw ~ 0 gives 0 (no division by zero).
-    assert_eq!(od_from_raw(0.0, 65000.0, a, b), 0.0);
 }
 
 #[test]

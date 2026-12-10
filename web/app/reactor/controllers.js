@@ -124,31 +124,25 @@ function Panel({ r, s, lib }) {
       toast(describe(e), 'error');
     } finally { setBusy(false); }
   };
-  let body;
-  if (s.name === 'od_calibration') {
-    body = html`<p class="muted">Run from the Calibration tab; it switches itself on and off as needed.</p>
-      <a class="btn small" href=${href('reactor', r.id, 'calibration')}>Open Calibration</a>`;
-  } else {
-    const main = groupsOf(r, s.name, false, lib);
-    const adv = groupsOf(r, s.name, true, lib);
-    body = html`${lib?.description && html`<p class="muted">${lib.description}</p>`}
-      ${main.map((g) => html`<${Group} key=${g.title} r=${r} g=${g} />`)}
-      ${adv.length > 0 && html`<details class="ct-adv"><summary>Advanced</summary>
-        ${adv.map((g) => html`<${Group} key=${g.title} r=${r} g=${g} />`)}</details>`}
-      ${main.length + adv.length === 0 && html`<p class="muted">No settings.</p>`}`;
-  }
+  const main = groupsOf(r, s.name, false, lib);
+  const adv = groupsOf(r, s.name, true, lib);
+  const body = html`${lib?.description && html`<p class="muted">${lib.description}</p>`}
+    ${main.map((g) => html`<${Group} key=${g.title} r=${r} g=${g} />`)}
+    ${adv.length > 0 && html`<details class="ct-adv"><summary>Advanced</summary>
+      ${adv.map((g) => html`<${Group} key=${g.title} r=${r} g=${g} />`)}</details>`}
+    ${main.length + adv.length === 0 && html`<p class="muted">No settings.</p>`}`;
   return html`<section class="card ct-panel ${on ? 'is-on' : ''} ${s.last_error ? 'is-errored' : ''}">
     <header>
       <h3>${title} <span class="muted ct-name">${s.name}</span></h3>
       <div class="card-actions ct-state">
         <${StateBadge} s=${s} />
-        ${s.name !== 'od_calibration' && html`<${Switch} on=${on} busy=${busy} onChange=${toggle} label=${`${title} on/off`} />`}
+        <${Switch} on=${on} busy=${busy} onChange=${toggle} label=${`${title} on/off`} />
       </div>
     </header>
     <div class="card-body stack">
       ${s.last_error && html`<${Banner} tone="warn">The last run failed: ${s.last_error.message}<//>`}
       ${body}
-      ${!on && s.name !== 'od_calibration' && html`<div class="muted ct-note">Settings can be changed while this is off; they apply when it is switched on.</div>`}
+      ${!on && html`<div class="muted ct-note">Settings can be changed while this is off; they apply when it is switched on.</div>`}
     </div>
   </section>`;
 }

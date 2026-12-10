@@ -227,13 +227,13 @@ pub struct RunConfig {
 }
 
 impl RunConfig {
-    /// The standard set (docs/controlscripts.md, "The standard scripts"): thermostat, OD calibration, cycle.
+    /// The standard set (docs/controlscripts.md, "The standard scripts"): thermostat, chemostat, OD, turbidostat.
     pub fn standard() -> Self {
         let lib = |name: &str| ScriptSpec {
             name: name.to_string(),
             source: ScriptSource::Library { path: format!("std/{name}.rhai") },
         };
-        RunConfig { scripts: vec![lib("thermostat"), lib("od_calibration"), lib("cycle")] }
+        RunConfig { scripts: ["thermostat", "chemostat", "od", "turbidostat"].map(lib).into() }
     }
 }
 
@@ -549,11 +549,8 @@ pub enum MeasureRequest {
 pub enum MeasureResult {
     Temperatures { temperatures: Temperatures },
     Spectrum { spectrum: Spectrum },
-    /// `raw`: the mean raw laser reading. `od`: the OD by the experiment's
-    /// calibration (`od_calibration.zero`, `hw.od.cal_a`/`hw.od.cal_b`), `None`
-    /// while `od_calibration.calibrated` is false (or the script is not
-    /// loaded).
-    Od { raw: f64, od: Option<f64> },
+    /// `raw`: the mean raw laser reading.
+    Od { raw: f64 },
     /// `base` counts and the emission ratios `emit / base` (legacy
     /// `MeasureFP`).
     Fp { base: f64, emit: Vec<f64> },
@@ -900,13 +897,13 @@ mod tests {
     #[test]
     fn validation_messages_read_as_sentences() {
         let e = ControlError::OutOfRange {
-            name: "od_calibration.interval_s".into(),
+            name: "probe.interval_s".into(),
             value: 2.0,
             min: Some(6.0),
             max: Some(3600.0),
             unit: Some("s".into()),
         };
-        assert_eq!(e.to_string(), "od_calibration.interval_s must be between 6 and 3600 s");
+        assert_eq!(e.to_string(), "probe.interval_s must be between 6 and 3600 s");
         let e = ControlError::OutOfRange { name: "x.y".into(), value: 9.0, min: None, max: Some(1.5), unit: None };
         assert_eq!(e.to_string(), "x.y must be at most 1.5");
         let e = ControlError::TypeMismatch { name: "x.y".into(), expected: VarType::Int, got: VarType::String };

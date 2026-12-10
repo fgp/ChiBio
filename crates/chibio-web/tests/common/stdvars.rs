@@ -24,15 +24,9 @@ use super::repo_root;
 /// Every script of the standard library: `(name, library path)`.
 pub const STD_SCRIPTS: &[(&str, &str)] = &[
     ("thermostat", "std/thermostat.rhai"),
-    ("od_calibration", "std/od_calibration.rhai"),
-    ("cycle", "std/cycle.rhai"),
-    ("light", "std/light.rhai"),
-    ("c1", "std/custom/c1.rhai"),
-    ("c2", "std/custom/c2.rhai"),
-    ("c3", "std/custom/c3.rhai"),
-    ("c4", "std/custom/c4.rhai"),
-    ("c5", "std/custom/c5.rhai"),
-    ("c6", "std/custom/c6.rhai"),
+    ("chemostat", "std/chemostat.rhai"),
+    ("od", "std/od.rhai"),
+    ("turbidostat", "std/turbidostat.rhai"),
 ];
 
 /// A script host without hardware (it only validates).
@@ -49,7 +43,7 @@ pub fn host() -> ScriptHost {
     ScriptHost::new(RuntimeEnv::new(store, clock, HealthRegistry::new()))
 }
 
-/// The source of a library script (`std/cycle.rhai`).
+/// The source of a library script (`std/od.rhai`).
 pub fn library_source(path: &str) -> String {
     let p: PathBuf = repo_root().join("scripts").join(path);
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("cannot read {}: {e}", p.display()))
@@ -95,21 +89,12 @@ pub fn config_of(names: &[&str]) -> RunConfig {
     RunConfig { scripts }
 }
 
-/// The declarations of all std scripts, each validated together with the
-/// standard run (`thermostat`, `od_calibration`, `cycle`).
+/// The declarations of the std scripts.
 pub fn all_decls() -> &'static BTreeMap<String, Decl> {
     static D: OnceLock<BTreeMap<String, Decl>> = OnceLock::new();
     D.get_or_init(|| {
-        let mut out = BTreeMap::new();
-        for (name, _) in STD_SCRIPTS {
-            let mut names = vec!["thermostat", "od_calibration", "cycle"];
-            if !names.contains(name) {
-                names.push(name);
-            }
-            let d = validate(&config_of(&names)).unwrap_or_else(|e| panic!("{name} does not load: {e}"));
-            out.insert(name.to_string(), d[*name].clone());
-        }
-        out
+        let names: Vec<&str> = STD_SCRIPTS.iter().map(|(n, _)| *n).collect();
+        validate(&config_of(&names)).unwrap_or_else(|e| panic!("the standard scripts do not load: {e}"))
     })
 }
 

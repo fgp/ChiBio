@@ -1142,7 +1142,7 @@ impl Rig for StackRig {
                     c.status = s;
                     // Records, then the variables, then the records again until
                     // nothing new shows up: the variables then belong to the
-                    // records read (V9 compares `cycle.cycles` with them).
+                    // records read.
                     let mut after = c.last_seq;
                     let flushed = c.status.last_flushed_seq;
                     let cl = &self.reactors_obs[i];
@@ -1298,7 +1298,7 @@ pub fn epoch_now() -> EpochMs {
 
 /// The standard scripts for T2 (real time): the std thermostat with its
 /// "thermalized" hold cut from 300 s to 10 s, so that the OD calibration
-/// preamble takes about 30 s instead of 6 min. Nothing else differs (the
+/// preamble takes about 3 min instead of 8. Nothing else differs (the
 /// regulation, ownership and TTL handling are the std script's).
 pub fn fast_std_scripts() -> Vec<(String, String)> {
     std_scripts()

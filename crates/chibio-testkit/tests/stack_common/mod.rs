@@ -3,25 +3,25 @@
 
 use chibio_testkit::*;
 
-/// Period of the standard cycle.
+/// Period of the chemostat.
 pub const PERIOD: f64 = 60.0;
 
 /// The standard scenario of the T2 tests: one reactor, thermostat (the std
 /// script with a 10 s "thermalized" hold, see `fast_std_scripts`) at 30 C in
 /// a vial that starts at 30 C, a fast OD calibration as the preamble (about
-/// a minute of real time), a culture of OD 0.3, the standard cycle
-/// (turbidostat: one pump2 run per cycle) switched on at t = 0.
+/// 3 minutes of real time), a culture of OD 0.6 (above the target: pumps), and
+/// `CULTURE` switched on at t = 0.
 ///
-/// Cycle `k` (1-based) starts at about t = 60 (k - 1) s: settling for 5 s,
-/// then the measurement (`cycle.measured`), pump2's run, stirring again.
+/// The chemostat's minute `k` (1-based) starts at about t = 60 (k - 1) s: settling for 5 s,
+/// then the measurement (`od.measured`), pump2's run (from minute 2 on), stirring again.
 pub fn base(name: &str) -> Scenario {
     Scenario::new(name)
         .scripts(Scripts::Std)
         .initial_temp(30.0)
         .set("thermostat.target", 30.0)
         .calibrated()
-        .od(0.3)
-        .active(&["cycle"])
+        .od(0.6)
+        .active(&CULTURE)
         .check_interval(secs(1.0))
         .check_config(CheckConfig { recovery_window_s: 120.0, ..CheckConfig::default() })
 }
@@ -48,9 +48,9 @@ pub fn action_time(rig: &StackRig, needle: &str, after: f64) -> Option<f64> {
     rig.action_log().iter().find(|(t, a)| *t >= after && a.contains(needle)).map(|(t, _)| *t)
 }
 
-/// `cycle.measured` times of reactor `r`, in rig seconds.
+/// `od.measured` times of reactor `r`, in rig seconds.
 pub fn measured(rig: &StackRig, r: usize) -> Vec<f64> {
-    rig.event_times(r, "cycle.measured")
+    rig.event_times(r, "od.measured")
 }
 
 /// The cycle is back on its 60 s grid: from `from` on, successive
@@ -58,7 +58,7 @@ pub fn measured(rig: &StackRig, r: usize) -> Vec<f64> {
 pub fn period_ok(rig: &StackRig, r: usize, from: f64, to: f64, tol: f64, min: usize) -> Result<(), String> {
     let ts: Vec<f64> = measured(rig, r).into_iter().filter(|t| *t >= from && *t <= to).collect();
     if ts.len() < min {
-        return Err(format!("reactor {r}: only {} cycle.measured in [{from:.0}, {to:.0}] (expected >= {min}): {ts:.1?}", ts.len()));
+        return Err(format!("reactor {r}: only {} od.measured in [{from:.0}, {to:.0}] (expected >= {min}): {ts:.1?}", ts.len()));
     }
     for w in ts.windows(2) {
         if (w[1] - w[0] - PERIOD).abs() > tol {

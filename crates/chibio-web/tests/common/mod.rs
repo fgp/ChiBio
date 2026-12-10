@@ -199,7 +199,7 @@ impl FakeReactor {
         });
         // Most tests start from a reactor whose standard scripts are loaded
         // (as after a start); `unload` gives the state before the first start.
-        r.load(&stdvars::config_of(&["thermostat", "od_calibration", "cycle"])).expect("standard scripts load");
+        r.load(&stdvars::config_of(&["thermostat", "chemostat", "od", "turbidostat"])).expect("standard scripts load");
         // Realistic sensor / calibration values.
         for (n, v) in [
             ("hw.temp.internal", 30.5),
@@ -209,7 +209,7 @@ impl FakeReactor {
         ] {
             r.force(n, Value::Float(v));
         }
-        r.force("cycle.od", Value::Float(0.512));
+        r.force("od.value", Value::Float(0.512));
         r
     }
 
@@ -363,8 +363,8 @@ impl ReactorControl for FakeReactor {
                     path: path.to_string(),
                     title: name.to_string(),
                     description: String::new(),
-                    standard: ["thermostat", "od_calibration", "cycle"].contains(name),
-                    needs: if *name == "cycle" { vec!["od_calibration".into()] } else { vec![] },
+                    standard: true,
+                    needs: if *name == "od" { vec!["chemostat".into(), "thermostat".into()] } else { vec![] },
                     owns: d.owns.clone(),
                     options: part(true),
                     exports: part(false),
@@ -377,8 +377,8 @@ impl ReactorControl for FakeReactor {
         self.st.lock().unwrap().log.push(format!("validate {}", config.scripts.len()));
         let mut check = ConfigCheck::default();
         let names: Vec<&str> = config.scripts.iter().map(|s| s.name.as_str()).collect();
-        if names.contains(&"cycle") && !names.contains(&"od_calibration") {
-            check.errors.push(ConfigIssue { script: Some("cycle".into()), message: "cycle needs od_calibration".into() });
+        if names.contains(&"od") && !names.contains(&"chemostat") {
+            check.errors.push(ConfigIssue { script: Some("od".into()), message: "od needs chemostat".into() });
         }
         if let Err(e) = stdvars::validate(&config) {
             check.errors.push(ConfigIssue { script: None, message: e.to_string() });
@@ -386,8 +386,8 @@ impl ReactorControl for FakeReactor {
         Ok(check)
     }
     fn script_state(&self, script: &str) -> ControlResult<serde_json::Map<String, Json>> {
-        if script == "cycle" {
-            Ok(json!({"cycles": 3, "integral": 0.0}).as_object().unwrap().clone())
+        if script == "thermostat" {
+            Ok(json!({"integral": 0.5}).as_object().unwrap().clone())
         } else {
             Err(ControlError::NotFound { what: format!("script {script}") })
         }
@@ -406,8 +406,8 @@ impl ReactorControl for FakeReactor {
             }
         }
         let names: Vec<String> = config.scripts.iter().map(|s| s.name.clone()).collect();
-        if names.iter().any(|n| n == "cycle") && !names.iter().any(|n| n == "od_calibration") {
-            return Err(ControlError::InvalidArgument { message: "cycle needs od_calibration".into() });
+        if names.iter().any(|n| n == "od") && !names.iter().any(|n| n == "chemostat") {
+            return Err(ControlError::InvalidArgument { message: "od needs chemostat".into() });
         }
         self.load(&config)?; // the real script host
         let mut st = self.st.lock().unwrap();
@@ -424,12 +424,6 @@ impl ReactorControl for FakeReactor {
         let mut st = self.st.lock().unwrap();
         if !st.started_once {
             return Err(ControlError::InvalidState { message: "not joined".into() });
-        }
-        if name == "cycle" && !matches!(st.vars.iter().find(|e| e.meta.name.as_str() == "od_calibration.calibrated").map(|e| &e.value), Some(Value::Bool(true))) {
-            return Err(ControlError::Script {
-                script: "cycle".into(),
-                message: "OD not calibrated in this experiment: run the calibration first".into(),
-            });
         }
         let owns = st.scripts.iter().find(|s| s.name == name).ok_or_else(|| ControlError::NotFound { what: format!("script {name}") })?.owns.clone();
         for ns in &owns {
@@ -480,7 +474,7 @@ impl ReactorControl for FakeReactor {
         let last = st.rec_last;
         let updates = (after_seq.saturating_add(1)..=last)
             .take(limit as usize)
-            .map(|seq| VariableUpdate { seq, t_exp: seq as f64, t_tentative: false, name: "cycle.od".into(), value: Value::Float(0.5) })
+            .map(|seq| VariableUpdate { seq, t_exp: seq as f64, t_tentative: false, name: "od.value".into(), value: Value::Float(0.5) })
             .filter(|u| names.is_empty() || names.contains(&u.name))
             .collect();
         // As the reactor: never below `after_seq`, so a new stream does not show here.
@@ -492,8 +486,8 @@ impl ReactorControl for FakeReactor {
         st.record_queries.push(query.clone());
         let rec = |seq: u64| Record {
             seq,
-            body: RecordBody::Sample { values: BTreeMap::from([("cycle.od".to_string(), Value::Float(0.5))]) },
-            source: "cycle".into(),
+            body: RecordBody::Sample { values: BTreeMap::from([("od.value".to_string(), Value::Float(0.5))]) },
+            source: "od".into(),
             slot: Some(self.slot),
             t_wall: EpochMs(1_796_743_800_000),
             t_exp: seq as f64,
@@ -525,7 +519,7 @@ impl ReactorControl for FakeReactor {
                     boot_epoch: 1,
                 },
             },
-            MeasureRequest::Od { .. } => MeasureResult::Od { od: Some(0.75), raw: 30000.0 },
+            MeasureRequest::Od { .. } => MeasureResult::Od { raw: 30000.0 },
             MeasureRequest::Fp { bands, .. } => MeasureResult::Fp {
                 base: 1000.0,
                 emit: bands.iter().skip(1).enumerate().map(|(i, _)| 0.25 * (i as f64 + 1.0)).collect(),
@@ -564,14 +558,14 @@ pub struct SupState {
     pub last_history: Option<(Option<String>, DeviceId, HistoryQuery)>,
 }
 
-/// A history of `cycle.od` = 0.5 at t_exp 1..=last (one bucket per second).
+/// A history of `od.value` = 0.5 at t_exp 1..=last (one bucket per second).
 pub fn fake_range(q: &HistoryQuery, last: u64) -> HistoryRange {
     let series = q
         .names
         .iter()
         .map(|n| RangeSeries {
             name: n.clone(),
-            points: if n == "cycle.od" {
+            points: if n == "od.value" {
                 (1..=last)
                     .map(|i| RangePoint { t_exp: i as f64, min: 0.5, max: 0.5, mean: 0.5, n: 1, tentative: false, unresolved: false })
                     .collect()

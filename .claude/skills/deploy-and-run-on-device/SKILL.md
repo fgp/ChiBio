@@ -189,8 +189,8 @@ $C reactor M0 all-off; $C experiment end
 ```
 A run with the std thermostat heats: §1 applies (target ≤ 35 °C,
 watch the temperature). Set `thermostat.target` at or below the
-ambient temperature unless regulation is the thing under test. The cycle
-needs `od_calibration` in the run and a calibration before it activates.
+ambient temperature unless regulation is the thing under test. The
+turbidostat pumps only once the `od` script has calibrated.
 
 ## 8. Rebooting
 Only when nothing else helps (e.g. a wedged I2C bus or kernel driver).

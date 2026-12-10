@@ -133,7 +133,7 @@ fn reactor_control_over_rpc_with_a_simulated_hal() {
     let t = client.measure(MeasureRequest::Temperatures).unwrap();
     assert!(matches!(t, MeasureResult::Temperatures { temperatures } if temperatures.ir.is_some()));
     let od = client.measure(MeasureRequest::Od { n: 1 }).unwrap();
-    assert!(matches!(od, MeasureResult::Od { raw, .. } if raw.is_finite()));
+    assert!(matches!(od, MeasureResult::Od { raw } if raw.is_finite()));
     let session = chibio_api::ids::ManualSession::new("rpc-test").unwrap();
     client
         .manual_set(&session, &VarName::new("hw.stir.level").unwrap(), Value::Float(0.5))

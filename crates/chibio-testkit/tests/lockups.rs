@@ -11,14 +11,14 @@
 //! ```
 //!
 //! Phases of the standard cycle (see `stack_common::base`; times are
-//! scenario seconds, t = 0 is the activation of `cycle`):
+//! scenario seconds, t = 0 is the activation of `chemostat`):
 //!
 //! | phase | t (cycle 1) | t (cycle 2) |
 //! |---|---|---|
 //! | settle (stirrer off, 5 s) | 0 .. 5 | 60 .. 65 |
 //! | measurement handler | 5.0 .. 5.8 | 65.0 .. 65.8 |
-//! | pump2 runs | 5.8 .. 21.8 (flush, 16 s) | 65.8 .. 70.3 (4.5 s) |
-//! | stirrer spin-up | 22 .. 24 | 71 .. 73 |
+//! | pump2 runs | (none yet) | 65.8 .. 73 (7 s) |
+//! | stirrer spin-up | 6 .. 8 | 73 .. 75 |
 //!
 //! Every scenario runs the continuous invariants V1-V13 (V11 strict unless
 //! the supervisor is expected to restart a process) plus post-hoc checks on
@@ -81,7 +81,7 @@ impl Case {
         }
         // Back to work: joined, and measuring again.
         let resume = self.resume();
-        sc.at(secs(resume), expect_within(secs(self.tail), event("cycle.measured")))
+        sc.at(secs(resume), expect_within(secs(self.tail), event("od.measured")))
             .at(secs(resume), expect_within(secs(60.0), run_joined()))
             .run_for(secs(resume + self.tail))
     }
@@ -129,7 +129,7 @@ impl Run {
 fn go(c: Case) -> Run {
     eprintln!("=== {} ===", c.name);
     let (result, rig) = c.scenario().run_on_stack();
-    let t0 = rig.activated_at("cycle").expect("cycle activated");
+    let t0 = rig.activated_at("chemostat").expect("chemostat activated");
     let mut run = Run { result, rig, t0, c, problems: Vec::new() };
     // The cycle is back on its grid two periods after the resume.
     let from = run.cont_t() + PERIOD;
@@ -218,7 +218,7 @@ fn reactor_stop_15s_during_pump_run() {
 #[test]
 #[ignore = "T2: real-time stack scenario (minutes); run with --ignored"]
 fn reactor_stop_45s_during_spin_up() {
-    let mut run = go(Case::new("reactor-stop-45s-spin-up", Process::Reactor(0), 71.5, Some(45.0)));
+    let mut run = go(Case::new("reactor-stop-45s-spin-up", Process::Reactor(0), 73.5, Some(45.0)));
     let stop = run.stop_t();
     // Leases are 30 s at most (docs/hal.md): by stop + 36 s everything is off.
     if let Some(on) = outputs_on(&run.rig, 0, stop + 36.0) {
@@ -368,17 +368,17 @@ fn hal_stop_3s_during_pump_run() {
 #[test]
 #[ignore = "T2: real-time stack scenario (minutes); run with --ignored"]
 fn hal_stop_3s_during_spin_up() {
-    let mut run = go(Case::new("hal-stop-3s-spin-up", Process::Hal, 71.5, Some(3.0)));
+    let mut run = go(Case::new("hal-stop-3s-spin-up", Process::Hal, 73.5, Some(3.0)));
     hal_checks(&mut run, 3.0);
     run.finish();
 }
 
-/// 10 s during the 16 s flush run of cycle 1: the pump must be cut by the
+/// 10 s during pump 2's run in minute 2: the pump must be cut by the
 /// watchdog (on-time grows by at most trip + sampling), not run on.
 #[test]
 #[ignore = "T2: real-time stack scenario (minutes); run with --ignored"]
 fn hal_stop_10s_pump_is_cut_by_the_watchdog() {
-    let mut run = go(Case::new("hal-stop-10s-flush-run", Process::Hal, 8.0, Some(10.0)));
+    let mut run = go(Case::new("hal-stop-10s-pump-run", Process::Hal, 67.0, Some(10.0)));
     hal_checks(&mut run, 10.0);
     let stop = run.stop_t();
     let cont = run.cont_t();
@@ -480,9 +480,9 @@ fn hal_stop_edge_sweep() {
         sc = sc.at(secs(t), signal(Process::Hal, Sig::Stop)).at(secs(t + d), signal(Process::Hal, Sig::Cont));
         t += 25.0;
     }
-    let sc = sc.at(secs(t), expect_within(secs(60.0), event("cycle.measured"))).run_for(secs(t + 120.0));
+    let sc = sc.at(secs(t), expect_within(secs(60.0), event("od.measured"))).run_for(secs(t + 120.0));
     let (result, rig) = sc.run_on_stack();
-    let t0 = rig.activated_at("cycle").unwrap();
+    let t0 = rig.activated_at("chemostat").unwrap();
     let mut problems = Vec::new();
     for (i, d) in durations.iter().enumerate() {
         let at = t0 + 80.0 + 25.0 * i as f64;
@@ -503,7 +503,7 @@ fn hal_stop_edge_sweep() {
 /// frozen: the TTL / lease bookkeeping runs on monotonic time, the heater and
 /// the stirrer are still released on time (V2 is the check).
 #[test]
-#[ignore = "unverified: only 1 cycle.measured in the window after repeated short HAL stops"]
+#[ignore = "unverified: only 1 od.measured in the window after repeated short HAL stops"]
 fn hal_stutter_1s_stop_0_3s_run() {
     let mut sc = base("hal-stutter");
     let mut t = 100.0;
@@ -511,10 +511,10 @@ fn hal_stutter_1s_stop_0_3s_run() {
         sc = sc.at(secs(t), signal(Process::Hal, Sig::Stop)).at(secs(t + 1.0), signal(Process::Hal, Sig::Cont));
         t += 1.3;
     }
-    let sc = sc.at(secs(t), expect_within(secs(90.0), event("cycle.measured"))).run_for(secs(t + 200.0));
+    let sc = sc.at(secs(t), expect_within(secs(90.0), event("od.measured"))).run_for(secs(t + 200.0));
     let (result, rig) = sc.run_on_stack();
     let mut problems = Vec::new();
-    let t0 = rig.activated_at("cycle").unwrap();
+    let t0 = rig.activated_at("chemostat").unwrap();
     let (a, b) = (epoch_at(&rig, 0, t0 + 99.0), epoch_at(&rig, 0, t0 + t));
     eprintln!("stutter: boot_epoch {a:?} -> {b:?}");
     if let Err(e) = period_ok(&rig, 0, t0 + t + PERIOD, t0 + t + 200.0, 3.0, 2) {
@@ -558,14 +558,14 @@ fn web_stop_30s_control_is_unaffected() {
         let sc = base("web-stop-30s")
             .at(secs(100.0), signal(Process::Web, Sig::Stop))
             .at(secs(130.0), signal(Process::Web, Sig::Cont))
-            .at(secs(135.0), expect_within(secs(60.0), event("cycle.measured")))
+            .at(secs(135.0), expect_within(secs(60.0), event("od.measured")))
             .run_for(secs(300.0));
         let mut rig = StackRig::start(StackOptions { web: true, ..StackOptions::for_scenario(&sc) }).expect("stack");
         let r = sc.run(&mut rig);
         (r, rig)
     };
     let mut problems = Vec::new();
-    let t0 = rig.activated_at("cycle").unwrap();
+    let t0 = rig.activated_at("chemostat").unwrap();
     if let Err(e) = period_ok(&rig, 0, t0 + 5.0, t0 + 300.0, 2.0, 4) {
         problems.push(e);
     }
@@ -579,11 +579,11 @@ fn web_stop_30s_control_is_unaffected() {
 #[test]
 #[ignore = "T2: real-time stack scenario (minutes); run with --ignored"]
 fn web_kill_control_is_unaffected_and_web_comes_back() {
-    let sc = base("web-kill").at(secs(100.0), signal(Process::Web, Sig::Kill)).at(secs(105.0), expect_within(secs(60.0), event("cycle.measured"))).run_for(secs(300.0));
+    let sc = base("web-kill").at(secs(100.0), signal(Process::Web, Sig::Kill)).at(secs(105.0), expect_within(secs(60.0), event("od.measured"))).run_for(secs(300.0));
     let mut rig = StackRig::start(StackOptions { web: true, ..StackOptions::for_scenario(&sc) }).expect("stack");
     let result = sc.run(&mut rig);
     let mut problems = Vec::new();
-    let t0 = rig.activated_at("cycle").unwrap();
+    let t0 = rig.activated_at("chemostat").unwrap();
     if let Err(e) = period_ok(&rig, 0, t0 + 5.0, t0 + 300.0, 2.0, 4) {
         problems.push(e);
     }
@@ -606,10 +606,10 @@ fn whole_stack_freeze_20s() {
     for p in [Process::Reactor(0), Process::Hal, Process::Supervisor] {
         sc = sc.at(secs(120.0), signal(p, Sig::Cont));
     }
-    let sc = sc.at(secs(121.0), expect_within(secs(200.0), event("cycle.measured"))).at(secs(121.0), expect_within(secs(60.0), run_joined())).run_for(secs(330.0));
+    let sc = sc.at(secs(121.0), expect_within(secs(200.0), event("od.measured"))).at(secs(121.0), expect_within(secs(60.0), run_joined())).run_for(secs(330.0));
     let (result, rig) = sc.run_on_stack();
     let mut problems = Vec::new();
-    let t0 = rig.activated_at("cycle").unwrap();
+    let t0 = rig.activated_at("chemostat").unwrap();
     if let Err(e) = period_ok(&rig, 0, t0 + 120.0 + 2.0 * PERIOD, t0 + 330.0, 3.0, 2) {
         problems.push(e);
     }
@@ -647,7 +647,7 @@ fn cpu_starvation_busy_loops() {
         let _ = s.kill();
         let _ = s.wait();
     }
-    let t0 = rig.activated_at("cycle").unwrap();
+    let t0 = rig.activated_at("chemostat").unwrap();
     let mut problems = Vec::new();
     if let Err(e) = period_ok(&rig, 0, t0 + 5.0, t0 + 200.0, 3.0, 3) {
         problems.push(e);

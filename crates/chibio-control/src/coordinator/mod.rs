@@ -1125,10 +1125,10 @@ impl Inner {
         let unresolved = cp.data.run.unresolved_segments.clone();
         self.sink.attach(db, tail.into_iter().collect(), corrections);
 
-        // Calibration and pump/LED configuration survive while idle.
+        // The pump and LED configuration survive while idle.
         for (n, v) in &cp.data.vars.values {
             if let Ok(m) = self.store.meta(n.as_str())
-                && matches!(m.kind, VarKind::Calibration | VarKind::RawConfig)
+                && m.kind == VarKind::RawConfig
             {
                 let _ = self.store.write(n.as_str(), v.clone(), Writer::Runtime);
             }
@@ -1483,27 +1483,6 @@ impl Inner {
         Ok(())
     }
 
-    /// The OD of a raw laser reading by the experiment's calibration
-    /// (`od_calibration.zero`, `hw.od.cal_a`, `hw.od.cal_b`), or `None` while
-    /// `od_calibration.calibrated` is not true (or the script is not loaded).
-    ///
-    /// Legacy averages the ODs of the single readings, not the OD of their
-    /// mean: this does the same (as `cycle.rhai`).
-    pub(crate) fn od_of_readings(&self, readings: &[f64]) -> Option<f64> {
-        let calibrated = self.store.get("od_calibration.calibrated").ok()?;
-        if calibrated != Value::Bool(true) {
-            return None;
-        }
-        let zero = self.store.get_f64("od_calibration.zero")?;
-        let a = self.store.get_f64("hw.od.cal_a")?;
-        let b = self.store.get_f64("hw.od.cal_b")?;
-        let sum: f64 = readings
-            .iter()
-            .map(|r| crate::adapters::measure::od_from_raw(*r, zero, a, b))
-            .sum();
-        Some(sum / readings.len() as f64)
-    }
-
     /// `ReactorControl::activate_script`: only while joined and not paused.
     pub(crate) fn activate(&self, name: &str) -> ControlResult<()> {
         let life = self.life_by(None)?;
@@ -1761,12 +1740,12 @@ impl Inner {
             }
             _ => {
                 // Not started in this process: carry the loaded checkpoint
-                // over, with the current calibration/configuration values.
+                // over, with the current configuration values.
                 let cp = run.loaded.as_ref()?;
                 let mut values = cp.data.vars.values.clone();
                 for (n, v) in self.store.persisted_values() {
                     if let Ok(m) = self.store.meta(n.as_str())
-                        && matches!(m.kind, VarKind::Calibration | VarKind::RawConfig)
+                        && m.kind == VarKind::RawConfig
                     {
                         values.insert(n, v);
                     }

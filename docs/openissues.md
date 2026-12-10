@@ -19,46 +19,17 @@ the control board, next to the BeagleBone (inferred from the published board
 files, docs/hal.md 1.2), and so says nothing about the room, a reactor or
 its medium. The driver decodes it exactly as legacy does for positive
 temperatures (`crates/chibio-hal/src/drivers/mcp9808.rs:22-27`,
-`app.py:1738-1742`), so legacy would show the same value. It feeds the
-thermostat's feed-forward term `2.5 × (IR − external) × hw.pump1.rate`
-(`scripts/std/thermostat.rhai:106-107`):
-with IR 35 °C, external 40 °C and pump 1 at its clamp 0.02 the term is
-−0.25, about twice the steady duty (0.13), so the heater would switch off
-while pumping. Not measured on the device with pumping.
-**Decided (user, 2026-12-10): don't use it.** Not done yet.
+`app.py:1738-1742`), so legacy would show the same value. Legacy's
+thermostat uses it in a feed-forward term for the cooling by medium, which
+would switch the heater off while pumping; our thermostat has no such term
+(decided by the user, 2026-12-10), `legacy_control` does.
 (Thermostat convergence test, 2026-12-10; code re-checked 2026-12-10.)
-
-### Chemostat: with `chemostat_p1` above about 0.65 inflow exceeds outflow
-Pump 1 runs continuously at the given duty (slow PWM,
-`scripts/std/cycle.rhai:514`); pump 2 runs once per cycle for
-`63 s × min(1, 4·p1 + 0.07)` (`cycle.rhai:319-320, 527-532`). With a long
-pump-out the cycle stretches to about 95 s (settle 5 s, measurement,
-pump-out 63 s, `min_mix_s` 20 s), so pump 2's duty is at most about 0.66
-while `chemostat_p1` may be set up to 1.0 (`cycle.rhai:138`): the vessel
-overflows. Legacy ran pump 2 at 100 % in this case. These settings are far
-outside any useful dilution rate (see docs/looseends.md, "Pump dosing: flow, dilution rates, short doses"),
-but nothing refuses them. Computed from the script; not run. Fix: a
-maximum for the option (docs/todos.md, "Chemostat option: a maximum, or a dilution rate").
-(Events review, minor 9, 2026-12-09.)
-
-### C2–C4 keep the UV on while the cycle is off
-`c2`, `c3` and `c4` set `hw.uv.level` on `cycle.measured` and hold it
-(`scripts/std/custom/c2.rhai:46-54`). If `cycle` is switched off or its
-measurements fail, no event comes, the script stays healthy, the adapters keep refreshing the
-UV TTL, and the UV stays at its last level without end. `light` has a
-60 s limit for the same situation; these have none. Legacy ran the custom
-program inside the experiment loop, so its UV level also stayed when the
-loop stopped. (Events review, minor 11; UI backend spec review, minor 6;
-2026-12-09.)
 
 ### Exports of a switched-off script keep their last value
 Only exports declared `persist: false` are reset at deactivation
 (`crates/chibio-control/src/runtime/host.rs:1112-1121`); `persist`
-defaults to true (`runtime/engine.rs:694`). So `light.active`
-(`scripts/std/light.rhai:37`), `c1.green` / `c1.red` and `cN.uv_level`
-(`scripts/std/custom/c2.rhai:28` and the others) stay at e.g. `true` or
-0.3 after the script was switched off, although the output is
-off. They are `record: true`, so every later sample row repeats the stale
+defaults to true (`runtime/engine.rs:694`). So e.g. `od.value` keeps its last value after the script was
+switched off. Such exports are often `record: true`, so every later sample row repeats the stale
 value. (UI backend spec review, minor 4, 2026-12-09.)
 
 ### Script warnings do not reach the UI
@@ -66,10 +37,8 @@ value. (UI backend spec review, minor 4, 2026-12-09.)
 (`crates/chibio-control/src/runtime/engine.rs:453-466`); alerts are raised
 only for `script_error`
 (`crates/chibio-control/src/coordinator/sink.rs:578-593`), and the UI has
-no log view. The cycle's "delayed" warning, the thermostat's "flying blind"
-and `od_calibration`'s refused zero therefore show nowhere in the UI,
-although the header of `scripts/std/od_calibration.rhai` assumes the
-refusal is visible. (Documentation clean-up, 2026-12-10.)
+no log view. The thermostat's "flying blind" and the OD script's failed
+measurements therefore show nowhere in the UI. (Documentation clean-up, 2026-12-10.)
 
 ## Reactor process and script runtime
 
@@ -105,7 +74,7 @@ epoch on the HAL's `started_at`.
 (`crates/chibio-control/src/runtime/host.rs:1403-1412`). If the whole
 `deactivate_slot`, including `reset_memory` (`host.rs:1081-1121`), runs
 between the check and `write_many`, export-only writes land after the
-reset: a `persist: false` export (e.g. `od_calibration.status =
+reset: a `persist: false` export (e.g. `od.status =
 "measuring"`) stays set on an inactive script. Runs that also write a raw
 variable are safe (the write fails on ownership). The window is
 microseconds. Fix: check the stop flag under the lock that `reset_memory`
@@ -140,8 +109,8 @@ starts (`crates/chibio-control/src/runtime/timers.rs:113-137`). A run that
 is interrupted by shutdown has no effects, and the final checkpoint then
 holds neither the timer nor the effects; the same holds for a periodic
 checkpoint taken while the handler runs, if the process dies before the
-run commits. After the resume the chain link is missing. The cycle
-recovers through `state.cycle_ended` (the next cycle starts anyway); a
+run commits. After the resume the chain link is missing. The standard scripts
+recover at the next minute's tick; a
 custom script with a pure event chain would stall. Either re-queue on an
 aborted run or document it.
 (Events review, minor 2, 2026-12-09; re-checked 2026-12-10.)
@@ -426,14 +395,11 @@ epoch changes; the charts stay empty. (Post-merge review, 2026-12-10.)
 
 ### Web UI: overview shows defaults as measurements
 `web/app/pages/overview.js:35-49`: exports are never null, so "No
-measurements yet" cannot appear, and the defaults of OD (0.000) and growth
-rate (2.000) show before the first cycle and while zigzag is off. Use
+measurements yet" cannot appear, and the default of the OD (0.000) shows before the first measurement. Use
 `vars[name].updated == null`. (Post-merge review, 2026-12-10.)
 
 ### Web UI: some settings cannot be set anywhere
-`od_calibration.stir_level` (the Controllers panel hides that script,
-`web/app/reactor/controllers.js:128`; `web/app/reactor/calibration.js:21`
-lists four of its five options), `hw.pumpN.period` and `hw.led_v.scale`.
+`hw.pumpN.period` and `hw.led_v.scale`.
 (Post-merge review, 2026-12-10.)
 
 ### Web UI: hook inside a dialog body function
@@ -489,19 +455,6 @@ after `experiment end` the reactors still show as "joined" while
 process has died. (Existing entry and independent review B16c, 2026-12-09;
 re-checked 2026-12-10.)
 
-### `chibioctl script test --with-std` cannot work
-`--with-std` attaches `std/thermostat.rhai` and `std/cycle.rhai`
-(`crates/chibioctl/src/scripttest.rs:81-84`) without `od_calibration`, but
-`cycle` declares `needs(["od_calibration"])` (`scripts/std/cycle.rhai:120`)
-and a join refuses a missing need. Even with
-`--lib std/od_calibration.rhai` all scripts are activated at once and the
-cycle's activation check throws while uncalibrated. So a script that needs
-`cycle` (`light`, C1–C6, user scripts) cannot be tested with `script test`.
-Found by reading, not run. A possible fix is an option that presets
-`od_calibration.zero` / `calibrated`, as the Rust test rig does
-(`crates/chibio-control/src/runtime/tests/std_scripts.rs`).
-(Documentation clean-up, 2026-12-10.)
-
 ## Simulator and tests
 
 ### Simulator heater is 2.5–3× weaker than the device
@@ -536,21 +489,10 @@ re-checked 2026-12-10.)
 
 ## Found in the device test (2026-12-10)
 
-### `od_calibration` does not settle with its defaults on the device
-With stirring 0.5 between readings and `rel_tol` 0.003 the raw readings
-vary by ± 4 % (standard error 0.9 %): it never settles and keeps stirring.
-Without stirring it settles in 2–4 min. Settle time / default tolerance to
-be decided against legacy and a real medium vial
+### The OD calibration may not settle with its defaults on the device
+While stirring between readings the raw readings varied by ± 4 % on the
+device (noise of ± 3 % between measurements). The `od` script wants 20
+readings, a minute apart and 5 s after the stirrer stopped, that agree within
+0.01 OD. Not tried on the device yet
 (docs/measurements/device-test-2026-12-10.md problem 2).
 
-### The cycle's stirring settings act late, or not at all
-* `cycle.stir_on` and `cycle.stir_level` act only with the next cycle:
-  switching stirring off keeps it running until the next cycle start (up to
-  ~55 s); switching it on, or changing the level, waits until stirring
-  resumes after the next measurement or pump-out. Legacy acted at once.
-  (Device test, 2026-12-10.)
-* While `cycle` is inactive they do nothing. During the OD calibration,
-  `od_calibration` owns the stirrer and uses its own `stir_level` (0.5),
-  which the web UI does not show (see "Web UI: some settings cannot be set
-  anywhere"). The UI still accepts a new `cycle.stir_level` without any
-  hint, so stirring control looks broken. (Seen by the user, 2026-12-10.)

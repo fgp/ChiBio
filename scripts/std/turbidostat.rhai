@@ -1,10 +1,11 @@
-// turbidostat.rhai: sets the chemostat's pump rates from the OD.
+// std/turbidostat.rhai: sets the chemostat's pump rates from the OD.
 
-describe(#{ title: "Turbidostat", description: "Keeps the OD at the target by setting the chemostat's pump rates." });
+describe(#{ title: "Turbidostat", standard: true,
+            description: "Keeps the OD at the target by setting the chemostat's pump rates." });
 needs(["chemostat", "od"]);
-option("target", #{ default: 0.5, min: 0.01, max: 10.0, unit: "OD", label: "OD target", step: 0.05, precision: 3 });
-option("volume", #{ default: 20.0, min: 1.0, max: 50.0, unit: "ml", label: "Culture volume" });
-option("flow",   #{ default: 4.0, min: 0.01, max: 10.0, unit: "ml/s", label: "Flow of pump 1" });   // 4: as in legacy
+option("target", #{ default: 0.5, min: 0.01, max: 10.0, unit: "OD", record: true, label: "OD target", group: "Regulation", step: 0.05, precision: 3 });
+option("volume", #{ default: 20.0, min: 1.0, max: 50.0, unit: "ml", label: "Culture volume", group: "Regulation" });
+option("flow",   #{ default: 4.0, min: 0.01, max: 10.0, unit: "ml/s", label: "Flow of pump 1", group: "Regulation" });   // 4: as in legacy
 
 const MAX_RATE = 0.02;                   // as in legacy
 

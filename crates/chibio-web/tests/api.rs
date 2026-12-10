@@ -115,9 +115,9 @@ async fn release_scripts_join_and_controllers() {
     assert!(st.is_client_error());
 
     let (st, sc) = s.get(&r("scripts")).await;
-    assert_eq!((st, sc.as_array().unwrap().len()), (StatusCode::OK, 3));
-    let (st, state) = s.get(&r("scripts/cycle/state")).await;
-    assert_eq!((st, &state["cycles"]), (StatusCode::OK, &json!(3)));
+    assert_eq!((st, sc.as_array().unwrap().len()), (StatusCode::OK, 4));
+    let (st, state) = s.get(&r("scripts/thermostat/state")).await;
+    assert_eq!((st, &state["integral"]), (StatusCode::OK, &json!(0.5)));
     let (st, e) = s.get(&r("scripts/nope/state")).await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::NOT_FOUND, "not_found"));
 
@@ -126,8 +126,8 @@ async fn release_scripts_join_and_controllers() {
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::CONFLICT, "no_experiment"));
     let (st, _) = s.post("/api/v2/experiments", Some(json!({"name": "e1"}))).await;
     assert_eq!(st, StatusCode::CREATED);
-    // cycle without od_calibration is refused; a bad body too.
-    let cfg = json!({"scripts": [{"name": "cycle", "source": {"kind": "library", "path": "std/cycle.rhai"}}]});
+    // od without chemostat is refused; a bad body too.
+    let cfg = json!({"scripts": [{"name": "od", "source": {"kind": "library", "path": "std/od.rhai"}}]});
     let (st, e) = s.call("POST", &r("join"), Some(cfg)).await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::BAD_REQUEST, "invalid_argument"));
     let (st, _) = s.call("POST", &r("join"), Some(json!({"scripts": 3}))).await;
@@ -136,7 +136,7 @@ async fn release_scripts_join_and_controllers() {
     let (st, _) = s.post(&r("join"), None).await;
     assert_eq!(st, StatusCode::OK);
     let cfg = s.a.configured().unwrap();
-    assert_eq!(cfg.scripts.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["thermostat", "od_calibration", "cycle"]);
+    assert_eq!(cfg.scripts.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["thermostat", "chemostat", "od", "turbidostat"]);
     let (_, one) = s.get(&format!("/api/v2/reactors/{A}")).await;
     assert_eq!(one["status"]["run_state"]["state"], "joined");
     assert_eq!(one["status"]["joined"], true);
@@ -144,11 +144,7 @@ async fn release_scripts_join_and_controllers() {
     let (st, e) = s.post(&r("join"), None).await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::CONFLICT, "invalid_state"));
 
-    // Controllers: the cycle refuses before calibration, with its own message.
-    let (st, e) = s.post(&r("scripts/cycle/activate"), None).await;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(e["error"]["kind"], "script");
-    assert!(e["error"]["message"].as_str().unwrap().contains("OD not calibrated"), "{e}");
+    // Controllers.
     let (st, _) = s.post(&r("scripts/thermostat/activate"), None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(s.a.owner("hw.heater.duty").to_string(), "script:thermostat");
@@ -186,14 +182,14 @@ async fn names_history_records() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn measurements_and_calibration() {
+async fn measurements() {
     let s = Stack::new();
     let m = format!("/api/v2/reactors/{A}/measure");
     let (st, r) = s.post(&m, Some(json!({"kind": "temperatures"}))).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(r["temperatures"]["ir"], 35.5);
     let (_, r) = s.post(&m, Some(json!({"kind": "od", "n": 4}))).await;
-    assert_eq!((r["od"].clone(), r["raw"].clone()), (json!(0.75), json!(30000.0)));
+    assert_eq!(r["raw"], 30000.0);
     let (_, r) = s
         .post(&m, Some(json!({"kind": "spectrum", "request": {"bands": ["nm410", "CLEAR"], "gain": 10, "steps": 255}})))
         .await;
@@ -397,31 +393,31 @@ async fn experiment_notes() {
 async fn experiment_history_goes_to_the_supervisor() {
     let s = Stack::new();
     let h = |q: &str| format!("/api/v2/experiments/{q}");
-    let (st, e) = s.get(&h(&format!("current/history?device={A}&names=cycle.od"))).await;
+    let (st, e) = s.get(&h(&format!("current/history?device={A}&names=od.value"))).await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::CONFLICT, "no_experiment"));
     s.post("/api/v2/experiments", Some(json!({"name": "h"}))).await;
     let (st, _) = s.get(&h(&format!("current/history?device={A}&names="))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    let (st, _) = s.get(&h(&format!("current/history?device={A}&names=cycle.od&from=10&to=0"))).await;
+    let (st, _) = s.get(&h(&format!("current/history?device={A}&names=od.value&from=10&to=0"))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    let (st, r) = s.get(&h(&format!("current/history?device={A}&names=cycle.od,hw.temp.ir&from=0&to=10&points=50"))).await;
+    let (st, r) = s.get(&h(&format!("current/history?device={A}&names=od.value,hw.temp.ir&from=0&to=10&points=50"))).await;
     assert_eq!(st, StatusCode::OK, "{r}");
     assert_eq!(r["last_seq"], 5);
-    assert_eq!(r["series"][0]["name"], "cycle.od");
+    assert_eq!(r["series"][0]["name"], "od.value");
     assert_eq!(r["series"][0]["points"].as_array().unwrap().len(), 5);
     let (exp, dev, q) = s.sup.st.lock().unwrap().last_history.clone().unwrap();
     assert_eq!((exp, dev.as_str(), q.names.len(), q.from_t_exp, q.to_t_exp, q.max_points), (None, A, 2, Some(0.0), Some(10.0), 50));
 
     // By folder; defaults for range and points; unknown folder.
     let folder = s.sup.st.lock().unwrap().experiment.as_ref().unwrap().file.folder.clone();
-    let (st, _) = s.get(&h(&format!("{}/history?device={A}&names=cycle.od", urlencode(&folder)))).await;
+    let (st, _) = s.get(&h(&format!("{}/history?device={A}&names=od.value", urlencode(&folder)))).await;
     assert_eq!(st, StatusCode::OK);
     let (exp, _, q) = s.sup.st.lock().unwrap().last_history.clone().unwrap();
     assert_eq!((exp.as_deref(), q.from_t_exp, q.to_t_exp, q.max_points), (Some(folder.as_str()), None, None, 500));
-    let (st, _) = s.get(&h(&format!("nope/history?device={A}&names=cycle.od"))).await;
+    let (st, _) = s.get(&h(&format!("nope/history?device={A}&names=od.value"))).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
-    let (st, _) = s.get(&h(&format!("..%2Fx/history?device={A}&names=cycle.od"))).await;
+    let (st, _) = s.get(&h(&format!("..%2Fx/history?device={A}&names=od.value"))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 }
 
@@ -444,20 +440,20 @@ async fn library_and_validation() {
     let s = Stack::new();
     let (st, lib) = s.get(&format!("/api/v2/reactors/{A}/library")).await;
     assert_eq!(st, StatusCode::OK);
-    let cycle = lib.as_array().unwrap().iter().find(|l| l["name"] == "cycle").unwrap();
-    assert_eq!(cycle["path"], "std/cycle.rhai");
-    assert_eq!(cycle["needs"], json!(["od_calibration"]));
-    let declared = |k: &str| cycle[k].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-    assert!(declared("options").contains(&"cycle.mode".to_string()), "{:?}", declared("options"));
-    assert!(declared("exports").contains(&"cycle.od".to_string()), "{:?}", declared("exports"));
+    let od = lib.as_array().unwrap().iter().find(|l| l["name"] == "od").unwrap();
+    assert_eq!(od["path"], "std/od.rhai");
+    assert_eq!(od["needs"], json!(["chemostat", "thermostat"]));
+    let declared = |k: &str| od[k].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert!(declared("options").contains(&"od.medium_od".to_string()), "{:?}", declared("options"));
+    assert!(declared("exports").contains(&"od.value".to_string()), "{:?}", declared("exports"));
 
     let v = format!("/api/v2/reactors/{A}/validate");
     let (st, c) = s.post(&v, None).await;
     assert_eq!((st, c["errors"].as_array().unwrap().len()), (StatusCode::OK, 0), "{c}");
-    let cfg = json!({"scripts": [{"name": "cycle", "source": {"kind": "library", "path": "std/cycle.rhai"}}]});
+    let cfg = json!({"scripts": [{"name": "od", "source": {"kind": "library", "path": "std/od.rhai"}}]});
     let (st, c) = s.call("POST", &v, Some(cfg)).await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(c["errors"][0]["script"], "cycle");
+    assert_eq!(c["errors"][0]["script"], "od");
     let (st, _) = s.call("POST", &v, Some(json!({"scripts": 1}))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 }

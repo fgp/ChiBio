@@ -1,6 +1,6 @@
 //! The measurements of one reactor (docs/controlscripts.md, "Measurements"):
 //! `measure_spectrum`, `measure_od_raw(n)` (the raw laser reading; the OD
-//! formula lives in the scripts and in [`od_from_raw`]), `measure_fp`. Plain
+//! formula lives in the scripts), `measure_fp`. Plain
 //! Rust, no Rhai: the script runtime's measurement threads and the manual
 //! measurements call them.
 //!
@@ -13,8 +13,8 @@
 //! * `measure_spectrum` without illumination does *not* set `exclusive_optics`
 //!   (it measures whatever light is on); with illumination it always does.
 //! * `measure_od_raw` returns the mean raw count (and sets `hw.od.raw`); it
-//!   applies no zero (docs/controlscripts.md, "od_calibration"). `measure_od_readings` returns
-//!   the single readings (the cycle averages the per-reading ODs, as legacy).
+//!   applies no zero (docs/controlscripts.md, "`od`"). `measure_od_readings` returns
+//!   the single readings (the `od` script averages the per-reading ODs, as legacy).
 //! * `measure_fp` defaults to LED level 0.1 (legacy), 255 steps.
 
 use std::sync::Arc;
@@ -44,17 +44,6 @@ pub struct FpMeasurement {
     pub base: f64,
     /// `emit / base` for each emission band (raw counts if `base == 0`).
     pub emit: Vec<f64>,
-}
-
-/// Legacy OD formula: `r = log10(zero / raw)`, `od = b·r + a·r²`; `raw ≤
-/// 0.001` → 0.
-pub fn od_from_raw(raw: f64, zero: f64, a: f64, b: f64) -> f64 {
-    if raw.abs() > 0.001 {
-        let r = (zero / raw).log10();
-        b * r + a * r * r
-    } else {
-        0.0
-    }
 }
 
 /// The measurement functions of one reactor.

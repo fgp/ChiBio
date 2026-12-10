@@ -3,8 +3,8 @@
 // (branch `legacy`; cited as "app.py:NNN") as exactly as scripts allow.
 //
 // Activating the script is the legacy "Experiment start"; deactivating it is
-// "Experiment stop". It is an ALTERNATIVE to `thermostat`, `cycle`, `od_calibration` and
-// `light` (same resources: they cannot be active together) and needs no other script. The legacy
+// "Experiment stop". It is an ALTERNATIVE to `thermostat`, `chemostat`, `od` and
+// `turbidostat` (same resources: they cannot be active together) and needs no other script. The legacy
 // switches are options: thermostat_on, od_on, chemostat_on (works only with od_on, as in
 // legacy), zigzag_on, light_on.
 //
@@ -77,13 +77,15 @@
 //     fewer than 10 `pastpumping` records sum what exists.
 //   * Pumps 1 and 2, the LEDs and the laser are owned: no manual use while active.
 //     Manual control of pumps 3 and 4 and the UV works.
-//   * Custom programs are not included (they are separate scripts, for `cycle`).
+//   * Custom programs are not included (no script has them).
 
 describe(#{ title: "Legacy control",
-            description: "The legacy Chi.Bio software: thermostat, measurement cycle, turbidostat / chemostat, zigzag, light. Use instead of Thermostat, Cycle and Light." });
+            description: "The legacy Chi.Bio software: thermostat, measurement cycle, turbidostat / chemostat, zigzag, light. Use instead of the other scripts." });
 own(["heater", "stir", "pump1", "pump2", "laser",
      "led_a", "led_b", "led_c", "led_d", "led_e", "led_f", "led_g", "led_h", "led_i", "led_v"]);
 
+const OD_CAL_A = 0.226;       // OD0.LASERa
+const OD_CAL_B = 1.833;       // OD0.LASERb
 const CYCLE_S = 60.0;         // Experiment.cycleTime
 // legacy: "We make this marginally longer than the experiment cycle time to avoid too much
 // chaos when you come back around to pumping again."
@@ -344,9 +346,9 @@ fn apply_switches() {
     // app.py:1555-1572. DEVIATION: uses the raw reading of the last cycle; legacy that shown in
     // the UI (the last one, also by hand). Legacy takes a negative OD as 0; here it means "none".
     if legacy_control.calibrate_od >= 0.0 {
-        let h = hw.od.cal_b / (2.0 * hw.od.cal_a);
+        let h = OD_CAL_B / (2.0 * OD_CAL_A);
         // legacy: "THis is performing the inverse function of the quadratic OD calibration."
-        let r = (legacy_control.calibrate_od / hw.od.cal_a + h * h).sqrt() - h;
+        let r = (legacy_control.calibrate_od / OD_CAL_A + h * h).sqrt() - h;
         legacy_control.od_zero = clamp((10.0 ** r) * legacy_control.od_raw, 0.0, 100000.0);
         legacy_control.calibrate_od = -1.0;
     }
@@ -547,7 +549,7 @@ fn mean_od(readings) {
         // legacy: "avoid devision by 0". DEVIATION: an `od_zero` of 0 gives OD 0, too (legacy crashed).
         if raw.abs() > 0.001 && legacy_control.od_zero > 0.0 {
             let r = (legacy_control.od_zero / raw).ln() / 2.302585092994046;   // log10
-            sum += r * hw.od.cal_b + r * r * hw.od.cal_a;
+            sum += r * OD_CAL_B + r * r * OD_CAL_A;
         }
     }
     sum / readings.len()

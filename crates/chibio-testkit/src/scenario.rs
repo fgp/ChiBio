@@ -3,10 +3,10 @@
 //! ```ignore
 //! Scenario::new("cy4-od-fails")
 //!     .scripts(Scripts::Std).calibrated().od(0.3).set("thermostat.target", 30.0)
-//!     .active(&["cycle"])
+//!     .active(&CULTURE)
 //!     .at(mins(10.0), inject(Fault::Spectrum(SpectrumFault::Fail(FailKind::Bus)), for_(mins(3.0))))
-//!     .during(mins(10.0)..mins(13.0), never(event("cycle.measured")))
-//!     .at(mins(15.0), expect_within(mins(2.0), event("cycle.measured")))
+//!     .during(mins(10.0)..mins(13.0), never(event("od.measured")))
+//!     .at(mins(15.0), expect_within(mins(2.0), event("od.measured")))
 //!     .run_for(mins(30.0))
 //!     .allow(log_errors("measurement failed"));
 //! ```
@@ -368,7 +368,7 @@ pub fn var_between(name: &str, lo: f64, hi: f64) -> Cond {
 }
 /// An event record occurred: a system event (`script_error`,
 /// `device_unavailable`, ...) or a script event derived from the records
-/// (`cycle.measured`, see `observe::derived_events`). In `expect_within` the
+/// (`od.measured`, see `observe::derived_events`). In `expect_within` the
 /// window starts at the expectation; in `never` / `always` it is the time
 /// since the previous observation.
 pub fn event(name: &str) -> Cond {
@@ -512,10 +512,13 @@ pub fn allow_event(name: &str) -> Allow {
 // The scenario
 // ---------------------------------------------------------------------------
 
+/// The standard scripts of a running culture, besides the thermostat.
+pub const CULTURE: [&str; 3] = ["chemostat", "od", "turbidostat"];
+
 /// Which scripts the reactors load.
 #[derive(Clone, Debug)]
 pub enum Scripts {
-    /// The standard library: thermostat, od_calibration, cycle, light.
+    /// The standard scripts: thermostat, chemostat, od, turbidostat.
     Std,
     /// Inline sources `(name, code)`.
     Inline(Vec<(String, String)>),

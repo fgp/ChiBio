@@ -1,4 +1,4 @@
-//! The simplified scripts in `nextgen/` (two variants), coordinated by conditions,
+//! The standard scripts (`CHEMOSTAT`), and a variant of them in `nextgen/` (`TWO_CONDITIONS`),
 //! against the simulator.
 
 use super::*;
@@ -7,7 +7,7 @@ use chibio_api::backend::PumpDrive;
 
 type Set = &'static [(&'static str, &'static str)];
 
-const THERMOSTAT: &str = include_str!("nextgen/thermostat.rhai");
+const THERMOSTAT: &str = include_str!("../../../../../scripts/std/thermostat.rhai");
 
 /// `stirring` has two conditions (measure, then drain); `turbidostat` pumps.
 const TWO_CONDITIONS: Set = &[
@@ -21,10 +21,10 @@ const TWO_CONDITIONS: Set = &[
 /// `chemostat` stirs and pumps; `turbidostat` sets its pump rates.
 const CHEMOSTAT: Set = &[
     ("thermostat", THERMOSTAT),
-    ("chemostat", include_str!("nextgen/chemostat/chemostat.rhai")),
-    ("od", include_str!("nextgen/chemostat/od.rhai")),
-    ("turbidostat", include_str!("nextgen/chemostat/turbidostat.rhai")),
-    ("fluorescence", include_str!("nextgen/chemostat/fluorescence.rhai")),
+    ("chemostat", include_str!("../../../../../scripts/std/chemostat.rhai")),
+    ("od", include_str!("../../../../../scripts/std/od.rhai")),
+    ("turbidostat", include_str!("../../../../../scripts/std/turbidostat.rhai")),
+    ("fluorescence", include_str!("../../../../../scripts/std/fluorescence.rhai")),
 ];
 
 struct Run {

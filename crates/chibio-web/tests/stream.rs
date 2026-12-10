@@ -43,7 +43,7 @@ async fn snapshot_then_deltas() {
     assert_eq!(d["device"], A);
     assert_eq!(d["last_seq"], 8);
     assert_eq!(d["reset"], false);
-    assert_eq!(d["updates"][0]["name"], "cycle.od");
+    assert_eq!(d["updates"][0]["name"], "od.value");
     let seqs: Vec<u64> = d["updates"].as_array().unwrap().iter().map(|r| r["seq"].as_u64().unwrap()).collect();
     assert_eq!(seqs, vec![6, 7, 8]);
     // No repeat of them in the next ticks.
@@ -201,9 +201,9 @@ async fn manual_session_per_connection() {
     assert_eq!(r, serde_json::json!({"name": "hw.led_a.level", "value": 1.0}));
     assert_eq!(s.a.owner("hw.led_a.level").to_string(), format!("manual:{}", c.session));
 
-    // A script's resource: "controlled by script:cycle"; a non-raw variable: invalid.
+    // A script's resource: "controlled by script:chemostat"; a non-raw variable: invalid.
     let (st, e) = s.put(&url("hw.stir.level"), serde_json::json!({"session": c.session, "value": 0.5})).await;
-    assert_eq!((st, e["error"]["owner"].as_str().unwrap()), (StatusCode::CONFLICT, "script:cycle"));
+    assert_eq!((st, e["error"]["owner"].as_str().unwrap()), (StatusCode::CONFLICT, "script:chemostat"));
     let (st, _) = s.put(&url("thermostat.target"), serde_json::json!({"session": c.session, "value": 30})).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 

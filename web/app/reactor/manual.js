@@ -161,7 +161,7 @@ function Od({ r }) {
   const [res, setRes] = useState(null);
   return html`<div class="rp-meas">
     <${Action} run=${async () => setRes(await measure(r.id, { kind: 'od' }))}>Measure OD<//>
-    ${res && html`<${Result}><${KV} rows=${[['OD', num(res.od, 4)], ['Raw', num(res.raw, 1)]]} /><//>`}
+    ${res && html`<${Result}><${KV} rows=${[['Raw', num(res.raw, 1)]]} /><//>`}
   </div>`;
 }
 

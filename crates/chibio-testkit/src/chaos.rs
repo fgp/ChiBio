@@ -379,12 +379,12 @@ fn generate(cfg: &ChaosConfig) -> Vec<(f64, usize, Action, String)> {
             }
             // an option change
             72..=83 => {
-                let (name, action): (String, Action) = match rng.below(5) {
+                let (name, action): (String, Action) = match rng.below(4) {
                     0 => {
                         let v = (rng.range(0.3, 0.8) * 20.0).round() / 20.0;
                         (
-                            format!("cycle.od_target = {v}"),
-                            set("cycle.od_target", v).on(r),
+                            format!("turbidostat.target = {v}"),
+                            set("turbidostat.target", v).on(r),
                         )
                     }
                     1 => {
@@ -395,14 +395,10 @@ fn generate(cfg: &ChaosConfig) -> Vec<(f64, usize, Action, String)> {
                         )
                     }
                     2 => {
-                        let v = *rng.pick(&["turbidostat", "turbidostat", "chemostat", "off"]);
-                        (format!("cycle.mode = {v}"), set("cycle.mode", v).on(r))
-                    }
-                    3 => {
                         let v = (rng.range(0.0, 0.02) * 1000.0).round() / 1000.0;
                         (
-                            format!("cycle.chemostat_p1 = {v}"),
-                            set("cycle.chemostat_p1", v).on(r),
+                            format!("chemostat.pump1_rate = {v}"),
+                            set("chemostat.pump1_rate", v).on(r),
                         )
                     }
                     _ => {
@@ -415,7 +411,7 @@ fn generate(cfg: &ChaosConfig) -> Vec<(f64, usize, Action, String)> {
             // a script toggle: off for a while, then on again
             84..=91 => {
                 let script = if rng.chance(0.7) {
-                    "cycle"
+                    *rng.pick(&CULTURE)
                 } else {
                     "thermostat"
                 };
@@ -483,7 +479,7 @@ pub fn scenario(cfg: &ChaosConfig) -> Scenario {
                 .map(|v| v != "0")
                 .unwrap_or(true),
         )
-        .active(&["cycle"])
+        .active(&CULTURE)
         .run_for(Duration::from_secs_f64(cfg.hours * 3600.0))
         .allow(log_errors(""))
         .allow(allow_event("script_error"))
@@ -495,9 +491,8 @@ pub fn scenario(cfg: &ChaosConfig) -> Scenario {
         // legitimately disturb its neighbours on the shared bus.
         .waive(Inv::V3)
         .waive(Inv::V13)
-        // pump1 stays in [0, 0.02] in turbidostat and (with the generator's
-        // chemostat_p1 <= 0.02) in chemostat mode.
-        .bound("hw.pump1.rate", 0.0, 0.02)
+        // pump1 stays in [0, 0.02] (the turbidostat's limit, and the generator's).
+        .bound("chemostat.pump1_rate", 0.0, 0.02)
         // V10 judges the recovery in the quiet tail.
         .check_config(CheckConfig {
             recovery_window_s: cfg.quiet_tail_min * 60.0 - 120.0,

@@ -16,10 +16,6 @@ use crate::store::Store;
 pub const DEFAULT_PUMP_PERIOD_S: f64 = 63.0;
 /// Default `hw.led_v.scale` (legacy `ScaleFactor`).
 pub const DEFAULT_LEDV_SCALE: f64 = 0.4;
-/// Legacy laser calibration constants (`LASERa`, `LASERb`).
-pub const DEFAULT_OD_CAL_A: f64 = 0.226;
-pub const DEFAULT_OD_CAL_B: f64 = 1.833;
-
 /// Static device facts for the `hw.<name>` variables (updated later by the
 /// sampler).
 #[derive(Clone, Debug, PartialEq)]
@@ -182,30 +178,6 @@ pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
         });
     }
     v.push(sensor("hw.temp.age", "s", "age of the newest IR value"));
-    for (n, d, desc) in [
-        (
-            "cal_a",
-            DEFAULT_OD_CAL_A,
-            "quadratic OD coefficient (legacy LASERa)",
-        ),
-        (
-            "cal_b",
-            DEFAULT_OD_CAL_B,
-            "linear OD coefficient (legacy LASERb)",
-        ),
-    ] {
-        v.push(VarMeta {
-            writable: true,
-            persist: true,
-            description: Some(desc.into()),
-            ..meta(
-                &format!("hw.od.{n}"),
-                VarKind::Calibration,
-                VarType::Float,
-                Value::Float(d),
-            )
-        });
-    }
     v.push(sensor("hw.od.raw", "", "last raw laser reading of measure_od_raw"));
     v.push(VarMeta {
         description: Some("device ID".into()),

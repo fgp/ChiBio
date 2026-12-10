@@ -33,17 +33,17 @@ use crate::scenario::{Action, Restart, Scenario, Scripts};
 const T0: EpochMs = EpochMs(1_796_743_800_000);
 
 const THERMOSTAT: &str = include_str!("../../../scripts/std/thermostat.rhai");
-const OD_CALIBRATION: &str = include_str!("../../../scripts/std/od_calibration.rhai");
-const CYCLE: &str = include_str!("../../../scripts/std/cycle.rhai");
-const LIGHT: &str = include_str!("../../../scripts/std/light.rhai");
+const CHEMOSTAT: &str = include_str!("../../../scripts/std/chemostat.rhai");
+const OD: &str = include_str!("../../../scripts/std/od.rhai");
+const TURBIDOSTAT: &str = include_str!("../../../scripts/std/turbidostat.rhai");
 
 /// The standard scripts as inline sources.
 pub fn std_scripts() -> Vec<(String, String)> {
     [
         ("thermostat", THERMOSTAT),
-        ("od_calibration", OD_CALIBRATION),
-        ("cycle", CYCLE),
-        ("light", LIGHT),
+        ("chemostat", CHEMOSTAT),
+        ("od", OD),
+        ("turbidostat", TURBIDOSTAT),
     ]
     .into_iter()
     .map(|(n, c)| (n.to_string(), c.to_string()))

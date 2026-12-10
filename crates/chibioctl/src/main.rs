@@ -135,7 +135,7 @@ enum TimeCmd {
 #[derive(clap::Args)]
 struct HistoryArgs {
     /// Variables (repeatable and/or comma-separated, like the web API's
-    /// `names`), e.g. --names cycle.od,hw.temp.ir.
+    /// `names`), e.g. --names od.value,hw.temp.ir.
     #[arg(long, required = true, value_delimiter = ',')]
     names: Vec<String>,
     /// Start of the range, experiment seconds (default 0).
@@ -253,7 +253,7 @@ enum ReactorCmd {
     /// Add the reactor to the current experiment with its scripts (all
     /// inactive afterwards).
     Join {
-        /// The standard scripts (thermostat, od_calibration, cycle).
+        /// The standard scripts (thermostat, chemostat, od, turbidostat).
         #[arg(long)]
         std: bool,
         /// A script: NAME=lib:PATH (library) or NAME=FILE (inline); repeatable.
@@ -407,10 +407,10 @@ enum ScriptCmd {
         /// Script name (default: from the file name).
         #[arg(long)]
         name: Option<String>,
-        /// Attach std/thermostat and std/cycle too.
+        /// Attach the standard scripts too.
         #[arg(long)]
         with_std: bool,
-        /// Further library scripts (e.g. std/light.rhai); repeatable.
+        /// Further library scripts (e.g. std/fluorescence.rhai); repeatable.
         #[arg(long)]
         lib: Vec<String>,
         /// Script library (default: $CHIBIO_SCRIPT_DIR or ./scripts).
@@ -1285,10 +1285,10 @@ mod cli_tests {
     #[test]
     fn history_names_comma_separated_and_repeated() {
         let cli = Cli::try_parse_from([
-            "chibioctl", "reactor", "M0", "history", "--names", "hw.temp.ir,hw.heater.duty", "--names", "cycle.od",
+            "chibioctl", "reactor", "M0", "history", "--names", "hw.temp.ir,hw.heater.duty", "--names", "od.value",
         ])
         .unwrap();
         let Cmd::Reactor { cmd: ReactorCmd::History { query }, .. } = cli.cmd else { panic!("not reactor history") };
-        assert_eq!(query.query().names, ["hw.temp.ir", "hw.heater.duty", "cycle.od"]);
+        assert_eq!(query.query().names, ["hw.temp.ir", "hw.heater.duty", "od.value"]);
     }
 }

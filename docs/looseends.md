@@ -14,27 +14,16 @@ From the comparison of `app.py` on `legacy` with `scripts/std/*.rhai`, the
 adapters and the HAL (post-merge review, 2026-12-10). Each entry is a
 difference in control output or records that has no documented reason;
 nothing was changed. The deviations with a documented, accepted reason are
-in docs/controlscripts.md, "The standard scripts". Pump 1's restart grid is
-in docs/todos.md, "Review chemostat mode".
-
-**The light goes off after 60 s when the next cycle is late.**
-* Legacy: the light stays on until the end of the cycle, however long
-  (app.py:2293).
-* Ours: `light.rhai` switches off at `cycle.started` or `MAX_ON_S = 60 s`
-  after `cycle.measured`, whichever is first (`scripts/std/light.rhai:40, 77`).
-* Effect: only when a cycle lasts longer than about 70 s (long pump-out in
-  chemostat mode, `min_mix_s`): the light is then off for the rest.
+in docs/controlscripts.md, "The standard scripts".
 
 **Values legacy logged every cycle that we do not record.**
 * Legacy CSV (app.py:1814-1855): the set-points of all LEDs, the laser and
   UV, `zigzag_target`, `media_vol`, `od_zero_setpoint`.
 * Ours: `led_*.level`, `hw.laser.level` and `hw.uv.level` have `record: false`
-  (`crates/chibio-control/src/adapters/vars.rs:114-143`); the zigzag target
-  is in `persist` only; the volume and the OD zero are options/exports
-  without `record`.
-* Effect: an analysis that needs the light levels or the zigzag target over
-  time cannot get them from the samples. `od_target` is recorded as the
-  set-point also when `mode` is `off` (legacy: 0).
+  (`crates/chibio-control/src/adapters/vars.rs:114-143`); the volume and the
+  OD zero are options/exports without `record`.
+* Effect: an analysis that needs the light levels over
+  time cannot get them from the samples.
 
 **Legacy features without a counterpart.**
 * `CharacteriseDevice` (app.py:1351-1404): spectra of every LED at 20 power
@@ -42,11 +31,10 @@ in docs/todos.md, "Review chemostat mode".
 * OD from `LEDF` / `LEDA` instead of the laser (app.py:1568-1625,
   1660-1700): not ported. Legacy's `initialise` fixes
   `OD.device = 'LASER650'`, so this was reachable only by editing the code.
-* Pump 3 and 4: raw variables exist, no script uses them (documented in
-  `cycle.rhai`).
+* Pump 3 and 4: raw variables exist, no script uses them.
 
 ### Pump dosing: flow, dilution rates, short doses
-What the pump settings mean physically. The flow has **not been measured**
+What legacy's pump settings mean physically (`legacy_control`). The flow has **not been measured**
 for our reactors; the numbers assume the 1 ml/s the Chi.Bio paper gives as
 the maximum (Steel et al. 2020, PLoS Biol 18:e3000794). A lower flow scales
 the times up by the same factor. Still needed from the lab: the measured
@@ -87,10 +75,7 @@ D ≈ 189 × p1 per hour. Pump 2 runs once per cycle for
   so the extra running costs nothing.
 * Legacy stirred for what was left of the 60 s: about 39–43 s per cycle in
   turbidostat mode, about 18 s at chemostat p1 = 0.1, and from p1 ≈ 0.17
-  only the 2.25 s spin-up burst (the cycle stretched to about 75 s). The
-  rewrite instead delays the next cycle until the pump-out has ended and
-  the culture was stirred for `cycle.min_mix_s` (default 20 s), so the
-  cycle gets longer than 60 s from p1 ≈ 0.1.
+  only the 2.25 s spin-up burst (the cycle stretched to about 75 s). 
 * Realistic chemostat doses are sub-second (table), so the precision of a
   pump stop matters more than its length. The HAL stops a pump at its own
   deadline, within milliseconds, with the 250 ms safety tick only as the

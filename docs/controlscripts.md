@@ -1,7 +1,7 @@
 # ChiBioSquared: control scripts
 
 Everything that controls a culture in ChiBioSquared (the thermostat, the
-measurement cycle, the turbidostat, light programs) is a **Rhai script**
+OD measurement, the turbidostat) is a **Rhai script**
 attached to a reactor. This document is the reference of the scripting API
 and the guide for writing scripts. The standard scripts are in
 [`scripts/std/`](../scripts/std/); they are described in section 10.
@@ -109,13 +109,13 @@ Rules; a violation is a load error, reported with line and column:
 Both declare a variable `<script>.<name>` in the reactor's variable store,
 visible to the web UI, `chibioctl` and all scripts of the reactor.
 
-* An **export** is an output of the script (`cycle.od`,
+* An **export** is an output of the script (`od.value`,
   `thermostat.thermalized`). The script writes it. The API (web UI,
   `chibioctl reactor <dev> set`) and the other scripts of the reactor can
   write it only if it is declared `writable: true`; such an export is a
   set-point that the user and any script may change (`thermostat.target`,
-  `cycle.od_target`).
-* An **option** is a user parameter (`cycle.mode`, `light.level`). The API
+  `chemostat.pump1_rate`).
+* An **option** is a user parameter (`turbidostat.target`, `chemostat.stir_level`). The API
   can always write it; **the script cannot** (an attempt is an error).
 
 There are no per-run initial values. A variable starts at its `default`
@@ -149,13 +149,13 @@ The standard scripts give every option and export a `label` and a `group`.
 
 ### 2.2 `describe`, `needs` and the script library
 
-* `describe(#{ title: "Cycle", description: "...", standard: true })`: the
+* `describe(#{ title: "Chemostat", description: "...", standard: true })`: the
   display title (default: the script's name), a sentence about the script,
   and whether it is preselected for a new reactor. All keys are optional.
-* `needs(["od_calibration"])`: scripts that must be attached with this
+* `needs(["chemostat"])`: scripts that must be attached with this
   one. A script declares the scripts whose variables or events it uses:
   a namespace is known to a script only if a script of that name is in the
-  set, so `od_calibration.calibrated` is an error without it. `needs` does
+  set, so `chemostat.pump1_rate` is an error without it. `needs` does
   not order or activate anything.
 
 **The library** is every `*.rhai` file under the reactor's script directory
@@ -178,8 +178,7 @@ attached; the same check is available on its own as a dry run.
 
 A join with errors is refused. Ownership conflicts are warnings because
 ownership is taken at the activation, not at the join; a script and one it
-`needs` are not reported, since they take turns by design
-(`od_calibration` and `cycle` share the stirrer).
+`needs` are not reported, since they take turns by design.
 
 ---
 
@@ -192,7 +191,7 @@ registered with `on(<event>, "<handler>")`.
 ```rhai
 on(every(60.0), "handle_tick");                  // top level: a repeating timer
 on(after(10.0), "handle_warmed_up");             // top level or in a handler: a one-shot
-on(event("cycle.measured"), "handle_measured");  // top level: a named event
+on(event("chemostat.settled"), "handle_settled"); // top level: a named event
 on(activate, "check_calibrated");                // top level: the activation check
 ```
 
@@ -208,7 +207,7 @@ stand out from helpers. The runtime does not enforce this.
 | `on(after(d), h)` | top level | a one-shot `d` seconds (`d` ≥ 0) after each activation |
 | `on(after(d), h)`, `on(after(d), h, args..)` | inside a handler | a one-shot `d` seconds after the start of the run, scheduled when the run returns. This is how a sequence continues after a wait |
 | `on(event("<script>.<name>"), h)` | top level only | `h` runs once for every occurrence of the named event. The full name is required. Any script of the reactor may subscribe to any script's events, including its own; subscribing to a script that is not attached is allowed (the handler never runs) |
-| `on(updated("<variable>"), h)` | top level only | `h(info, value)` runs after every write of the variable, whoever writes it (a script, the user, the runtime) and also if the value stays the same. The full name (`hw.temp.ir`, `cycle.od`; section 4) of an existing variable is expected. A script that writes several variables in one run causes one event each; a failed run causes none |
+| `on(updated("<variable>"), h)` | top level only | `h(info, value)` runs after every write of the variable, whoever writes it (a script, the user, the runtime) and also if the value stays the same. The full name (`hw.temp.ir`, `od.value`; section 4) of an existing variable is expected. A script that writes several variables in one run causes one event each; a failed run causes none |
 | `on(released("<name>"), h)` | top level only | `h` runs when a condition of this script is released (section 3.6) |
 | `on(activate, h)` | top level only | not an event: `h` is the activation check (section 8) |
 
@@ -242,9 +241,7 @@ fn handle_dosed(info, seconds, dose) { log(`dose ${dose}: ${seconds} s`); }
 * They wait with the event, also across a restart of the reactor process.
 
 The standard scripts' events carry none: what happened is read from
-exported variables (`cycle.measured` → `cycle.od`, `cycle.cycles`). Those
-are the current values, not a snapshot: a subscriber that may lag checks a
-counter that the emitter exports (`cycle.cycles`).
+exported variables. Those are the current values, not a snapshot.
 
 Events are scoped to one reactor, and they are not written to the
 experiment's records.
@@ -272,7 +269,7 @@ For a named event:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `info.event` | string | the full name, e.g. `"cycle.measured"` |
+| `info.event` | string | the full name, e.g. `"chemostat.settled"` |
 | `info.source` | string | the emitting script |
 
 For a measurement (section 5.2; the result is the next argument):
@@ -356,9 +353,7 @@ Consequences:
   measure with the stirrer just switched off. (To let the liquid settle,
   `measure` in a later handler.)
 * Something that must happen even though a step failed is done with
-  `try`/`catch` and a normal return (the cycle restores the stirrer and
-  stops pump 1 when its measurement fails), not by writing and then
-  throwing.
+  `try`/`catch` and a normal return, not by writing and then throwing.
 
 ### 3.5 Every event chain starts at a timer and is finite
 
@@ -368,9 +363,8 @@ retry, a full queue drops events, a restart of the reactor process loses
 the completions of actions and the results of measurements in flight. Therefore something periodic
 (`on(every(..))`) starts each chain, the chain ends, and the next tick
 brings the script back to normal operation whatever happened to the
-previous chain. The cycle starts at its 5 s tick; if pump 2's completion
-is lost, the next cycle starts anyway once the expected end of the old one
-has passed.
+previous chain. The chemostat starts at its tick, once a minute; if pump 2's
+completion is lost, the culture is not stirred until the next minute.
 
 ---
 
@@ -435,8 +429,8 @@ Scripts read and write them directly, in handlers and in helper functions:
 ```rhai
 let e = thermostat.target - hw.temp.ir;   // read
 hw.heater.duty = 0.3;                     // write (the script must own "heater")
-cycle.od = od;                         // write an export of the script itself
-let led = cycle["fp1_led"];            // index form, for computed names
+od.value = x;                          // write an export of the script itself
+let x = hw["led_a"].level;             // index form, for computed names
 ```
 
 A local variable with the name of a namespace (`let hw = ..;`) shadows the
@@ -449,7 +443,7 @@ before the local is declared.
 |---|---|---|
 | `hw.heater`, `hw.stir`, `hw.uv`, `hw.laser`, `hw.led_a` … `hw.led_i`, `hw.led_v`, `hw.pump1` … `hw.pump4` | raw actuator resources | the owning script, or a manual-control session, or nobody |
 | `hw.temp` | temperature sensors | the runtime |
-| `hw.od` | OD curve constants and the last raw reading | the API (`cal_a`, `cal_b`), the runtime (`raw`) |
+| `hw.od` | the last raw OD reading | the runtime |
 | `hw.id`, `hw.slot`, … | device information | the runtime |
 | `<script>` | the exports and options of each attached script | that script (exports), the other scripts (writable exports), the API (options, writable exports) |
 | `persist`, `state` | the running script's private memory (section 6) | the script |
@@ -516,10 +510,9 @@ listed in [looseends.md](looseends.md), "Control deviations from legacy".
 | Variable | Type | Recorded | Meaning |
 |---|---|---|---|
 | `hw.temp.internal` | float, °C | yes | thermometer on the reactor board |
-| `hw.temp.external` | float, °C | yes | thermometer on the control board, one for all reactors (docs/hal.md 1.2); it says nothing about the reactor, the medium or the room, but the thermostat's MPC term uses it |
+| `hw.temp.external` | float, °C | yes | thermometer on the control board, one for all reactors (docs/hal.md 1.2); it says nothing about the reactor, the medium or the room |
 | `hw.temp.ir` | float, °C | yes | IR thermometer aimed at the culture; the temperature the thermostat regulates |
 | `hw.temp.age` | float, s | no | seconds since the last good IR value |
-| `hw.od.cal_a`, `hw.od.cal_b` | float, 0.226 / 1.833 | no | quadratic and linear coefficient of the OD curve (legacy `LASERa`, `LASERb`); written through the API only |
 | `hw.od.raw` | float | no | the mean raw laser reading of the last OD measurement |
 | `hw.id` | string | no | the device ID |
 | `hw.slot` | string | no | `"M0"` … `"M7"`; changes if the reactor is moved to another port |
@@ -534,7 +527,7 @@ sample is a script error; a sensor that fails later keeps its last value
 reading as `()`).
 
 The OD zero is not a device variable: it is measured per experiment by the
-`od_calibration` script and exported as `od_calibration.zero` (section 10).
+`od` script and exported as `od.zero` (section 10).
 
 ### 4.5 Checked writes
 
@@ -544,7 +537,7 @@ error that names the variable:
 | Check | Example message |
 |---|---|
 | the variable exists | `unknown variable 'hw.temp.irr'` |
-| the script may write it | `'hw.heater.duty' is not owned by this script (owner: none)`; `'cycle.mode' is an option and read-only for the script`; `'hw.temp.ir' is a sensor` |
+| the script may write it | `'hw.heater.duty' is not owned by this script (owner: none)`; `'turbidostat.target' is an option and read-only for the script`; `'hw.temp.ir' is a sensor` |
 | type | a float variable takes floats and ints, an int variable ints and integral floats; anything else is a type error |
 | range and `choices` | `'hw.heater.duty' = 3: must be between 0 and 1` |
 | finite | NaN and infinities are rejected |
@@ -632,17 +625,17 @@ the laser or an LED to measure with it. An OD measurement of 4 readings
 takes about 4 s.
 
 OD is not computed by the runtime. The legacy formula lives in the scripts
-(`cycle`, per reading): `r = log10(zero / raw)`, `od = b·r + a·r²` with
-`a = hw.od.cal_a`, `b = hw.od.cal_b` and `zero = od_calibration.zero`; a raw
+(`od`, per reading): `r = log10(zero / raw)`, `OD = b·r + a·r²` with the
+constants `a` = 0.226, `b` = 1.833 and the calibrated `zero`; a raw
 reading of at most 0.001 gives OD 0.
 
 ### 5.3 Timed actions: `pump_run` and `pulse`
 
 ```rhai
-pump_run("pump2", 5.7, #{ dir: 1, done: "pumpout_done" });  // pump 2 for 5.7 s
+pump_run("pump2", 5.7, #{ dir: 1, done: "pumped_out" });    // pump 2 for 5.7 s
 pulse("led_d", 0.1, 12.0);                                   // LED D at 0.1 for 12 s
 pulse("uv", 1.0, 30.0, #{ done: "dose_done" });
-on(event("cycle.pumpout_done"), "handle_pumpout_done");      // (top level)
+on(event("chemostat.pumped_out"), "handle_pumped_out");      // (top level)
 ```
 
 | Function | Notes |
@@ -698,9 +691,7 @@ ways:
   raw outputs, recorded exports and options). Use it for values that have
   a meaning at any time: a set-point, a status, a controller output.
 * **`record(#{..})` rows.** One row per call, with exactly the keys given.
-  Use it for the results of one step that belong together: the cycle
-  writes one row per cycle with the OD, the set-point, the pump rates and
-  the fluorescence values.
+  Use it for the results of one step that belong together.
 
 Both end up in the same sample stream, the history plots of the web UI and
 the CSV export ([design.md](design.md), "Experiments and data").
@@ -722,7 +713,7 @@ most of the design of a script.
 | At a deactivation (user, self, end of the experiment) | kept; exports with `persist: false` go back to their default | **kept** | **reset to the defaults** |
 | After a restart of the reactor process | restored from the checkpoint; variables with `persist: false` start at their default | restored | restored if the script was active, otherwise at the defaults |
 | In a new experiment | defaults | defaults | defaults |
-| Typical use | set-points, user parameters, results, status | controller integrals, histories, counters, anything that must survive switching the controller off and on | bookkeeping of the current activation: the step of a sequence, the start time of a cycle, "warning already given" |
+| Typical use | set-points, user parameters, results, status | controller integrals, histories, counters, anything that must survive switching the controller off and on | bookkeeping of the current activation: the step of a sequence, the start time of a sequence, "warning already given" |
 
 In short: what others should see is an export; what the user sets is an
 option; what the controller must remember for the whole experiment is
@@ -924,7 +915,7 @@ cleared by the next successful one or by an activation).
      `now()`, `wall_now()`, `clock_confirmed()`. Hardware calls, writes,
      `emit`, `on` and changes to `persist` / `state` are errors. If it
      throws, the activation is refused with the thrown message and nothing
-     changes. `cycle` uses it to refuse to run before the OD calibration.
+     changes.
    * Then ownership is taken (an error names the script that holds a
      resource; a manual session yields). The owned outputs start at their
      defaults.
@@ -964,7 +955,7 @@ cleared by the next successful one or by an activation).
 The standard scripts are the models: read
 [`scripts/std/thermostat.rhai`](../scripts/std/thermostat.rhai) for a
 single periodic controller and
-[`scripts/std/cycle.rhai`](../scripts/std/cycle.rhai) for a sequence with
+[`scripts/std/chemostat.rhai`](../scripts/std/chemostat.rhai) for a sequence with
 waits. The rules below are the ones they follow.
 
 ### 9.1 Layout of a script file
@@ -991,19 +982,13 @@ without jumping between functions and without reconstructing what a
 record of twenty fields contains at each point.
 
 * Use a helper function only where one is needed: for code that is called
-  from several places (`restore_stir()` in the cycle is called from the
-  normal path and from the error path), or to keep a loop body shallow.
-* Give helpers **plain parameters** (`fn fp_request(k)`,
-  `fn od_of_readings(readings)`), not a map that bundles the inputs, and
+  from several places (`refill()` in the chemostat), or to keep a loop body shallow.
+* Give helpers **plain parameters** (`fn od_of(readings, zero)`), not a map that bundles the inputs, and
   let them read options and memory directly where that is clearer than
   passing them.
 * Do not split a controller into "collect inputs into a map", "pure step",
   "write outputs from a map". The indirection hides which legacy line a
   statement corresponds to.
-
-`cycle.rhai`'s `regulate_od` and `zigzag_step` still take map arguments
-(the characterisation tests call them that way); changing this is listed
-in [todos.md](todos.md).
 
 ### 9.3 Comment each block, and cite legacy
 
@@ -1040,9 +1025,9 @@ port reviewable line by line, which is how deviations are found.
     persist.integral = integral;
     persist.last_target = target;
 
-    // Duty = P + I + MPC clamped to [0, 1]. Legacy, app.py:887-903 (the
+    // Duty = P + I clamped to [0, 1]. Legacy, app.py:887-903 (the
     // heater's on/off flag follows from duty > 0 in the HAL).
-    hw.heater.duty = clamp(p + integral + mpc, 0.0, 1.0);
+    hw.heater.duty = clamp(p + integral, 0.0, 1.0);
 ```
 
 ### 9.4 Scripts cannot sleep: continuation-passing style
@@ -1065,112 +1050,58 @@ continues the sequence, either
 Then it returns. Between steps the script is idle; it holds no thread
 hostage and other events can be handled.
 
-The measurement cycle is the worked example. Legacy `runExperiment`
+The chemostat is the worked example. Legacy `runExperiment`
 (app.py:2152-2293) is, in outline:
 
 ```
-stirrer off; sleep 5 s; measure OD, temperatures, FP; RegulateOD (pump rates);
-light on; sleep pump 2's on-time + 0.5 s; stirrer on; sleep until 60 s are over
+stirrer off; sleep 5 s; measure; set the pump rates; start the pumps;
+sleep pump 2's on-time + 0.5 s; stirrer on; sleep until 60 s are over
 ```
 
-`cycle.rhai` turns this into six handlers. Abridged (the complete code is
-in the script):
+`chemostat.rhai` turns this into a few short handlers:
 
 ```rhai
-on(every(TICK_S), "handle_tick");                         // the chain starts at a timer
-on(event("cycle.pumpout_done"), "handle_pumpout_done");   // pump 2's completion
+on(every(PERIOD), "handle_tick");                        // the chain starts at a timer
+on(released("settled"), "handle_measured");              // nobody measures any more
+on(event("chemostat.pumped_out"), "handle_pumped_out");  // pump 2's completion
 
-// Step 0, every 5 s: is a cycle due, and may it start?
-fn handle_tick(info) {
-    let t = now();
-    if state.start_t >= 0.0 && t - state.start_t < PERIOD - TICK_S / 2.0 { return; }
-    if t < state.cycle_ended { return; }       // the previous cycle is still running
-    // (also: mixed for min_mix_s since the last pump-out; the delay is logged once)
-    start_cycle(t);
+// The write applies when the handler returns, so the settling cannot be
+// waited for here: it continues in 5 s.
+fn handle_tick(info)    { hw.stir.level = 0.0; on(after(5.0), "handle_settled"); }
+fn handle_settled(info) { emit("settled"); }
+
+fn handle_measured(info) {
+    let secs = chemostat.pump2_rate * PERIOD;
+    if secs > 0.0 { pump_run("pump2", secs, #{ done: "pumped_out" }); } else { refill(); }
 }
+fn handle_pumped_out(info) { refill(); }
 
-// Step 1: stirrer off. The write applies when this handler returns, so the
-// settling time cannot be waited for here: continue in 5 s.
-fn start_cycle(t) {
-    hw.stir.level = 0.0;
-    state.started = persist.cycles + 1;        // this cycle's number
-    state.start_t = t;
-    state.measuring = false;
-    state.cycle_ended = t + SETTLE_S + MEASURE_MAX_S + END_SLACK_S;
-    emit("started");
-    on(after(SETTLE_S), "handle_settled");
-}
-
-// Step 2: measure.
-fn handle_settled(info) {
-    // ... the enabled FP channels -> fp ...
-    measure(#{ od: 4, temperatures: true, fp: fp }, "handle_measured");
-    state.measuring = true;
-}
-
-// Step 3: regulate, apply the outputs, start the pump-out.
-fn handle_measured(info, result) {
-    if !state.measuring { return; }            // the measurement of a cycle that was given up
-    state.measuring = false;
-    // ... on info.error: pump 1 off, stirrer on, the cycle has ended ...
-    let n = state.started;
-    let od = od_of_readings(result.od);
-    // ... FP exports, regulation -> p1, p2 ...
-    hw.pump1.rate = p1;
-    cycle.od = od;
-    cycle.cycles = n;
-    persist.cycles = n;
-    emit("measured");
-    let t2 = hw.pump2.period * p2.abs();
-    if t2 > 0.0 {
-        pump_run("pump2", t2, #{ dir: dir, done: "pumpout_done" });  // timed by the HAL
-        state.cycle_ended = now() + t2 + 0.5 + END_SLACK_S;
-    } else {
-        on(after(0.5), "handle_pumped_out");   // nothing to pump: the same path, by timer
-        state.cycle_ended = now() + 0.5 + END_SLACK_S;
-    }
-}
-
-// Step 4: pump 2 has stopped. Legacy waits another 0.5 s before stirring.
-fn handle_pumpout_done(info) {
-    on(after(0.5), "handle_pumped_out");
-}
-
-// Step 5: stirrer back on; the cycle has ended.
-fn handle_pumped_out(info) {
-    emit("pumped_out");
-    if state.started == persist.cycles {       // not while a newer cycle is settling
-        restore_stir();
-        state.mixed_since = now();
-        state.cycle_ended = 0.0;
-    }
+fn refill() {
+    hw.stir.level = chemostat.stir_level;
+    let secs = chemostat.pump1_rate * PERIOD;
+    if secs > 0.0 { pump_run("pump1", secs); }
 }
 ```
 
 ```mermaid
 sequenceDiagram
-    participant R as Runtime
-    participant C as cycle
+    participant C as chemostat
     participant H as HAL
-    participant O as Other scripts
-    R->>C: handle_tick, every 5 s
-    Note over C: due, previous cycle ended, mixed long enough
+    participant O as od
+    participant T as turbidostat
+    Note over C: handle_tick, every 60 s
     C->>H: stirrer off
-    C-->>O: cycle.started
     Note over C: one-shot after 5 s, liquid settles
-    R->>C: handle_settled
-    C->>H: OD, temperatures, FP measurements
-    H-->>C: handle_measured, the result
-    Note over C: regulation, record row
-    C->>H: hw.pump1.rate, pump_run pump2
-    C-->>O: cycle.measured
-    Note over H: pump 2 runs, timed by the HAL
-    H-->>C: cycle.pumpout_done
-    Note over C: one-shot after 0.5 s
-    R->>C: handle_pumped_out
-    C-->>O: cycle.pumped_out
-    C->>H: stirrer on
-    Note over C: mixing until the next cycle starts
+    C-->>O: chemostat.settled (od holds it)
+    C-->>T: chemostat.settled (turbidostat holds it, sets the rates to 0)
+    O->>H: OD measurement
+    H-->>O: handle_readings, the result; od releases
+    O-->>T: od.value is updated
+    Note over T: regulation, sets the pump rates; turbidostat releases
+    Note over C: handle_measured: nobody holds the condition
+    C->>H: pump_run pump2, timed by the HAL
+    H-->>C: chemostat.pumped_out
+    C->>H: stirrer on, pump_run pump1
 ```
 
 What the example shows:
@@ -1179,19 +1110,15 @@ What the example shows:
   next. Reading the handlers in order reads the sequence.
 * **A measurement is a step boundary**, like a wait: the handler that
   starts it ends, another one gets the result.
-* **The data for the next step travels in `state`.** `start_cycle` stores
-  the cycle's number and start time; `handle_measured` reads them. Local
-  variables do not survive a handler. (A value only the next step needs can
-  also be passed as an argument of the one-shot or event, section 3.1.) What
-  must
-  outlive the activation (the cycle counter, the integrators) is in
-  `persist`.
+* **The data for the next step travels in `state`**, in variables, or as
+  arguments of the one-shot or event (section 3.1). Local variables do not
+  survive a handler. What must outlive the activation is in `persist`.
 * **A timed action replaces a sleep.** Legacy slept for pump 2's on-time;
-  here the HAL times the pump and reports its end. The script neither
-  waits nor guesses the end, and the dose is exact even if the script is
-  busy or dies.
+  here the HAL times the pump and reports its end. The dose is exact even
+  if the script is busy or dies.
+* **A condition replaces knowing each other.** The chemostat does not know
+  who measures, or how long that takes.
 * **The chain starts at a timer.** `handle_tick` is the only entry point.
-  Nothing in steps 1 to 5 is needed to get the next cycle going.
 
 ### 9.5 Guard against stale and lost continuations
 
@@ -1201,16 +1128,14 @@ itself: at a **deactivation** all pending one-shots, queued events and
 measurements are dropped and `state` is reset, so a re-activated script starts clean and no
 old continuation arrives. The remaining cases are the script's:
 
-| Case | Guard used by the standard scripts |
+| Case | Guard |
 |---|---|
-| A continuation arrives late (after a pause or a restart) and the script has moved on | number the sequence in `state` and check it: `handle_pumped_out` restores the stirrer only if `state.started == persist.cycles`, i.e. no newer cycle has started settling. A cycle that was interrupted keeps its number, so `handle_settled` checks the time instead: it returns if the latest cycle started less than `SETTLE_S` ago |
-| A continuation never arrives (a step failed, a completion or a result was lost in a restart) | record in `state` when the sequence is expected to be over (`state.cycle_ended`, with a bound on each step plus slack) and let the periodic tick start over once that time has passed |
-| The result of a measurement arrives after the sequence was given up | a flag in `state` that the measurement is wanted (`state.measuring`), checked by its handler |
-| A step fails half-way | check `info.error` of a measurement, catch what else can fail, put the outputs into a sane state, mark the sequence as ended and return normally, so that these writes apply |
-| The first tick after a pause carries an old due time | decide on `now()`, not `info.time` (`handle_tick`) |
-| The time since the last step is unknown or huge (`!info.dt_reliable`, `info.missed`, a long `info.dt`) | skip what depends on it: the cycle leaves pump 1 at 0 and skips the growth-rate update when the time since the previous cycle is unknown or above three periods |
-| An event from another script arrives when its data has moved on | compare a counter the emitter exports (`cycle.cycles`) |
-| Re-entry: the tick comes while a sequence runs | a flag or phase in `state` (`state.busy` in `od_calibration`) |
+| A continuation arrives late (after a pause or a restart) and the script has moved on | number the sequence in `state`, pass the number along as an argument, and compare |
+| A continuation never arrives (a step failed, a completion or a result was lost in a restart) | let the periodic tick start over, and bound every `hold` |
+| A step fails half-way | check `info.error` of a measurement, catch what else can fail, put the outputs into a sane state and return normally, so that these writes apply |
+| The first tick after a pause carries an old due time | decide on `now()`, not `info.time` |
+| The time since the last step is unknown or huge (`!info.dt_reliable`, `info.missed`, a long `info.dt`) | skip what depends on it |
+| Re-entry: the tick comes while a sequence runs | a flag or phase in `state` |
 
 ### 9.6 Timed actions instead of sleeps
 
@@ -1221,12 +1146,10 @@ pulse, a UV dose), use `pump_run` or `pulse`, not "on, one-shot, off":
 * the output goes off even if the script fails in between;
 * with `done` the script learns when it ended, early or not.
 
-`c1` gives its LED shares as two pulses per cycle and needs no completion;
-`c5` and `c6` give a UV dose and reset their status export in the handler
-of `dose_done`. A one-shot is right for waits that are not an output being
-on: settling, the 0.5 s before stirring, the light's time limit.
+A one-shot is right for waits that are not an output being on, such as
+settling.
 
-For a continuous but duty-cycled pump (the medium inflow), `hw.pumpN.rate`
+For a continuous but duty-cycled pump, `hw.pumpN.rate`
 with its slow PWM is the tool, as in legacy. Remember that a timed action
 needs the rate to be 0.
 
@@ -1241,10 +1164,7 @@ of the hardware or the biology that is not written down anywhere.
   legacy produce the same control output, within measurement noise and
   timing imprecision. The structure of the code may differ; it has to
   (section 9.4).
-* Keep the quirk and say so in a comment (`cycle.rhai` lists its kept
-  quirks in the header: no pumping in the first cycles, the flush every
-  fifth cycle, the `pastpumping` window that leaves out the newest
-  record).
+* Keep the quirk and say so in a comment (`turbidostat.rhai`: the `0.07` that pump 2 runs longer).
 * Do not add checks, filters or special cases of your own without a
   reason of that kind. Extra robustness that changes the control output
   is a deviation.
@@ -1263,10 +1183,9 @@ of the hardware or the biology that is not written down anywhere.
   ownership, and measurements need none either.
 * Declare `needs` for every script whose variables or events are used.
 * Two scripts that own the same resource cannot be active together.
-  Decide which scripts are alternatives (the custom programs `c2` to `c6`
-  all own `uv`; `light` and `c1` both own LED D and F) and which take
-  turns with a `needs` relation (`od_calibration` and `cycle` on the
-  stirrer).
+  Decide which scripts are alternatives (`legacy_control` and the
+  others). Better: one script owns the resource and lets the others
+  control it through writable exports (`chemostat.pump1_rate`).
 * A precondition for running belongs in an activation check with a
   message the user can act on, not in a handler that fails later.
 
@@ -1278,27 +1197,25 @@ of the hardware or the biology that is not written down anywhere.
   a script that cannot work and should stop trying says so with
   `log_error` and `deactivate()`.
 * Catch, clean up and return normally when the hardware must be left in a
-  defined state (`cycle` after a failed measurement), and report with
+  defined state, and report with
   `log_error`.
 * Use `log_warn` for conditions the user should know about while the
   script keeps working, and log them **once**, not on every tick: keep a
-  flag in `state` (`state.delay_warned`, `state.zero_bad`,
-  `state.faults == 1` in the thermostat). The flag resets with the
+  flag in `state` (`state.faults == 1` in the thermostat). The flag resets with the
   activation.
-* A condition the user must see continuously is an export (`message`,
-  `status` in `od_calibration`), since the UI shows variables, not logs.
+* A condition the user must see continuously is an export (`od.status`), since the UI shows variables, not logs.
 * Unknown option values cannot occur when `choices` is declared; do not
   re-validate what the store enforces.
 
 **Units and names**
 
 * Times are seconds, experiment time (`now()`); put `_s` in the
-  name of a duration option (`min_mix_s`, `interval_s`) and declare
+  name of a duration option (`interval_s`) and declare
   `unit: "s"`. Temperatures are °C. Levels and duties are 0 to 1. A pump
   rate is the fraction of its period, signed.
 * Options and exports are named for what they are, in snake case, without
-  the script's name (`cycle.od_target`, not `cycle.cycle_od_target`).
-  Groups of related variables share a prefix (`fp1_led`, `fp1_gain`).
+  the script's name (`turbidostat.target`, not `turbidostat.turbidostat_target`).
+  Groups of related variables share a prefix (`pump1_rate`, `pump2_rate`).
 * An export that only reports status or progress gets `persist: false`,
   so that it does not show an old value while the script is off.
 * Constants that legacy hard-codes stay constants (`const PERIOD = 30.0`),
@@ -1310,8 +1227,7 @@ of the hardware or the biology that is not written down anywhere.
 * `record: true` for set-points and status values that should appear in
   every sample; `record()` for one row per step with the step's results.
 * Record what the analysis of an experiment needs, including the
-  controller's outputs (the cycle records the pump rates, the custom
-  programs their integrals).
+  controller's outputs (the chemostat's pump rates are recorded).
 * Temperatures are recorded by the runtime; scripts do not record them.
 
 **Robustness**
@@ -1327,68 +1243,59 @@ of the hardware or the biology that is not written down anywhere.
 
 ## 10. The standard scripts
 
-The library is [`scripts/std/`](../scripts/std/). Three scripts are marked
+The library is [`scripts/std/`](../scripts/std/). Four scripts are marked
 `standard` and are preselected for a new reactor: `thermostat`,
-`od_calibration` and `cycle`. `light` and the scripts under
-[`scripts/std/custom/`](../scripts/std/custom/) are optional additions.
-`scripts/std/custom/` holds the ports of the legacy "custom programs" C1
-to C6 (`CustomProgram`), one script each; it is also the natural place for
-a lab's own programs, which are attached like any other library script.
+`chemostat`, `od` and `turbidostat`. `fluorescence` is an optional
+addition, and an example of a script that measures something else.
+`legacy_control` is an alternative to all of them.
 
-Each script's header is its detailed documentation. Differences from
-legacy that have no documented reason yet are not repeated here; they are
-in [looseends.md](looseends.md), "Control deviations from legacy".
+Each script's header is its detailed documentation.
 
 ### 10.1 How the scripts work together
 
 ```mermaid
 flowchart LR
     TH[thermostat]
-    OC[od_calibration]
-    CY[cycle]
-    LI[light]
-    CA["c1, c2, c3, c4"]
-    CB["c5, c6"]
-    TH -- "variable thermostat.thermalized" --> OC
-    OC -- "variables od_calibration.zero and calibrated" --> CY
-    CY -- "variable hw.pump1.rate" --> TH
-    CY -- "events cycle.started and cycle.measured" --> LI
-    CY -- "event cycle.measured" --> CA
-    CY -- "event cycle.pumped_out" --> CB
+    CH[chemostat]
+    OD[od]
+    TU[turbidostat]
+    FL[fluorescence]
+    TH -- "variable thermostat.thermalized" --> OD
+    CH -- "condition chemostat.settled" --> OD
+    CH -- "condition chemostat.settled" --> TU
+    CH -- "condition chemostat.settled" --> FL
+    OD -- "variable od.value" --> TU
+    TU -- "variables pump1_rate and pump2_rate" --> CH
 ```
 
-| Script | Owns | Needs | Runs on | Emits |
-|---|---|---|---|---|
-| `thermostat` | `heater` | | `every(30)` | |
-| `od_calibration` | `stir` | | `every(5)`, a one-shot per measurement | `od_calibration.settled` |
-| `cycle` | `stir`, `pump1`, `pump2` | `od_calibration` | `every(5)`, one-shots, its own `cycle.pumpout_done` | `cycle.started`, `cycle.measured`, `cycle.pumped_out` |
-| `light` | `led_a` … `led_g`, `laser` | `cycle` | `cycle.measured`, `cycle.started`, `every(2)` | |
-| `c1` | `led_d`, `led_f` | `cycle` | `cycle.measured` | |
-| `c2`, `c3`, `c4` | `uv` | `cycle` | `cycle.measured` | |
-| `c5`, `c6` | `uv` | `cycle` | `cycle.pumped_out`, their own `dose_done` | |
+| Script | Owns | Needs | Runs on |
+|---|---|---|---|
+| `thermostat` | `heater` | | `every(30)` |
+| `chemostat` | `stir`, `pump1`, `pump2` | | `every(60)`; emits `chemostat.settled` |
+| `od` | | `chemostat`, `thermostat` | `chemostat.settled` |
+| `turbidostat` | | `chemostat`, `od` | `chemostat.settled`, updates of `od.value` |
+| `fluorescence` | | `chemostat` | `chemostat.settled` |
 
-A normal experiment: the user sets `thermostat.target` and activates
-`thermostat`; fills the vial with medium and activates `od_calibration`,
-which waits for the temperature, measures the zero and switches itself
-off; inoculates and activates `cycle`. `od_calibration` and `cycle` share
-the stirrer and are never active together.
+A normal experiment: the user sets `thermostat.target`, fills the vial with
+medium and activates `thermostat`, `chemostat` and `od`. `od` waits for the
+temperature and calibrates. Once `od.calibrated` is true, the user
+inoculates and activates `turbidostat`. For a chemostat the user sets
+`chemostat.pump1_rate` and `pump2_rate` instead.
 
 ### 10.2 `thermostat`
 
 Keeps the culture at `thermostat.target` with the heater. Port of legacy
-`Thermostat()` (app.py:839-915): a PI controller with a feed-forward term
-for the cooling by incoming medium, every 30 s.
+`Thermostat()` (app.py:839-915): a PI controller, every 30 s.
 
 | Variable | Kind | Default | Meaning |
 |---|---|---|---|
 | `target` | export, writable, recorded, role `temperature_setpoint` | 37 °C (clamped to the HAL's cap) | the set-point, 0 to 50 °C |
 | `thermalized` | export, `persist: false` | false | the temperature has been at the target for the hold time |
 
-Each run reads the temperatures (`measure`), and when the reading arrives: MPC term `2.5 × (IR − external) ×
-hw.pump1.rate` (0 while the external reading is 0); P gain 0.25 within ±2 °C
+Each run reads the temperatures (`measure`), and when the reading arrives: P gain 0.25 within ±2 °C
 of the target and 0.5 outside; I gain 0.0005 per second, accumulated only
 within the band, reset on a set-point jump above 2 °C and clamped to
-[0, 1]; duty = P + I + MPC clamped to [0, 1]. Private memory: `persist`
+[0, 1]; duty = P + I clamped to [0, 1]. Private memory: `persist`
 holds the integral and the last target; `state` the bookkeeping of the IR
 readings and of `thermalized`.
 
@@ -1401,9 +1308,9 @@ inactive.
 | Deviation from legacy | Reason |
 |---|---|
 | The on/off switch (`Thermostat.ON`) is the activation; a deactivated script's heater goes to 0 | script system; replaces the legacy thread hand-over |
-| The MPC pumping factor is `hw.pump1.rate` instead of `Pump1.target × Pump1.ON × OD.ON` | the same value: the rate is 0 when the regulation is off |
-| Without a usable IR reading (no answer, a reading that fails or does not arrive within the period, or a glitch the HAL replaced by the previous value) the duty is the integral alone, lowered by 0.02 per run (0 within 50 runs, 25 min); no P, no MPC. Logged at the first such run and when the duty reaches 0 | legacy regulated on the stale value and exited the whole program after 10 bus errors; here faults are handled by the HAL and the controller degrades in the safe direction |
-| `thermalized` and its filter | new; `od_calibration` waits for it |
+| No feed-forward for the cooling by incoming medium | it uses the external temperature, which is not reliable |
+| Without a usable IR reading (no answer, a reading that fails or does not arrive within the period, or a glitch the HAL replaced by the previous value) the duty is the integral alone, lowered by 0.02 per run (0 within 50 runs, 25 min); no P. Logged at the first such run and when the duty reaches 0 | legacy regulated on the stale value and exited the whole program after 10 bus errors; here faults are handled by the HAL and the controller degrades in the safe direction |
+| `thermalized` and its filter | new; the OD calibration waits for it |
 | The period is a constant; the duty is the only output | the HAL derives the heater's on/off from the duty |
 
 The legacy gains are kept. They are slow by design: from a cold start to
@@ -1411,213 +1318,92 @@ The legacy gains are kept. They are slow by design: from a cold start to
 and `thermalized` after about 15 to 19 minutes
 ([measurements/thermostat-convergence-2026-12-10.md](measurements/thermostat-convergence-2026-12-10.md)).
 
-### 10.3 `od_calibration`
+### 10.3 `chemostat`
 
-Measures the OD zero of the experiment with a medium of known OD in the
-vial, and exports it for the cycle. It replaces the legacy `CalibrateOD`
-action (app.py:1543), which took a single reading on request.
-
-| Variable | Kind | Default | Meaning |
-|---|---|---|---|
-| `true_od` | option | 0 | OD of the medium in the vial (0 for a blank) |
-| `rel_tol` | option, advanced | 0.003 | relative tolerance of the settling test |
-| `n_min` | option, advanced | 10 | window: the number of readings that must agree (3 to 200) |
-| `interval_s` | option, advanced | 30 s | time between two measurements (6 to 3600) |
-| `stir_level` | option, advanced | 0.5 | stirrer level while waiting and between readings |
-| `zero` | export | 0 | the raw laser reading that corresponds to OD 0 (legacy `OD0`), 0 to 100 000 |
-| `calibrated` | export | false | a zero has been accepted in this experiment |
-| `calibrated_at` | export | −1 | experiment time of the last accepted calibration |
-| `status` | export, `persist: false` | `idle` | `idle`, `waiting_temperature` or `measuring` |
-| `readings`, `mean`, `std_error`, `slope`, `message` | exports, `persist: false` | | progress: readings taken, the window's mean and standard error, the drift in counts/min, what the script is waiting for |
-
-Sequence, on a 5 s tick:
-
-1. Wait until `thermostat.thermalized` is true. The script reads no
-   temperatures itself; if the thermostat is not active, the wait does not
-   end and the user cancels by deactivating.
-2. Every `interval_s`: stirrer off, 5 s later 4 laser readings,
-   stirrer on again. If the temperature leaves the
-   tolerance, start over at 1.
-3. The readings have **settled** when the window of the last `n_min`
-   readings is full, the standard error of its mean is at most
-   `rel_tol × mean`, and the drift over the window (least-squares slope ×
-   time span) is at most `rel_tol × mean`. Otherwise `message` says what
-   is missing.
-4. The zero is the raw value that reads as `true_od` by the inverse of the
-   OD formula, computed from the window's mean. A zero outside
-   0 … 100 000 is not accepted: the script keeps measuring, says so in
-   `message` and warns once.
-5. On success: export `zero`, `calibrated`, `calibrated_at`, write
-   `record(#{ zero, raw, true_od })`, emit `od_calibration.settled` and
-   `deactivate()`.
-
-There is no timeout. Cancelling is deactivating; the previous zero stays.
-The result lives for the experiment (the three result exports are
-persisted); a new experiment starts uncalibrated.
-
-| Deviation from legacy | Reason |
-|---|---|
-| A script that waits for the temperature and for settled readings instead of one reading on a button press | decided by the user: the zero is taken at the culture temperature, from settled readings, without the user judging when |
-| A zero outside 0 … 100 000 is refused (legacy clamped it) | decided by the user: the script keeps measuring and reports the problem instead of storing a limit value |
-| The cycle cannot start uncalibrated (legacy used 65 000) | decided by the user: every experiment has its own calibration |
-| Only the laser path | the legacy LED F / LED A OD paths were unreachable without editing the code |
-
-### 10.4 `cycle`
-
-The experiment cycle: OD measurement, turbidostat or chemostat
-regulation, pumps, stirring, fluorescence. One script ports legacy
-`runExperiment` (app.py:2152), `RegulateOD` (app.py:1949), `Zigzag`
-(app.py:2064), `MeasureOD` (app.py:1638) and `MeasureFP` (app.py:1705).
-Activation is refused with "OD not calibrated in this experiment: run the
-calibration first" unless `od_calibration.calibrated`.
-
-Options and writable exports:
-
-| Variable | Default | Range | Meaning (legacy) |
-|---|---|---|---|
-| `mode` | `turbidostat` | `turbidostat`, `chemostat`, `off` | the regulation (`OD.ON`, `Chemostat.ON`); `off`: measure only, pumps 0 |
-| `od_target` (export, writable) | 0.5 | 0 … 10 | OD set-point (`OD.target`) |
-| `chemostat_p1` | 0 | 0 … 1 | pump 1 rate in chemostat mode (`Chemostat.p1`) |
-| `zigzag` | false | | zigzag dithering and growth-rate estimation (`Zigzag.ON`) |
-| `zigzag_width` | 0.04 | 0 … 1 | half width of the zigzag band (`Zigzag.Zig`) |
-| `volume_ml` | 20 | 1 … 50 | culture volume (`Volume.target`) |
-| `stir_on`, `stir_level` | true, 0.5 | 0 … 1 | stirring between measurements (`Stir`) |
-| `min_mix_s` | 20 s | 0 … 600 | minimum stirring between a pump-out and the next cycle's start |
-| `pump1_direction`, `pump2_direction` | 1 | −1 … 1 | +1 forward, −1 reverse |
-| `fpN_enabled` (N = 1, 2, 3) | false | | fluorescence measurement N (`FP1.ON` …) |
-| `fpN_led` | LEDB, LEDD, LEDE | `LEDA` … `LEDG`, `LASER650` | excitation |
-| `fpN_base_band` | CLEAR | a band | base band |
-| `fpN_emit1_band`, `fpN_emit2_band` | nm510/nm550, nm583/nm620, nm620/nm670 | a band; emit2 also `OFF` | emission bands |
-| `fpN_gain` | 10 | 0 … 10 | AS7341 gain index (10 = 512×) |
-
-Exports written by the script: `od` (the last OD), `growth_rate` (1/h, the
-zigzag estimate), `fpN_base`, `fpN_emit1`, `fpN_emit2`, and `cycles` (the
-number of the current cycle, set after its measurement). One `record()`
-row per cycle: `od`, `od_target`, `growth_rate`, `pump1`, `pump2` (the
-signed rates of this cycle) and the nine `fp` values.
-
-Events: `cycle.started` (the stirrer goes off), `cycle.measured` (the
-measurement and regulation are done; `cycle.od`, `cycle.fp*`,
-`cycle.growth_rate` and `cycle.cycles` are this cycle's) and
-`cycle.pumped_out` (0.5 s after pump 2 stopped). None is emitted after a
-failed measurement.
-
-**The sequence** is the one of section 9.4. A cycle starts when a 5 s tick
-finds that 60 s have passed since the previous start, that the previous
-cycle has ended, and that the culture has been stirred for `min_mix_s`
-since the last pump-out. A delayed start is logged once with its reason.
-Normally (turbidostat: the pump-out takes at most 16 s) cycles start every
-60 s as in legacy.
-
-**Measurement.** OD is the mean of the ODs of 4 laser readings (each
-converted with the legacy formula, then averaged, as legacy does);
-temperatures; FP 1 to 3 if enabled.
-
-**Regulation, mode `turbidostat`** (`regulate_od`, legacy `RegulateOD`):
-pump 1's rate is the dilution that would bring the OD to the target within
-one cycle, computed from `ln(target / od)`, the time since the previous
-cycle and the volume; two integrators; a reduced gain near the set-point;
-0 after a jump in OD above 0.04; clamped to [0, 0.02]. Kept quirks: no
-pumping in the first two cycles; pump 2 = 4 × pump 1 + 0.07; every fifth
-cycle pump 2 = 0.25 to flush the outlet; after cycle 15 both pumps stay
-off when nothing was pumped in recently (`pastpumping`, with its window of
-nine older records that leaves out the newest).
-
-**Mode `chemostat`:** pump 1 runs at `chemostat_p1`; the pump 2 rules are
-the same.
-
-**Zigzag** (`zigzag_step`, legacy `Zigzag`): with `zigzag` on, the
-set-point used by the regulation alternates between "grow" (an
-unreachable target of 5.0) and "dilute to `od_target` − 1.5 × width", so
-the OD moves up and down through the band `od_target ± zigzag_width`.
-While the culture grows undisturbed the growth rate is estimated from
-consecutive ODs with a learning rate of 0.05 and exported as
-`cycle.growth_rate`.
-
-**Outputs.** Pump 1 runs on its slow PWM (`hw.pump1.rate`), continuously, as
-in legacy. Pump 2 pumps out once per cycle for `hw.pump2.period × rate`
-seconds as a HAL-timed run; the stirrer stays off until 0.5 s after it has
-stopped.
-
-| Deviation from legacy | Reason |
-|---|---|
-| A failed measurement restores the stirrer, stops pump 1, logs an error and skips the regulation of that cycle | legacy went on with a raw reading of 1 (OD ≈ 14, pump at its clamp) or exited |
-| The time between measurements is taken start to start. If it is unknown (first cycle, restart with an unconfirmed clock) or longer than three periods, pump 1 is 0 for that cycle and the growth-rate estimate is not updated; the integrators are untouched | a resume after downtime must not dose for the downtime |
-| The growth estimate is scaled with the real time between cycles instead of a fixed 60 per hour | identical at 60 s; correct when a cycle is late |
-| Pump 2 is one HAL-timed run; the next cycle starts only after the previous has ended and after `min_mix_s` of stirring | scripts cannot sleep; legacy slept through the pump-out and, with a long pump-out, started the next cycle without any stirring |
-| `volume_ml` has a minimum of 1; `pastpumping` with fewer than 10 records sums what exists; a zero time difference gives no growth term | legacy crashed (division by zero, index error) |
-| Pump 2's rate is clamped to [−1, 1] | `chemostat_p1` near 1 would ask for more than continuous pumping |
-| The cycle runs only as a script inside an experiment; switching it on is the activation, and there is no `enabled` option | script system |
-| Measurements switch other lights off for the reading | measurements are atomic in the HAL |
-| Pumps 3 and 4, the `biofilm` spectra and the terminal output are not ported; `record()` replaces the legacy record lists and CSV row | not needed for the standard experiment |
-
-### 10.5 `light`
-
-Light actuation (legacy `LightActuation` / `SetLightActuation`,
-app.py:1321-1347): one chosen LED, or the laser, is on from the end of a
-measurement until the next cycle starts, and off during settling and
-measuring.
+Moves the liquid. Every minute the stirrer stops; 5 s later the script emits
+the condition `chemostat.settled`. When no script holds it any more, pump 2
+runs for `pump2_rate` × 60 s; then the stirrer starts and pump 1 runs for
+`pump1_rate` × 60 s.
 
 | Variable | Kind | Default | Meaning |
 |---|---|---|---|
-| `enabled` | option | true | legacy `Light.ON` |
-| `led` | option | `LEDD` | `LEDA` … `LEDG` or `LASER650` |
-| `level` | option | 0.1 | intensity, 0 to 1 |
-| `active` | export, recorded | false | the light is on now |
+| `stir_level` | option | 0.5 | the stirrer's level |
+| `pump1_rate`, `pump2_rate` | export, writable, recorded | 0 | the share of the time that the pump runs, 0 to 1 |
 
-On at `cycle.measured`, off at `cycle.started`. A 2 s tick applies changes
-of the options while the light is on, and switches the light off 60 s
-after the last `cycle.measured` if no new cycle has started (the cycle was
-switched off, or its runs fail).
+The rates keep their values until somebody changes them, also while the
+script is off. `hw.pump1.rate` and `hw.pump2.rate` stay 0: every run is a
+`pump_run`.
 
 | Deviation from legacy | Reason |
 |---|---|
-| The LED and its level are options of this script (legacy used the LED's own target from the LED panel) | ownership: the script owns the LEDs it may switch |
-| LED H, LED I and the virtual white LED are not offered | the virtual LED ties B and I together |
-| No separate light record; `light.active` is recorded | records come from variables |
+| Both pumps run once per minute, pump 1 after pump 2 and while stirring | simpler; legacy restarts pump 1's slow PWM once per cycle, at the same time as pump 2 |
+| The medium is added after the pump-out | none of it is pumped out again |
+| No flush of pump 2 every fifth cycle | simpler |
 
-`light` and `c1` both own LED D and LED F and cannot be active together.
+### 10.4 `od`
 
-### 10.6 Custom programs C1 to C6
+Measures the OD whenever the culture has settled (4 readings, as legacy),
+and sets `od.value` to the mean of their ODs. Other scripts subscribe to its
+updates. A failed measurement is logged, and `od.value` is not updated.
 
-Ports of the branches of legacy `CustomProgram` (app.py:1138). Each needs
-`cycle` and runs once per cycle. The legacy parameter file
-(`InputParameters_M?.csv`) and `Custom.Status` are replaced by options,
-which can be changed at any time.
+It **calibrates first**, once per experiment, with the medium in the vial,
+before the inoculation: once the thermostat reports `thermalized`, it
+collects raw readings, one per minute. When the last `window` readings agree
+(the standard error of their mean, and their drift over the window, are both
+at most `tolerance`), the zero is computed from their mean, so that the
+medium reads as `medium_od`. Until then there is no OD. If the temperature
+leaves the target, it starts over. There is no recalibration.
 
-| Script | Purpose | Options (default) | Exports |
+| Variable | Kind | Default | Meaning |
 |---|---|---|---|
-| `c1` | optogenetic integral control of the FP 1 emission ratio (`cycle.fp1_emit1`) with a green (LED D) and a red (LED F) LED, each on for a share of 30 s per cycle (legacy `CustomLEDCycle`, app.py:1304) | `setpoint` (0), `balance` (0.5), `ki` (0), `kp` (0), `green_level` (0.1), `red_level` (0.1) | `green`, `red` (shares), `integral`; all recorded |
-| `c2` | UV integral control of the growth rate: UV = −(kp × error + integral), the integral kept ≤ 0 | `setpoint` (0 1/h), `kp` (0.005), `ki` (0.00002) | `uv_level`, `integral`; recorded |
-| `c3` | as `c2` with a second integrator that works only within ±0.3 of the target, and an exponential output map | `setpoint`, `kp`, `ki` as `c2`, `ki2` (0) | `uv_level`, `integral`, `integral2`; recorded |
-| `c4` | UV rising exponentially with the number of cycles: 0.001 × exp(t × rategain) | `rategain` (0.01), `start` (0) | `uv_level`, `timept`; recorded |
-| `c5` | a UV dose every 300 cycles, doubling each time: `dose0 × 2^k` seconds at full power; a dose below 30 s is given as 30 s at lower power | `dose0` (30 s), `start` (0), `max_dose_s` (3600 s) | `uv_level`, `timept` (recorded), `dose_s` |
-| `c6` | as `c5`, but the dose stops doubling after the third doubling | as `c5` | as `c5` |
+| `medium_od` | option | 0 | the OD that the medium should read as; used by the calibration only |
+| `tolerance` | option | 0.01 OD | how well the readings must agree |
+| `window` | option | 20 | how many readings must agree |
+| `value` | export, recorded | 0 | the OD |
+| `calibrated`, `zero` | exports | false, 0 | the result of the calibration |
+| `status` | export | | what it is doing, in words |
+| `readings`, `error`, `drift` | exports | | the progress of the calibration |
 
-`c1` to `c4` run at `cycle.measured` (legacy started the program right
-after the regulation). `c1` needs FP 1 enabled in the cycle; `c2` and `c3`
-need `cycle.zigzag` on, since they control `cycle.growth_rate`. `c5` and
-`c6` run at `cycle.pumped_out` (legacy slept for pump 2's on-time first)
-and give their dose as one HAL-timed `pulse` with a `dose_done` event.
-`c2` to `c6` all own the UV LED: one of them at a time.
+Each measurement adds a row with `od.raw`, the mean raw reading; the end of
+the calibration one with `od.zero` and `od.medium_od`.
 
 | Deviation from legacy | Reason |
 |---|---|
-| LED shares and UV doses are HAL-timed pulses instead of sleeping threads | scripts cannot sleep; the output goes off even if the script fails |
-| Deactivating a program switches its LEDs / the UV off (legacy left them on) | ownership is released |
-| `c5` / `c6`: a dose is capped at `max_dose_s` (default 3600 s) | the HAL limits a pulse to 3600 s; the legacy dose doubled without bound |
-| `c3`: the controller output is limited to 1 before the exponential; `c4`: the exponent is limited to 50 | legacy raised `OverflowError`; the level is clamped to [0, 1] anyway |
-| `c3` `ki2` and `c4` `rategain` have defaults (0 and 0.01) | the legacy parameter file gave none |
+| The zero is measured, averaged until it has settled; legacy computed it from the last single measurement when the user entered an OD | calibrating too early was a problem in practice |
+| No OD, and so no regulation, before the calibration (legacy used 65 000) | every experiment has its own calibration |
+
+### 10.5 `turbidostat`
+
+Keeps the OD at `target` by setting the chemostat's pump rates after each OD
+measurement: legacy's PI controller (`RegulateOD`, app.py:1949-2062), with a
+maximum rate of 0.02 for pump 1, and 4 × that + 0.07 for pump 2 while pump 1
+runs. The rates are set to 0 when the culture has settled, so that
+without an OD there is no pumping.
+
+| Variable | Kind | Default | Meaning |
+|---|---|---|---|
+| `target` | option, recorded | 0.5 | the OD set-point |
+| `volume` | option | 20 ml | the culture volume |
+| `flow` | option | 4 ml/s | the flow of pump 1, as legacy assumes it |
+
+| Deviation from legacy | Reason |
+|---|---|
+| No pumping only after the first reading (legacy: the first two cycles); no flush cycles; no `pastpumping` rule after cycle 15 | simpler |
+| No zigzag, and so no growth-rate estimate | not ported yet; `legacy_control` has it |
+
+### 10.6 `fluorescence`
+
+Measures one fluorescence channel, with the settings in the script, whenever
+the culture has settled. For other channels, copy and edit it.
 
 ### 10.7 `legacy_control`
 
 The legacy software in one script, replicating `app.py` as exactly as the
 runtime allows: the experiment cycle, thermostat, turbidostat, chemostat,
-zigzag, light and OD calibration. It is an alternative to `thermostat`,
-`cycle`, `od_calibration` and `light`, and needs none of them; it cannot
-be active at the same time as they are, since it owns the heater, the
-stirrer, pumps 1 and 2, the LEDs and the laser. `light` and the custom
-programs do not work with it (they need `cycle`).
+zigzag, light and OD calibration. It is an alternative to the
+other scripts, and needs none of them; it cannot
+be active at the same time as `thermostat` or `chemostat`, since it owns the heater, the
+stirrer, pumps 1 and 2, the LEDs and the laser.
 
 Activation is legacy's "Experiment start" (which also starts the
 thermostat), deactivation "Experiment stop". The switches of the legacy UI
@@ -1629,9 +1415,9 @@ legacy's 65 000. The switches, `stir_level` and `light_level` act at once
 (`on(updated(..))`), as in legacy; the set-points act where legacy reads
 them, at the next regulation step.
 
-It keeps what `cycle` and `thermostat` deliberately changed: for example
-the cycle time (no `min_mix_s`), the growth term's one-cycle-old time
-difference, the unclamped pump 2 target, pump 1's restart in every cycle,
+It keeps what the other scripts deliberately changed: for example
+the thermostat's feed-forward term, the flush cycles, zigzag, pump 1's
+restart in every cycle,
 and regulating on a failed OD measurement (as a raw reading of 1). The
 script's header lists the event chain (what triggers what), the quirks and
 the deviations that remain.
@@ -1660,7 +1446,7 @@ chibioctl script test my_ctrl.rhai --sim 6h --lib std/thermostat.rhai \
 | `--sim <duration>` | simulated time (`90s`, `30m`, `6h`); hours run in seconds |
 | `--name <name>` | the script's name; default: from the file name (`my-probe.rhai` → `my_probe`). It must be the name the script uses for its own variables |
 | `--lib <path>` | attach a library script as well (repeatable), e.g. `std/thermostat.rhai` |
-| `--with-std` | attach `std/thermostat.rhai` and `std/cycle.rhai` as well |
+| `--with-std` | attach the standard scripts as well |
 | `--script-dir <dir>` | the library (default `$CHIBIO_SCRIPT_DIR`, else `./scripts`) |
 | `--init VAR=VALUE` | set an option or writable export before the scripts are activated (repeatable) |
 | `--temp <°C>` | initial temperature of the simulated culture (default 25) |
@@ -1677,10 +1463,9 @@ and the alerts. With the global `--json` flag the result is one JSON
 document. The exit code is 1 if any run failed (`script_error`), if a script's last
 run was still failed at the end, or if the simulation stalled.
 
-Because every script is activated at the start, a set that contains
-`cycle` cannot be started this way: `cycle` needs `od_calibration` in the
-set and refuses its activation until a calibration has finished. Scripts
-that build on the cycle are tested with the two methods below.
+Every script is activated at the start, and the vial is blank: with the
+standard scripts the run begins with the OD calibration, which takes about
+40 minutes from a cold start.
 
 **The full stack on the simulator.** `chibio-supervisor` can run the whole
 system against the simulator on any computer
@@ -1696,15 +1481,17 @@ the simulated culture's density.
 `crates/chibio-control/src/runtime/tests/std_scripts.rs`
 ([DEVELOPMENT.md](DEVELOPMENT.md), "Building and testing on the host"):
 
-* *characterisation*: script functions are called through the runtime's
-  engine and compared with vectors recorded from the legacy code
+* *characterisation*: handlers of `thermostat` and `legacy_control` are run
+  and compared with vectors recorded from the legacy code
   (`tests/fixtures/vectors/`: `thermostat.json`, `regulate_od.json`,
   `regulate_od_random.json`, `zigzag.json`);
 * *simulation*: scripts, store, adapters and the HAL core on the simulator
-  backend and a virtual clock, e.g. a standard experiment that must hold
-  OD and temperature for hours, chemostat mode, zigzag, the calibration,
-  the thermostat's blind mode with a failing IR thermometer, and timing
-  cases such as a pause just before a cycle start.
+  backend and a virtual clock, e.g.
+  the thermostat's blind mode with a failing IR thermometer, and the cycle
+  of `legacy_control`.
+
+The chemostat, the OD calibration and the turbidostat are tested in
+`crates/chibio-control/src/coordinator/tests/nextgen.rs`.
 
 A new control script that ports legacy logic should get the same two
 kinds of test: vectors from `app.py` for its control law, and a simulated

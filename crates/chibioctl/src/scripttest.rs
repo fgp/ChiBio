@@ -32,10 +32,9 @@ pub struct Options {
     pub file: PathBuf,
     pub name: Option<String>,
     pub duration: Duration,
-    /// Attach `std/thermostat.rhai` and `std/cycle.rhai` too (from
-    /// `script_dir`).
+    /// Attach the standard scripts too (from `script_dir`).
     pub with_std: bool,
-    /// Further library scripts (`std/light.rhai`, …).
+    /// Further library scripts (`std/fluorescence.rhai`, …).
     pub libs: Vec<String>,
     pub script_dir: PathBuf,
     pub init: BTreeMap<VarName, Value>,
@@ -79,8 +78,8 @@ pub fn run(o: Options) -> Result<bool> {
     let mut scripts = Vec::new();
     let mut libs = o.libs.clone();
     if o.with_std {
-        libs.insert(0, "std/cycle.rhai".into());
-        libs.insert(0, "std/thermostat.rhai".into());
+        let std = ["thermostat", "chemostat", "od", "turbidostat"];
+        libs.splice(0..0, std.map(|n| format!("std/{n}.rhai")));
     }
     for l in &libs {
         scripts.push(ScriptSpec {

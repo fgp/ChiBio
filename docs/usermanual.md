@@ -60,24 +60,23 @@ are small programs called control scripts, shown as *controllers* in the
 web interface. The standard ones are:
 
 * *Thermostat*: keeps the culture at a temperature (heater).
-* *OD calibration*: measures the optical density (OD) zero point with a
-  blank vial.
-* *Cycle*: the once-a-minute measure-and-regulate cycle (OD measurement,
-  turbidostat or chemostat regulation, pumps, stirring, fluorescence).
-* *Light* and *C1* to *C6*: optional extras (section 4).
+* *Chemostat*: stirs, and once a minute pumps at the given rates.
+* *OD*: calibrates the optical density (OD) with the medium, then measures
+  it once a minute.
+* *Turbidostat*: keeps the OD at a target by setting the chemostat's pump
+  rates.
+* *Fluorescence* and *Legacy control*: optional (section 4).
 
 All controllers of a reactor are *switched off* when the reactor joins. You
 switch each on or off as needed. A controller that is on *owns* the outputs
-it drives (for example the cycle owns the stirrer and pumps 1 and 2); while
+it drives (for example the chemostat owns the stirrer and pumps 1 and 2); while
 it owns an output nobody else can write it, not even by hand. Switching a
 controller off puts its outputs in their safe state (heater off, pumps and
-stirrer stopped). The cycle and the thermostat keep their regulation state
-between runs, so switching them off and on again is harmless.
+stirrer stopped). Switching a controller off and on again is harmless.
 
 **Options and measured values.** Each controller has *options* (settings
 you may change, for example the OD target or the temperature target) and
-*measured values* (what it reports, for example the OD or the growth
-rate). Options can be changed while the controller is on or off; a running
+*measured values* (what it reports, for example the OD). Options can be changed while the controller is on or off; a running
 controller picks the change up at its next run. Some values are also
 recorded into the experiment's data (section 5).
 
@@ -89,8 +88,8 @@ automatically about 10 seconds after you close the page (section 7).
 
 **Calibration.** Optical density is computed from a raw laser reading and a
 *zero*: the raw reading of a vial that holds only medium. The OD
-calibration controller finds that zero. Each experiment starts uncalibrated;
-the cycle will not start until the reactor is calibrated.
+controller finds that zero by itself when it is switched on. Each experiment
+starts uncalibrated, and there is no OD until the calibration is done.
 
 **Run state, device state, process state.** Three independent things are
 shown as badges:
@@ -120,10 +119,10 @@ the heater off and refuses to heat again until the temperature has dropped
 flowchart TD
     A[New experiment] --> B[Add each reactor<br/>Setup tab: choose scripts]
     B --> C[Fill vial with blank medium<br/>switch Thermostat on]
-    C --> D[Calibration tab:<br/>Start calibration]
+    C --> D[Switch Chemostat and OD on:<br/>OD calibrates]
     D --> E{Calibrated?}
-    E -- no --> D
-    E -- yes --> F[Inoculate the vial<br/>set options, Start cycle]
+    E -- no, wait --> E
+    E -- yes --> F[Inoculate the vial<br/>switch Turbidostat on]
     F --> G[Monitor on Dashboard and Overview]
     G --> G
     G --> H[End experiment]
@@ -179,15 +178,15 @@ reactors"). Problems appear as coloured banners above the cards:
   that cannot work keeps showing it; switch it off if you want it to stop.
 
 Each card shows the reactor's name and slot, badges for its device and run
-state, the latest OD (with the target, if the cycle is set up), the IR
-temperature (with the temperature target) and the growth rate, two small
+state, the latest OD (with the target), the IR
+temperature (with the temperature target), two small
 trend lines (OD and IR temperature), a dot per controller (green: on, red:
-its last run failed, with the calibration status next to `od_calibration`) and the last
+its last run failed, with the calibration status next to `od`) and the last
 two alerts. Clicking a card opens the reactor; a reactor that is not in the
 experiment opens its Setup tab and says "Not in the experiment".
 
-Note: until the cycle has produced its first values, OD and growth rate show
-their defaults (0.000 and 2.000; see Troubleshooting).
+Note: until the OD controller has produced its first value, the OD shows its
+default (0.000; see Troubleshooting).
 
 If no reactor is found the Overview says so and offers **System -> Rescan**
 (section 2.9).
@@ -233,39 +232,23 @@ came from.
 the experiment, so it needs a current experiment. The Experiments page also
 has a name field per reactor.
 
-### 2.6 Calibrating the OD (Calibration tab)
+### 2.6 Calibrating the OD
 
 The calibration finds the zero of the OD scale for this reactor in this
-experiment. Do it once per experiment, with the vial and the medium you will
-use.
+experiment. The OD controller does it by itself, once per experiment, with
+the vial and the medium you will use.
 
-1. Fill the vial with sterile medium (OD 0; if you use a medium of known
-   OD, enter it under **OD of the medium**). Put the vial in and check the
-   stirrer.
-2. On the **Controllers** tab set the Thermostat's *Target temperature* and
-   switch the Thermostat on. The calibration waits until the temperature has
-   settled (within 0.5 C of the target for 5 minutes); without the
-   thermostat it would wait forever.
-3. On the **Calibration** tab press **Start calibration**. The card
-   "Calibration running" shows the status ("waiting temperature", then
-   "measuring"), the readings taken, their mean, standard error and drift.
-   The script measures every 30 seconds and finishes by itself when the last
-   10 readings agree to within 0.3 % (both the scatter and the drift). That
-   takes at least five minutes after the temperature has settled.
-4. When done, the card "Calibration of this experiment" shows **Calibrated**
-   with the zero and the experiment time of the calibration.
-   **Cancel the calibration** stops it and keeps the previous zero, if any.
-   **Start new calibration** recalibrates.
+1. Fill the vial with sterile medium. (If you use a medium of known OD,
+   enter it under *OD of the medium* of the OD controller.) Put the vial in.
+2. On the **Controllers** tab set the Thermostat's *Target temperature*, and
+   switch Thermostat, Chemostat and OD on.
+3. Wait until the OD controller shows *Calibrated*. Its *Status* says what it
+   is waiting for: first the temperature (within 0.5 C of the target for 5
+   minutes), then 20 readings, one per minute, that agree within 0.01 OD.
+   That takes at least 20 minutes after the temperature has settled.
+4. Inoculate the vial.
 
-The tab also offers the calibration *Settings* (OD of the medium, settling
-tolerance, readings that must agree, measurement interval) and **Measure OD
-now**, which takes one OD reading and shows the raw value and, if
-calibrated, the OD.
-
-Then inoculate the vial and press **Start cycle** on the same tab (or switch
-the Cycle on under Controllers). If the reactor is not calibrated the server
-refuses: "OD not calibrated in this experiment: run the calibration first".
-The refusal protects you from a run with a meaningless OD.
+To calibrate again, start a new experiment.
 
 ### 2.7 Controllers tab: switching controllers on and setting options
 
@@ -289,8 +272,6 @@ it off. In the rare case that a controller gets stuck for good, the reactor
 process saves its data and restarts itself; the experiment resumes where it
 was (the controllers that were on are on again).
 
-The OD calibration has no switch here; it is run from the Calibration tab.
-
 **All off** (top of the tab) switches every controller off and puts all
 outputs in their safe state; the reactor stays in the experiment.
 
@@ -299,8 +280,7 @@ Setting up a typical turbidostat:
 1. Thermostat: set *Target temperature* (default 37 C; see section 7 for
    the limit), switch on.
 2. Calibrate (section 2.6).
-3. Cycle: *Mode* `turbidostat`, *OD target*, *Culture volume*, stirring
-   level; switch on (or Start cycle).
+3. Inoculate. Turbidostat: *OD target*, *Culture volume*; switch on.
 
 The options of the standard controllers are described in section 4.
 
@@ -435,7 +415,7 @@ chibioctl status
 A `<DEV>` argument names a reactor by slot (`M0`), device ID, or by its
 readable name in the current experiment. Durations are written like `90s`,
 `30m`, `6h`, times as epoch milliseconds or `2026-12-09T12:00:00Z`.
-Variables are written `namespace.name`, for example `cycle.od_target`,
+Variables are written `namespace.name`, for example `turbidostat.target`,
 those of the device `hw.group.name`, for example `hw.stir.level`.
 Values are parsed as `true`/`false`, integer, number or text.
 
@@ -462,23 +442,23 @@ Values are parsed as `true`/`false`, integer, number or text.
 | `experiment end` | End the current experiment (switches every controller off) | `chibioctl exp end` |
 | `experiment notes [TEXT] [--file PATH] [--clear] [--experiment FOLDER]` | Show or set notes (`--file -` reads stdin) | `chibioctl exp notes "LB, 37 C"` |
 | `experiment name DEV NAME` / `--clear` | Name a reactor in the current experiment | `chibioctl exp name M0 "Strain A"` |
-| `experiment history DEV --names VAR ... [--experiment FOLDER] [--from S] [--to S] [--max-points N]` | Min, mean, max per time bucket of recorded variables (works for ended experiments) | `chibioctl exp history M0 --names cycle.od` |
+| `experiment history DEV --names VAR ... [--experiment FOLDER] [--from S] [--to S] [--max-points N]` | Min, mean, max per time bucket of recorded variables (works for ended experiments) | `chibioctl exp history M0 --names od.value` |
 
 **One reactor** (`reactor <DEV> ...`)
 
 | Command | Does | Example |
 |---|---|---|
 | `status` | Run state, whether joined, experiment time, last checkpoint, heater lock, scripts with state and last error, alerts | `chibioctl reactor M0 status` |
-| `vars [--all] [--prefix P]` | Variables with value, unit, kind and owner | `chibioctl reactor M0 vars --prefix cycle` |
-| `join [--std] [--script NAME=lib:PATH] [--script NAME=FILE] [--config FILE]` | Add the reactor to the experiment. Without options: the standard set (thermostat, od_calibration, cycle). `lib:PATH` takes a script from the library, `FILE` a file | `chibioctl reactor M0 join --std` |
-| `set NAME VALUE` | Write an option or a controller's writable value | `chibioctl reactor M0 set cycle.od_target 0.6` |
+| `vars [--all] [--prefix P]` | Variables with value, unit, kind and owner | `chibioctl reactor M0 vars --prefix od` |
+| `join [--std] [--script NAME=lib:PATH] [--script NAME=FILE] [--config FILE]` | Add the reactor to the experiment. Without options: the standard set (thermostat, chemostat, od, turbidostat). `lib:PATH` takes a script from the library, `FILE` a file | `chibioctl reactor M0 join --std` |
+| `set NAME VALUE` | Write an option or a controller's writable value | `chibioctl reactor M0 set turbidostat.target 0.6` |
 | `activate SCRIPT` / `deactivate SCRIPT` | Switch a controller on or off | `chibioctl reactor M0 activate thermostat` |
 | `all-off` | Switch every controller off | `chibioctl reactor M0 all-off` |
 | `measure temps` / `measure od [N]` | One measurement (N laser readings, 1 to 16) | `chibioctl reactor M0 measure od` |
-| `history --names VAR ...` | Like `experiment history`, for the live run | `chibioctl reactor M0 history --names cycle.od --from 3600` |
+| `history --names VAR ...` | Like `experiment history`, for the live run | `chibioctl reactor M0 history --names od.value --from 3600` |
 | `records [--tail] [--follow] [--limit N] [--kind K] [--event E] [--source S]` | The reactor's data stream: samples and events (`--follow` keeps polling) | `chibioctl reactor M0 records --tail --follow` |
-| `updates [--after SEQ] [--names VAR]` | Live variable updates after a sequence number | `chibioctl reactor M0 updates --names cycle.od` |
-| `script-state SCRIPT` | A script's saved state as JSON | `chibioctl reactor M0 script-state cycle` |
+| `updates [--after SEQ] [--names VAR]` | Live variable updates after a sequence number | `chibioctl reactor M0 updates --names od.value` |
+| `script-state SCRIPT` | A script's saved state as JSON | `chibioctl reactor M0 script-state thermostat` |
 | `restart` | Restart the reactor's process (through the supervisor) | `chibioctl reactor M0 restart` |
 
 Manual control from the shell: `reactor <DEV> set hw.stir.level 0.5` writes a
@@ -514,14 +494,15 @@ by hand (`--session ID` on `set` lets several commands share a session).
 ```sh
 export CHIBIO_SOCKET_DIR=/run/chibio
 chibioctl exp create "Growth curve"
-chibioctl reactor M0 join                  # thermostat, od_calibration, cycle
+chibioctl reactor M0 join                  # thermostat, chemostat, od, turbidostat
 chibioctl reactor M0 set thermostat.target 35
-chibioctl reactor M0 activate thermostat   # then wait: status thermalized
-chibioctl reactor M0 activate od_calibration
-chibioctl reactor M0 vars --prefix od_calibration     # calibrated: true
-chibioctl reactor M0 set cycle.od_target 0.6
-chibioctl reactor M0 activate cycle
-chibioctl reactor M0 history --names cycle.od
+chibioctl reactor M0 activate thermostat
+chibioctl reactor M0 activate chemostat
+chibioctl reactor M0 activate od           # calibrates with the medium
+chibioctl reactor M0 vars --prefix od      # wait for calibrated: true, then inoculate
+chibioctl reactor M0 set turbidostat.target 0.6
+chibioctl reactor M0 activate turbidostat
+chibioctl reactor M0 history --names od.value
 chibioctl exp end
 chibioctl export
 ```
@@ -531,7 +512,7 @@ chibioctl export
 * **`script test FILE --sim DURATION`**: run a control script on the built-in
   simulator in virtual time, with no hardware, and print its records and
   failures. Exit code 1 if it failed. Options: `--name`, `--with-std`
-  (attach thermostat and cycle), `--lib std/light.rhai` (more library
+  (attach the standard scripts), `--lib std/fluorescence.rhai` (more library
   scripts), `--script-dir`, `--init VAR=VALUE`, `--temp C`, `--seed N`,
   `--records N`. See [controlscripts.md](controlscripts.md), "Testing a
   script".
@@ -550,8 +531,8 @@ chibioctl export
 * Joining with your own script file (`join --script NAME=FILE`) and a run
   configuration file (`--config`).
 * Reading and following the raw data stream (`records`, `updates`).
-* Setting options that the web interface does not expose, such as
-  `od_calibration.stir_level`.
+* Setting variables that the web interface does not expose, such as
+  `hw.pump1.period`.
 
 ### 3.5 Test limits
 
@@ -578,10 +559,11 @@ with the software:
 | File | Controller |
 |---|---|
 | `std/thermostat.rhai` | Thermostat (standard set) |
-| `std/od_calibration.rhai` | OD calibration (standard set) |
-| `std/cycle.rhai` | Cycle (standard set) |
-| `std/light.rhai` | Light |
-| `std/custom/c1.rhai` to `c6.rhai` | Custom programs C1 to C6 |
+| `std/chemostat.rhai` | Chemostat (standard set) |
+| `std/od.rhai` | OD (standard set) |
+| `std/turbidostat.rhai` | Turbidostat (standard set) |
+| `std/fluorescence.rhai` | Fluorescence |
+| `std/legacy_control.rhai` | Legacy control |
 
 To add a script of your own, copy a `.rhai` file anywhere under that
 directory, for example `/root/chibio/scripts/mine/pulse.rhai`. The file
@@ -595,8 +577,7 @@ first.
 
 ### 4.2 Thermostat
 
-Keeps the culture at the target temperature with the heater: a PI controller
-(with a feed-forward term for the cooling by incoming medium) that runs
+Keeps the culture at the target temperature with the heater: a PI controller that runs
 every 30 seconds on the IR (culture) temperature. It reports *At target*
 (`thermalized`): the smoothed temperature has been within 0.5 C of the
 target for 5 minutes. From a cold start expect the culture to reach the
@@ -609,67 +590,40 @@ target in about 7 minutes and to be at target after about 15 to 20 minutes.
 If the IR sensor gives no usable reading, the heater power decays to zero
 over at most 25 minutes rather than staying on.
 
-### 4.3 OD calibration
+### 4.3 Chemostat
 
-Measures the OD zero (section 2.6). Options: *OD of the medium* (default 0),
-and in *Advanced*: *Settling tolerance* (0.003), *Readings that must agree*
-(10), *Measurement interval* (30 s) and *Stirring level* (0.5). It keeps the
-stirrer on between readings and turns itself off when finished. The result
-(`zero`, `calibrated`, `calibrated_at`) lives for the whole experiment,
-including restarts; a new experiment starts uncalibrated.
+Every 60 seconds: the stirrer stops for 5 seconds, other controllers measure,
+pump 2 (waste) pumps the excess out, stirring resumes, and pump 1 (medium)
+runs.
 
-**Why the cycle refuses to start uncalibrated.** The OD is computed from the
-raw laser reading and the zero of the vial. With no zero the computed OD
-would be wrong, and the turbidostat would regulate to a wrong value. The
-cycle therefore refuses to be switched on until the calibration has
-succeeded in this experiment.
-
-### 4.4 Cycle
-
-Every 60 seconds: the stirrer stops for 5 seconds, the OD is measured (the
-mean of 4 laser readings), optionally fluorescence is measured, the
-regulation sets pump 1 (feed) and pump 2 (waste), pump 2 pumps the excess
-out, and stirring resumes. The next cycle starts after the pump-out and a
-minimum mixing time. Main options:
-
-| Option | Meaning |
+| Setting | Meaning |
 |---|---|
-| Mode | `turbidostat`: pump 1 is adjusted every cycle to hold the OD at the *OD target* (default 0.5). `chemostat`: pump 1 runs at the fixed rate *Chemostat pump 1 rate*, pump 2 follows. `off`: measure only, no pumping. |
-| OD target | The OD set-point (writable value, default 0.5). |
-| Chemostat pump 1 rate | Pump 1 rate in chemostat mode (0 to 1). |
-| Zigzag, Zigzag width | Off by default. When on, the OD target is alternated within a band of plus or minus *width* (default 0.04) around the target; this lets the cycle estimate the growth rate (reported as *Growth rate*, 1/h). |
-| Culture volume | Volume in ml (default 20); the regulation uses it to size the pump rate. |
-| Stirring, Stirring level | Stirring on and level (default 0.5). |
-| Mixing time before a cycle | Minimum stirring (default 20 s) between a pump-out and the next cycle. Advanced. |
-| Pump 1 / 2 direction | +1 forward, -1 reverse. Advanced. |
-| FP 1, FP 2, FP 3 groups | Optional fluorescence measurements per cycle: *enabled*, the LED, a base band and two emission bands (second may be OFF) and the gain. FP 1 defaults to LED B and bands nm510 and nm550, FP 2 to LED D (nm583, nm620), FP 3 to LED E (nm620, nm670). |
+| Stirring level | Default 0.5. |
+| Medium pump rate, waste pump rate | The share of the time that pumps 1 and 2 run (0 to 1). Set them yourself for a chemostat; the turbidostat sets them otherwise. They keep their value until changed. The waste pump must run longer than the medium pump. |
 
-Measured values: OD, Growth rate, the fluorescence values (base, emission 1
-and 2 per FP), and the cycle number. The OD, OD target, pump rates, growth
-rate and fluorescence values are recorded each cycle.
+### 4.4 OD
 
-Legacy behaviour that is kept on purpose: pump 1 stays off for the first two
-cycles; every fifth cycle flushes pump 2; and after cycle 15 a cycle stops
-both pumps if pump 1 has not run in the last ten cycles.
+Calibrates (section 2.6), then measures the OD every minute (the mean of 4
+laser readings). Needs the chemostat and the thermostat. Options: *OD of the
+medium* (default 0), and in *Advanced*: *Settling tolerance* (0.01) and
+*Readings that must agree* (20). The result of the calibration lives for the
+whole experiment, including restarts.
 
-### 4.5 Light and the custom programs
+### 4.5 Turbidostat
 
-* **Light**: switches one chosen LED (or the laser) on from the end of each
-  measurement until the next cycle starts. Options: *Light on*, *LED*
-  (LED A to G or LASER650, default LED D), *Intensity* (default 0.1).
-  Needs the cycle.
-* **C1: optogenetic control**: keeps the fluorescence ratio of FP 1 at a
-  set-point by switching a green (LED D) and a red (LED F) LED. Needs the
-  cycle with FP 1 enabled. Do not use it together with Light.
-* **C2, C3: UV growth-rate control**: UV dose as integral control of the
-  growth rate; C3 adds a second integrator and an exponential output map.
-  Need the cycle with zigzag on.
-* **C4: exponentially increasing UV**; **C5: UV dosing with doubling dose**
-  every 300 cycles; **C6**: like C5 with the doubling capped at three
-  times.
+Holds the OD at the *OD target* (default 0.5) by setting the chemostat's pump
+rates after every OD measurement. Needs the chemostat and the OD. *Culture
+volume* and *Flow of pump 1* size the pump rate. When you switch it off, the
+chemostat goes on with the last rates; set them to 0 to stop pumping.
 
-These are ports of the legacy custom programs; their options are shown on
-the Controllers tab like those of any script.
+### 4.6 Fluorescence and Legacy control
+
+* **Fluorescence** measures one fluorescence channel every minute. The
+  settings are in the script; copy and edit it for another channel.
+* **Legacy control** does what the legacy software did, in one controller:
+  thermostat, OD regulation, chemostat, zigzag, light and fluorescence. It
+  replaces all the others, and cannot run together with the thermostat or
+  the chemostat.
 
 ## 5. Data and export
 
@@ -704,7 +658,7 @@ its device ID), plus `export/notes.txt` with the experiment's notes. A new
 export overwrites the old files. It is safe while the experiment runs.
 
 Each row is one *sample*: the values recorded together at one moment, for
-example at the end of a cycle. The columns, in order:
+example after a measurement. The columns, in order:
 
 | Column | Meaning |
 |---|---|
@@ -723,8 +677,8 @@ example at the end of a cycle. The columns, in order:
 The value columns are variable names such as `hw.temp.ir`, `hw.temp.internal`,
 `hw.temp.external`, `hw.heater.duty`, `hw.stir.level`, `hw.pump1.rate` to `hw.pump4.rate`,
 `thermostat.target`, and the values the scripts record, written as
-`<script>.<name>`, for example `cycle.od`, `cycle.od_target`,
-`cycle.growth_rate`, `cycle.pump1`, `cycle.pump2` and `cycle.fp1_emit1`.
+`<script>.<name>`, for example `od.value`, `od.raw`, `turbidostat.target`,
+`chemostat.pump1_rate` and `chemostat.pump2_rate`.
 Which columns exist depends on the controllers used. The format: comma
 separated, decimal point, `\n` line ends, text in quotes where needed. Rows
 whose time could not be corrected are left out unless you ask to include
@@ -754,7 +708,7 @@ leaves a transaction open stops the write-ahead log from shrinking.
 
 ```sh
 sqlite3 -readonly experiment.sqlite \
-  "SELECT * FROM samples WHERE variable = 'cycle.od' ORDER BY device_id, seq;"
+  "SELECT * FROM samples WHERE variable = 'od.value' ORDER BY device_id, seq;"
 ```
 
 `samples` is a view with one row per recorded value; its times are as
@@ -926,28 +880,26 @@ updated only between experiments.
 | Reactor `faulted` | Fix the cause (moisture, connector). It comes back by itself within a minute (after repeated jams up to five); **Reset fault** tries at once. |
 | Reactor `absent` / `paused` | It is unplugged or lost power. Reconnect; it resumes by itself. |
 | "Not in the experiment" | The reactor has not been added: Setup tab. |
-| Cannot add a reactor / validation error | Read the red messages on the Setup tab: a script that does not load, or a missing dependency (for example Light needs the cycle). |
-| Cycle will not switch on: "OD not calibrated" | Calibrate first (section 2.6). |
-| Calibration stays at "waiting temperature" | The thermostat is off, or the temperature has not settled. Switch the thermostat on. Cancel with **Cancel the calibration**. |
+| Cannot add a reactor / validation error | Read the red messages on the Setup tab: a script that does not load, or a missing dependency (for example OD needs the chemostat). |
+| No OD, or the turbidostat does not pump | See the *Status* of the OD controller: it is off, or still calibrating (section 2.6). |
+| OD status "waiting for the temperature" | The thermostat is off, or the temperature has not settled. Switch the thermostat on. |
 | A controller shows "the last run failed" | Read the message in the banner (and the alerts). The controller keeps running and tries again at its next event; fix the cause, or switch it off. |
 | Manual control greyed out | The output belongs to a controller: switch it off on the Controllers tab. Or the live connection is down. |
 | "Clock unconfirmed" | Confirm the time (section 6). |
 | Cannot create an experiment | Another experiment is current (end it), or the clock is unconfirmed (use "Confirm time and create"). |
-| A setting is not in the web interface | Use `chibioctl reactor DEV set NAME VALUE` (for example `od_calibration.stir_level`). |
+| A setting is not in the web interface | Use `chibioctl reactor DEV set NAME VALUE` (for example `hw.pump1.period`). |
 | Heater not heating, "heater locked" | Section 7: clear it on the System page after finding the cause. |
 | A chart stays empty | No samples recorded in the range yet; or a history request failed and is not retried: reload the page. |
 
 Known limitations (the full list is in [openissues.md](openissues.md)):
 
-* The Overview shows defaults (OD 0.000, growth rate 2.000) before the first
-  cycle value; the growth rate means something only with zigzag on.
+* The Overview shows the default (OD 0.000) before the first OD value.
 * `chibioctl --json reactor DEV vars --prefix` ignores the prefix, and
   `chibioctl reactors` shows a reactor as joined for a few seconds after the
   experiment ended.
 * The external temperature says nothing about the room or a reactor: it
   comes from one sensor on the control board, which all reactors share, and
-  reads about 40 C. It still feeds the thermostat's feed-forward term while
-  pumping.
+  reads about 40 C.
 * The IR sensor of some reactors is noisy (about 1 C jumps); the thermostat
   is built to cope with that.
 * The web interface cannot set `hw.pumpN.period` or `hw.led_v.scale`.

@@ -15,13 +15,10 @@ fn lib_coordinator(rig: &Rig) -> Arc<Coordinator> {
 }
 
 fn cfg(names: &[&str]) -> RunConfig {
-    let path = |n: &str| {
-        if n.starts_with('c') && n.len() == 2 { format!("std/custom/{n}.rhai") } else { format!("std/{n}.rhai") }
-    };
     RunConfig {
         scripts: names
             .iter()
-            .map(|n| ScriptSpec { name: n.to_string(), source: ScriptSource::Library { path: path(n) } })
+            .map(|n| ScriptSpec { name: n.to_string(), source: ScriptSource::Library { path: format!("std/{n}.rhai") } })
             .collect(),
     }
 }
@@ -38,20 +35,19 @@ fn the_library_lists_every_script_with_its_declarations() {
     let names: Vec<&str> = lib.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(
         names,
-        ["thermostat", "od_calibration", "cycle", "c1", "c2", "c3", "c4", "c5", "c6", "legacy_control", "light"],
+        ["thermostat", "chemostat", "od", "turbidostat", "fluorescence", "legacy_control"],
         "standard set first, then by path"
     );
     assert!(lib.iter().all(|s| s.error.is_none()), "{lib:#?}");
     let std: Vec<&str> = lib.iter().filter(|s| s.standard).map(|s| s.name.as_str()).collect();
-    assert_eq!(std, ["thermostat", "od_calibration", "cycle"]);
+    assert_eq!(std, ["thermostat", "chemostat", "od", "turbidostat"]);
     let get = |n: &str| lib.iter().find(|s| s.name == n).unwrap();
-    assert_eq!(get("cycle").path, "std/cycle.rhai");
-    assert_eq!(get("c1").path, "std/custom/c1.rhai");
-    assert_eq!(get("cycle").needs, ["od_calibration"]);
-    assert_eq!(get("light").needs, ["cycle"]);
+    assert_eq!(get("od").path, "std/od.rhai");
+    assert_eq!(get("od").needs, ["chemostat", "thermostat"]);
+    assert_eq!(get("turbidostat").needs, ["chemostat", "od"]);
     assert_eq!(get("thermostat").owns, ["heater"]);
-    assert_eq!(get("cycle").owns, ["stir", "pump1", "pump2"]);
-    assert!(get("cycle").title == "Cycle" && !get("cycle").description.is_empty());
+    assert_eq!(get("chemostat").owns, ["stir", "pump1", "pump2"]);
+    assert!(get("chemostat").title == "Chemostat" && !get("chemostat").description.is_empty());
 
     // Every declared variable carries the presentation the UI needs.
     for s in &lib {
@@ -65,24 +61,19 @@ fn the_library_lists_every_script_with_its_declarations() {
         let n = format!("{s}.{v}");
         get(s).options.iter().chain(&get(s).exports).find(|m| m.name.as_str() == n).unwrap().clone()
     };
-    let mode = var("cycle", "mode");
-    assert_eq!(mode.ty, VarType::String);
-    assert_eq!(mode.choices, ["turbidostat", "chemostat", "off"].map(Value::from));
-    assert!(var("cycle", "fp2_led").choices.contains(&Value::from("LEDD")));
-    assert!(var("cycle", "fp1_emit2_band").choices.contains(&Value::from("OFF")));
-    assert!(!var("cycle", "fp1_base_band").choices.contains(&Value::from("OFF")));
-    assert!(var("light", "led").choices.contains(&Value::from("LASER650")));
-    assert!(var("cycle", "cycles").advanced);
-    assert!(!var("cycle", "mode").advanced);
+    let led = var("legacy_control", "light_led");
+    assert_eq!(led.ty, VarType::String);
+    assert!(led.choices.contains(&Value::from("LEDD")));
+    assert!(var("od", "window").advanced);
+    assert!(!var("od", "medium_od").advanced);
     assert_eq!(var("thermostat", "target").unit.as_deref(), Some("°C"));
+    assert!(var("chemostat", "pump1_rate").writable);
     // Every string option of the standard scripts with a fixed vocabulary has choices.
     for s in &lib {
         for m in s.options.iter().filter(|m| m.ty == VarType::String) {
             assert!(!m.choices.is_empty(), "{} has no choices", m.name);
         }
     }
-    let cal = get("od_calibration");
-    assert!(cal.exports.iter().any(|m| m.name.as_str() == "od_calibration.calibrated_at"));
 }
 
 #[test]
@@ -109,45 +100,37 @@ fn a_broken_library_file_is_listed_with_its_error() {
 fn validate_config_reports_errors_and_warnings() {
     let rig = Rig::new();
     let c = lib_coordinator(&rig);
-    // The standard set is fine and quiet (the OD calibration and the cycle share the stirrer by design).
-    let ok = c.validate_config(cfg(&["thermostat", "od_calibration", "cycle"])).unwrap();
+    // The standard set is fine and quiet.
+    let std = ["thermostat", "chemostat", "od", "turbidostat"];
+    let ok = c.validate_config(cfg(&std)).unwrap();
     assert!(ok.errors.is_empty() && ok.warnings.is_empty(), "{ok:?}");
 
     // Missing requirements.
-    let r = c.validate_config(cfg(&["cycle"])).unwrap();
+    let r = c.validate_config(cfg(&["thermostat", "od"])).unwrap();
     assert_eq!(r.errors.len(), 1, "{r:?}");
-    assert_eq!(r.errors[0].script.as_deref(), Some("cycle"));
-    assert!(r.errors[0].message.contains("needs the script `od_calibration`"), "{r:?}");
-    let r = c.validate_config(cfg(&["od_calibration", "c2"])).unwrap();
-    assert!(messages(&r.errors)[0].contains("`cycle`"), "{r:?}");
+    assert_eq!(r.errors[0].script.as_deref(), Some("od"));
+    assert!(r.errors[0].message.contains("needs the script `chemostat`"), "{r:?}");
 
     // Resource conflicts are warnings.
-    let r = c.validate_config(cfg(&["od_calibration", "cycle", "light", "c1"])).unwrap();
+    let r = c.validate_config(cfg(&["thermostat", "chemostat", "legacy_control"])).unwrap();
     assert!(r.errors.is_empty());
-    assert_eq!(
-        messages(&r.warnings),
-        ["light and c1 both control led_d, led_f: only one of them can be switched on at a time"]
-    );
-    let r = c.validate_config(cfg(&["od_calibration", "cycle", "c2", "c3", "c4"])).unwrap();
-    assert!(r.errors.is_empty());
-    assert_eq!(
-        messages(&r.warnings),
-        ["c2, c3 and c4 all control uv: only one of them can be switched on at a time"]
-    );
+    let w = messages(&r.warnings);
+    assert!(w.iter().any(|m| m.contains("thermostat and legacy_control both control heater")), "{w:?}");
+    assert!(w.iter().any(|m| m.contains("chemostat and legacy_control both control")), "{w:?}");
 
     // Everything at once: every problem is reported, not just the first.
     let bad = RunConfig {
         scripts: vec![
-            ScriptSpec { name: "cycle".into(), source: ScriptSource::Library { path: "std/cycle.rhai".into() } },
+            ScriptSpec { name: "od".into(), source: ScriptSource::Library { path: "std/od.rhai".into() } },
             ScriptSpec { name: "gone".into(), source: ScriptSource::Library { path: "std/nope.rhai".into() } },
             ScriptSpec { name: "syn".into(), source: ScriptSource::Inline { code: "let x = ;".into() } },
-            ScriptSpec { name: "cycle".into(), source: ScriptSource::Library { path: "std/cycle.rhai".into() } },
+            ScriptSpec { name: "od".into(), source: ScriptSource::Library { path: "std/od.rhai".into() } },
             ScriptSpec { name: "up".into(), source: ScriptSource::Library { path: "../x.rhai".into() } },
         ],
     };
     let r = c.validate_config(bad).unwrap();
     let scripts: Vec<_> = r.errors.iter().map(|e| e.script.clone().unwrap_or_default()).collect();
-    assert_eq!(scripts, ["gone", "syn", "cycle", "up", "cycle"], "{r:?}");
+    assert_eq!(scripts, ["gone", "syn", "od", "up", "od", "od"], "{r:?}");
     let empty = c.validate_config(RunConfig { scripts: vec![] }).unwrap();
     assert_eq!(messages(&empty.errors), ["no scripts selected: choose at least one"]);
 }
@@ -157,9 +140,9 @@ fn join_runs_the_same_checks() {
     let rig = Rig::new();
     let c = lib_coordinator(&rig);
     // Errors refuse the join (and nothing is left behind) ...
-    match c.join(cfg(&["thermostat", "cycle"])) {
+    match c.join(cfg(&["thermostat", "turbidostat"])) {
         Err(ControlError::InvalidArgument { message }) => {
-            assert!(message.contains("needs the script `od_calibration`"), "{message}")
+            assert!(message.contains("needs the script `chemostat`"), "{message}")
         }
         r => panic!("{r:?}"),
     }
@@ -174,10 +157,10 @@ fn join_runs_the_same_checks() {
         r => panic!("{r:?}"),
     }
     // ... warnings do not stop it.
-    assert!(!c.validate_config(cfg(&["od_calibration", "cycle", "light", "c1"])).unwrap().warnings.is_empty());
-    c.join(cfg(&["od_calibration", "cycle", "light", "c1"])).unwrap();
+    assert!(!c.validate_config(cfg(&["thermostat", "legacy_control"])).unwrap().warnings.is_empty());
+    c.join(cfg(&["thermostat", "legacy_control"])).unwrap();
     assert!(c.status().unwrap().joined);
     // The dry run works once joined, too, and changes nothing.
-    assert!(c.validate_config(cfg(&["cycle"])).unwrap().errors.len() == 1);
-    assert_eq!(c.status().unwrap().scripts.len(), 4);
+    assert!(c.validate_config(cfg(&["turbidostat"])).unwrap().errors.len() == 2);
+    assert_eq!(c.status().unwrap().scripts.len(), 2);
 }

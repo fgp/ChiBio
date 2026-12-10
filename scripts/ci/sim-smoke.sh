@@ -50,7 +50,6 @@ ctl reactor M0 join --std || fail "join --std"
 
 step "thermostat to 30 C"
 ctl reactor M0 set thermostat.target 30 || fail "set target"
-ctl reactor M0 set cycle.mode off || fail "set cycle.mode"
 ctl reactor M0 activate thermostat || fail "activate thermostat"
 
 step "variables update"

@@ -583,9 +583,6 @@ impl Store {
                 }
                 VarKind::Sensor => return Err(ro("a sensor".into())),
                 VarKind::Info => return Err(ro("device information".into())),
-                VarKind::Calibration => {
-                    return Err(ro("calibration, written through the API".into()));
-                }
             },
             Writer::Manual(s) => match meta.kind {
                 VarKind::Raw | VarKind::RawConfig => {
@@ -630,7 +627,7 @@ impl Store {
                         return Err(ro("an export that is not writable".into()));
                     }
                 }
-                VarKind::Option | VarKind::Calibration => {}
+                VarKind::Option => {}
             },
         }
         Ok((validate(meta, value)?, claim_ns))

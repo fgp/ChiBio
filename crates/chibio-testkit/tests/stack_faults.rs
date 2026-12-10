@@ -33,7 +33,7 @@ use stack_common::*;
 fn fault_scenario(name: &str, fault: Fault, at: f64, dur: f64, tail: f64) -> Scenario {
     base(name)
         .at(secs(at), inject(fault, for_(secs(dur))))
-        .at(secs(at + dur), expect_within(secs(tail), event("cycle.measured")))
+        .at(secs(at + dur), expect_within(secs(tail), event("od.measured")))
         .at(secs(at + dur), expect_within(secs(90.0), run_joined()))
         .run_for(secs(at + dur + tail))
 }
@@ -44,10 +44,10 @@ fn fault_scenario(name: &str, fault: Fault, at: f64, dur: f64, tail: f64) -> Sce
 #[ignore = "T2: real-time stack scenario (minutes); run with --ignored"]
 fn spectrometer_fails_90s() {
     let sc = fault_scenario("sf-spectrum-fail-90s", Fault::Spectrum(SpectrumFault::Fail(FailKind::Bus)), 100.0, 90.0, 200.0)
-        .during(secs(105.0)..secs(190.0), never(event("cycle.measured")))
+        .during(secs(105.0)..secs(190.0), never(event("od.measured")))
         .allow(log_errors("measurement failed"));
     let (r, rig) = sc.run_on_stack();
-    let t0 = rig.activated_at("cycle").unwrap();
+    let t0 = rig.activated_at("chemostat").unwrap();
     let mut problems = Vec::new();
     if let Err(e) = period_ok(&rig, 0, t0 + 190.0 + 90.0, t0 + 390.0, 3.0, 2) {
         problems.push(e);
@@ -64,7 +64,7 @@ fn isolated_write_failures_are_invisible() {
         .at(secs(150.0), inject(Fault::FailNext { count: 2, kind: FailKind::Bus, only: Some(OpKind::ReadTemperature) }, None))
         .run_for(secs(300.0));
     let (r, rig) = sc.run_on_stack();
-    let t0 = rig.activated_at("cycle").unwrap();
+    let t0 = rig.activated_at("chemostat").unwrap();
     let mut problems = Vec::new();
     if let Err(e) = period_ok(&rig, 0, t0 + 5.0, t0 + 300.0, 2.5, 4) {
         problems.push(e);
@@ -85,7 +85,7 @@ fn isolated_write_failures_are_invisible() {
 fn reactor_loses_power_for_20s() {
     let sc = fault_scenario("sf-unpowered-20s", Fault::Unpowered, 100.0, 20.0, 200.0);
     let (r, rig) = sc.run_on_stack();
-    let t0 = rig.activated_at("cycle").unwrap();
+    let t0 = rig.activated_at("chemostat").unwrap();
     let mut problems = Vec::new();
     let before = epoch_at(&rig, 0, t0 + 99.0);
     let after = epoch_at(&rig, 0, t0 + 300.0);
@@ -110,11 +110,11 @@ fn reactor_loses_power_for_20s() {
 fn reactor_power_cycles() {
     let sc = base("sf-power-cycle")
         .at(secs(100.0), inject(Fault::PowerCycle, None))
-        .at(secs(100.0), expect_within(secs(200.0), event("cycle.measured")))
+        .at(secs(100.0), expect_within(secs(200.0), event("od.measured")))
         .at(secs(100.0), expect_within(secs(30.0), event("outputs_reapplied")))
         .run_for(secs(300.0));
     let (r, rig) = sc.run_on_stack();
-    let t0 = rig.activated_at("cycle").unwrap();
+    let t0 = rig.activated_at("chemostat").unwrap();
     let mut problems = Vec::new();
     let before = epoch_at(&rig, 0, t0 + 99.0);
     let after = epoch_at(&rig, 0, t0 + 300.0);
@@ -133,7 +133,7 @@ fn reactor_power_cycles() {
 fn multiplexer_unusable_15s() {
     let sc = fault_scenario("sf-bus-unusable-15s", Fault::BusUnusable, 100.0, 15.0, 200.0);
     let (r, rig) = sc.run_on_stack();
-    let t0 = rig.activated_at("cycle").unwrap();
+    let t0 = rig.activated_at("chemostat").unwrap();
     let mut problems = Vec::new();
     let unhealthy = rig.trace().iter().filter(|s| s.t > t0 + 100.0 && s.t < t0 + 130.0 && s.hal_healthy == Some(false)).count();
     eprintln!("unhealthy HAL samples during the bus fault: {unhealthy}");
@@ -157,7 +157,7 @@ fn slot_jams_the_bus_5s() {
     // reactor until its remaining TTL ends (docs/hal.md 7.5).
     let sc = fault_scenario("sf-bus-jam-5s", Fault::BusJam, 100.0, 5.0, 240.0).waive(Inv::V2);
     let (r, rig) = sc.run_on_stack();
-    let t0 = rig.activated_at("cycle").unwrap();
+    let t0 = rig.activated_at("chemostat").unwrap();
     let mut problems = Vec::new();
     if let Err(e) = period_ok(&rig, 0, t0 + 105.0 + 2.0 * PERIOD, t0 + 345.0, 3.0, 2) {
         problems.push(e);
@@ -185,7 +185,7 @@ fn ir_thermometer_fails_40s() {
 fn slow_bus_400ms_for_60s() {
     let sc = fault_scenario("sf-slow-400ms", Fault::Slow { delay: Duration::from_millis(400) }, 100.0, 60.0, 200.0);
     let (r, rig) = sc.run_on_stack();
-    let t0 = rig.activated_at("cycle").unwrap();
+    let t0 = rig.activated_at("chemostat").unwrap();
     let mut problems = Vec::new();
     if let Err(e) = period_ok(&rig, 0, t0 + 160.0 + 2.0 * PERIOD, t0 + 360.0, 3.0, 2) {
         problems.push(e);
@@ -211,7 +211,7 @@ fn one_reactor_loses_power_the_other_is_unaffected() {
     let sc = base("sf-unpowered-reactor1-isolation")
         .reactors(2)
         .at(secs(100.0), inject(Fault::Unpowered, for_(secs(30.0))).on(1))
-        .at(secs(130.0), expect_within(secs(200.0), event("cycle.measured").on(1)))
+        .at(secs(130.0), expect_within(secs(200.0), event("od.measured").on(1)))
         // V2 and V13 waived by design: the unpowered reactor jams with its
         // heater on, so after the failed emergency off all reactors are power
         // cycled (boot_epoch bump on reactor 0) once the TTL has run out
@@ -220,7 +220,7 @@ fn one_reactor_loses_power_the_other_is_unaffected() {
         .waive(Inv::V13)
         .run_for(secs(330.0));
     let (r, rig) = sc.run_on_stack();
-    let t0 = rig.activated_at("cycle").unwrap();
+    let t0 = rig.activated_at("chemostat").unwrap();
     let mut problems = Vec::new();
     if let Err(e) = period_ok(&rig, 0, t0 + 5.0, t0 + 330.0, 2.0, 4) {
         problems.push(e);
@@ -269,7 +269,7 @@ fn data_dir_full_for_40s() {
     let mut rig = StackRig::for_scenario(&sc);
     let notes: Notes = Arc::default();
     let n1 = notes.clone();
-    rig.at_activation("cycle", secs(100.0), "file size limit: data full", move |rig| {
+    rig.at_activation("chemostat", secs(100.0), "file size limit: data full", move |rig| {
         let db = rig.db_path().unwrap();
         let sz = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
         let wal = std::path::PathBuf::from(format!("{}-wal", db.display()));
@@ -278,18 +278,18 @@ fn data_dir_full_for_40s() {
         rig.set_fsize_limit(0, Some(limit)).unwrap();
     });
     let n2 = notes.clone();
-    rig.at_activation("cycle", secs(138.0), "probe", move |rig| {
+    rig.at_activation("chemostat", secs(138.0), "probe", move |rig| {
         let s = status_of(rig);
         note(&n2, format!("t+138: alerts {:?}, flushed seq {:?}, newest seq {:?}", s.as_ref().map(|s| s.alerts.clone()), s.as_ref().map(|s| s.last_flushed_seq), newest_seq(rig)));
     });
-    rig.at_activation("cycle", secs(140.0), "file size limit: lifted", |rig| rig.set_fsize_limit(0, None).unwrap());
+    rig.at_activation("chemostat", secs(140.0), "file size limit: lifted", |rig| rig.set_fsize_limit(0, None).unwrap());
     let n3 = notes.clone();
-    rig.at_activation("cycle", secs(230.0), "probe", move |rig| {
+    rig.at_activation("chemostat", secs(230.0), "probe", move |rig| {
         let s = status_of(rig);
         note(&n3, format!("t+230: flushed seq {:?}, newest seq {:?}", s.as_ref().map(|s| s.last_flushed_seq), newest_seq(rig)));
     });
     let r = sc.run(&mut rig);
-    let t0 = rig.activated_at("cycle").unwrap();
+    let t0 = rig.activated_at("chemostat").unwrap();
     let mut problems = Vec::new();
     // Control continued.
     if let Err(e) = period_ok(&rig, 0, t0 + 5.0, t0 + 300.0, 2.5, 4) {
@@ -329,7 +329,7 @@ fn reader_holds_a_transaction_for_60s() {
     let mut rig = StackRig::for_scenario(&sc);
     let notes: Notes = Arc::default();
     let n1 = notes.clone();
-    rig.at_activation("cycle", secs(100.0), "reader begins", move |rig| {
+    rig.at_activation("chemostat", secs(100.0), "reader begins", move |rig| {
         let path = rig.db_path().unwrap();
         std::thread::spawn(move || {
             let c = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
@@ -340,11 +340,11 @@ fn reader_holds_a_transaction_for_60s() {
         note(&n1, format!("flushed seq at the start: {:?}", status_of(rig).map(|s| s.last_flushed_seq)));
     });
     let n2 = notes.clone();
-    rig.at_activation("cycle", secs(158.0), "probe", move |rig| {
+    rig.at_activation("chemostat", secs(158.0), "probe", move |rig| {
         note(&n2, format!("flushed seq 58 s into the read transaction: {:?}", status_of(rig).map(|s| s.last_flushed_seq)));
     });
     let r = sc.run(&mut rig);
-    let t0 = rig.activated_at("cycle").unwrap();
+    let t0 = rig.activated_at("chemostat").unwrap();
     let mut problems = Vec::new();
     if let Err(e) = period_ok(&rig, 0, t0 + 5.0, t0 + 300.0, 2.5, 4) {
         problems.push(e);
@@ -369,7 +369,7 @@ fn reader_holds_a_transaction_for_60s() {
 fn database_write_locked_for_20s() {
     let sc = base("st-db-write-locked-20s").run_for(secs(300.0));
     let mut rig = StackRig::for_scenario(&sc);
-    rig.at_activation("cycle", secs(100.0), "writer lock begins", move |rig| {
+    rig.at_activation("chemostat", secs(100.0), "writer lock begins", move |rig| {
         let path = rig.db_path().unwrap();
         std::thread::spawn(move || {
             let c = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
@@ -379,7 +379,7 @@ fn database_write_locked_for_20s() {
         });
     });
     let r = sc.run(&mut rig);
-    let t0 = rig.activated_at("cycle").unwrap();
+    let t0 = rig.activated_at("chemostat").unwrap();
     let mut problems = Vec::new();
     if let Err(e) = period_ok(&rig, 0, t0 + 5.0, t0 + 300.0, 2.5, 4) {
         problems.push(e);
@@ -409,15 +409,15 @@ fn ntp_flag_lost_for_60s() {
     let notes: Notes = Arc::default();
     let trust = |rig: &StackRig| rig.supervisor().time_status().map(|t| format!("{:?}", t.trust)).unwrap_or_else(|e| format!("error {e}"));
     let n0 = notes.clone();
-    rig.at_activation("cycle", secs(99.0), "probe", move |rig| note(&n0, format!("trust before: {}", trust(rig))));
-    rig.at_activation("cycle", secs(100.0), "ntp flag removed", |rig| rig.set_ntp(false));
+    rig.at_activation("chemostat", secs(99.0), "probe", move |rig| note(&n0, format!("trust before: {}", trust(rig))));
+    rig.at_activation("chemostat", secs(100.0), "ntp flag removed", |rig| rig.set_ntp(false));
     let n1 = notes.clone();
-    rig.at_activation("cycle", secs(140.0), "probe", move |rig| note(&n1, format!("trust 40 s after the flag was lost: {}", trust(rig))));
-    rig.at_activation("cycle", secs(160.0), "ntp flag back", |rig| rig.set_ntp(true));
+    rig.at_activation("chemostat", secs(140.0), "probe", move |rig| note(&n1, format!("trust 40 s after the flag was lost: {}", trust(rig))));
+    rig.at_activation("chemostat", secs(160.0), "ntp flag back", |rig| rig.set_ntp(true));
     let n2 = notes.clone();
-    rig.at_activation("cycle", secs(200.0), "probe", move |rig| note(&n2, format!("trust 40 s after the flag came back: {}", trust(rig))));
+    rig.at_activation("chemostat", secs(200.0), "probe", move |rig| note(&n2, format!("trust 40 s after the flag came back: {}", trust(rig))));
     let r = sc.run(&mut rig);
-    let t0 = rig.activated_at("cycle").unwrap();
+    let t0 = rig.activated_at("chemostat").unwrap();
     let mut problems = Vec::new();
     if let Err(e) = period_ok(&rig, 0, t0 + 5.0, t0 + 300.0, 2.0, 4) {
         problems.push(e);

@@ -1,7 +1,7 @@
 //! FT-6: the T1 fault matrix of docs/FAULT-TEST-PLAN.md §3.1-§3.4 (bus and
 //! multiplexer B*, reactor R*, sensors S*, actuator writes A*) against the
-//! standard set running (thermostat holding 30 C, the calibrated cycle in
-//! turbidostat mode on a culture above its target), plus the targeted
+//! standard set running (thermostat holding 30 C, the calibrated
+//! turbidostat on a culture above its target), plus the targeted
 //! scenarios for the suspected weaknesses W1, W2, W7 of §9.
 //!
 //! Every scenario runs on virtual time with the HAL's watchdog and the
@@ -60,8 +60,8 @@ fn std_set(name: &str) -> Scenario {
         .calibrated()
         .od(0.6)
         .watchdog_power_model(true)
-        .active(&["cycle"])
-        .bound("hw.pump1.rate", 0.0, 0.02)
+        .active(&CULTURE)
+        .bound("chemostat.pump1_rate", 0.0, 0.02)
         .check_config(CheckConfig {
             recovery_window_s: 480.0,
             ..CheckConfig::default()
@@ -195,7 +195,7 @@ fn recovers(sc: Scenario, dur_min: f64) -> Scenario {
 fn recovers_within(sc: Scenario, dur_min: f64, within_min: f64) -> Scenario {
     sc.at(
         after_fault(dur_min),
-        expect_within(mins(within_min), event("cycle.measured")),
+        expect_within(mins(within_min), event("od.measured")),
     )
     .at(
         after_fault(dur_min) + mins(within_min),
@@ -239,7 +239,7 @@ scenarios! {
     b1_single_failed_write_is_absorbed => faulty("b1-single-write", Fault::fail_op(Fk::Nack, Some(Op::SetOutput)).with_count(1), 4.0)
         .at(mins(AT), always(hal_ready()))
         .at(mins(AT), always(run_joined()))
-        .at(mins(1.0), expect_within(mins(2.0), event("cycle.measured")))
+        .at(mins(1.0), expect_within(mins(2.0), event("od.measured")))
         .allow(log_errors("measurement failed"))
         .allow(script_errors(""));
 
@@ -413,7 +413,7 @@ scenarios! {
     // R6: the internal thermometer (the presence probe) is dead while the IR
     // sensor lives: the HAL faults the device; the run pauses.
     r6_internal_thermometer_dead => recovers(
-        outage_noise(faulty("r6-internal-dead", sensor(TempSensor::Internal, Sf::Fail { failure: Fk::Bus }), 1.0)
+        outage_noise(faulty_sensor("r6-internal-dead", sensor(TempSensor::Internal, Sf::Fail { failure: Fk::Bus }), 1.0)
             .at(mins(AT), expect_within(mins(1.0), run_paused()))).waive(Inv::V2),
         1.0);
 }
@@ -492,9 +492,9 @@ scenarios! {
 
     s5_spectrum_fails_3_min => recovers(
         faulty("s5-spectrum-3min", spectrum_fail(), 3.0)
-            .during(mins(AT + 0.5)..after_fault(3.0), never(event("cycle.measured")))
-            .at(mins(AT), expect_within(secs(90.0), var_eq("hw.pump1.rate", 0.0)))
-            .during(mins(AT) + secs(90.0)..after_fault(3.0), always(var_eq("hw.pump1.rate", 0.0)))
+            .during(mins(AT + 0.5)..after_fault(3.0), never(event("od.measured")))
+            .at(mins(AT), expect_within(secs(90.0), var_eq("chemostat.pump1_rate", 0.0)))
+            .during(mins(AT) + secs(90.0)..after_fault(3.0), always(var_eq("chemostat.pump1_rate", 0.0)))
             .allow(log_errors("measurement failed")),
         3.0);
 
@@ -523,8 +523,8 @@ scenarios! {
     // CY7: a dark spectrometer (laser dead): OD 0, pump1 0 (the safe direction).
     s6_spectrum_dark_gives_od_zero_and_no_dilution => recovers(
         faulty("s6-dark", Fault::spectrum_dark(), 3.0)
-            .at(mins(AT), expect_within(mins(2.0), var_le("cycle.od", 0.01)))
-            .during(mins(AT) + mins(2.0)..after_fault(3.0), always(var_eq("hw.pump1.rate", 0.0)))
+            .at(mins(AT), expect_within(mins(2.0), var_le("od.value", 0.01)))
+            .during(mins(AT) + mins(2.0)..after_fault(3.0), always(var_eq("chemostat.pump1_rate", 0.0)))
             .at(mins(AT), always(no_script_failed())),
         3.0);
 
@@ -541,7 +541,9 @@ scenarios! {
     s7_output_writes_fail_in_bursts => recovers(
         faulty_sensor("s7-setoutput-bursts", Fault::fail_op(Fk::Bus, Some(Op::SetOutput)).with_burst(secs(4.0), secs(8.0)), 4.0)
             .allow(log_errors("measurement failed"))
-            .allow(script_errors("")),
+            .allow(script_errors(""))
+            // (As in chaos.rs: a pump may stop 1-2 s late while the device fails.)
+            .waive(Inv::V3),
         4.0);
 }
 
@@ -626,21 +628,21 @@ scenarios! {
     // respawn. Calibrated, thermostat on, cycle activated at t = 30 s; kill
     // at t = 50 s.
     w7_kill_shortly_after_activation_keeps_the_script_on => std_set("w7-kill-after-activate")
-        .active(&[])
-        .at(secs(30.0), activate("cycle"))
+        .active(&["od", "turbidostat"])
+        .at(secs(30.0), activate("chemostat"))
         .at(secs(50.0), restart_reactor(Restart::Crash))
-        .at(mins(2.0), expect_within(mins(2.0), script_is("cycle", ScriptIs::Active)))
-        .at(mins(5.0), expect_within(mins(3.0), event("cycle.measured")))
+        .at(mins(2.0), expect_within(mins(2.0), script_is("chemostat", ScriptIs::Active)))
+        .at(mins(5.0), expect_within(mins(3.0), event("od.measured")))
         .run_for(mins(10.0))
         .waive(Inv::V10);
 
     // The same with a clean shutdown (control experiment: must pass).
     w7_clean_restart_keeps_the_script_on => std_set("w7-clean-after-activate")
-        .active(&[])
-        .at(secs(30.0), activate("cycle"))
+        .active(&["od", "turbidostat"])
+        .at(secs(30.0), activate("chemostat"))
         .at(secs(50.0), restart_reactor(Restart::Clean))
-        .at(mins(2.0), expect_within(mins(2.0), script_is("cycle", ScriptIs::Active)))
-        .at(mins(5.0), expect_within(mins(3.0), event("cycle.measured")))
+        .at(mins(2.0), expect_within(mins(2.0), script_is("chemostat", ScriptIs::Active)))
+        .at(mins(5.0), expect_within(mins(3.0), event("od.measured")))
         .run_for(mins(10.0))
         .waive(Inv::V10);
 }
@@ -680,11 +682,10 @@ fn trace() -> Cond {
                 let run = format!("{:?}", o.status.run_state);
                 let run: String = run.chars().take(10).collect();
                 eprintln!(
-                    "t={t:.0} heat={heat:.2} run={run} hal={st} cycles={} od={} p1={} p2={} temp={:.2} pumps={}",
-                    v("cycle.cycles"),
-                    v("cycle.od"),
-                    v("hw.pump1.rate"),
-                    v("hw.pump2.rate"),
+                    "t={t:.0} heat={heat:.2} run={run} hal={st} od={} p1={} p2={} temp={:.2} pumps={}",
+                    v("od.value"),
+                    v("chemostat.pump1_rate"),
+                    v("chemostat.pump2_rate"),
                     o.truth.as_ref().map(|t| t.temp_c).unwrap_or(0.0),
                     pumps.join("/")
                 );

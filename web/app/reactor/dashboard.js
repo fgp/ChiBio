@@ -9,11 +9,11 @@ import { Chart, noteSeen, resolveSeries } from './chart.js';
 
 const CHARTS = [
   { title: 'Optical density', unit: 'OD', series: [
-    { names: ['cycle.od', 'od'], label: 'OD' },
-    { names: ['cycle.od_target'], label: 'target', color: '#c2571a', dash: true },
+    { names: ['od.value', 'legacy_control.od'], label: 'OD' },
+    { names: ['turbidostat.target', 'legacy_control.od_target'], label: 'target', color: '#c2571a', dash: true },
   ] },
   { title: 'Growth rate', unit: '1/h', series: [
-    { names: ['cycle.growth_rate', 'growth_rate'], label: 'growth rate' },
+    { names: ['legacy_control.growth_rate'], label: 'growth rate' },
   ] },
   { title: 'Temperatures', unit: '°C', series: [
     { names: ['hw.temp.ir'], label: 'IR (culture)' },
@@ -25,8 +25,8 @@ const CHARTS = [
     { names: ['hw.heater.duty'], label: 'heater duty' },
   ] },
   { title: 'Pumps', unit: 'rate', series: [
-    { names: ['cycle.pump1', 'hw.pump1.rate'], label: 'pump 1' },
-    { names: ['cycle.pump2', 'hw.pump2.rate'], label: 'pump 2', color: '#c2571a' },
+    { names: ['chemostat.pump1_rate', 'hw.pump1.rate'], label: 'pump 1' },
+    { names: ['chemostat.pump2_rate', 'hw.pump2.rate'], label: 'pump 2', color: '#c2571a' },
   ] },
 ];
 
@@ -127,9 +127,8 @@ export function Dashboard({ r }) {
   const tentative = rows.some((x) => x.tent);
   const onZoom = (a, b) => { if (b - a > 1 / 3600) setZoom([a * 3600, b * 3600]); };
 
-  const od = latest(r, 'cycle.od');
-  const odT = latest(r, 'cycle.od_target');
-  const gr = latest(r, 'cycle.growth_rate');
+  const od = latest(r, 'od.value');
+  const odT = latest(r, 'turbidostat.target');
   const ir = latest(r, 'hw.temp.ir');
   const ti = latest(r, 'hw.temp.internal');
   const te = latest(r, 'hw.temp.external');
@@ -140,7 +139,6 @@ export function Dashboard({ r }) {
     <div class="rp-metrics card"><div class="card-body row">
       <${Metric} label="OD" value=${num(od, 3)} />
       ${odT !== undefined && html`<${Metric} label="OD target" value=${num(odT, 3)} />`}
-      ${gr !== undefined && html`<${Metric} label="Growth rate" value=${num(gr, 3)} unit="1/h" />`}
       <${Metric} label="IR (culture)" value=${num(ir, 2)} unit="°C" />
       <${Metric} label="Internal" value=${num(ti, 2)} unit="°C" />
       <${Metric} label="External" value=${num(te, 2)} unit="°C" />

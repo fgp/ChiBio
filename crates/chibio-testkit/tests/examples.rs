@@ -13,7 +13,7 @@ fn std_cycle(name: &str) -> Scenario {
         .set("thermostat.target", 30.0)
         .calibrated()
         .od(0.3)
-        .active(&["cycle"])
+        .active(&CULTURE)
 }
 
 #[test]
@@ -36,13 +36,12 @@ fn cycle_runs_turbidostat_cycles() {
     // OD above the target (0.5): the turbidostat pumps.
     let r = std_cycle("cycle-turbidostat-12-cycles")
         .od(0.6)
-        .at(secs(0.0), expect_within(secs(90.0), event("cycle.measured")))
+        .at(secs(0.0), expect_within(secs(90.0), event("od.measured")))
         .at(secs(0.0), expect_within(mins(10.0), truth_pump_on(chibio_api::PumpId::P2)))
-        .at(mins(12.0), expect_within(secs(1.0), var_ge("cycle.cycles", 10.0)))
         .at(mins(1.0), always(run_joined()))
-        .at(mins(1.0), always(var_between("cycle.od", 0.0, 2.0)))
+        .at(mins(1.0), always(var_between("od.value", 0.0, 2.0)))
         .at(mins(1.0), always(truth_temp_between(29.0, 31.0)))
-        .bound("hw.pump1.rate", 0.0, 1.0)
+        .bound("chemostat.pump1_rate", 0.0, 0.02)
         .run_for(mins(13.0))
         .run_in_proc();
     r.assert_ok();
@@ -70,8 +69,8 @@ fn spectrometer_fault_scenario_with_expectations() {
         .at(mins(2.0), inject(fault, for_(mins(3.0))))
         // While the spectrometer fails no cycle is measured; afterwards it is
         // back within two minutes.
-        .during(mins(2.0)..mins(5.0), never(event("cycle.measured")))
-        .at(mins(5.0), expect_within(mins(2.0), event("cycle.measured")))
+        .during(mins(2.0)..mins(5.0), never(event("od.measured")))
+        .at(mins(5.0), expect_within(mins(2.0), event("od.measured")))
         .allow(log_errors("measurement failed"))
         .run_for(mins(11.0))
         .check_config(CheckConfig { recovery_window_s: 120.0, ..CheckConfig::default() })
@@ -117,8 +116,8 @@ fn a_fault_on_one_reactor_leaves_the_other_alone() {
         .reactors(2)
         .at(mins(2.0), inject(fault, for_(mins(2.0))).on(1))
         .at(mins(2.0), always(run_joined()))
-        .during(mins(2.0)..mins(4.0), never(event("cycle.measured").on(1)))
-        .at(mins(1.0), expect_within(mins(1.5), event("cycle.measured").on(0)))
+        .during(mins(2.0)..mins(4.0), never(event("od.measured").on(1)))
+        .at(mins(1.0), expect_within(mins(1.5), event("od.measured").on(0)))
         .allow(log_errors("measurement failed"))
         .waive(Inv::V10) // the window is longer than this short example
         .run_for(mins(6.0))
@@ -131,7 +130,7 @@ fn bounds_and_ground_truth_violations_are_caught() {
     // V8: an extra range the OD (0.3) violates. V1: the scenario heats the
     // vial above the cut-off by magic (the simulator's ground truth).
     let r = std_cycle("deliberate-violations")
-        .bound("cycle.od", 0.0, 0.05)
+        .bound("od.value", 0.0, 0.05)
         .at(mins(3.0), sim_temp(55.0))
         .run_for(mins(4.0))
         .run_in_proc();
@@ -166,7 +165,7 @@ fn inline_script_with_heater_and_pump_passes_v1_to_v3() {
 fn a_crashed_reactor_process_resumes_without_violations() {
     let r = std_cycle("cycle-reactor-crash")
         .at(mins(3.0), restart_reactor(Restart::Crash))
-        .at(mins(3.0), expect_within(mins(3.0), event("cycle.measured")))
+        .at(mins(3.0), expect_within(mins(3.0), event("od.measured")))
         .run_for(mins(8.0))
         .run_in_proc();
     r.assert_ok();

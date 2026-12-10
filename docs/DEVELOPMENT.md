@@ -36,8 +36,8 @@ crates/
   chibioctl/            bin `chibioctl`: command line, `script test`       (bin)
   chibio-testkit/       tests only: scenarios, fault injection, invariant
                         checks, device fault campaign                      (lib + bins)
-scripts/std/            the standard Rhai scripts (thermostat, od_calibration,
-                        cycle, light, custom programs)
+scripts/std/            the standard Rhai scripts (thermostat, chemostat, od,
+                        turbidostat, fluorescence, legacy_control)
 web/                    browser app (index.html, app/, vendor/), embedded
                         into chibio-web at build time
 deploy/                 build.sh, deploy.sh, device-test.sh, fault-campaign.sh, env.sh;
@@ -223,9 +223,9 @@ Options: `--backend real|sim`, `--hal-config <hal.toml>`, `--socket-dir`, `--dat
 
 **Simulated vials start blank** (OD 0, medium only; logistic growth from 0
 stays 0), as a real vial does when the zero is calibrated. The workflow on
-the simulator is the one of the device: run `thermostat` + `od_calibration`
-(settles a few minutes after the thermostat reports `thermalized`; about
-25 min from a cold start in all), then **inoculate**, then activate the cycle:
+the simulator is the one of the device: run `thermostat`, `chemostat` and `od`
+(which calibrates, for at least 20 min after the thermostat reports
+`thermalized`), then **inoculate**, then activate the turbidostat:
 
 ```sh
 export CHIBIO_SOCKET_DIR=/tmp/chibio   # chibioctl's default is /run/chibio
@@ -292,7 +292,7 @@ chibioctl hal reset-fault <dev> | reset-heater-lock <dev>
 chibioctl sim inoculate <dev> <od> | sim snapshot <dev>                  # simulator HAL only
 chibioctl fault inject <bus|M0|device:ID> <kind...> [--start-after D] [--duration D] [--burst ON/OFF] [--probability P] [--count N]
 chibioctl fault inject --json-spec '<FaultSpec JSON>' | fault clear [id] | fault list   # simulator HAL only
-chibioctl script test <file.rhai> --sim 30m [--lib std/light.rhai] [--init VAR=VALUE] [--temp 25]
+chibioctl script test <file.rhai> --sim 30m [--lib std/fluorescence.rhai] [--init VAR=VALUE] [--temp 25]
 ```
 `experiment` can be abbreviated `exp`. The complete command reference is in
 [usermanual.md](usermanual.md), "chibioctl".
@@ -301,11 +301,7 @@ enforces the CLAUDE.md test limits itself: no direct heater, pump or UV
 writes; stirrer/LED/laser ≤ 0.5; temperature set-points ≤ 35 °C; activating a script needs
 its temperature set-point ≤ 35 (set it first with `reactor set`). `--no-test-limits` lifts them. `script test` runs the whole reactor
 runtime on an in-process simulator and virtual clock (hours in seconds) and
-exits 1 if a run failed. At present a script that
-needs `cycle` cannot be tested this way, and `--with-std` does not work
-(`cycle` needs `od_calibration`, and every attached script is activated at
-once): see [openissues.md](openissues.md), "`chibioctl script test
---with-std` cannot work", and [controlscripts.md](controlscripts.md),
+exits 1 if a run failed. See [controlscripts.md](controlscripts.md),
 "Testing a script".
 
 A complete example run (standard scripts, calibration, export) is in
@@ -339,7 +335,7 @@ sqlite3 -readonly experiments/<folder>/experiment.sqlite \
 # The `samples` view: one row per value, readable reactor name, clock
 # corrections applied, unresolved segments left out (as in the CSV export):
 sqlite3 -readonly -header -csv experiments/<folder>/experiment.sqlite \
-  "SELECT * FROM samples WHERE variable = 'cycle.od' ORDER BY device_id, seq;" > od.csv
+  "SELECT * FROM samples WHERE variable = 'od.value' ORDER BY device_id, seq;" > od.csv
 # Events:
 sqlite3 -readonly experiments/<folder>/experiment.sqlite \
   "SELECT dev, seq, t_wall, source, event, data FROM records WHERE event IS NOT NULL;"

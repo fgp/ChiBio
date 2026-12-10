@@ -31,9 +31,9 @@ function Spark({ updates, name, color }) {
 function ReactorCard({ r }) {
   const alerts = (r.status?.alerts || []).slice(-2);
   const ctl = scriptStates(r);
-  const calStatus = val(r, 'od_calibration.status');
-  const od = val(r, 'cycle.od'), ir = val(r, 'hw.temp.ir'), gr = val(r, 'cycle.growth_rate');
-  const tt = val(r, 'thermostat.target'), odt = val(r, 'cycle.od_target');
+  const odStatus = val(r, 'od.status');
+  const od = val(r, 'od.value'), ir = val(r, 'hw.temp.ir');
+  const tt = val(r, 'thermostat.target'), odt = val(r, 'turbidostat.target');
   return html`<a class="card ov-card" href=${r.status && !r.status.joined ? href('reactor', r.id, 'setup') : href('reactor', r.id)}>
     <header>
       <h3>${reactorName(r)} <span class="muted ov-slot">${r.entry?.slot || ''}</span></h3>
@@ -45,17 +45,16 @@ function ReactorCard({ r }) {
         <div class="row ov-metrics">
           ${od != null && html`<${Metric} label=${odt != null ? `OD (target ${num(odt)})` : 'OD'} value=${num(od, 3)} />`}
           ${ir != null && html`<${Metric} label=${tt != null ? `IR temp (target ${num(tt, 1)})` : 'IR temp'} value=${num(ir, 1)} unit="°C" />`}
-          ${gr != null && html`<${Metric} label="Growth rate" value=${num(gr, 3)} unit="1/h" />`}
-          ${od == null && ir == null && gr == null && html`<span class="muted">No measurements yet</span>`}
+          ${od == null && ir == null && html`<span class="muted">No measurements yet</span>`}
         </div>
         ${(r.updates || []).length > 0 && html`<div class="ov-sparks">
-          <div><${Spark} updates=${r.updates} name="cycle.od" color="var(--accent)" /><span class="muted">OD</span></div>
+          <div><${Spark} updates=${r.updates} name="od.value" color="var(--accent)" /><span class="muted">OD</span></div>
           <div><${Spark} updates=${r.updates} name="hw.temp.ir" color="var(--warn)" /><span class="muted">IR temp</span></div>
         </div>`}`}
       ${ctl.length > 0 && html`<div class="row ov-ctl">${ctl.map((c) => html`
         <span class="ov-dot-label" title=${c.lastRunFailed ? ('last run failed: ' + (c.error || '')) : words(c.state || '')}>
-          <span class="ov-dot ${c.lastRunFailed ? 'errored' : c.on ? 'on' : ''}"></span>${c.name}${c.name === 'od_calibration' && calStatus
-            ? html`<span class="muted">: ${words(String(calStatus))}</span>` : ''}</span>`)}</div>`}
+          <span class="ov-dot ${c.lastRunFailed ? 'errored' : c.on ? 'on' : ''}"></span>${c.name}${c.name === 'od' && odStatus
+            ? html`<span class="muted">: ${odStatus}</span>` : ''}</span>`)}</div>`}
       ${alerts.length > 0 && html`<ul class="ov-alerts">${alerts.map((a) => html`<li>${a}</li>`)}</ul>`}
     </div>
   </a>`;

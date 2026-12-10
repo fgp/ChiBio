@@ -1,17 +1,15 @@
 // std/thermostat.rhai -- heater control (port of legacy `Thermostat()`,
 // app.py:839-915 on `legacy`; cited in the block comments as "app.py:NNN").
 //
-// A PI controller with a model-predictive feed-forward term for the cooling
-// by incoming media, run every 30 s while the script is active; it also
+// A PI controller, run every 30 s while the script is active; it also
 // reports `thermostat.thermalized` (the temperature has reached the target).
 //
 // Intended deviations from legacy:
 //   * The legacy on/off switch (`Thermostat.ON`) is the script's activation;
 //     there is no `enabled` export. A stopped script's heater goes to 0
 //     (replaces the thread supersede / stop-during-sleep logic).
-//   * The MPC pumping factor is `hw.pump1.rate` instead of
-//     `Pump1.target * Pump1.ON * OD.ON` (hw.pump1.rate is 0 when the turbidostat
-//     is off, so the product is the same).
+//   * No feed-forward for the cooling by incoming media: the external
+//     temperature that it uses is not reliable.
 //   * `measure` (all temperatures) is used instead of `MeasureTemp(M, 'IR')`: `handle_tick`
 //     starts the reading, `handle_temperatures` does the control step.
 //   * IR sensor faults: legacy kept regulating on the last (stale) value and
@@ -56,8 +54,7 @@ state.faults = 0;            // consecutive runs without a usable reading
 state.ir_smooth = 0.0;       // the filtered IR temperature (valid once last_good_t >= 0)
 state.in_since = -1.0;       // experiment time since which ir_smooth was within the tolerance (< 0: not)
 
-// Read the IR thermometer. Legacy: `MeasureTemp(M, 'IR')`, app.py:852
-// (adapted: the reading also refreshes `hw.temp.external`).
+// Read the IR thermometer. Legacy: `MeasureTemp(M, 'IR')`, app.py:852.
 fn handle_tick(info) {
     // The previous reading has not arrived in a whole period: a blind run, so
     // that the duty decays instead of staying where it was.
@@ -89,9 +86,9 @@ fn control(ir, glitch) {
     // Blind run: no reading, or the HAL's glitch filter replaced it by the
     // previous value (legacy app.py:852 and MeasureTemp kept regulating on
     // that stale value; new in the rewrite). No usable reading: the duty is the integral alone,
-    // lowered by 0.02 per run (0 within 50 runs, whatever the pumping).
+    // lowered by 0.02 per run (0 within 50 runs).
     if ir == () || glitch {
-        // Fly blind: the duty is the integral alone, decaying; no P, no MPC.
+        // Fly blind: the duty is the integral alone, decaying; no P.
         state.faults += 1;
         let was = persist.integral;
         let duty = 0.0;
@@ -113,14 +110,7 @@ fn control(ir, glitch) {
     state.faults = 0;
     state.last_good_t = now();
 
-    // Set-point and MPC feed-forward for the cooling by incoming media.
-    // Legacy, app.py:855 and 858-865 (adapted: the pumping factor is
-    // `hw.pump1.rate`, see the header).
     let target = thermostat.target;
-    let mpc = 0.0;
-    if hw.temp.external > 0.0 {
-        mpc = 2.5 * (ir - hw.temp.external) * hw.pump1.rate;
-    }
 
     // PI step with the +-2 deg C band: I gain 0.0005 per s, P gain 0.25
     // inside the band and 0.5 outside. Legacy, app.py:869-876.
@@ -146,9 +136,9 @@ fn control(ir, glitch) {
     persist.integral = integral;
     persist.last_target = target;
 
-    // Duty = P + I + MPC clamped to [0, 1]. Legacy, app.py:887-903 (the
+    // Duty = P + I clamped to [0, 1]. Legacy, app.py:887-903 (the
     // heater's on/off flag follows from duty > 0 in the HAL).
-    hw.heater.duty = clamp(p + integral + mpc, 0.0, 1.0);
+    hw.heater.duty = clamp(p + integral, 0.0, 1.0);
 
     // Smoothed temperature: a first-order IIR filter (one float, no buffer)
     // against single noisy IR readings (about +-1 deg C): ir_smooth moves by
@@ -164,7 +154,7 @@ fn control(ir, glitch) {
     // thermalized: the smoothed temperature has been within the tolerance of
     // the target for the hold time. A target change needs no special case
     // (the new target is far from ir_smooth). New in the rewrite
-    // (`od_calibration` waits for it).
+    // (`od` waits for it to calibrate).
     if (state.ir_smooth - target).abs() > THERMALIZED_TOL {
         state.in_since = -1.0;
         thermostat.thermalized = false;

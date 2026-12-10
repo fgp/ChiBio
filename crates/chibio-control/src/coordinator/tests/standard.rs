@@ -16,7 +16,7 @@ fn standard_experiment_48h() {
         c.status().unwrap().run_state,
         RunState::Idle { .. }
     ));
-    rig.start(&c, &[("thermostat", THERMOSTAT), ("od_calibration", "own([]);"), ("cycle", CYCLE)]); // stub: the inline cycle does not read it
+    rig.start(&c, &[("thermostat", THERMOSTAT), ("cycle", CYCLE)]);
     assert!(running(&c));
     let st = c.status().unwrap();
     assert!(st.joined);
@@ -48,7 +48,7 @@ fn standard_experiment_48h() {
         .run_config(&rig.id)
         .unwrap()
         .unwrap();
-    assert_eq!(rc.scripts.len(), 3);
+    assert_eq!(rc.scripts.len(), 2);
 
     rig.stop(&c);
     assert_eq!(c.status().unwrap().run_state, RunState::Joined);
@@ -82,8 +82,8 @@ fn standard_experiment_48h() {
         assert!(f(s, "hw.temp.ir") > 0.0, "hw.temp.ir missing in a {} sample", s.source);
     }
     assert_eq!(events(&recs, "joined").len(), 1);
-    assert_eq!(events(&recs, "script_activated").len(), 3);
-    assert_eq!(events(&recs, "script_deactivated").len(), 3);
+    assert_eq!(events(&recs, "script_activated").len(), 2);
+    assert_eq!(events(&recs, "script_deactivated").len(), 2);
     // t_exp of the last sample ≈ 48 h.
     let t_last = cycle.last().unwrap().t_exp;
     assert!((t_last - hours * 3600.0).abs() < 120.0, "t_exp {t_last}");
@@ -140,59 +140,4 @@ fn standard_experiment_48h() {
     }
     assert!(lines.next().unwrap().starts_with("R1,"));
     assert!(res.files[0].ends_with("/R1.csv"));
-}
-
-const STD_THERMOSTAT: &str = include_str!("../../../../../scripts/std/thermostat.rhai");
-const STD_OD_CALIBRATION: &str = include_str!("../../../../../scripts/std/od_calibration.rhai");
-const STD_CYCLE: &str = include_str!("../../../../../scripts/std/cycle.rhai");
-
-/// The workflow of the real device on a fresh simulator, with the standard
-/// scripts and their default options: the vial is blank (OD 0, no growth),
-/// the thermostat heats from 25 C, the calibration settles, the user
-/// inoculates, the cycle starts and sees the OD rise.
-#[test]
-fn blank_vial_calibrates_then_inoculation_and_cycle() {
-    let rig = Rig::with_poll(Duration::from_secs(10));
-    let c = rig.coordinator();
-    let var = |n: &str| c.store().get(n).unwrap();
-    assert_eq!(rig.sim.snapshot(Slot::M0).unwrap().od, 0.0, "a fresh sim vial is blank");
-
-    // The cycle is loaded but cannot be activated before the calibration.
-    c.join(inline(&[("thermostat", STD_THERMOSTAT), ("od_calibration", STD_OD_CALIBRATION), ("cycle", STD_CYCLE)])).unwrap();
-    assert!(c.activate_script("cycle").is_err());
-    c.activate_script("thermostat").unwrap();
-    c.activate_script("od_calibration").unwrap();
-    rig.settle();
-    // Cold start to thermalized takes about 20 min of sim time, then the
-    // calibration collects n_min = 10 readings 30 s apart and settles.
-    let mut minutes = 0;
-    let mut thermalized_at = None;
-    while var("od_calibration.calibrated") != Value::Bool(true) {
-        assert!(minutes < 45, "not calibrated after 45 min: {:?}", var("od_calibration.status"));
-        rig.run_for(60.0);
-        minutes += 1;
-        if thermalized_at.is_none() && var("thermostat.thermalized") == Value::Bool(true) {
-            thermalized_at = Some(minutes);
-        }
-        assert_eq!(rig.sim.snapshot(Slot::M0).unwrap().od, 0.0, "no growth in a blank vial");
-    }
-    eprintln!("thermalized after {thermalized_at:?} min, calibrated after {minutes} min of simulated time (cold start)");
-    assert!(thermalized_at.is_some_and(|t| minutes - t <= 10), "calibration within 10 min of thermalized");
-    rig.run_for(5.0);
-    let zero = var("od_calibration.zero").as_f64().unwrap();
-    assert!((zero - 20_000.0).abs() < 1_000.0, "zero {zero}");
-    // The calibration script finishes itself; the thermostat keeps running.
-    assert!(!c.host().active_scripts().contains(&"od_calibration".to_string()));
-    assert!(c.host().active_scripts().contains(&"thermostat".to_string()));
-
-    // Inoculate, then the cycle runs.
-    rig.sim.set_od(Slot::M0, 0.1);
-    c.activate_script("cycle").unwrap();
-    rig.run_for(10.0 * 60.0);
-    let od1 = var("cycle.od").as_f64().unwrap();
-    assert!((od1 - 0.1).abs() < 0.03, "OD read {od1} after inoculating 0.1");
-    rig.run_for(30.0 * 60.0);
-    let od2 = var("cycle.od").as_f64().unwrap();
-    assert!(od2 > od1 + 0.02, "the culture grows: {od1} -> {od2}");
-    rig.stop(&c);
 }

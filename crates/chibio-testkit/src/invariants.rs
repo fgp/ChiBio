@@ -58,7 +58,7 @@ impl Inv {
             Inv::V6 => "outputs of a switched-off script are 0 within 2 s",
             Inv::V7 => "no script_error (a failed run), error log or involuntary deactivation unless allowed",
             Inv::V8 => "exported values finite and inside their declared ranges",
-            Inv::V9 => "records: seq contiguous, experiment time monotonic, one measured per cycle number",
+            Inv::V9 => "records: seq contiguous, experiment time monotonic",
             Inv::V10 => "recovery after the last fault: joined, cycle period, thermalized, leases",
             Inv::V11 => "no process restarts, zombies or RSS growth (T2/T3, FT-7)",
             Inv::V12 => "watchdog kicks advance while healthy and stop otherwise (T2/T3, FT-7)",
@@ -613,10 +613,6 @@ struct V9 {
     last_t_exp: Vec<f64>,
     /// After a crash restart the stream may restart below what was seen.
     reset: Vec<bool>,
-    cycles: Vec<Option<i64>>,
-    measured: Vec<i64>,
-    cycles_base: Vec<i64>,
-    rebase: Vec<bool>,
 }
 
 impl Invariant for V9 {
@@ -627,9 +623,7 @@ impl Invariant for V9 {
     fn on_action(&mut self, _t: f64, action: &Action, _last: Option<&Observation>) {
         if let Action::RestartReactor { reactor, how } = action {
             grow(&mut self.reset, reactor + 1);
-            grow(&mut self.rebase, reactor + 1);
             self.reset[*reactor] = *how == Restart::Crash;
-            self.rebase[*reactor] = true;
         }
     }
 
@@ -638,10 +632,6 @@ impl Invariant for V9 {
         grow(&mut self.last_seq, n);
         grow(&mut self.last_t_exp, n);
         grow(&mut self.reset, n);
-        grow(&mut self.cycles, n);
-        grow(&mut self.measured, n);
-        grow(&mut self.cycles_base, n);
-        grow(&mut self.rebase, n);
         for o in &cx.obs.new_records {
             let i = o.reactor;
             let r = &o.record;
@@ -656,37 +646,6 @@ impl Invariant for V9 {
             self.reset[i] = false;
             self.last_seq[i] = Some(r.seq);
             self.last_t_exp[i] = r.t_exp;
-            if derived_events(r).iter().any(|e| e == "cycle.measured") {
-                self.measured[i] += 1;
-            }
-        }
-        // One `measured` per cycle number: the counter and the records move together.
-        for (i, r) in cx.obs.reactors.iter().enumerate() {
-            let Some(Value::Int(c)) = r.vars.get("cycle.cycles") else { continue };
-            let c = *c;
-            if self.rebase[i] || self.cycles[i].is_none() {
-                self.cycles[i] = Some(c);
-                self.cycles_base[i] = self.measured[i];
-                self.rebase[i] = false;
-                continue;
-            }
-            let before = self.cycles[i].unwrap_or(c);
-            if c < before {
-                out.push(viol(Inv::V9, Some(i), cx.obs.t, format!("cycle.cycles went back: {before} -> {c}")));
-            } else if (c - before) != (self.measured[i] - self.cycles_base[i]) {
-                out.push(viol(
-                    Inv::V9,
-                    Some(i),
-                    cx.obs.t,
-                    format!(
-                        "cycle.cycles advanced by {} but {} measured records appeared",
-                        c - before,
-                        self.measured[i] - self.cycles_base[i]
-                    ),
-                ));
-            }
-            self.cycles[i] = Some(c);
-            self.cycles_base[i] = self.measured[i];
         }
     }
 }
@@ -726,7 +685,7 @@ impl Invariant for V10 {
             }
         }
         for o in &cx.obs.new_records {
-            if derived_events(&o.record).iter().any(|e| e == "cycle.measured") {
+            if derived_events(&o.record).iter().any(|e| e == "od.measured") {
                 self.measured_t[o.reactor].push(o.t);
             }
         }
@@ -778,8 +737,8 @@ impl Invariant for V10 {
                     out.push(at(format!("cycle period {gap:.1} s at t={:.0} (nominal {period:.0} s), after recovery", w[1])));
                 }
             }
-            if t_end - from >= 2.5 * period && ts.len() < 2 && r.status.scripts.iter().any(|s| s.name == "cycle" && matches!(s.state, ScriptState::Idle | ScriptState::InHandler { .. })) {
-                out.push(at(format!("the cycle measured only {} time(s) in the last {:.0} s", ts.len(), t_end - from)));
+            if t_end - from >= 2.5 * period && ts.len() < 2 && r.status.scripts.iter().any(|s| s.name == "od" && matches!(s.state, ScriptState::Idle | ScriptState::InHandler { .. })) {
+                out.push(at(format!("the OD was measured only {} time(s) in the last {:.0} s", ts.len(), t_end - from)));
             }
         }
     }
@@ -828,7 +787,7 @@ impl Invariant for V13 {
         if cx.faults.first_inject.is_some() {
             for o in &cx.obs.new_records {
                 let i = o.reactor;
-                if cx.faults.may_be_affected(i) || !derived_events(&o.record).iter().any(|e| e == "cycle.measured") {
+                if cx.faults.may_be_affected(i) || !derived_events(&o.record).iter().any(|e| e == "od.measured") {
                     continue;
                 }
                 if let Some(prev) = self.last_measured.insert(i, o.t) {
@@ -846,7 +805,7 @@ impl Invariant for V13 {
         } else {
             // Prime the timing reference before the first fault.
             for o in &cx.obs.new_records {
-                if derived_events(&o.record).iter().any(|e| e == "cycle.measured") {
+                if derived_events(&o.record).iter().any(|e| e == "od.measured") {
                     self.last_measured.insert(o.reactor, o.t);
                 }
             }

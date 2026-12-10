@@ -35,7 +35,7 @@ Still open from the on-device validation
 * reactor crash patterns on hardware (NACKs, stuck values, chip resets, a
   reactor holding the bus), as far as they can be provoked;
 * the workflow of the web UI on the device (add reactor, thermostat,
-  calibrate, start cycle, end, export), with a tablet, and `chibio-web`'s
+  calibrate, inoculate, end, export), with a tablet, and `chibio-web`'s
   binary size and memory. No such run is recorded.
 (Refactoring plan and UI redesign, 2026-12-09.)
 
@@ -48,40 +48,6 @@ scripts on the simulator, same culture) does not. The known differences in
 control output are listed in docs/looseends.md, "Control deviations from
 legacy"; each needs a decision before cutover. (Refactoring plan §11,
 2026-12-09.)
-
-### Review chemostat mode
-The chemostat mode needs a review as a whole; pump 1 dripping into the OD
-measurement is probably a bug (user, 2026-12-10). What is known:
-* Legacy restarts pump 1's slow PWM every cycle (`SetOutputOn(M,'Pump1',1)`,
-  app.py:2051): the pump runs `63 s × rate` right after the regulation
-  step, once per 60 s cycle, while the stirrer is off. Ours writes
-  `hw.pump1.rate` every cycle (`scripts/std/cycle.rhai:514`), but the adapter
-  restarts the slow PWM only when the rate or period changed
-  (`crates/chibio-control/src/adapters/mod.rs:1089`); otherwise it repeats
-  on its own 63 s grid.
-* With a constant rate (chemostat always; turbidostat while pump 1 sits at
-  its 0.02 clamp) the inflow is therefore 60/63 of legacy's (−4.8 %), and
-  the pulse drifts by 3 s per cycle, so about every 20 cycles it falls into
-  the settling time and the OD measurement.
-* `min_mix_s` (default 20 s) lengthens chemostat cycles beyond 60 s when
-  `chemostat_p1` is above about 0.1; legacy's cycle stayed at 60 s up to
-  about 0.18.
-* Above about 0.65 the inflow exceeds the outflow (docs/openissues.md), and
-  the option's unit and maximum are open ("Chemostat option" below), as is
-  the outflow rule `pump2 = 4 × pump1 + 0.07`.
-(Post-merge review and user, 2026-12-10.)
-
-### Chemostat option: a maximum, or a dilution rate
-`cycle.chemostat_p1` is a raw pump duty in [0, 1] with no physical check
-(`scripts/std/cycle.rhai:138`); see docs/openissues.md for what a high
-value does. Either give it a maximum derived from the cycle (period 60 s,
-measurement ≤ 12 s, `min_mix_s` 20 s → pump 2 duty ≤ 0.36 → p1 ≤ 0.07,
-D ≈ 13/h at the nominal flow), or make the option a dilution rate D (1/h)
-and derive the pump time from a per-pump flow calibration (ml/s),
-`t = D·V·T / (3600·flow)`. The second needs the measured flow of each pump
-and is a deviation from legacy's raw duty. Needs the user's decision.
-(Script-sleeps analysis §5.2 and decision D2, 2026-12-09; still open in the
-events design, 2026-12-09.)
 
 ### Flash write volume is above the goal
 Measured ≈ 174 MB/day per reactor (goal ≤ 100; the 24 h soak was ended
@@ -97,31 +63,15 @@ permission). See docs/looseends.md, "Flash writes: what was measured and why the
 
 ## Control scripts
 
-### `cycle.rhai`: inline the regulation, helpers with plain parameters
-`scripts/std/cycle.rhai:225` `fn zigzag_step(i)` and `:256`
-`fn regulate_od(i)` take one map argument (fields listed in the comments at
-`:222-224` and `:249-255`) and return a map; `regulate_step(n, od)`
-(`:370-399`) only packs `persist`, `state` and the options into that map
-and unpacks the result. The script guideline (docs/controlscripts.md, "How
-to write a script") asks for logic inlined in the handlers, and helpers
-with plain parameters only where needed. Restructure the script after the
-model of `scripts/std/thermostat.rhai` (one handler, `:57`, no helpers),
-without changing the control output. The vector tests call both functions
-by name with a map
-(`crates/chibio-control/src/runtime/tests/std_scripts.rs:164, 235, 260-266,
-554`) and must be changed with it (e.g. drive the handler through the
-mocked store). The same pattern is in `od_from_raw(i)` (`cycle.rhai:453`,
-`od_calibration.rhai:121`), `zero_from_raw(i)`, `window_stats(i)`,
-`settle_test(i)` (`od_calibration.rhai:129, 146, 174`) and the custom
-programs' `cN_step(p)` / `dose_step(p)`. (User, 2026-12-10.)
+### Legacy features without a standard script
+The standard scripts don't have: light programs (`LightActuation`), the custom
+programs C1 to C6, zigzag and the growth-rate estimate, and fluorescence with
+settings. `legacy_control` has all but C1 to C6. (2026-12-11.)
 
-### Split `cycle.rhai` into measurement and regulation
-The standard experiment is one script because, when that was decided,
-scripts could not react to each other. Named events between scripts exist
-now (`cycle.measured` is used by `light` and the custom programs), so a
-split into a measuring script and a turbidostat/chemostat script is
-possible. Only worth it if users want to replace the regulation alone.
-(Refactoring plan D17, 2026-12-09.)
+### Chemostat: a limit for `pump2_rate`
+With a rate near 1 pump 2 would still run at the next minute's measurement;
+nothing refuses that (`scripts/std/chemostat.rhai`). Nor is there a check that
+the waste pump keeps up with the medium pump. (2026-12-11.)
 
 ### Runtime features for an exact legacy port
 `scripts/std/legacy_control.rhai` works around these:
@@ -134,19 +84,13 @@ possible. Only worth it if users want to replace the regulation alone.
 
 ### Scripts activating other scripts
 A script can deactivate itself (`deactivate()`), but cannot switch another
-script on (e.g. `od_calibration` starting `cycle` when it has settled).
+script on (e.g. the turbidostat once the OD is calibrated).
 Not needed so far. (UI backend B1, 2026-12-09.)
-
-### Units for the fluorescence exports
-`cycle.fpN_base`, `fpN_emit1` and `fpN_emit2` have no unit
-(`scripts/std/cycle.rhai:189-197`); "counts" and "ratio to base" would
-help. (Web session, 2026-12-10.)
 
 ### Sample rows: none for a handler run that changed nothing
 Every successful handler run writes a sample row of all recorded variables
-(`crates/chibio-control/src/coordinator/sink.rs:595-600`). With the
-cycle's 5 s tick and `light`'s 2 s tick that is 15–45 rows per minute per
-reactor instead of about 4, nearly all of them repeats. They set the size
+(`crates/chibio-control/src/coordinator/sink.rs:595-600`). That makes several
+rows per minute per reactor, many of them repeats. They set the size
 of the database, the CSV, the history queries and the join. Write the
 automatic sample only for a run that wrote a variable or called
 `record()`. (Events review, minor 8, and UI backend spec review, minor 14,
@@ -155,8 +99,7 @@ automatic sample only for a run that wrote a variable or called
 ### Events in the records
 Named events between scripts and timed-action completions are not written
 to the records (`crates/chibio-control/src/runtime/host.rs:1254-1264`), so
-a lost or late `cycle.pumpout_done` can only be inferred from the cycle's
-"delayed" warning. (Documentation clean-up, 2026-12-10.)
+a lost or late completion cannot be seen there. (Documentation clean-up, 2026-12-10.)
 
 ## Web UI and web service
 
@@ -173,50 +116,16 @@ what it gets. (User, 2026-12-09; reworded 2026-12-10.)
 
 ### Web UI: charts and overview from metadata, not from script names
 `web/app/reactor/dashboard.js:10-31` and `web/app/pages/overview.js:34-57`
-name `cycle.*`, `thermostat.target`, `hw.temp.*` and `od_calibration.status`;
+name `od.*`, `turbidostat.target`, `chemostat.*`, `thermostat.target` and `hw.temp.*`;
 a custom script's recorded values are never charted. Backend extension:
 chart hints in `VarMeta` (e.g. `chart: "Temperatures"`, `overview: true`),
-also for `record()` keys such as `cycle.pump1`; the UI then plots every
+also for `record()` keys such as `od.raw`; the UI then plots every
 recorded variable by group. (Post-merge review, 2026-12-10.)
-
-### Web UI: the Calibration tab knows the `od_calibration` script
-`web/app/reactor/calibration.js` (whole file) and
-`web/app/reactor/controllers.js:128-131` hard-code its variable names, the
-status string `waiting_temperature`, `thermostat.thermalized` and the rule
-that the cycle refuses to start uncalibrated. Either reduce the tab to the
-generic controller panel of that script (which also makes
-`od_calibration.stir_level` settable), or let scripts declare such a layout
-in their metadata. (Post-merge review, 2026-12-10.)
-
-### Web UI: show the full calibration result
-The "Calibration of this experiment" frame of the Calibration tab
-(`Result` in `web/app/reactor/calibration.js`) shows only the zero,
-labelled "raw reading of the blank". It should show three values:
-
-* the calibration OD: the true OD entered by the user;
-* the raw reading that corresponds to it: the mean measured when the
-  calibration was accepted;
-* the raw zero point computed from these two, i.e. the raw reading for
-  OD 0 (the same as the measured one only if the calibration OD is 0).
-
-All three must be copied when the calibration is accepted: changing the
-option `od_calibration.true_od` later must have no effect on them. The zero
-already is (`persist.zero`); the other two go only into the record. Needed
-in `scripts/std/od_calibration.rhai`: export both and persist them like
-`zero`, so that they survive a restart. (User, 2026-12-10.)
-
-### Web UI: say why the calibration waits
-`od_calibration` waits for `thermostat.thermalized` and so waits forever
-when the thermostat is off (`scripts/std/od_calibration.rhai`, header); the
-Calibration tab shows "waiting temperature" without a hint. Needs the
-script to export the reason (the UI holds no such rule).
-(Documentation clean-up, 2026-12-10.)
 
 ### Web UI: alerts and the heater lock on the reactor page
 `status.alerts` shows only on the overview card (last two, no time,
 `web/app/pages/overview.js:32`); the heater lock only under System →
-Actions. The reactor page should show both (`od_calibration` reports refused
-zeros as alerts). (Post-merge review, 2026-12-10.)
+Actions. The reactor page should show both. (Post-merge review, 2026-12-10.)
 
 ### Web UI: stale-connection indicator
 If the network drops without a TCP close, `EventSource` reports nothing and
@@ -234,8 +143,6 @@ From the feature list of the UI redesign, checked against `web/app/`:
 * copy a setup to other reactors; saved setups reusable across experiments;
 * custom inline scripts (upload or paste) in the setup (`RunConfig` supports
   `Inline` sources; `web/app/reactor/setup.js` offers library scripts only);
-* calibration history per reactor (the `od_calibration` records); editing
-  `hw.od.cal_a` / `hw.od.cal_b`;
 * compare reactors on one chart; manual measurements as points on the
   charts; gaps marked on the charts (`web/app/reactor/chart.js:56` draws
   through them, `spanGaps: true`; tentative times show only as a banner,
@@ -253,10 +160,7 @@ calibration, device characterisation in the UI. (UI redesign §3,
 2026-12-09.)
 
 ### Web UI: structure clean-up
-Two metadata-driven input components (`OptionField`,
-`reactor/calibration.js:27`; `Field`, `reactor/controllers.js:23`), two
-"Measure OD" widgets (`reactor/calibration.js`, `reactor/manual.js:160`),
-two clock-difference blocks (`main.js:44-55`, `pages/experiments.js:105-141`),
+Two clock-difference blocks (`main.js:44-55`, `pages/experiments.js:105-141`),
 two rename fields with different lengths (`pages/reactor.js:34`,
 `pages/experiments.js:179`), `activate`/`setVar` helpers per file, and a
 circular import (seven modules import `href` or `confirmTimeDialog` from
@@ -456,14 +360,6 @@ unless a crate is named. (Post-merge review, 2026-12-10.)
   without `ended`" with its own repair path
   (`storage/experiment.rs:270-339`); with it gone, the crash-injection `Io`
   layer (`storage/io.rs`, 249 lines) wraps almost nothing.
-* The OD formula exists three times (`adapters/measure.rs:50`,
-  `scripts/std/cycle.rhai:453`, `scripts/std/od_calibration.rhai:121`; the
-  last is called by a test only), and the coordinator reads
-  `od_calibration.zero` by name for manual OD readings
-  (`coordinator/mod.rs:1470-1490`).
-* `persist.zero` / `persist.calibrated` in
-  `scripts/std/od_calibration.rhai:106-107` are written and never read (a
-  test asserts the state shape).
 * `history_range` / `history_range_with`
   (`chibio-store-read/src/history.rs:186-210`) are used by
   `storage/db/history_tests.rs` only; `storage/history.rs` `from_db` is
@@ -513,8 +409,6 @@ test-only overrides. Low priority. (Independent review S14, 2026-12-09.)
 
 ### Small clean-ups in the code
 None affects behaviour.
-* Dead branches: the invalid-LED warning in `scripts/std/light.rhai` and the
-  mode check in `scripts/std/cycle.rhai` (`choices` is enforced).
 * `record_dropped` is a string literal
   (`crates/chibio-control/src/coordinator/sink.rs:379`) without a constant
   in `chibio_api::data::events`; `WAL_LIMIT_BYTES` is used by a test only;
@@ -548,7 +442,7 @@ script whose last run failed; in the HAL, a failed start or stop write of a tagg
 action, the watchdog pause and re-initialisation with tagged actions, a
 pulse during `measure_spectrum`, concurrent `wait_events` pollers and
 shutdown waking a poller; in the interlock, `high_reads` across heater
-off/on; the thermostat's blind mode with `cycle` pumping.
+off/on.
 (Events review, minor 19, and independent review §6, 2026-12-09.)
 
 ### Missing concurrency and timing tests
@@ -636,13 +530,3 @@ test` has no such flag (`crates/chibioctl/src/scripttest.rs`). Add
 chemostat, FP on and off, that check: no script failure, the stirrer never
 on while pump 2 runs, no measurement during a pump-out, and the data
 spacing. (Script-sleeps analysis §3 and §9, 2026-12-09.)
-
-### CI: the turbidostat + zigzag run through the real processes
-CI runs the control loop the user asked for (thermostat near target,
-inoculate, turbidostat + zigzag, two zigzags) in-process on virtual time:
-`ci_turbidostat_two_zigzags` in `crates/chibio-testkit/tests/scripts_cycle.rs`
-(about 2 s). `scripts/ci/sim-smoke.sh` runs the real processes, but only with
-the thermostat: the stack runs on the system clock, and calibration alone
-takes over 5 minutes. Running the same zigzag check through the real
-processes needs time acceleration for the whole stack (supervisor, HAL and
-reactors on a shared `VirtualClock`). (CI session, 2026-12-10.)

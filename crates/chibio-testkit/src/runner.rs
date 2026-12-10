@@ -102,21 +102,27 @@ impl Runner<'_> {
         // 2. Preamble: thermostat + OD calibration.
         if self.sc.calibrate {
             for r in 0..n {
-                self.apply(&crate::scenario::set("od_calibration.n_min", 3i64).on(r))?;
-                self.apply(&crate::scenario::set("od_calibration.interval_s", 6.0).on(r))?;
-                self.apply(&crate::scenario::activate("thermostat").on(r))?;
-                self.apply(&crate::scenario::activate("od_calibration").on(r))?;
+                self.apply(&crate::scenario::set("od.window", 3i64).on(r))?;
+                for s in ["thermostat", "chemostat", "od"] {
+                    self.apply(&crate::scenario::activate(s).on(r))?;
+                }
             }
             let t_start = self.secs();
             loop {
                 self.step(self.sc.check_interval)?;
                 let obs = self.last_obs.as_ref().expect("observed");
-                let done = obs.reactors.iter().all(|r| r.vars.get("od_calibration.calibrated") == Some(&chibio_api::vars::Value::Bool(true)));
+                let done = obs.reactors.iter().all(|r| r.vars.get("od.calibrated") == Some(&chibio_api::vars::Value::Bool(true)));
                 if done {
                     break;
                 }
                 if self.secs() - t_start > 3600.0 {
                     return Err(RigError::Failed("the OD calibration did not finish within 60 min of virtual time".into()));
+                }
+            }
+            // So that the scenario's chemostat starts its minutes at t = 0.
+            for r in 0..n {
+                for s in ["od", "chemostat"] {
+                    self.apply(&crate::scenario::deactivate(s).on(r))?;
                 }
             }
         }

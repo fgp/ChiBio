@@ -296,12 +296,8 @@ impl ReactorControl for Coordinator {
             MeasureRequest::Od { n } => {
                 let readings = m.measure_od_readings(n, None)?;
                 let raw = readings.iter().sum::<f64>() / readings.len() as f64;
-                let od = self.inner.od_of_readings(&readings);
-                if let Some(od) = od {
-                    rec.insert("manual.od".into(), Value::Float(od));
-                }
                 rec.insert("manual.od_raw".into(), Value::Float(raw));
-                MeasureResult::Od { raw, od }
+                MeasureResult::Od { raw }
             }
             MeasureRequest::Fp { led, bands, gain } => {
                 let f = m.measure_fp(led, &bands, gain, None)?;

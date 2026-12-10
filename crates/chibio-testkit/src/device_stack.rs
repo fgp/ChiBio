@@ -466,7 +466,7 @@ impl StackDeviceRig {
 
     /// device-sim: the standard T2 lock-up scenario (`tests/stack_common::base`):
     /// two simulated reactors, the std scripts, a fast OD calibration, OD 0.3,
-    /// the cycle on; returns once both have measured once.
+    /// the turbidostat on; returns once both have measured once.
     fn start_sim(&mut self, sc: &DeviceScenario) -> Result<(), String> {
         let opts = StackOptions {
             reactors: 2,
@@ -480,24 +480,24 @@ impl StackDeviceRig {
         for r in 0..n {
             for a in [
                 crate::scenario::set("thermostat.target", 30.0),
-                crate::scenario::set("od_calibration.n_min", 3i64),
-                crate::scenario::set("od_calibration.interval_s", 6.0),
+                crate::scenario::set("od.window", 3i64),
                 crate::scenario::activate("thermostat"),
-                crate::scenario::activate("od_calibration"),
+                crate::scenario::activate("chemostat"),
+                crate::scenario::activate("od"),
             ] {
                 self.apply(&a.on(r))?;
             }
         }
         self.wait_for("OD calibration on every reactor", Duration::from_secs(900), |s| {
-            s.last_obs().is_some_and(|o| o.reactors.iter().all(|r| r.vars.get("od_calibration.calibrated") == Some(&Value::Bool(true))))
+            s.last_obs().is_some_and(|o| o.reactors.iter().all(|r| r.vars.get("od.calibrated") == Some(&Value::Bool(true))))
         })?;
         for r in 0..n {
             self.apply(&Action::SimOd { reactor: r, od: 0.3 })?;
-            self.apply(&crate::scenario::activate("cycle").on(r))?;
+            self.apply(&crate::scenario::activate("turbidostat").on(r))?;
         }
         let since = self.now();
-        self.wait_for("a first cycle.measured on every reactor", Duration::from_secs(240), |s| {
-            s.stack.as_ref().is_some_and(|st| (0..n).all(|r| st.event_times(r, "cycle.measured").iter().any(|t| *t >= since)))
+        self.wait_for("a first od.measured on every reactor", Duration::from_secs(240), |s| {
+            s.stack.as_ref().is_some_and(|st| (0..n).all(|r| st.event_times(r, "od.measured").iter().any(|t| *t >= since)))
         })?;
         Ok(())
     }
@@ -745,7 +745,7 @@ impl StackDeviceRig {
     }
 
     /// Recovered: every reactor Ready, joined, outputs re-applied (real), and
-    /// on the simulator a `cycle.measured` after `since`.
+    /// on the simulator a `od.measured` after `since`.
     fn recovered(&mut self, what: &str, since: f64) -> Result<(), String> {
         let real = self.cfg.real;
         let mut last = String::new();
@@ -758,8 +758,8 @@ impl StackDeviceRig {
                     return Ok(());
                 }
                 let st = s.stack()?;
-                let missing: Vec<usize> = (0..st.reactors()).filter(|r| !st.event_times(*r, "cycle.measured").iter().any(|t| *t >= since)).collect();
-                if missing.is_empty() { Ok(()) } else { Err(format!("no cycle.measured since t={since:.0} on reactors {missing:?}")) }
+                let missing: Vec<usize> = (0..st.reactors()).filter(|r| !st.event_times(*r, "od.measured").iter().any(|t| *t >= since)).collect();
+                if missing.is_empty() { Ok(()) } else { Err(format!("no od.measured since t={since:.0} on reactors {missing:?}")) }
             });
             match r {
                 Ok(()) => true,

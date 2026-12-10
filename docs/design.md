@@ -295,7 +295,7 @@ failures into the same enums:
 `Timeout` and `Unavailable` mean **the outcome is unknown**: the operation
 may or may not have happened. Error messages of `ControlError` are written
 to be shown to the user as they are ("`thermostat.target` must be between 0
-and 50 °C", "`pump1` is controlled by script:cycle").
+and 50 °C", "`pump1` is controlled by script:chemostat").
 
 ### 3.5 Reconnect and retries
 
@@ -544,7 +544,7 @@ flowchart LR
         mon["script-monitor"]
         compl["script-completions"]
         s1["script:thermostat"]
-        s2["script:cycle"]
+        s2["script:chemostat"]
     end
     store[("variable store")]
     sink[("data sink: records in memory")]
@@ -731,7 +731,7 @@ run failed" (`ScriptStatus::last_error`) until its next successful run.
 
 Why activation instead of run start/stop: the phases of an experiment need
 different controllers at different times (thermostat first, then the OD
-calibration, then the growth control; light programs later), while
+calibration, then the growth control), while
 experiment time and recording should run through. Manual control stays
 possible for every actuator that no active script owns, which is what
 filling and cleaning need.
@@ -762,9 +762,8 @@ script threads, API threads, the adapters and the recorder.
 | `raw_config` | `hw.pump1.period`, `hw.led_v.scale` | the owner of the resource namespace |
 | `sensor` | `hw.temp.ir`, `hw.temp.internal`, `hw.temp.external`, `hw.temp.age` | the runtime |
 | `info` | `hw.id`, `hw.slot`, `hw.boot_epoch` | the runtime |
-| `calibration` | `hw.od.cal_a`, `hw.od.cal_b` | the API |
-| `exported` | `thermostat.target`, `cycle.od` | the declaring script; the API if `writable` |
-| `option` | `cycle.mode` | the API only; read-only for the script |
+| `exported` | `thermostat.target`, `od.value` | the declaring script; the API if `writable` |
+| `option` | `turbidostat.target` | the API only; read-only for the script |
 
 The raw resources, the sensors and the device information are all in the
 namespace `hw`; it and the raw resources are fixed (`RAW_RESOURCES`, `RESERVED_NAMESPACES` in `chibio-api`); every
@@ -2236,7 +2235,7 @@ rules (the `deploy-and-run-on-device` skill): targets at most 35 °C.
 | Static musl binaries | Independent of the old glibc on the device |
 | Rhai for the control loops | Embedded and sandboxed (no files, no network, cannot crash the host), with operation and size limits; scripts can be edited and tested without rebuilding. All control loops, including the standard ones, use the same mechanism users have |
 | Scripts access device variables directly (`hw.heater.duty = u`) | Reads like the control law it implements; every write is still checked against ownership, type and range |
-| One standard `cycle` script for measuring and regulating the density | The steps of a cycle (stop stirring, settle, measure, dose, mix) are one sequence; splitting it needs more coordination than it saves |
+| Separate standard scripts for moving the liquid, measuring and regulating, coordinated by the condition `chemostat.settled` | Each is short and can be replaced alone; more measurements can be added without changing the others |
 | Event-driven scripts without `sleep`; effects apply on return | A sleeping handler cannot be interrupted, checkpointed or deadline-checked cleanly, and it guesses when a pump has finished. Handlers as short transactions make failure and resume simple |
 | Missed timer runs execute once | After downtime a loop should act on the current state once, knowing how much time passed, not replay every missed tick |
 | Script sources are snapshotted when a reactor joins | An experiment must not change behaviour because somebody edited the library; the data stays attributable to the code that produced it |

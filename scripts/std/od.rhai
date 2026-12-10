@@ -1,22 +1,23 @@
-// od.rhai: measures the OD.
+// std/od.rhai: measures the OD.
 //
 // It must be calibrated first, once per experiment, with the medium in the vial,
 // before the inoculation. This starts by itself: once the temperature is right,
 // it collects raw readings until they have settled.
 
-describe(#{ title: "OD", description: "Calibrates with the medium, then measures the OD whenever the culture has settled." });
+describe(#{ title: "OD", standard: true,
+            description: "Calibrates with the medium, then measures the OD whenever the culture has settled." });
 needs(["chemostat", "thermostat"]);
-option("medium_od", #{ default: 0.0, min: 0.0, max: 10.0, unit: "OD", label: "OD of the medium", precision: 3,
+option("medium_od", #{ default: 0.0, min: 0.0, max: 10.0, unit: "OD", label: "OD of the medium", group: "Calibration", precision: 3,
                        description: "what the medium reads as; used by the calibration only" });
-option("tolerance", #{ default: 0.01, min: 0.0001, max: 1.0, unit: "OD", label: "Settling tolerance", precision: 4, advanced: true });
-option("window",    #{ default: 20, min: 3, max: 200, label: "Readings that must agree", advanced: true });
-export("value",      #{ default: 0.0, unit: "OD", record: true, label: "OD", precision: 3 });
-export("calibrated", #{ default: false, label: "Calibrated" });
-export("zero",       #{ default: 0.0, label: "Zero (raw reading at OD 0)", precision: 0 });
-export("status",     #{ default: "", persist: false, label: "Status" });
-export("readings",   #{ default: 0, persist: false, label: "Calibration: readings" });
-export("error",      #{ default: 0.0, persist: false, unit: "OD", label: "Calibration: error", precision: 4 });
-export("drift",      #{ default: 0.0, persist: false, unit: "OD", label: "Calibration: drift", precision: 4 });
+option("tolerance", #{ default: 0.01, min: 0.0001, max: 1.0, unit: "OD", label: "Settling tolerance", group: "Calibration", precision: 4, advanced: true });
+option("window",    #{ default: 20, min: 3, max: 200, label: "Readings that must agree", group: "Calibration", advanced: true });
+export("value",      #{ default: 0.0, unit: "OD", record: true, label: "OD", group: "OD", precision: 3 });
+export("calibrated", #{ default: false, label: "Calibrated", group: "Calibration" });
+export("zero",       #{ default: 0.0, label: "Zero (raw reading at OD 0)", group: "Calibration", precision: 0 });
+export("status",     #{ default: "", persist: false, label: "Status", group: "OD" });
+export("readings",   #{ default: 0, persist: false, label: "Readings", group: "Calibration" });
+export("error",      #{ default: 0.0, persist: false, unit: "OD", label: "Error", group: "Calibration", precision: 4 });
+export("drift",      #{ default: 0.0, persist: false, unit: "OD", label: "Drift", group: "Calibration", precision: 4 });
 
 // The OD curve: OD = CAL_B r + CAL_A r^2, r = log10(zero / raw).
 const CAL_A = 0.226;                    // legacy LASERa
@@ -44,8 +45,11 @@ fn handle_settled(info) {
 fn handle_readings(info, result) {
     release("chemostat.settled");
     if result.od == () {
-        log_warn(`measuring the OD failed: ${info.error}`);
-    } else if od.calibrated {
+        log_error(`OD measurement failed: ${info.error}`);
+        return;
+    }
+    record(#{ raw: mean(result.od) });
+    if od.calibrated {
         od.status = "measuring";
         od.value = od_of(result.od, od.zero);
     } else {

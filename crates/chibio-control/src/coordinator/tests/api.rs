@@ -174,8 +174,7 @@ fn api_calls_do_not_block_while_scripts_sleep_or_measure() {
     let od = quick("measure od", move || {
         c2.measure(MeasureRequest::Od { n: 1 }).unwrap()
     });
-    // No calibration in this experiment: the raw reading only.
-    assert!(matches!(od, MeasureResult::Od { raw, od: None } if raw.is_finite()));
+    assert!(matches!(od, MeasureResult::Od { raw } if raw.is_finite()));
     assert!(in_handler(&c));
     // Stopping interrupts the sleep at once (time runs for the measurement).
     rig.stop(&c);
@@ -326,33 +325,4 @@ fn records_are_filtered_and_paged_backwards_across_memory_and_database() {
     let bad = |q: RecordQuery| matches!(c.records(q), Err(ControlError::InvalidArgument { .. }));
     assert!(bad(RecordQuery { limit: 5, after_seq: 3, before_seq: Some(10), ..Default::default() }));
     assert!(bad(RecordQuery { limit: 5, filter: f(&["bogus"], &[], &[]), ..Default::default() }));
-}
-
-/// A manual OD measurement converts the raw reading with the experiment's
-/// calibration (`od_calibration.zero` / `.calibrated`) once there is one.
-#[test]
-fn manual_od_uses_the_experiment_calibration() {
-    let rig = Rig::new();
-    let c = rig.coordinator();
-    c.join(inline(&[(
-        "od_calibration",
-        r#"export("zero", #{ default: 0.0 }); export("calibrated", #{ default: false });"#,
-    )]))
-    .unwrap();
-    let raw_of = |r: MeasureResult| match r {
-        MeasureResult::Od { raw, od } => (raw, od),
-        r => panic!("{r:?}"),
-    };
-    let (raw, od) = raw_of(c.measure(MeasureRequest::Od { n: 1 }).unwrap());
-    assert_eq!(od, None, "not calibrated yet");
-    let store = c.store();
-    store.write("od_calibration.zero", Value::Float(raw), crate::store::Writer::Runtime).unwrap();
-    store
-        .write("od_calibration.calibrated", Value::Bool(true), crate::store::Writer::Runtime)
-        .unwrap();
-    let (raw2, od) = raw_of(c.measure(MeasureRequest::Od { n: 1 }).unwrap());
-    // zero == raw: log10(1) = 0, OD 0 (the second reading may differ by noise).
-    let (a, b) = (store.get_f64("hw.od.cal_a").unwrap(), store.get_f64("hw.od.cal_b").unwrap());
-    let want = crate::adapters::measure::od_from_raw(raw2, raw, a, b);
-    assert_eq!(od, Some(want));
 }

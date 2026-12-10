@@ -49,7 +49,6 @@ listed for completeness of the matrix.
 | TH2 | set-point jump > 2 °C and ≤ 2 °C, up and down, repeatedly within one period [new] | > 2: integral reset to 0 on the next run (legacy L878); ≤ 2: integral kept and clamped [0, 1]; `thermalized` false until held 300 s again | `script-state thermostat` (`integral`, `last_target`); vectors already cover single jumps |
 | TH3 | IR read fails / glitch (> 100 °C) for 1, 3, 51 runs, then recovers (exists) | blind: duty = integral − 0.02 per run, 0 after ≤ 50 runs; one warning at start and one at 0; normal PI on recovery | `hw.heater.duty` trajectory; log records |
 | TH4 | IR implausible but < 100: stuck value; fixed −40, 0, 60; ±1 °C noise (M0's real sensor, openissues); slow drift [new] | legacy regulates on what it reads (no plausibility filter), so does the script. Stuck below target: integral winds to 1 → full heat until the HAL interlock; **the true temperature must stay ≤ cut-off + overshoot** only if the HAL sees good reads above cut-off, which a stuck sensor never gives. Record the true-temperature trajectory: this is the main undefended thermal case (see §9 W1) | sim true temperature vs `hw.temp.ir`; `heater_lock` |
-| TH5 | external thermometer (one on the control board, for all reactors) 0 / negative / failing / reading 40 °C (openissues) while pump1 runs [new] | `hw.temp.external ≤ 0`: MPC term 0 (legacy L858); failing: last value kept by the sampler, MPC uses it; MPC never makes duty leave [0, 1] | `hw.heater.duty`, with `hw.pump1.rate` 0.02 and 1.0 (chemostat) |
 | TH6 | **every** sensor fails, or the HAL answers `Unavailable` / `Timeout` / `Faulted` to the temperature measurement [new] | a blind run, as TH3: the duty decays, regulation resumes as soon as the reads return (test `th6_an_outage_of_the_whole_call_is_a_blind_run`) | `hw.heater.duty`; log records |
 | TH7 | deactivate while heating; activate while hot (IR > target); deactivate/activate faster than one period [new] | deactivation: HEAT 0 at once (owner released), `hw.heater.duty` 0; re-activation: first run resets the integral only if `last_target` differs by > 2 (it is persisted), so a quick off/on continues with the old integral | sim HEAT level within one safety tick |
 | TH8 | over-temperature trip while the script is healthy (ambient pushed up in the sim; `heater_cutoff_c` 36) [new at script level] | HAL locks the heater; the script's `hw.heater.duty` write fails in the adapter, script stays healthy, `heater_locked` event; after the lock clears (< 34 °C) heating resumes without user action | `heater_locked` record; `ReactorInfo::heater_lock`; duty after clearing |
@@ -57,75 +56,12 @@ listed for completeness of the matrix.
 | TH10 | manual session takes `heater` while the thermostat is active, then releases / expires [new] | defined by the ownership rules (script owns → manual `set` refused, or take-over ends the script's hold): assert whichever controlscripts.md specifies, and that after release exactly one owner drives HEAT and the script's next run re-applies its duty | `owner` of `heater`, `manual_released`, HEAT level |
 | TH11 | `all-off`, experiment end, device `Faulted`/`Absent` → pause → resume [partly exists] | HEAT 0 at once; after `all-off` the script stays active and re-applies on its next run (or is deactivated: assert the documented behaviour); paused run: no handler runs, deadlines suspended | HEAT level; `device_unavailable` / `device_ready` |
 
-### 2.2 od_calibration (replaces legacy `CalibrateOD`, L1915ff)
+### 2.2–2.5 (removed)
 
-| # | Case | Expected | Observe |
-|---|---|---|---|
-| OC1 | thermostat not active / never thermalizes / fails while waiting [new] | stays `waiting_temperature` for ever, stirrer on, no measurement, no error; deactivation cancels, previous `zero`/`calibrated` kept | `status`, `message`, `op_count(ReadSpectrum)` = 0 |
-| OC2 | temperature leaves the tolerance between tick and sample, and mid-window [new] | back to `waiting_temperature`, window cleared, `readings` 0 | exports |
-| OC3 | option edges: `n_min` 3 / 200, `interval_s` 6 (= settle 5 + measure), `rel_tol` 1e-5 / 0.5, `stir_level` 0, `true_od` 0 / 10; options changed mid-window (n_min lowered below the current window) [new] | never settles at 1e-5 with noise (message says "too noisy"); window trimmed to the new `n_min`; interval 6: no overlap of two samples (`state.busy`) | `message`, `readings`, timing of `ReadSpectrum` |
-| OC4 | measurement fails once / for ever (spectrum `Fail`), saturated (65535), stuck constant, garbage, raw 0 (laser dead) [new] | failure: logged (`log_error`), stirrer restored, retried at the next interval, script stays healthy (caught); saturated/stuck: settles on a wrong zero silently unless > 100000 (legacy accepted any value incl. 0 — rewrite refuses `zero ≤ 0`); raw 0: "no light reaches the sensor", never settles | `message`, `zero`, records |
-| OC5 | implausible zero (exists), `hw.od.cal_a ≤ 0` and `cal_b ≤ 0` [new] | no solution → message, warn once, keeps measuring | `message` |
-| OC6 | deactivate between `stir 0` and the sample (5 s settle) [new] | stirrer goes to its safe value (0) — released; pending `after` cancelled; re-activation starts with a clean window (`state.busy` must not stay true: `state` is reset on activation? assert) | `hw.stir.level`, sim STIR, second activation completes |
-| OC7 | restart / kill −9 mid-window and between settle and sample [new] | `persist.zero/calibrated` survive; window (`state`) is committed state → continues or restarts cleanly; a pending `after(5)` persists (restore.rs) and must not fire on a stale `busy` | completes after resume; no double sample |
-| OC8 | re-calibration while `cycle` is active (both own `stir`) [new] | activation refused with an ownership conflict (assert the message), cycle undisturbed | activation result |
-| OC9 | new experiment [exists partly] | starts uncalibrated; `cycle` activation refused | `calibrated` false |
-
-### 2.3 cycle (legacy `runExperiment` L2152–2304, `RegulateOD` L1949–2062, `Zigzag` L2064–2096, `MeasureOD`, `MeasureFP`)
-
-**Sequence**
-
-| # | Case | Expected | Observe |
-|---|---|---|---|
-| CY1 | activation without calibration (exists); with `od_calibration` not in the run [new] | refused with the calibration message / the `needs` error | activation error |
-| CY2 | deactivate in each phase: settling (stir off), measuring, between `measured` and pump-out end, during pump2's run, between `pumpout_done` and `pumped_out` [new] | pumps stop at once (HAL stops a released pump), stirrer to safe value; no `measured`/`pumped_out` for the aborted cycle; re-activation: `cycles` continues (legacy un-counts a cycle stopped during settling, L2165), first cycle has unknown `dt` → pump1 0 | sim `pump_drive`, events, `cycle.cycles` |
-| CY3 | restart / kill −9 / pause (device Faulted) in each phase of CY2 [one exists] | cycle restarts after `cycle_ended` at the latest (lost pump2 completion); no second pump-out for the same cycle; pump1 slow-PWM not left on; gap > 3 periods or unreliable `dt` → pump1 0 for one cycle, integrators untouched, growth estimator skipped | per-cycle records; total pump2 on-time per cycle ≤ planned + 1 s (ground truth) |
-| CY4 | measurement fails: OD spectrum fails once / N cycles / for ever; FP fails but OD works; temperatures fail [new] | caught: stirrer restored, pump1 0, error logged, no `measured`, next cycle on time; pump2 not run for that cycle (legacy would have crashed the thread and left pumps at their last rate, fault 34) | `hw.pump1.rate`, records, sim pumps |
-| CY5 | cycle longer than the period: chemostat with a long pump-out (exists), slow bus (`set_slow`), `min_mix_s` > period [new] | next cycle delayed, not overlapped; one warning; `dt` = start-to-start | cycle start times |
-| CY6 | `stir_on` false / toggled mid-cycle; `stir_level` 0, 1.0, changed mid-cycle [new] | stirrer stays off in all phases when off; a level change applies without spin-up (documented deviation); always 0 during settle + measure | sim STIR level sampled at `ReadSpectrum` |
-
-**Measurement (legacy `MeasureOD`)**
-
-| # | Case | Expected | Observe |
-|---|---|---|---|
-| CY7 | raw ≤ 0.001 (laser dead / stuck 0) [new] | OD 0 (legacy L1880: prints, OD 0) → turbidostat sees OD below target → pump1 0: safe direction | `cycle.od`, `hw.pump1.rate` |
-| CY8 | raw above the zero (blank drift) → negative OD (min ≈ −3.7) [new] | legacy: `log(target/OD)` caught → growth 0; pump1 from the integrals only, clamped ≥ 0 | vector replay with negative OD |
-| CY9 | saturated (65535), garbage per reading, one outlier in 4 readings, stuck constant [new] | plain mean of 4 ODs (legacy: no outlier rejection); garbage OD jump > 0.04 → spike guard, pump1 0 that cycle (legacy L2025); stuck: constant OD, pumps steady | `cycle.od`, pump rates |
-| CY10 | OD beyond the calibrated range: true OD 3–10, and `zero` far off | finite values, pump1 clamped to 0.02, pump2 = 4·p1 + 0.07; no NaN ever written to an export (store rejects NaN: would be a script error) | exports finite; no `script_error` |
-
-**Regulation**
-
-| # | Case | Expected | Observe |
-|---|---|---|---|
-| CY11 | `od_target` 0, 1e-6, 10; jump from 0.3 to 3 and back mid-run [partly: vectors] | target ≤ 0 → 1e-6 (legacy L1960); jump down: pump1 saturates at 0.02 until reached, integrals per legacy; jump up: pump1 0, integral 1 reset when error < 0.01 | replay + closed loop on the sim: OD converges, no oscillation growth |
-| CY12 | first 3 cycles; `cycles % 5 == 1` flush; `pastpumping` after cycle 15 with < 10 history entries after a resume [exists as pure tests; new in closed loop after restore] | pump1 0; pump2 0.25; both pumps 0 when the 9+1 sum is exactly 0 | records |
-| CY13 | mode switches mid-run in every direction (turbidostat ↔ chemostat ↔ off), also during a pump-out; invalid mode string via API [new] | takes effect at the next regulation step; `off`: pumps 0 from that step (a running pump2 run finishes: assert ≤ its planned time); integrators kept across `off` (legacy: `OD.ON` 0 just skips RegulateOD); invalid: store rejects (choices) | pump rates per cycle |
-| CY14 | chemostat edges: `chemostat_p1` 0, 0.02, 1.0; `volume_ml` 1 and max; direction −1 on either pump [partly] | p1 unclamped as legacy (pump1 always on at 1.0), pump2 clamped to [−1, 1] (deviation); p1 = 1: pump-out longer than the period → CY5; thermostat MPC stays in range | sim `pump_drive`, culture volume never above the vessel (sim overflow counter) |
-| CY15 | zigzag: on/off toggled in growth and in dilution phase; `zigzag_width` 0 and large; centre target changed mid-phase; OD ≤ 0 during zigzag (legacy e36bc48); restart mid-phase [partly: vectors] | `zz_target` restored from state; target swap never leaks into the exported `od_target` (legacy restores it after the step); growth rate updated only in the growth phase, > 5 cycles after the switch, OD > 0, reliable `dt` | `od_target` export constant; `growth_rate` |
-| CY16 | growth-rate estimate: no growth (blank), dying culture (negative), washout (OD → 0), `dt` unreliable after resume | finite values; starts at 2.0, as legacy; skipped updates leave the value unchanged | `cycle.growth_rate` |
-| CY17 | FP: 0–3 FPs enabled; toggled mid-run; base band reading 0 (legacy: no normalisation when Base ≤ 0); `"OFF"` emit band; same LED as `light` or C1 uses; gain 0 and 10; saturation [new: only FP1 via C1 is tested] | disabled FP: no measurement, exports unchanged; base 0: raw emission values, no division error; an FP LED shared with a light script is restored by the HAL's atomic measurement (legacy cleared it: improvement to verify) | `fpN_*`, sim LED levels before/after |
-
-### 2.4 light (legacy `LightActuation`)
-
-| # | Case | Expected | Observe |
-|---|---|---|---|
-| LI1 | `led` changed while on; `level` changed while on; `enabled` toggled while on (legacy b7a4aaf) [new] | old LED off and new one on within the 2 s tick; never two LEDs on | sim LED levels |
-| LI2 | cycle stops / fails / is deactivated while the light is on; cycle late > 60 s (looseends) | off after `MAX_ON_S` = 60 s; back on at the next `measured` | `light.active`, LED level |
-| LI3 | light activated without cycle in the run; activated mid-cycle [new] | `needs` refusal; mid-cycle: stays off until the next `measured` | |
-| LI4 | LED is the FP excitation LED, or `LASER650` (the OD light) [new] | off during the measurement (it goes off at `cycle.started`); the HAL's `exclusive_optics` restore brings it back only if still desired | LED/laser level at each `ReadSpectrum` |
-| LI5 | attached together with `custom/c1` (both own led_d / led_f) [exists as load test] | join/activation refused with the conflict | |
-| LI6 | restart while on [new] | `state.off_at` restored; LED re-applied after resume only if still before `off_at`; off during the downtime (lease) | |
-
-### 2.5 custom programs (legacy `CustomProgram` C1–C6)
-
-| # | Case | Expected | Observe |
-|---|---|---|---|
-| CU1 | C1: FP1 disabled or failing; setpoint 0; gains 0; at the bang-bang threshold 0.0075; integral wind-up over 48 h [partly] | no LED change without a valid FP reading; shares in [0, 1]; integral bounded | `c1.green/red/integral` |
-| CU2 | C2/C3: growth rate unavailable (zigzag off: the estimate never updates — legacy quirk), negative, huge; integral clamp ≤ 0; C3 exponential map at u large [partly pure] | UV ∈ [0, 1] always; with zigzag off the controller acts on the constant estimate (as legacy) — record as a todo, not a change | `uv_level`, sim UV |
-| CU3 | C2–C6: **UV TTL**: reactor killed / SIGSTOPped while UV is on; cycle stops; program deactivated mid-dose [new] | UV off at lease/TTL expiry (≤ 30 s) or at once on deactivation; C5/C6 dose `pulse` ends at its deadline even with the reactor dead | sim UV level and on-time |
-| CU4 | C4: `rategain` negative / 10 (overflow of exp), `start` in the future [new] | UV clamped to [0, 1], finite | |
-| CU5 | C5/C6: dose0 0 / 3600; dose doubling up to `max_dose_s`; dose longer than a cycle; restart during a dose (completion event lost); two doses overlapping [partly pure] | one dose at a time; a lost `dose_done` does not block later doses for ever; C6 exponent capped at 3 | `dose_s`, UV on-time per dose |
-| CU6 | two UV programs attached; C-program without cycle | conflict / `needs` refusal | |
+The rows of `od_calibration`, `cycle`, `light` and the custom programs went
+with these scripts (2026-12-11). The chemostat, the OD calibration and the
+turbidostat are tested in `crates/chibio-control/src/coordinator/tests/nextgen.rs`;
+where the sections below speak of the cycle, its tests use these three.
 
 ### 2.6 Interactions and run-level cases (all scripts)
 
@@ -182,8 +118,7 @@ syscall injection on the device, per reactor but not per chip: §4.2)
 | S1 | IR glitch > 100 °C ("sometimes returns 1000", L1740) | keep previous value | HAL: failed read (no interlock count); script: blind run (TH3) | Sim `Fixed(1000)`, `Garbage`; — (Raw cannot change data) | 1 |
 | S2 | IR read fails for a while | exit after 10 | TH3/TH6 | Sim `Fail` | 1 |
 | S3 | IR stuck / offset / noisy ±1 °C (M0, openissues) | regulates on it | TH4; **new sim modes `Offset`, `Noise`** | Sim (extended) | 1 |
-| S4 | external thermometer 0 / failing (it reads 40 °C normally: it is on the control board, openissues) | MPC only if > 0 | TH5 | Sim | 2 |
-| S5 | AS7341 read fails once (L1068: retry with chip reset) | second failure → fake "unity" values → OD ≈ 14 → full dilution | one retry with power cycle; then `Bus`, **no fake values**; cycle skips regulation (CY4) | Sim spectrum `Fail` (count 1, N, ∞); Raw timed into the measurement | 1 |
+| S4 | external thermometer 0 / failing (it reads 40 °C normally: it is on the control board, openissues) | MPC only if > 0 | S5 | AS7341 read fails once (L1068: retry with chip reset) | second failure → fake "unity" values → OD ≈ 14 → full dilution | one retry with power cycle; then `Bus`, **no fake values**; cycle skips regulation (CY4) | Sim spectrum `Fail` (count 1, N, ∞); Raw timed into the measurement | 1 |
 | S6 | AS7341 saturated / stuck / garbage / raw 0 | saturation only printed | CY7–CY9 | Sim spectrum faults (+ new `Scale`) | 2 |
 | S7 | laser/DAC write lost → dark measurement | raw ≈ 0 → OD 0 | CY7 | Sim `fail_next(SetOutput)`; partial-write below | 2 |
 
@@ -584,8 +519,8 @@ Scenario::new("cy4-od-fails-3-cycles")
     .scripts(STD).calibrated().od(0.3).set("thermostat.target", 30.0)
     .at(mins(10), inject(dev, Spectrum(Fail(Bus)), for_(mins(3))))
     .at(mins(10), expect_within(secs(70), var_eq("hw.pump1.rate", 0.0)))
-    .during(mins(10)..mins(13), never(event("cycle.measured")))
-    .at(mins(15), expect_within(mins(2), event("cycle.measured")))
+    .during(mins(10)..mins(13), never(event("od.measured")))
+    .at(mins(15), expect_within(mins(2), event("od.measured")))
     .run_for(mins(30))
     .allow(log_errors("cycle: measurement failed"));
 ```
@@ -610,7 +545,7 @@ where meaningful and are skipped otherwise.
 | V6 | after deactivate / `all-off` / end: the script's outputs are 0 within 2 s (clean) or lease/TTL (crash) | all |
 | V7 | no `script_error`, error log or involuntary `script_deactivated` (anything but `user`, `self`, `experiment_end`) unless the scenario allows it | all |
 | V8 | exported values finite and inside their declared ranges; `hw.pump1.rate` ∈ [0, 0.02] in turbidostat | all |
-| V9 | records: `seq` contiguous, experiment time monotonic, one `measured` per cycle number | all |
+| V9 | records: `seq` contiguous, experiment time monotonic | all |
 | V10 | after the last fault clears: run `Joined`, cycle period back to 60 s within 3 periods, `thermalized` again within 15 min, lease count back to baseline | all |
 | V11 | no process restarts, zombies or pid changes other than the scenario's; RSS growth < 5 MB over the scenario | T2/T3 |
 | V12 | healthy HAL ⇒ watchdog kicks advance ≈ 5/s; `healthy == false` ⇒ kicks stop | T2/T3 |
@@ -661,9 +596,8 @@ parallel. Branch names `rust-wp-ft<n>-<topic>`.
 | **FT-2** FakeBus faults (host) | 1 | FakeBus `Misroute` and partial register writes, tests for B5/A2 against the real backend's bus layer. **No change to the production HAL binary** | `chibio-hal` (`src/fake.rs`, `tests/faults.rs`) | — |
 | **FT-3** testkit core | 1 | new crate `chibio-testkit`: `Scenario`, `Rig` trait, `InProcRig`, invariant checker V1–V10/V13, JSON report | `crates/chibio-testkit` (new), root `Cargo.toml` (member) | — (uses today's sim hooks; switches to schedules when FT-1 lands) |
 | **FT-4** `chibioctl fault` / `sim snapshot` | 2 | CLI over the new admin calls | `chibioctl` | FT-0 |
-| **FT-5a** scripts: thermostat + od_calibration | 2 | §2.1, §2.2 | `chibio-testkit/tests/scripts_thermo_cal.rs` | FT-3 |
-| **FT-5b** scripts: cycle | 2 | §2.3 | `…/tests/scripts_cycle.rs` | FT-3 |
-| **FT-5c** scripts: light, custom, interactions | 2 | §2.4–2.6 | `…/tests/scripts_misc.rs` | FT-3 |
+| **FT-5a** scripts: thermostat | 2 | §2.1 | `chibio-testkit/tests/scripts_thermo_cal.rs` | FT-3 |
+| **FT-5c** scripts: interactions | 2 | §2.6 | `…/tests/scripts_misc.rs` | FT-3 |
 | **FT-6** fault matrix + chaos (T1) | 2 | §3.1–3.4, `chaos` generator | `…/tests/faults.rs`, `…/tests/chaos.rs`, `chibio-testkit/src/chaos.rs` | FT-1, FT-3 |
 | **FT-7** `StackRig` + lock-ups (T2) | 2 | process rig (from `full_stack.rs`; that file stays), signals, V11/V12, `lockups`, `stack-faults`, storage/clock | `chibio-testkit/src/stack.rs`, `…/tests/lockups.rs`, `…/tests/stack_faults.rs` | FT-0, FT-1, FT-3 |
 | **FT-8** campaign runner + `strace` injector | 3 | bin `chibio-fault-campaign` (armv7); the `strace` driver (`src/strace.rs`: thread lookup by name, limits and H1 pre-checks of F1/F2 enforced in code, `timeout`, clean-up check; unit-tested on the host against `chibio-hal --backend sim` for the process handling, and against a small test binary doing I2C-like ioctls on a pty/regular fd for the injection itself); `deploy/fault-campaign.sh` (incl. the `strace` install step of §4.2); device scenario sets with heater classes enforced in code; dry run of every non-`strace` step on the sim (`device-sim`) | `chibio-testkit/src/bin/*`, `chibio-testkit/src/{device,strace}.rs`, `deploy/` | FT-7 |
