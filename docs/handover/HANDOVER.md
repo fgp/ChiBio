@@ -54,8 +54,9 @@ The legacy service starts whenever the device boots. Stop it first:
   script makes its process commit, then restart.
 - **Thermostat:** a failed temperature read is a blind run, duty decaying.
 - **Manual control:** no manual heater; manual UV stays allowed.
-- **Dropped:** W1 (IR sensor reading wrong) and W7 (a crash loses up to a
-  minute of changes). Adding failure cases is worse than these.
+- **Dropped:** W1 (IR sensor reading wrong: checks would add new failure
+  cases) and W7 (a crash loses up to a minute of changes: crashes are rare,
+  and recovery matters for long experiments).
 - **Fault tests:** real I2C faults only through `strace`, nothing compiled
   into the HAL, no guard process. `device-h2` is approved.
 
