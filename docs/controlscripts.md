@@ -111,9 +111,10 @@ visible to the web UI, `chibioctl` and all scripts of the reactor.
 
 * An **export** is an output of the script (`cycle.od`,
   `thermostat.thermalized`). The script writes it. The API (web UI,
-  `chibioctl reactor <dev> set`) can write it only if it is declared
-  `writable: true`; such an export is a set-point that both the user and
-  the script may change (`thermostat.target`, `cycle.od_target`).
+  `chibioctl reactor <dev> set`) and the other scripts of the reactor can
+  write it only if it is declared `writable: true`; such an export is a
+  set-point that the user and any script may change (`thermostat.target`,
+  `cycle.od_target`).
 * An **option** is a user parameter (`cycle.mode`, `light.level`). The API
   can always write it; **the script cannot** (an attempt is an error).
 
@@ -129,7 +130,7 @@ time it needs it.
 | `default` | float, int, bool or string | **required** | the initial value; it also fixes the variable's type |
 | `unit` | string | none | display unit (`"°C"`, `"s"`, `"OD"`); also used in range error messages |
 | `min`, `max` | number | none | inclusive range, numbers only; enforced on every write |
-| `writable` | bool | export: `false`; option: always `true` | the API may write it |
+| `writable` | bool | export: `false`; option: always `true` | the API may write it, and for an export every script |
 | `record` | bool | `false` | the value is part of the sample records (section 5, "Recording") |
 | `persist` | bool | `true` | the value is saved in checkpoints and restored after a restart; with `false` an export also goes back to its default at every deactivation (section 6) |
 | `role` | string | none | only `"temperature_setpoint"`: the variable must be a float, and its range and default are clamped into the HAL's set-point cap (0 to 50 °C by default). A write above the cap is rejected, from scripts and from the API alike |
@@ -449,7 +450,7 @@ before the local is declared.
 | `hw.temp` | temperature sensors | the runtime |
 | `hw.od` | OD curve constants and the last raw reading | the API (`cal_a`, `cal_b`), the runtime (`raw`) |
 | `hw.id`, `hw.slot`, … | device information | the runtime |
-| `<script>` | the exports and options of each attached script | that script (exports), the API (options, writable exports) |
+| `<script>` | the exports and options of each attached script | that script (exports), the other scripts (writable exports), the API (options, writable exports) |
 | `persist`, `state` | the running script's private memory (section 6) | the script |
 
 Reserved names, not usable as script names: `hw`, `persist`, `state`, `info`,

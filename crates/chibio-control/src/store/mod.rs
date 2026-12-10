@@ -569,7 +569,9 @@ impl Store {
             Writer::Runtime => {}
             Writer::Script(s) => match meta.kind {
                 VarKind::Raw | VarKind::RawConfig | VarKind::Exported => {
-                    if meta.owner != Owner::Script(s.to_string()) {
+                    // (Any script may write a writable export, like the API.)
+                    let open = meta.kind == VarKind::Exported && meta.writable;
+                    if !open && meta.owner != Owner::Script(s.to_string()) {
                         return Err(ro(format!(
                             "not owned by this script (owner: {})",
                             meta.owner

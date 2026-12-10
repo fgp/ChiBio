@@ -149,11 +149,12 @@ fn writer_permissions() {
         ..export("cycle.hidden", VarType::Float, Value::Float(1.0), "cycle")
     })
     .unwrap();
-    // Scripts: own exports only; options and sensors are read-only.
+    s.write("cycle.x", Value::Float(2.0), Writer::Script("other")).unwrap();
+    // Scripts: own exports, and writable ones of others; options and sensors are read-only.
     s.write("cycle.x", Value::Float(2.0), Writer::Script("cycle"))
         .unwrap();
     assert!(matches!(
-        s.write("cycle.x", Value::Float(2.0), Writer::Script("other")),
+        s.write("cycle.hidden", Value::Float(2.0), Writer::Script("other")),
         Err(ControlError::ReadOnly { .. })
     ));
     assert!(matches!(

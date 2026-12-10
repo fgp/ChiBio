@@ -1,0 +1,18 @@
+// fluorescence.rhai: measures the fluorescence.
+
+describe(#{ title: "Fluorescence", description: "Measures the fluorescence whenever the culture has settled." });
+needs(["chemostat"]);
+export("base",     #{ default: 0.0, record: true, label: "Base" });
+export("emission", #{ default: 0.0, record: true, label: "Emission" });
+on(event("chemostat.settled"), "handle_settled");
+
+fn handle_settled(info) {
+    hold("chemostat.settled", 10.0);
+    measure(#{ fp: #{ gfp: #{ led: "LEDB", bands: ["CLEAR", "nm510"], gain: 10 } } }, "handle_fp");
+}
+
+fn handle_fp(info, result) {
+    release("chemostat.settled");
+    fluorescence.base     = result.fp.gfp.base;
+    fluorescence.emission = result.fp.gfp.emit[0];
+}

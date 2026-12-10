@@ -1,16 +1,30 @@
-//! The simplified scripts in `nextgen/`, coordinated by conditions,
+//! The simplified scripts in `nextgen/` (two variants), coordinated by conditions,
 //! against the simulator.
 
 use super::*;
 use chibio_api::ids::{Output, PumpId};
 use chibio_api::backend::PumpDrive;
 
-const SCRIPTS: [(&str, &str); 5] = [
-    ("thermostat", include_str!("nextgen/thermostat.rhai")),
-    ("stirring", include_str!("nextgen/stirring.rhai")),
-    ("density", include_str!("nextgen/density.rhai")),
-    ("turbidostat", include_str!("nextgen/turbidostat.rhai")),
-    ("fluorescence", include_str!("nextgen/fluorescence.rhai")),
+type Set = &'static [(&'static str, &'static str)];
+
+const THERMOSTAT: &str = include_str!("nextgen/thermostat.rhai");
+
+/// `stirring` has two conditions (measure, then drain); `turbidostat` pumps.
+const TWO_CONDITIONS: Set = &[
+    ("thermostat", THERMOSTAT),
+    ("stirring", include_str!("nextgen/two_conditions/stirring.rhai")),
+    ("density", include_str!("nextgen/two_conditions/density.rhai")),
+    ("turbidostat", include_str!("nextgen/two_conditions/turbidostat.rhai")),
+    ("fluorescence", include_str!("nextgen/two_conditions/fluorescence.rhai")),
+];
+
+/// `chemostat` stirs and pumps; `turbidostat` sets its pump rates.
+const CHEMOSTAT: Set = &[
+    ("thermostat", THERMOSTAT),
+    ("chemostat", include_str!("nextgen/chemostat/chemostat.rhai")),
+    ("density", include_str!("nextgen/chemostat/density.rhai")),
+    ("turbidostat", include_str!("nextgen/chemostat/turbidostat.rhai")),
+    ("fluorescence", include_str!("nextgen/chemostat/fluorescence.rhai")),
 ];
 
 struct Run {
@@ -19,16 +33,18 @@ struct Run {
 }
 
 impl Run {
-    /// The five scripts, on a warm culture of OD `od`, pump 1 being believed
+    /// The scripts, on a warm culture of OD `od`, pump 1 being believed
     /// to deliver `flow` ml/s.
-    fn new(od: f64, flow: f64) -> Run {
+    fn new(scripts: Set, od: f64, flow: f64) -> Run {
         let rig = Rig::with_poll(Duration::from_secs(10));
         rig.sim.set_temp(Slot::M0, 34.0);
         rig.sim.set_od(Slot::M0, od);
         let c = rig.coordinator();
-        c.join(inline(&SCRIPTS)).unwrap();
-        c.store().write("turbidostat.flow", Value::Float(flow), crate::store::Writer::Api).unwrap();
-        rig.start(&c, &SCRIPTS);
+        c.join(inline(scripts)).unwrap();
+        if scripts.iter().any(|(n, _)| *n == "turbidostat") {
+            c.store().write("turbidostat.flow", Value::Float(flow), crate::store::Writer::Api).unwrap();
+        }
+        rig.start(&c, scripts);
         Run { rig, c }
     }
 
@@ -71,7 +87,16 @@ fn stats(v: &[f64]) -> (f64, f64, f64) {
 /// either direction it returns.
 #[test]
 fn nextgen_turbidostat_holds_the_target() {
-    let r = Run::new(0.3, 0.5); // (pump 1's flow in the simulator)
+    turbidostat_holds_the_target(TWO_CONDITIONS);
+}
+
+#[test]
+fn nextgen_chemostat_turbidostat_holds_the_target() {
+    turbidostat_holds_the_target(CHEMOSTAT);
+}
+
+fn turbidostat_holds_the_target(scripts: Set) {
+    let r = Run::new(scripts, 0.3, 0.5); // (pump 1's flow in the simulator)
     let mut minutes = 0;
     while r.od() < 0.5 {
         r.rig.run_for(60.0);
@@ -80,7 +105,7 @@ fn nextgen_turbidostat_holds_the_target() {
     }
     r.rig.run_for(1800.0);
     let (mean, lo, hi) = stats(&r.ods(360.0));
-    eprintln!("target 0.5 after {minutes} min; then 6 h: mean {mean:.4}, {lo:.4} .. {hi:.4}; {:.1} C, {:.2} ml",
+    eprintln!("{}: target 0.5 after {minutes} min; then 6 h: mean {mean:.4}, {lo:.4} .. {hi:.4}; {:.1} C, {:.2} ml", scripts[1].0,
         r.rig.sim.snapshot(Slot::M0).unwrap().temp_c, r.rig.sim.snapshot(Slot::M0).unwrap().volume_ml);
     assert!((mean - 0.5).abs() < 0.015, "mean {mean}");
     assert!(lo > 0.48 && hi < 0.53, "{lo} .. {hi}");
@@ -95,7 +120,7 @@ fn nextgen_turbidostat_holds_the_target() {
             minutes += 1;
             assert!(minutes < 120, "does not return from {od}: {}", r.od());
         }
-        eprintln!("from {od} back at the target in {minutes} min");
+        eprintln!("{}: from {od} back at the target in {minutes} min", scripts[1].0);
         r.rig.run_for(600.0);
         let (mean, _, _) = stats(&r.ods(30.0));
         assert!((mean - 0.5).abs() < 0.015, "after {od}: {mean}");
@@ -113,10 +138,19 @@ fn nextgen_turbidostat_holds_the_target() {
 /// 0.5) the doses are too small: it regulates, but above the target.
 #[test]
 fn nextgen_turbidostat_with_a_wrong_flow_settles_above_the_target() {
-    let r = Run::new(0.5, 4.0);
+    turbidostat_with_a_wrong_flow_settles_above_the_target(TWO_CONDITIONS);
+}
+
+#[test]
+fn nextgen_chemostat_turbidostat_with_a_wrong_flow_settles_above_the_target() {
+    turbidostat_with_a_wrong_flow_settles_above_the_target(CHEMOSTAT);
+}
+
+fn turbidostat_with_a_wrong_flow_settles_above_the_target(scripts: Set) {
+    let r = Run::new(scripts, 0.5, 4.0);
     r.rig.run_for(3.0 * 3600.0);
     let (mean, lo, hi) = stats(&r.ods(120.0));
-    eprintln!("flow 4 assumed: mean {mean:.4}, {lo:.4} .. {hi:.4}");
+    eprintln!("{}: flow 4 assumed: mean {mean:.4}, {lo:.4} .. {hi:.4}", scripts[1].0);
     assert!((0.54..0.64).contains(&mean) && hi - lo < 0.04, "{mean}, {lo} .. {hi}");
     r.finish();
 }
@@ -124,7 +158,16 @@ fn nextgen_turbidostat_with_a_wrong_flow_settles_above_the_target() {
 /// The order of things in a pause: settle, measure, drain, stir and feed.
 #[test]
 fn nextgen_stirring_pauses_for_measuring_and_draining() {
-    let r = Run::new(0.6, 0.5); // every pause drains and feeds
+    stirring_pauses_for_measuring_and_draining(TWO_CONDITIONS);
+}
+
+#[test]
+fn nextgen_chemostat_stirring_pauses_for_measuring_and_draining() {
+    stirring_pauses_for_measuring_and_draining(CHEMOSTAT);
+}
+
+fn stirring_pauses_for_measuring_and_draining(scripts: Set) {
+    let r = Run::new(scripts, 0.6, 0.5); // every pause drains and feeds
     let sim = &r.rig.sim;
     let mut pauses: Vec<(f64, f64)> = Vec::new(); // (drained, pause) in s
     let (mut pause, mut drained, mut fed) = (0.0, 0.0, 0.0);
@@ -149,7 +192,7 @@ fn nextgen_stirring_pauses_for_measuring_and_draining() {
             (pause, drained) = (0.0, 0.0);
         }
     }
-    eprintln!("pauses (drained, length): {pauses:.1?}; fed {fed:.1} s");
+    eprintln!("{}: pauses (drained, length): {pauses:.1?}; fed {fed:.1} s", scripts[1].0);
     assert_eq!(pauses.len(), 5);
     for (drained, pause) in &pauses {
         assert!((8.0..10.0).contains(drained), "drained for {drained} s");
@@ -164,7 +207,8 @@ fn nextgen_stirring_pauses_for_measuring_and_draining() {
 /// carries on.
 #[test]
 fn nextgen_no_medium_without_a_reading() {
-    let r = Run::new(0.6, 0.5);
+    let scripts = TWO_CONDITIONS;
+    let r = Run::new(scripts, 0.6, 0.5);
     let on = |p| r.rig.sim.pump_on_total_s(Slot::M0, p).unwrap();
     r.rig.run_for(300.0);
     assert!(on(PumpId::P1) > 2.0);
@@ -178,5 +222,23 @@ fn nextgen_no_medium_without_a_reading() {
     }
     assert_eq!(before, (on(PumpId::P1), on(PumpId::P2)));
     assert!(stirred > 420, "stirred for {stirred} of 600 s");
+    r.finish();
+}
+
+/// Without the other scripts, the chemostat pumps at the rates that the user
+/// sets.
+#[test]
+fn nextgen_chemostat_alone_pumps_at_the_set_rates() {
+    let r = Run::new(CHEMOSTAT.split_at(2).0, 0.5, 0.0);
+    let on = |p| r.rig.sim.pump_on_total_s(Slot::M0, p).unwrap();
+    r.rig.run_for(120.0);
+    assert_eq!((on(PumpId::P1), on(PumpId::P2)), (0.0, 0.0));
+    for (name, v) in [("chemostat.pump1_rate", 0.02), ("chemostat.pump2_rate", 0.15)] {
+        r.c.store().write(name, Value::Float(v), crate::store::Writer::Api).unwrap();
+    }
+    r.rig.run_for(20.0 * 60.0);
+    let (p1, p2) = (on(PumpId::P1), on(PumpId::P2));
+    eprintln!("chemostat alone, 20 min: pump 1 {p1:.1} s, pump 2 {p2:.1} s");
+    assert!((p1 - 24.0).abs() < 2.0 && (p2 - 180.0).abs() < 12.0, "{p1} s, {p2} s");
     r.finish();
 }
