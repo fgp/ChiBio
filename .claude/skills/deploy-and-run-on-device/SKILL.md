@@ -82,9 +82,9 @@ envelope"); `chibioctl` and
   2026-12-10), which is **disabled**: it doesn't start at boot.
 - Old data lives in `/root/chibio.old*` (not repositories). **Never modify or
   delete it.**
-- **Reactors:** three are to be connected (user, 2026-12-10). Seen so far:
-  device IDs `49163623021729157794` (slot M4; M0 until the move) and
-  `12296622731729157794` (M3; before, M2). Reactors get re-plugged, so check
+- **Reactors:** three (2026-12-10), device IDs `63513592342893957734` (slot
+  M0), `12296622731729157794` (M3; before the move, M2) and
+  `49163623021729157794` (M4; before, M0). Reactors get re-plugged, so check
   the slots first (`chibio-hal-client devices`).
   The standing actuation permission (§5) covers **every connected reactor**,
   each under the same safety rules (§1, §2).
