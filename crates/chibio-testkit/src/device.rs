@@ -489,7 +489,7 @@ impl DeviceRig for RpcRig {
         let d = devs
             .iter()
             .find(|d| matches!(d.state, ReactorState::Ready) && d.slot.is_some_and(|s| s.to_string() == slot))
-            .ok_or_else(|| format!("no ready reactor in slot {slot}"))?;
+            .ok_or_else(|| format!("no reactor in slot {slot} that is ready"))?;
         let r = c.device(&d.device_id);
         let info = r.info().map_err(|e| e.to_string())?;
         let duty = info.outputs.iter().filter(|o| o.output == Output::Heat).map(|o| o.level).fold(0.0, f64::max);
@@ -881,6 +881,8 @@ impl<'a> Campaign<'a> {
         for t in &threads {
             match self.rig.heater(&t.slot) {
                 Ok(o) => obs.push(o),
+                // Every slot has an executor; an empty one (whole-bus patterns) has no heater.
+                Err(e) if !sc.slots.contains(&t.slot) && e.starts_with("no reactor in slot") => {}
                 Err(e) => {
                     run.error = Some(format!("cannot observe {}: {e}", t.slot));
                     return;
