@@ -39,14 +39,18 @@ jobs:
         #    reactors and supervisor, restarts); the smoke test below covers
         #    the supervisor start-up path;
         #  * five multi-hour virtual-time script tests of chibio-control
-        #    (30-100 s each in a debug build).
+        #    (30-100 s each in a debug build);
+        #  * the chibio-testkit scenario suites (corner cases, faults; minutes):
+        #    only the turbidostat + zigzag control-loop run below.
         run: |
-          cargo test --workspace --exclude chibio-supervisor -- \
+          cargo test --workspace --exclude chibio-supervisor --exclude chibio-testkit -- \
             --skip standard_experiment_48h \
             --skip standard_experiment_holds_od_and_temperature \
             --skip custom_uv_program_and_dosing_run_on_top_of_the_cycle \
             --skip thermostat_flies_blind_while_the_ir_thermometer_fails \
             --skip zigzag_dithers_od_and_estimates_the_growth_rate
           cargo test -p chibio-supervisor --bins
+      - name: Control loop on simulated time (turbidostat, two zigzags)
+        run: cargo test -p chibio-testkit --test scripts_cycle ci_turbidostat_two_zigzags
       - name: Simulation smoke test
         run: scripts/ci/sim-smoke.sh
