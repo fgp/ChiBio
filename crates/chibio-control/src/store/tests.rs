@@ -77,28 +77,28 @@ fn type_coercion_and_range() {
     let s = std_store();
     // int -> float
     assert_eq!(
-        s.write("heater.duty", Value::Int(1), Writer::Runtime)
+        s.write("hw.heater.duty", Value::Int(1), Writer::Runtime)
             .unwrap(),
         Value::Float(1.0)
     );
     assert!(matches!(
-        s.write("heater.duty", Value::Int(3), Writer::Runtime),
+        s.write("hw.heater.duty", Value::Int(3), Writer::Runtime),
         Err(ControlError::OutOfRange { .. })
     ));
     assert!(matches!(
-        s.write("heater.duty", Value::Float(-0.1), Writer::Runtime),
+        s.write("hw.heater.duty", Value::Float(-0.1), Writer::Runtime),
         Err(ControlError::OutOfRange { .. })
     ));
     assert!(matches!(
-        s.write("heater.duty", Value::Float(f64::NAN), Writer::Runtime),
+        s.write("hw.heater.duty", Value::Float(f64::NAN), Writer::Runtime),
         Err(ControlError::InvalidArgument { .. })
     ));
     assert!(matches!(
-        s.write("heater.duty", Value::Float(f64::INFINITY), Writer::Runtime),
+        s.write("hw.heater.duty", Value::Float(f64::INFINITY), Writer::Runtime),
         Err(ControlError::InvalidArgument { .. })
     ));
     assert!(matches!(
-        s.write("heater.duty", Value::Bool(true), Writer::Runtime),
+        s.write("hw.heater.duty", Value::Bool(true), Writer::Runtime),
         Err(ControlError::TypeMismatch {
             expected: VarType::Float,
             got: VarType::Bool,
@@ -106,7 +106,7 @@ fn type_coercion_and_range() {
         })
     ));
     assert!(matches!(
-        s.write("temp.irr", Value::Float(1.0), Writer::Runtime),
+        s.write("hw.temp.irr", Value::Float(1.0), Writer::Runtime),
         Err(ControlError::UnknownVariable { .. })
     ));
     assert!(matches!(
@@ -126,7 +126,7 @@ fn type_coercion_and_range() {
         Err(ControlError::TypeMismatch { .. })
     ));
     // The failed writes changed nothing.
-    assert_eq!(s.get("heater.duty").unwrap(), Value::Float(1.0));
+    assert_eq!(s.get("hw.heater.duty").unwrap(), Value::Float(1.0));
 }
 
 #[test]
@@ -161,33 +161,33 @@ fn writer_permissions() {
         Err(ControlError::ReadOnly { .. })
     ));
     assert!(matches!(
-        s.write("temp.ir", Value::Float(2.0), Writer::Script("cycle")),
+        s.write("hw.temp.ir", Value::Float(2.0), Writer::Script("cycle")),
         Err(ControlError::ReadOnly { .. })
     ));
     assert!(matches!(
-        s.write("od.cal_b", Value::Float(2.0), Writer::Script("cycle")),
+        s.write("hw.od.cal_b", Value::Float(2.0), Writer::Script("cycle")),
         Err(ControlError::ReadOnly { .. })
     ));
     // API: writable exports and options, calibration; not sensors / info / non-writable.
     s.write("cycle.x", Value::Float(3.0), Writer::Api).unwrap();
     s.write("cycle.opt", Value::Float(3.0), Writer::Api)
         .unwrap();
-    s.write("od.cal_b", Value::Float(60000.0), Writer::Api)
+    s.write("hw.od.cal_b", Value::Float(60000.0), Writer::Api)
         .unwrap();
     assert!(matches!(
         s.write("cycle.hidden", Value::Float(3.0), Writer::Api),
         Err(ControlError::ReadOnly { .. })
     ));
     assert!(matches!(
-        s.write("temp.ir", Value::Float(3.0), Writer::Api),
+        s.write("hw.temp.ir", Value::Float(3.0), Writer::Api),
         Err(ControlError::ReadOnly { .. })
     ));
     assert!(matches!(
-        s.write("device.id", Value::from("x"), Writer::Api),
+        s.write("hw.id", Value::from("x"), Writer::Api),
         Err(ControlError::ReadOnly { .. })
     ));
     // Runtime may write sensors.
-    s.write("temp.ir", Value::Float(31.0), Writer::Runtime)
+    s.write("hw.temp.ir", Value::Float(31.0), Writer::Runtime)
         .unwrap();
 }
 
@@ -197,7 +197,7 @@ fn ownership_rules() {
     // A script cannot write an unowned raw variable.
     let e = s
         .write(
-            "heater.duty",
+            "hw.heater.duty",
             Value::Float(0.5),
             Writer::Script("thermostat"),
         )
@@ -208,7 +208,7 @@ fn ownership_rules() {
         .unwrap();
     assert_eq!(s.owner_of("heater"), Some(script("thermostat")));
     s.write(
-        "heater.duty",
+        "hw.heater.duty",
         Value::Float(0.5),
         Writer::Script("thermostat"),
     )
@@ -219,7 +219,7 @@ fn ownership_rules() {
     assert!(e.to_string().contains("script:thermostat"));
     // API write to a script-owned resource: busy.
     assert!(matches!(
-        s.write("heater.duty", Value::Float(0.1), Writer::Manual(&sess())),
+        s.write("hw.heater.duty", Value::Float(0.1), Writer::Manual(&sess())),
         Err(ControlError::ResourceBusy { ref resource, .. }) if resource == "heater"
     ));
     // The other script's claim is all-or-nothing.
@@ -227,13 +227,13 @@ fn ownership_rules() {
     assert_eq!(s.owner_of("stir"), Some(Owner::None));
     // Release resets raw values, keeps config.
     s.write(
-        "pump1.period",
+        "hw.pump1.period",
         Value::Float(100.0),
         Writer::Script("thermostat"),
     )
     .unwrap();
     s.write(
-        "pump1.rate",
+        "hw.pump1.rate",
         Value::Float(0.5),
         Writer::Script("thermostat"),
     )
@@ -241,9 +241,9 @@ fn ownership_rules() {
     let mut released = s.release_all(&script("thermostat"));
     released.sort();
     assert_eq!(released, ["heater", "pump1"]);
-    assert_eq!(s.get("heater.duty").unwrap(), Value::Float(0.0));
-    assert_eq!(s.get("pump1.rate").unwrap(), Value::Float(0.0));
-    assert_eq!(s.get("pump1.period").unwrap(), Value::Float(100.0));
+    assert_eq!(s.get("hw.heater.duty").unwrap(), Value::Float(0.0));
+    assert_eq!(s.get("hw.pump1.rate").unwrap(), Value::Float(0.0));
+    assert_eq!(s.get("hw.pump1.period").unwrap(), Value::Float(100.0));
     assert_eq!(s.owner_of("heater"), Some(Owner::None));
     // Not a raw namespace.
     assert!(s.claim(&["temp"], &script("x")).is_err());
@@ -252,25 +252,25 @@ fn ownership_rules() {
 #[test]
 fn manual_takes_and_yields() {
     let s = std_store();
-    s.write("heater.duty", Value::Float(0.2), Writer::Manual(&sess()))
+    s.write("hw.heater.duty", Value::Float(0.2), Writer::Manual(&sess()))
         .unwrap();
     assert_eq!(s.owner_of("heater"), Some(Owner::Manual(sess())));
     // Failed validation must not claim.
     assert!(
-        s.write("stir.level", Value::Float(7.0), Writer::Manual(&sess()))
+        s.write("hw.stir.level", Value::Float(7.0), Writer::Manual(&sess()))
             .is_err()
     );
     assert_eq!(s.owner_of("stir"), Some(Owner::None));
     // A script takes over from manual; the value resets to 0.
     s.claim(&["heater"], &script("thermostat")).unwrap();
     assert_eq!(s.owner_of("heater"), Some(script("thermostat")));
-    assert_eq!(s.get("heater.duty").unwrap(), Value::Float(0.0));
+    assert_eq!(s.get("hw.heater.duty").unwrap(), Value::Float(0.0));
     // Manual release.
-    s.write("stir.level", Value::Float(0.5), Writer::Manual(&sess()))
+    s.write("hw.stir.level", Value::Float(0.5), Writer::Manual(&sess()))
         .unwrap();
     assert!(s.release("stir", &Owner::Manual(sess())));
     assert!(!s.release("stir", &Owner::Manual(sess())));
-    assert_eq!(s.get("stir.level").unwrap(), Value::Float(0.0));
+    assert_eq!(s.get("hw.stir.level").unwrap(), Value::Float(0.0));
 }
 
 #[test]
@@ -280,12 +280,12 @@ fn led_v_requires_blue_and_lime() {
     assert!(s.claim(&["led_v", "led_b"], &script("a")).is_err());
     s.claim(&["led_v", "led_b", "led_i"], &script("a")).unwrap();
     assert!(matches!(
-        s.write("led_v.level", Value::Float(0.3), Writer::Manual(&sess())),
+        s.write("hw.led_v.level", Value::Float(0.3), Writer::Manual(&sess())),
         Err(ControlError::ResourceBusy { .. })
     ));
     // Manual writing led_v takes the companions along.
     let s2 = std_store();
-    s2.write("led_v.level", Value::Float(0.3), Writer::Manual(&sess()))
+    s2.write("hw.led_v.level", Value::Float(0.3), Writer::Manual(&sess()))
         .unwrap();
     for ns in ["led_v", "led_b", "led_i"] {
         assert_eq!(s2.owner_of(ns), Some(Owner::Manual(sess())), "{ns}");
@@ -294,7 +294,7 @@ fn led_v_requires_blue_and_lime() {
     let s3 = std_store();
     s3.claim(&["led_i"], &script("a")).unwrap();
     assert!(matches!(
-        s3.write("led_v.level", Value::Float(0.3), Writer::Manual(&sess())),
+        s3.write("hw.led_v.level", Value::Float(0.3), Writer::Manual(&sess())),
         Err(ControlError::ResourceBusy { .. })
     ));
     assert_eq!(s3.owner_of("led_v"), Some(Owner::None));
@@ -373,7 +373,7 @@ fn declare_validation() {
     let s = std_store();
     assert!(
         s.declare(export(
-            "heater.duty",
+            "hw.heater.duty",
             VarType::Float,
             Value::Float(0.0),
             "x"
@@ -414,7 +414,7 @@ fn declare_validation() {
     s.declare(export("a.f", VarType::Float, Value::Int(2), "a"))
         .unwrap();
     assert_eq!(s.get("a.f").unwrap(), Value::Float(2.0));
-    assert!(s.remove_namespace("heater").is_err());
+    assert!(s.remove_namespace("hw").is_err());
     s.remove_namespace("a").unwrap();
     assert!(!s.contains("a.f"));
 }
@@ -423,16 +423,16 @@ fn declare_validation() {
 fn snapshots_are_consistent_and_versioned() {
     let s = std_store();
     let v0 = s.snapshot();
-    s.write("heater.duty", Value::Float(0.5), Writer::Manual(&sess()))
+    s.write("hw.heater.duty", Value::Float(0.5), Writer::Manual(&sess()))
         .unwrap();
     let v1 = s.snapshot();
     assert!(v1.version > v0.version);
     assert_eq!(
-        v0.get("heater.duty"),
+        v0.get("hw.heater.duty"),
         Some(&Value::Float(0.0)),
         "old snapshot unchanged"
     );
-    assert_eq!(v1.get("heater.duty"), Some(&Value::Float(0.5)));
+    assert_eq!(v1.get("hw.heater.duty"), Some(&Value::Float(0.5)));
     let names: Vec<_> = v1.vars.iter().map(|e| e.meta.name.to_string()).collect();
     let mut sorted = names.clone();
     sorted.sort();
@@ -440,20 +440,20 @@ fn snapshots_are_consistent_and_versioned() {
     let e = v1
         .vars
         .iter()
-        .find(|e| e.meta.name.as_str() == "heater.duty")
+        .find(|e| e.meta.name.as_str() == "hw.heater.duty")
         .unwrap();
     assert_eq!(e.meta.owner, Owner::Manual(sess()));
     assert!(e.updated.is_some());
     assert!(
         v0.vars
             .iter()
-            .find(|e| e.meta.name.as_str() == "heater.duty")
+            .find(|e| e.meta.name.as_str() == "hw.heater.duty")
             .unwrap()
             .updated
             .is_none()
     );
-    assert_eq!(s.get_many(&["heater.duty", "stir.level"]).unwrap().len(), 2);
-    assert!(s.get_many(&["heater.duty", "nope.x"]).is_err());
+    assert_eq!(s.get_many(&["hw.heater.duty", "hw.stir.level"]).unwrap().len(), 2);
+    assert!(s.get_many(&["hw.heater.duty", "nope.x"]).is_err());
 }
 
 #[test]
@@ -484,7 +484,7 @@ fn concurrent_readers_and_writers() {
         std::thread::spawn(move || {
             for i in 0..2000 {
                 s.write("t.a", Value::Int(i), Writer::Script("t")).unwrap();
-                s.write("heater.duty", Value::Float((i % 2) as f64), Writer::Manual(&sess()))
+                s.write("hw.heater.duty", Value::Float((i % 2) as f64), Writer::Manual(&sess()))
                     .ok();
             }
         })
@@ -513,14 +513,14 @@ fn change_hooks() {
         // Hooks run outside the lock, so they may read the store.
         let _ = s2.snapshot();
     }));
-    s.write("heater.duty", Value::Float(0.5), Writer::Manual(&sess()))
+    s.write("hw.heater.duty", Value::Float(0.5), Writer::Manual(&sess()))
         .unwrap(); // owner + value
     assert_eq!(
         (values.load(Ordering::SeqCst), owners.load(Ordering::SeqCst)),
         (1, 1)
     );
     assert!(
-        s.write("heater.duty", Value::Float(5.0), Writer::Manual(&sess()))
+        s.write("hw.heater.duty", Value::Float(5.0), Writer::Manual(&sess()))
             .is_err()
     ); // rejected: no event
     assert_eq!(values.load(Ordering::SeqCst), 1);
@@ -534,21 +534,21 @@ fn change_hooks() {
 #[test]
 fn persist_and_restore() {
     let s = std_store();
-    s.write("od.cal_b", Value::Float(50000.0), Writer::Api)
+    s.write("hw.od.cal_b", Value::Float(50000.0), Writer::Api)
         .unwrap();
-    s.write("pump2.period", Value::Float(120.0), Writer::Manual(&sess()))
+    s.write("hw.pump2.period", Value::Float(120.0), Writer::Manual(&sess()))
         .unwrap();
     let p = s.persisted_values();
-    assert_eq!(p[&VarName::new("od.cal_b").unwrap()], Value::Float(50000.0));
-    assert!(!p.contains_key(&VarName::new("temp.ir").unwrap()));
+    assert_eq!(p[&VarName::new("hw.od.cal_b").unwrap()], Value::Float(50000.0));
+    assert!(!p.contains_key(&VarName::new("hw.temp.ir").unwrap()));
     let t = std_store();
     let mut p2 = p.clone();
     p2.insert(VarName::new("gone.var").unwrap(), Value::Int(1));
-    p2.insert(VarName::new("od.cal_a").unwrap(), Value::from("bad"));
+    p2.insert(VarName::new("hw.od.cal_a").unwrap(), Value::from("bad"));
     let skipped = t.restore(&p2);
     assert_eq!(skipped.len(), 2);
-    assert_eq!(t.get("od.cal_b").unwrap(), Value::Float(50000.0));
-    assert_eq!(t.get("pump2.period").unwrap(), Value::Float(120.0));
+    assert_eq!(t.get("hw.od.cal_b").unwrap(), Value::Float(50000.0));
+    assert_eq!(t.get("hw.pump2.period").unwrap(), Value::Float(120.0));
 }
 
 /// Choices are enforced on every write; errors read as sentences (docs/controlscripts.md, "Checked writes").
@@ -608,8 +608,8 @@ fn choices_and_readable_messages() {
     .unwrap();
     let e = s.write("cycle.floor", Value::Float(-1.0), Writer::Api).unwrap_err();
     assert_eq!(e.to_string(), "cycle.floor must be at least 0");
-    let e = s.write("heater.duty", Value::Float(3.0), Writer::Runtime).unwrap_err();
-    assert_eq!(e.to_string(), "heater.duty must be between 0 and 1");
-    let e = s.write("heater.duty", Value::Bool(true), Writer::Runtime).unwrap_err();
-    assert_eq!(e.to_string(), "heater.duty must be a number, not true or false");
+    let e = s.write("hw.heater.duty", Value::Float(3.0), Writer::Runtime).unwrap_err();
+    assert_eq!(e.to_string(), "hw.heater.duty must be between 0 and 1");
+    let e = s.write("hw.heater.duty", Value::Bool(true), Writer::Runtime).unwrap_err();
+    assert_eq!(e.to_string(), "hw.heater.duty must be a number, not true or false");
 }

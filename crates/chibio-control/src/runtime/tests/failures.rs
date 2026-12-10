@@ -3,7 +3,7 @@
 use super::*;
 
 const STEADY: &str = r#"own(["stir"]); on(every(10.0), "run"); state.n = 0;
-fn run(ev) { state.n += 1; stir.level = 0.5; }"#;
+fn run(ev) { state.n += 1; hw.stir.level = 0.5; }"#;
 
 /// The script is still active, still owns `ns` and is healthy; its last run
 /// failed with a message containing `want`.
@@ -20,7 +20,7 @@ fn assert_last_run_failed_but_active(h: &H, script: &str, ns: &str, want: &str) 
 fn runaway_script_keeps_running_others_carry_on() {
     let h = harness();
     h.run(&[
-        ("bad", r#"own(["heater"]); on(every(10.0), "run"); fn run(ev) { heater.duty = 0.5; loop {} }"#),
+        ("bad", r#"own(["heater"]); on(every(10.0), "run"); fn run(ev) { hw.heater.duty = 0.5; loop {} }"#),
         ("good", STEADY),
     ]);
     assert!(h.errors("bad")[0].contains("too many operations"), "{:?}", h.errors("bad"));
@@ -28,7 +28,7 @@ fn runaway_script_keeps_running_others_carry_on() {
     // Six runs, all failed: no permanent failure, no release, no reset.
     assert_eq!(h.errors("bad").len(), 6);
     assert_last_run_failed_but_active(&h, "bad", "heater", "too many operations");
-    assert_eq!(h.f("heater.duty"), 0.0); // the failed runs' writes were discarded
+    assert_eq!(h.f("hw.heater.duty"), 0.0); // the failed runs' writes were discarded
     assert!(!h.status("bad").timers.is_empty());
     assert_eq!(h.state("good")["n"], 6);
     assert!(h.healthy("good"));
@@ -40,7 +40,7 @@ fn hung_handler_is_terminated_at_its_deadline_and_runs_again() {
     let h = harness();
     h.run(&[
         ("hung", r#"own(["heater"]); on(every(30.0), "run"); state.x = 0;
-                    fn run(ev) { heater.duty = 0.2; state.x = 1; test_block(3600.0); }"#),
+                    fn run(ev) { hw.heater.duty = 0.2; state.x = 1; test_block(3600.0); }"#),
         ("good", STEADY),
     ]);
     h.adv(29.0);
@@ -65,7 +65,7 @@ fn handler_deadlines_are_suspended_while_paused() {
     h.run(&[(
         "hung",
         r#"own(["heater"]); on(every(30.0), "run"); state.x = 0;
-           fn run(ev) { heater.duty = 0.2; state.x = 1; test_block(3600.0); }"#,
+           fn run(ev) { hw.heater.duty = 0.2; state.x = 1; test_block(3600.0); }"#,
     )]);
     h.adv(10.0);
     h.host.pause();
@@ -99,7 +99,7 @@ fn failing_script_stays_active_and_recovers_with_its_next_good_run() {
     let h = harness();
     h.run(&[
         ("f", r#"own(["pump1"]); option("fail", #{ default: true }); on(every(10.0), "run");
-                 fn run(ev) { pump1.rate = 0.1; if f.fail { throw "boom"; } }"#),
+                 fn run(ev) { hw.pump1.rate = 0.1; if f.fail { throw "boom"; } }"#),
         ("good", STEADY),
     ]);
     h.adv(50.0);
@@ -125,7 +125,7 @@ fn failing_script_stays_active_and_recovers_with_its_next_good_run() {
     h.set_api("f.fail", false);
     h.adv(10.0);
     assert!(!h.failed("f"), "{:?}", h.status("f").last_error);
-    assert_eq!(h.f("pump1.rate"), 0.1);
+    assert_eq!(h.f("hw.pump1.rate"), 0.1);
 }
 
 #[test]
@@ -144,7 +144,7 @@ fn stop_interrupts_sleep_and_discards_uncommitted_state() {
     h.run(&[(
         "s",
         r#"own(["heater"]); on(every(100.0), "run"); state.n = 0;
-           fn run(ev) { state.n += 1; heater.duty = 0.3; if state.n > 0 { test_block(50.0); } }"#,
+           fn run(ev) { state.n += 1; hw.heater.duty = 0.3; if state.n > 0 { test_block(50.0); } }"#,
     )]);
     h.adv(10.0);
     assert_eq!(h.state("s")["n"], 0); // still in the handler
@@ -152,7 +152,7 @@ fn stop_interrupts_sleep_and_discards_uncommitted_state() {
     assert_eq!(h.status("s").state, ScriptState::Loaded);
     assert_eq!(h.state("s")["n"], 0);
     assert_eq!(h.store.owner_of("heater"), Some(Owner::None));
-    assert_eq!(h.f("heater.duty"), 0.0);
+    assert_eq!(h.f("hw.heater.duty"), 0.0);
     assert!(h.errors("s").is_empty()); // a stop is not a failure
     assert_eq!(h.now(), 10.0);
 }
@@ -232,7 +232,7 @@ fn wedged_native_call_is_reported_then_the_process_restarts() {
     );
     host.load(&[(
         "w".into(),
-        r#"own(["heater"]); on(every(1.0), "run"); fn run(ev) { heater.duty = 0.1; measure_od_raw(1); }"#.into(),
+        r#"own(["heater"]); on(every(1.0), "run"); fn run(ev) { hw.heater.duty = 0.1; measure_od_raw(1); }"#.into(),
     )])
     .unwrap();
     host.start(StartOptions::default()).unwrap();

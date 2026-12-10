@@ -61,7 +61,7 @@ fn std_set(name: &str) -> Scenario {
         .od(0.6)
         .watchdog_power_model(true)
         .active(&["cycle"])
-        .bound("pump1.rate", 0.0, 0.02)
+        .bound("hw.pump1.rate", 0.0, 0.02)
         .check_config(CheckConfig {
             recovery_window_s: 480.0,
             ..CheckConfig::default()
@@ -493,8 +493,8 @@ scenarios! {
     s5_spectrum_fails_3_min => recovers(
         faulty("s5-spectrum-3min", spectrum_fail(), 3.0)
             .during(mins(AT + 0.5)..after_fault(3.0), never(event("cycle.measured")))
-            .at(mins(AT), expect_within(secs(90.0), var_eq("pump1.rate", 0.0)))
-            .during(mins(AT) + secs(90.0)..after_fault(3.0), always(var_eq("pump1.rate", 0.0)))
+            .at(mins(AT), expect_within(secs(90.0), var_eq("hw.pump1.rate", 0.0)))
+            .during(mins(AT) + secs(90.0)..after_fault(3.0), always(var_eq("hw.pump1.rate", 0.0)))
             .allow(log_errors("measurement failed")),
         3.0);
 
@@ -524,7 +524,7 @@ scenarios! {
     s6_spectrum_dark_gives_od_zero_and_no_dilution => recovers(
         faulty("s6-dark", Fault::spectrum_dark(), 3.0)
             .at(mins(AT), expect_within(mins(2.0), var_le("cycle.od", 0.01)))
-            .during(mins(AT) + mins(2.0)..after_fault(3.0), always(var_eq("pump1.rate", 0.0)))
+            .during(mins(AT) + mins(2.0)..after_fault(3.0), always(var_eq("hw.pump1.rate", 0.0)))
             .at(mins(AT), always(no_script_failed())),
         3.0);
 
@@ -683,8 +683,8 @@ fn trace() -> Cond {
                     "t={t:.0} heat={heat:.2} run={run} hal={st} cycles={} od={} p1={} p2={} temp={:.2} pumps={}",
                     v("cycle.cycles"),
                     v("cycle.od"),
-                    v("pump1.rate"),
-                    v("pump2.rate"),
+                    v("hw.pump1.rate"),
+                    v("hw.pump2.rate"),
                     o.truth.as_ref().map(|t| t.temp_c).unwrap_or(0.0),
                     pumps.join("/")
                 );

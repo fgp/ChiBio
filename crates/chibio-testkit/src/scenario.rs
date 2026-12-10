@@ -524,7 +524,7 @@ pub enum Scripts {
 }
 
 /// Extra range for an exported variable on top of its declared one (V8), e.g.
-/// `pump1.rate` in `[0, 0.02]` in turbidostat mode.
+/// `hw.pump1.rate` in `[0, 0.02]` in turbidostat mode.
 #[derive(Clone, Debug)]
 pub struct Bound {
     pub name: String,

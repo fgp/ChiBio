@@ -73,7 +73,7 @@ fn clean_shutdown_resumes_and_reapplies_outputs() {
     let c = rig.coordinator();
     rig.start(&c, &[("thermostat", THERMOSTAT), ("probe", PROBE)]);
     rig.run_for(300.0);
-    let duty = c.store().get_f64("heater.duty").unwrap();
+    let duty = c.store().get_f64("hw.heater.duty").unwrap();
     assert!(duty > 0.0);
     let n_before = c.store().get("probe.n").unwrap();
     let seq_before = all_records(&c).last().unwrap().seq;
@@ -87,8 +87,8 @@ fn clean_shutdown_resumes_and_reapplies_outputs() {
     // Nothing lost: everything before the shutdown was flushed.
     assert!(recs.last().unwrap().seq >= seq_before);
     // The desired output came back before any handler ran again.
-    let restored = c.store().get_f64("heater.duty").unwrap();
-    assert!(restored > 0.0, "heater.duty restored: {restored}");
+    let restored = c.store().get_f64("hw.heater.duty").unwrap();
+    assert!(restored > 0.0, "hw.heater.duty restored: {restored}");
     assert_eq!(
         c.script_state("probe").unwrap()["n"].as_i64(),
         n_before.as_f64().map(|x| x as i64)

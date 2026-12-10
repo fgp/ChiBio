@@ -239,7 +239,7 @@ fn ownership_conflicts_at_activation() {
     c.activate_script("b").unwrap();
     // The manual owner yields to a script.
     rig.drive(|| c.deactivate_script("b").unwrap());
-    let stir = chibio_api::vars::VarName::new("stir.level").unwrap();
+    let stir = chibio_api::vars::VarName::new("hw.stir.level").unwrap();
     c.manual_set(&sess(), &stir, Value::Float(0.1)).unwrap();
     assert_eq!(c.store().owner_of("stir"), Some(chibio_api::vars::Owner::Manual(sess())));
     c.activate_script("s").unwrap();

@@ -14,7 +14,7 @@
 //   `handle_settled`: 1. OD = the mean of the ODs of 4 laser readings, as
 //                 legacy (`measure_od_readings(4)`; `od_from_raw` per
 //                 reading: the experiment's `od_calibration.zero` and
-//                 `od.cal_a` / `od.cal_b`),
+//                 `hw.od.cal_a` / `hw.od.cal_b`),
 //                 temperatures, FP1..FP3 for the enabled ones
 //              2. regulation (mode turbidostat / chemostat): pump1 / pump2
 //                 rates
@@ -370,7 +370,7 @@ fn measure_fps() {
 }
 
 fn restore_stir() {
-    if cycle.stir_on { stir.level = cycle.stir_level; } else { stir.level = 0.0; }
+    if cycle.stir_on { hw.stir.level = cycle.stir_level; } else { hw.stir.level = 0.0; }
 }
 
 // Regulation step of one cycle (legacy RegulateOD): applies the script's
@@ -480,8 +480,8 @@ fn od_from_raw(i) {
 // `od` is the device namespace here (no local of that name in this function).
 fn od_of_readings(readings) {
     let zero = od_calibration.zero;
-    let a = od.cal_a;
-    let b = od.cal_b;
+    let a = hw.od.cal_a;
+    let b = hw.od.cal_b;
     let sum = 0.0;
     for r in readings {
         sum += od_from_raw(#{ raw: r, zero: zero, a: a, b: b });
@@ -490,7 +490,7 @@ fn od_of_readings(readings) {
 }
 
 fn start_cycle(t) {
-    stir.level = 0.0;
+    hw.stir.level = 0.0;
     state.started = persist.cycles + 1;        // this cycle's number (legacy: incremented first)
     state.ev_dt = 0.0;
     if state.start_t >= 0.0 { state.ev_dt = t - state.start_t; }
@@ -511,11 +511,11 @@ fn handle_settled(ev) {
     let od = 0.0;
     try {
         od = od_of_readings(measure_od_readings(4));
-        read_temperatures();   // refreshes temp.* (recorded with every sample)
+        read_temperatures();   // refreshes hw.temp.* (recorded with every sample)
         measure_fps();
     } catch (e) {
         log_error("cycle " + n + ": measurement failed, pump1 stopped: " + e);
-        pump1.rate = 0.0;
+        hw.pump1.rate = 0.0;
         restore_stir();
         state.cycle_ended = 0.0;
         return;
@@ -532,8 +532,8 @@ fn handle_settled(ev) {
     } else if mode != "off" {
         log_warn("cycle.mode must be turbidostat, chemostat or off; treated as off");
     }
-    pump1.rate = p1;                         // slow PWM, continuous (legacy)
-    pump2.rate = 0.0;                        // pump2: one timed run per cycle
+    hw.pump1.rate = p1;                         // slow PWM, continuous (legacy)
+    hw.pump2.rate = 0.0;                        // pump2: one timed run per cycle
     persist.p1_hist.push(p1);
     if persist.p1_hist.len() > 10 { persist.p1_hist.remove(0); }
 
@@ -545,7 +545,7 @@ fn handle_settled(ev) {
 
     emit("measured");                        // light, custom programs
     // Pump out (no stirring meanwhile); the HAL reports the end.
-    let t2 = pump2.period * p2.abs();
+    let t2 = hw.pump2.period * p2.abs();
     if t2 > 0.0 {
         let dir = 1;
         if p2 < 0.0 { dir = -1; }

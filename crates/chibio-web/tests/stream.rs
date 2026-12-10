@@ -29,13 +29,13 @@ async fn snapshot_then_deltas() {
     let t0 = snap["tick"].as_u64().unwrap();
 
     // A changed value arrives as a `values` delta with only that variable.
-    s.a.set_value("temp.ir", Value::Float(37.5), 1_796_743_900_000);
+    s.a.set_value("hw.temp.ir", Value::Float(37.5), 1_796_743_900_000);
     let d = c.next_named("values", WAIT).await;
     assert_eq!(d["device"], A);
     assert!(d["tick"].as_u64().unwrap() > t0);
     let vals = d["values"].as_object().unwrap();
     assert_eq!(vals.len(), 1, "{vals:?}");
-    assert_eq!(vals["temp.ir"]["value"], 37.5);
+    assert_eq!(vals["hw.temp.ir"]["value"], 37.5);
 
     // New values arrive once, in order, as variable updates.
     s.a.st.lock().unwrap().rec_last = 8;
@@ -122,14 +122,14 @@ async fn poller_stops_without_subscribers_and_restarts() {
     assert_eq!(s.a.st.lock().unwrap().status_calls, calls, "no polling without subscribers");
 
     // A new client gets fresh state.
-    s.a.set_value("temp.ir", Value::Float(33.0), 1_796_743_900_000);
+    s.a.set_value("hw.temp.ir", Value::Float(33.0), 1_796_743_900_000);
     let mut c = Sse::open(&s, "/api/v2/stream").await;
     let snap = c.next_named("snapshot", WAIT).await;
     let ir = snap["reactors"][A]["vars"]["vars"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|v| v["meta"]["name"] == "temp.ir")
+        .find(|v| v["meta"]["name"] == "hw.temp.ir")
         .unwrap()["value"]
         .clone();
     assert_eq!(ir, 33.0);
@@ -150,7 +150,7 @@ async fn reactor_process_down_is_reported_and_gone_reactors_announced() {
     assert!(d["status"].is_null());
     assert_eq!(d["status_error"]["kind"], "unavailable");
     // The other reactor keeps working.
-    s.a.set_value("temp.ir", Value::Float(31.0), 1_796_743_900_000);
+    s.a.set_value("hw.temp.ir", Value::Float(31.0), 1_796_743_900_000);
     assert_eq!(c.next_named("values", WAIT).await["device"], A);
 
     s.sup.st.lock().unwrap().entries.remove(1);
@@ -196,13 +196,13 @@ async fn manual_session_per_connection() {
     let url = |n: &str| format!("/api/v2/reactors/{A}/manual/{n}");
 
     // A free raw resource; Int coerces to Float; the session owns it.
-    let (st, r) = s.put(&url("led_a.level"), serde_json::json!({"session": c.session, "value": 1})).await;
+    let (st, r) = s.put(&url("hw.led_a.level"), serde_json::json!({"session": c.session, "value": 1})).await;
     assert_eq!(st, StatusCode::OK, "{r}");
-    assert_eq!(r, serde_json::json!({"name": "led_a.level", "value": 1.0}));
-    assert_eq!(s.a.owner("led_a.level").to_string(), format!("manual:{}", c.session));
+    assert_eq!(r, serde_json::json!({"name": "hw.led_a.level", "value": 1.0}));
+    assert_eq!(s.a.owner("hw.led_a.level").to_string(), format!("manual:{}", c.session));
 
     // A script's resource: "controlled by script:cycle"; a non-raw variable: invalid.
-    let (st, e) = s.put(&url("stir.level"), serde_json::json!({"session": c.session, "value": 0.5})).await;
+    let (st, e) = s.put(&url("hw.stir.level"), serde_json::json!({"session": c.session, "value": 0.5})).await;
     assert_eq!((st, e["error"]["owner"].as_str().unwrap()), (StatusCode::CONFLICT, "script:cycle"));
     let (st, _) = s.put(&url("thermostat.target"), serde_json::json!({"session": c.session, "value": 30})).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
@@ -210,7 +210,7 @@ async fn manual_session_per_connection() {
     // Another connection's session cannot take it.
     let other = Sse::open(&s, "/api/v2/stream").await;
     assert_ne!(other.session, c.session);
-    let (st, e) = s.put(&url("led_a.level"), serde_json::json!({"session": other.session, "value": 0.5})).await;
+    let (st, e) = s.put(&url("hw.led_a.level"), serde_json::json!({"session": other.session, "value": 0.5})).await;
     assert_eq!(st, StatusCode::CONFLICT, "{e}");
     drop(other);
 
@@ -231,7 +231,7 @@ async fn manual_session_per_connection() {
     // Release (with the session).
     let (st, _) = s.post(&format!("/api/v2/reactors/{A}/release/led_a"), Some(serde_json::json!({"session": c.session}))).await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(s.a.owner("led_a.level").to_string(), "none");
+    assert_eq!(s.a.owner("hw.led_a.level").to_string(), "none");
 
     // Closed: no more renewals, and the session can no longer write.
     let session = c.session.clone();
@@ -240,7 +240,7 @@ async fn manual_session_per_connection() {
     let n = s.a.log().iter().filter(|l| **l == ka).count();
     tokio::time::sleep(Duration::from_millis(3500)).await;
     assert_eq!(s.a.log().iter().filter(|l| **l == ka).count(), n, "renewed after the connection closed");
-    let (st, _) = s.put(&url("led_a.level"), serde_json::json!({"session": session, "value": 1})).await;
+    let (st, _) = s.put(&url("hw.led_a.level"), serde_json::json!({"session": session, "value": 1})).await;
     assert_eq!(st, StatusCode::CONFLICT);
     assert_eq!(s.state.sessions.len(), 0);
 }

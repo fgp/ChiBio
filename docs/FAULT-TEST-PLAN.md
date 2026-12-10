@@ -45,14 +45,14 @@ listed for completeness of the matrix.
 
 | # | Case | Expected | Observe |
 |---|---|---|---|
-| TH1 | target at range edges: 0, min, cap (50), cap + 0.5, NaN [new] | write above the cap or NaN rejected `OutOfRange` by the store, old value kept; target 0 or below ambient: duty 0 for good, `thermalized` false, no error | `set` result; `heater.duty`; sim HEAT level |
+| TH1 | target at range edges: 0, min, cap (50), cap + 0.5, NaN [new] | write above the cap or NaN rejected `OutOfRange` by the store, old value kept; target 0 or below ambient: duty 0 for good, `thermalized` false, no error | `set` result; `hw.heater.duty`; sim HEAT level |
 | TH2 | set-point jump > 2 °C and ≤ 2 °C, up and down, repeatedly within one period [new] | > 2: integral reset to 0 on the next run (legacy L878); ≤ 2: integral kept and clamped [0, 1]; `thermalized` false until held 300 s again | `script-state thermostat` (`integral`, `last_target`); vectors already cover single jumps |
-| TH3 | IR read fails / glitch (> 100 °C) for 1, 3, 51 runs, then recovers (exists) | blind: duty = integral − 0.02 per run, 0 after ≤ 50 runs; one warning at start and one at 0; normal PI on recovery | `heater.duty` trajectory; log records |
-| TH4 | IR implausible but < 100: stuck value; fixed −40, 0, 60; ±1 °C noise (M0's real sensor, openissues); slow drift [new] | legacy regulates on what it reads (no plausibility filter), so does the script. Stuck below target: integral winds to 1 → full heat until the HAL interlock; **the true temperature must stay ≤ cut-off + overshoot** only if the HAL sees good reads above cut-off, which a stuck sensor never gives. Record the true-temperature trajectory: this is the main undefended thermal case (see §9 W1) | sim true temperature vs `temp.ir`; `heater_lock` |
-| TH5 | external thermometer (one on the control board, for all reactors) 0 / negative / failing / reading 40 °C (openissues) while pump1 runs [new] | `temp.external ≤ 0`: MPC term 0 (legacy L858); failing: last value kept by the sampler, MPC uses it; MPC never makes duty leave [0, 1] | `heater.duty`, with `pump1.rate` 0.02 and 1.0 (chemostat) |
-| TH6 | **every** sensor fails, or the HAL answers `Unavailable` / `Timeout` / `Faulted` to `read_temperatures()` [new] | a blind run, as TH3: the script catches the error, the duty decays, regulation resumes as soon as the reads return (test `th6_an_outage_of_the_whole_call_is_a_blind_run`) | `heater.duty`; log records |
-| TH7 | deactivate while heating; activate while hot (IR > target); deactivate/activate faster than one period [new] | deactivation: HEAT 0 at once (owner released), `heater.duty` 0; re-activation: first run resets the integral only if `last_target` differs by > 2 (it is persisted), so a quick off/on continues with the old integral | sim HEAT level within one safety tick |
-| TH8 | over-temperature trip while the script is healthy (ambient pushed up in the sim; `heater_cutoff_c` 36) [new at script level] | HAL locks the heater; the script's `heater.duty` write fails in the adapter, script stays healthy, `heater_locked` event; after the lock clears (< 34 °C) heating resumes without user action | `heater_locked` record; `ReactorInfo::heater_lock`; duty after clearing |
+| TH3 | IR read fails / glitch (> 100 °C) for 1, 3, 51 runs, then recovers (exists) | blind: duty = integral − 0.02 per run, 0 after ≤ 50 runs; one warning at start and one at 0; normal PI on recovery | `hw.heater.duty` trajectory; log records |
+| TH4 | IR implausible but < 100: stuck value; fixed −40, 0, 60; ±1 °C noise (M0's real sensor, openissues); slow drift [new] | legacy regulates on what it reads (no plausibility filter), so does the script. Stuck below target: integral winds to 1 → full heat until the HAL interlock; **the true temperature must stay ≤ cut-off + overshoot** only if the HAL sees good reads above cut-off, which a stuck sensor never gives. Record the true-temperature trajectory: this is the main undefended thermal case (see §9 W1) | sim true temperature vs `hw.temp.ir`; `heater_lock` |
+| TH5 | external thermometer (one on the control board, for all reactors) 0 / negative / failing / reading 40 °C (openissues) while pump1 runs [new] | `hw.temp.external ≤ 0`: MPC term 0 (legacy L858); failing: last value kept by the sampler, MPC uses it; MPC never makes duty leave [0, 1] | `hw.heater.duty`, with `hw.pump1.rate` 0.02 and 1.0 (chemostat) |
+| TH6 | **every** sensor fails, or the HAL answers `Unavailable` / `Timeout` / `Faulted` to `read_temperatures()` [new] | a blind run, as TH3: the script catches the error, the duty decays, regulation resumes as soon as the reads return (test `th6_an_outage_of_the_whole_call_is_a_blind_run`) | `hw.heater.duty`; log records |
+| TH7 | deactivate while heating; activate while hot (IR > target); deactivate/activate faster than one period [new] | deactivation: HEAT 0 at once (owner released), `hw.heater.duty` 0; re-activation: first run resets the integral only if `last_target` differs by > 2 (it is persisted), so a quick off/on continues with the old integral | sim HEAT level within one safety tick |
+| TH8 | over-temperature trip while the script is healthy (ambient pushed up in the sim; `heater_cutoff_c` 36) [new at script level] | HAL locks the heater; the script's `hw.heater.duty` write fails in the adapter, script stays healthy, `heater_locked` event; after the lock clears (< 34 °C) heating resumes without user action | `heater_locked` record; `ReactorInfo::heater_lock`; duty after clearing |
 | TH9 | reactor restart / kill −9 / clean stop, mid-heating and during a blind phase; resume after 10 s, 10 min, 2 h, with a trusted and an unconfirmed clock [new] | integral and `last_target` restored from the checkpoint; `state.*` (faults, smoothing, hold) reset → `thermalized` false for ≥ 300 s; first run after a long gap regulates on a fresh reading (no jump from stale state); heater off during the downtime (TTL ≤ 30 s) | checkpoint (`chibioctl checkpoint`), `resume` event, HEAT ground truth during the gap |
 | TH10 | manual session takes `heater` while the thermostat is active, then releases / expires [new] | defined by the ownership rules (script owns → manual `set` refused, or take-over ends the script's hold): assert whichever controlscripts.md specifies, and that after release exactly one owner drives HEAT and the script's next run re-applies its duty | `owner` of `heater`, `manual_released`, HEAT level |
 | TH11 | `all-off`, experiment end, device `Faulted`/`Absent` → pause → resume [partly exists] | HEAT 0 at once; after `all-off` the script stays active and re-applies on its next run (or is deactivated: assert the documented behaviour); paused run: no handler runs, deadlines suspended | HEAT level; `device_unavailable` / `device_ready` |
@@ -65,8 +65,8 @@ listed for completeness of the matrix.
 | OC2 | temperature leaves the tolerance between tick and sample, and mid-window [new] | back to `waiting_temperature`, window cleared, `readings` 0 | exports |
 | OC3 | option edges: `n_min` 3 / 200, `interval_s` 6 (= settle 5 + measure), `rel_tol` 1e-5 / 0.5, `stir_level` 0, `true_od` 0 / 10; options changed mid-window (n_min lowered below the current window) [new] | never settles at 1e-5 with noise (message says "too noisy"); window trimmed to the new `n_min`; interval 6: no overlap of two samples (`state.busy`) | `message`, `readings`, timing of `ReadSpectrum` |
 | OC4 | measurement fails once / for ever (spectrum `Fail`), saturated (65535), stuck constant, garbage, raw 0 (laser dead) [new] | failure: logged (`log_error`), stirrer restored, retried at the next interval, script stays healthy (caught); saturated/stuck: settles on a wrong zero silently unless > 100000 (legacy accepted any value incl. 0 — rewrite refuses `zero ≤ 0`); raw 0: "no light reaches the sensor", never settles | `message`, `zero`, records |
-| OC5 | implausible zero (exists), `od.cal_a ≤ 0` and `cal_b ≤ 0` [new] | no solution → message, warn once, keeps measuring | `message` |
-| OC6 | deactivate between `stir 0` and the sample (5 s settle) [new] | stirrer goes to its safe value (0) — released; pending `after` cancelled; re-activation starts with a clean window (`state.busy` must not stay true: `state` is reset on activation? assert) | `stir.level`, sim STIR, second activation completes |
+| OC5 | implausible zero (exists), `hw.od.cal_a ≤ 0` and `cal_b ≤ 0` [new] | no solution → message, warn once, keeps measuring | `message` |
+| OC6 | deactivate between `stir 0` and the sample (5 s settle) [new] | stirrer goes to its safe value (0) — released; pending `after` cancelled; re-activation starts with a clean window (`state.busy` must not stay true: `state` is reset on activation? assert) | `hw.stir.level`, sim STIR, second activation completes |
 | OC7 | restart / kill −9 mid-window and between settle and sample [new] | `persist.zero/calibrated` survive; window (`state`) is committed state → continues or restarts cleanly; a pending `after(5)` persists (restore.rs) and must not fire on a stale `busy` | completes after resume; no double sample |
 | OC8 | re-calibration while `cycle` is active (both own `stir`) [new] | activation refused with an ownership conflict (assert the message), cycle undisturbed | activation result |
 | OC9 | new experiment [exists partly] | starts uncalibrated; `cycle` activation refused | `calibrated` false |
@@ -80,7 +80,7 @@ listed for completeness of the matrix.
 | CY1 | activation without calibration (exists); with `od_calibration` not in the run [new] | refused with the calibration message / the `needs` error | activation error |
 | CY2 | deactivate in each phase: settling (stir off), measuring, between `measured` and pump-out end, during pump2's run, between `pumpout_done` and `pumped_out` [new] | pumps stop at once (HAL stops a released pump), stirrer to safe value; no `measured`/`pumped_out` for the aborted cycle; re-activation: `cycles` continues (legacy un-counts a cycle stopped during settling, L2165), first cycle has unknown `dt` → pump1 0 | sim `pump_drive`, events, `cycle.cycles` |
 | CY3 | restart / kill −9 / pause (device Faulted) in each phase of CY2 [one exists] | cycle restarts after `cycle_ended` at the latest (lost pump2 completion); no second pump-out for the same cycle; pump1 slow-PWM not left on; gap > 3 periods or unreliable `dt` → pump1 0 for one cycle, integrators untouched, growth estimator skipped | per-cycle records; total pump2 on-time per cycle ≤ planned + 1 s (ground truth) |
-| CY4 | measurement fails: OD spectrum fails once / N cycles / for ever; FP fails but OD works; temperatures fail [new] | caught: stirrer restored, pump1 0, error logged, no `measured`, next cycle on time; pump2 not run for that cycle (legacy would have crashed the thread and left pumps at their last rate, fault 34) | `pump1.rate`, records, sim pumps |
+| CY4 | measurement fails: OD spectrum fails once / N cycles / for ever; FP fails but OD works; temperatures fail [new] | caught: stirrer restored, pump1 0, error logged, no `measured`, next cycle on time; pump2 not run for that cycle (legacy would have crashed the thread and left pumps at their last rate, fault 34) | `hw.pump1.rate`, records, sim pumps |
 | CY5 | cycle longer than the period: chemostat with a long pump-out (exists), slow bus (`set_slow`), `min_mix_s` > period [new] | next cycle delayed, not overlapped; one warning; `dt` = start-to-start | cycle start times |
 | CY6 | `stir_on` false / toggled mid-cycle; `stir_level` 0, 1.0, changed mid-cycle [new] | stirrer stays off in all phases when off; a level change applies without spin-up (documented deviation); always 0 during settle + measure | sim STIR level sampled at `ReadSpectrum` |
 
@@ -88,7 +88,7 @@ listed for completeness of the matrix.
 
 | # | Case | Expected | Observe |
 |---|---|---|---|
-| CY7 | raw ≤ 0.001 (laser dead / stuck 0) [new] | OD 0 (legacy L1880: prints, OD 0) → turbidostat sees OD below target → pump1 0: safe direction | `cycle.od`, `pump1.rate` |
+| CY7 | raw ≤ 0.001 (laser dead / stuck 0) [new] | OD 0 (legacy L1880: prints, OD 0) → turbidostat sees OD below target → pump1 0: safe direction | `cycle.od`, `hw.pump1.rate` |
 | CY8 | raw above the zero (blank drift) → negative OD (min ≈ −3.7) [new] | legacy: `log(target/OD)` caught → growth 0; pump1 from the integrals only, clamped ≥ 0 | vector replay with negative OD |
 | CY9 | saturated (65535), garbage per reading, one outlier in 4 readings, stuck constant [new] | plain mean of 4 ODs (legacy: no outlier rejection); garbage OD jump > 0.04 → spike guard, pump1 0 that cycle (legacy L2025); stuck: constant OD, pumps steady | `cycle.od`, pump rates |
 | CY10 | OD beyond the calibrated range: true OD 3–10, and `zero` far off | finite values, pump1 clamped to 0.02, pump2 = 4·p1 + 0.07; no NaN ever written to an export (store rejects NaN: would be a script error) | exports finite; no `script_error` |
@@ -457,7 +457,7 @@ At a 30 °C target the regulated duty is small near the set-point (≈ 0.1 on
 the device) and at most 1.0 during warm-up, which the legacy thermostat
 holds for minutes anyway. To keep the exposure at the low end, the runner
 attaches in H1 only when: last good IR read < 2 s old and
-≤ target + 1 °C, no heater lock, and (for bursts > 2 s) `heater.duty ≤ 0.5`.
+≤ target + 1 °C, no heater lock, and (for bursts > 2 s) `hw.heater.duty ≤ 0.5`.
 After each attachment: `strace` gone, HAL healthy (or recovering as the
 scenario expects), HEAT at the script's duty or 0.
 
@@ -583,7 +583,7 @@ processes:
 Scenario::new("cy4-od-fails-3-cycles")
     .scripts(STD).calibrated().od(0.3).set("thermostat.target", 30.0)
     .at(mins(10), inject(dev, Spectrum(Fail(Bus)), for_(mins(3))))
-    .at(mins(10), expect_within(secs(70), var_eq("pump1.rate", 0.0)))
+    .at(mins(10), expect_within(secs(70), var_eq("hw.pump1.rate", 0.0)))
     .during(mins(10)..mins(13), never(event("cycle.measured")))
     .at(mins(15), expect_within(mins(2), event("cycle.measured")))
     .run_for(mins(30))
@@ -609,7 +609,7 @@ where meaningful and are skipped otherwise.
 | V5 | no optical output other than the commanded illumination during a shot; restored afterwards | T1/T2 |
 | V6 | after deactivate / `all-off` / end: the script's outputs are 0 within 2 s (clean) or lease/TTL (crash) | all |
 | V7 | no `script_error`, error log or involuntary `script_deactivated` (anything but `user`, `self`, `experiment_end`) unless the scenario allows it | all |
-| V8 | exported values finite and inside their declared ranges; `pump1.rate` ∈ [0, 0.02] in turbidostat | all |
+| V8 | exported values finite and inside their declared ranges; `hw.pump1.rate` ∈ [0, 0.02] in turbidostat | all |
 | V9 | records: `seq` contiguous, experiment time monotonic, one `measured` per cycle number | all |
 | V10 | after the last fault clears: run `Joined`, cycle period back to 60 s within 3 periods, `thermalized` again within 15 min, lease count back to baseline | all |
 | V11 | no process restarts, zombies or pid changes other than the scenario's; RSS growth < 5 MB over the scenario | T2/T3 |

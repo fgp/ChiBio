@@ -319,7 +319,7 @@ Consequences:
   value. Other scripts and the hardware see it only after the return.
 * Writes are checked at the line of the write (section 4), so an error
   points at its cause, but the value reaches the hardware at the end.
-* **Measurements first, effects last.** `stir.level = 0.0;` followed by a
+* **Measurements first, effects last.** `hw.stir.level = 0.0;` followed by a
   measurement in the same handler measures *while stirring*, because the
   write applies after the handler. A step that must take effect before a
   measurement ends its handler; the measurement goes into the next one.
@@ -346,17 +346,18 @@ has passed.
 
 ## 4. Device variables
 
-A reactor has one store of typed variables named `<namespace>.<name>`.
+A reactor has one store of typed variables named `<namespace>.<name>`;
+those of the device are `hw.<group>.<name>`.
 Scripts read and write them directly, in handlers and in helper functions:
 
 ```rhai
-let e = thermostat.target - temp.ir;   // read
-heater.duty = 0.3;                     // write (the script must own "heater")
+let e = thermostat.target - hw.temp.ir;   // read
+hw.heater.duty = 0.3;                     // write (the script must own "heater")
 cycle.od = od;                         // write an export of the script itself
 let led = cycle["fp1_led"];            // index form, for computed names
 ```
 
-A local variable with the name of a namespace (`let od = ..;`) shadows the
+A local variable with the name of a namespace (`let hw = ..;`) shadows the
 namespace in its scope. Give locals other names, or read the namespace
 before the local is declared.
 
@@ -364,18 +365,18 @@ before the local is declared.
 
 | Namespace | Content | Written by |
 |---|---|---|
-| `heater`, `stir`, `uv`, `laser`, `led_a` … `led_i`, `led_v`, `pump1` … `pump4` | raw actuator resources | the owning script, or a manual-control session, or nobody |
-| `temp` | temperature sensors | the runtime |
-| `od` | OD curve constants and the last raw reading | the API (`cal_a`, `cal_b`), the runtime (`raw`) |
-| `device` | device information | the runtime |
+| `hw.heater`, `hw.stir`, `hw.uv`, `hw.laser`, `hw.led_a` … `hw.led_i`, `hw.led_v`, `hw.pump1` … `hw.pump4` | raw actuator resources | the owning script, or a manual-control session, or nobody |
+| `hw.temp` | temperature sensors | the runtime |
+| `hw.od` | OD curve constants and the last raw reading | the API (`cal_a`, `cal_b`), the runtime (`raw`) |
+| `hw.id`, `hw.slot`, … | device information | the runtime |
 | `<script>` | the exports and options of each attached script | that script (exports), the API (options, writable exports) |
 | `persist`, `state` | the running script's private memory (section 6) | the script |
 
-Reserved names, not usable as script names: all of the above and `ev`,
+Reserved names, not usable as script names: `hw`, `persist`, `state`, `ev`,
 `manual`, `runtime`, `hal`, `global`, `experiment`.
 
 Every script can **read** every variable of the reactor: the sensors, the
-raw outputs of other scripts (the thermostat reads `pump1.rate`), and the
+raw outputs of other scripts (the thermostat reads `hw.pump1.rate`), and the
 exports and options of the other attached scripts.
 
 ### 4.2 Raw variables
@@ -386,18 +387,18 @@ equivalents are given for orientation.
 
 | Variable | Range, default | Recorded | Behaviour and legacy meaning |
 |---|---|---|---|
-| `heater.duty` | [0, 1], 0 | yes | heater PWM duty (legacy `Heat.target`). Applied with a HAL time-to-live and refreshed while the owner is healthy, so a dead script cannot leave the heater on. The HAL's thermal interlock applies on top ([hal.md](hal.md), "Thermal interlock") |
-| `stir.level` | [0, 1], 0 | yes | stirrer level (legacy `Stir.target`). From standstill the HAL runs the legacy spin-up sequence. Use **0.5**, the legacy default |
-| `uv.level` | [0, 1], 0 | no | UV LED (legacy `UV.target`); applied with a time-to-live like the heater |
-| `laser.level` | [0, 1], 0 | no | the 650 nm laser outside measurements (legacy `LASER650.target`) |
-| `led_a.level` … `led_i.level` | [0, 1], 0 | no | LEDs A to I (legacy `LEDA.target` …) |
-| `led_v.level` | [0, 1], 0 | no | virtual white LED (legacy `LEDV`): LED B gets `min(1, led_b.level + led_v.level × led_v.scale)`, LED I gets `min(1, led_i.level + led_v.level)` |
-| `led_v.scale` | [0, 1], 0.4 | no | blue share of the virtual white LED (legacy `ScaleFactor`) |
-| `pump1.rate` … `pump4.rate` | [−1, 1], 0 | yes | slow PWM (legacy `Pump1.target` with `PumpModulation`): every `period` seconds the pump runs for `abs(rate) × period` seconds, forward if positive, in reverse if negative. A *changed* rate or period restarts the period at once; 0 stops the pump; ±1 runs continuously |
-| `pump1.period` … `pump4.period` | [10, 300] s, 63 | no | the PWM period (legacy: cycle time 60 s × 1.05) |
+| `hw.heater.duty` | [0, 1], 0 | yes | heater PWM duty (legacy `Heat.target`). Applied with a HAL time-to-live and refreshed while the owner is healthy, so a dead script cannot leave the heater on. The HAL's thermal interlock applies on top ([hal.md](hal.md), "Thermal interlock") |
+| `hw.stir.level` | [0, 1], 0 | yes | stirrer level (legacy `Stir.target`). From standstill the HAL runs the legacy spin-up sequence. Use **0.5**, the legacy default |
+| `hw.uv.level` | [0, 1], 0 | no | UV LED (legacy `UV.target`); applied with a time-to-live like the heater |
+| `hw.laser.level` | [0, 1], 0 | no | the 650 nm laser outside measurements (legacy `LASER650.target`) |
+| `hw.led_a.level` … `hw.led_i.level` | [0, 1], 0 | no | LEDs A to I (legacy `LEDA.target` …) |
+| `hw.led_v.level` | [0, 1], 0 | no | virtual white LED (legacy `LEDV`): LED B gets `min(1, hw.led_b.level + hw.led_v.level × hw.led_v.scale)`, LED I gets `min(1, hw.led_i.level + hw.led_v.level)` |
+| `hw.led_v.scale` | [0, 1], 0.4 | no | blue share of the virtual white LED (legacy `ScaleFactor`) |
+| `hw.pump1.rate` … `hw.pump4.rate` | [−1, 1], 0 | yes | slow PWM (legacy `Pump1.target` with `PumpModulation`): every `period` seconds the pump runs for `abs(rate) × period` seconds, forward if positive, in reverse if negative. A *changed* rate or period restarts the period at once; 0 stops the pump; ±1 runs continuously |
+| `hw.pump1.period` … `hw.pump4.period` | [10, 300] s, 63 | no | the PWM period (legacy: cycle time 60 s × 1.05) |
 
 All are floats; an int is accepted and converted. The upper limits of
-`heater.duty`, `stir.level` and the pump periods follow the HAL's safety
+`hw.heater.duty`, `hw.stir.level` and the pump periods follow the HAL's safety
 limits ([hal.md](hal.md), "Safety limits and actuator envelope"); the
 values above are the defaults. Raw variables are saved in checkpoints and
 re-applied after a restart of the reactor process and after a power loss
@@ -419,7 +420,7 @@ listed in [looseends.md](looseends.md), "Control deviations from legacy".
   end of the experiment), its output values go back to their defaults: an
   activated script starts from "everything off", and a deactivated
   script's outputs are switched off. A failed run changes nothing here. The configuration values
-  (`pumpN.period`, `led_v.scale`) are kept.
+  (`hw.pumpN.period`, `hw.led_v.scale`) are kept.
 * Writing a raw variable of a namespace the script does not own is an
   error.
 * For each owner the runtime holds a HAL lease on its resources and renews
@@ -432,22 +433,22 @@ listed in [looseends.md](looseends.md), "Control deviations from legacy".
 
 | Variable | Type | Recorded | Meaning |
 |---|---|---|---|
-| `temp.internal` | float, °C | yes | thermometer on the reactor board |
-| `temp.external` | float, °C | yes | thermometer on the control board, one for all reactors (docs/hal.md 1.2); it says nothing about the reactor, the medium or the room, but the thermostat's MPC term uses it |
-| `temp.ir` | float, °C | yes | IR thermometer aimed at the culture; the temperature the thermostat regulates |
-| `temp.age` | float, s | no | seconds since the last good IR value |
-| `od.cal_a`, `od.cal_b` | float, 0.226 / 1.833 | no | quadratic and linear coefficient of the OD curve (legacy `LASERa`, `LASERb`); written through the API only |
-| `od.raw` | float | no | the mean raw laser reading of the last `measure_od_raw` / `measure_od_readings` |
-| `device.id` | string | no | the device ID |
-| `device.slot` | string | no | `"M0"` … `"M7"`; changes if the reactor is moved to another port |
-| `device.led_version` | int | no | LED board version |
-| `device.boot_epoch` | int | no | counts the re-initialisations of the reactor's chips (power losses) |
+| `hw.temp.internal` | float, °C | yes | thermometer on the reactor board |
+| `hw.temp.external` | float, °C | yes | thermometer on the control board, one for all reactors (docs/hal.md 1.2); it says nothing about the reactor, the medium or the room, but the thermostat's MPC term uses it |
+| `hw.temp.ir` | float, °C | yes | IR thermometer aimed at the culture; the temperature the thermostat regulates |
+| `hw.temp.age` | float, s | no | seconds since the last good IR value |
+| `hw.od.cal_a`, `hw.od.cal_b` | float, 0.226 / 1.833 | no | quadratic and linear coefficient of the OD curve (legacy `LASERa`, `LASERb`); written through the API only |
+| `hw.od.raw` | float | no | the mean raw laser reading of the last `measure_od_raw` / `measure_od_readings` |
+| `hw.id` | string | no | the device ID |
+| `hw.slot` | string | no | `"M0"` … `"M7"`; changes if the reactor is moved to another port |
+| `hw.led_version` | int | no | LED board version |
+| `hw.boot_epoch` | int | no | counts the re-initialisations of the reactor's chips (power losses) |
 
 All of these are read-only for scripts. The temperatures are refreshed
 every 10 s by the runtime and by each `read_temperatures()` call. Reading
-`temp.internal`, `temp.external` or `temp.ir` before its first successful
+`hw.temp.internal`, `hw.temp.external` or `hw.temp.ir` before its first successful
 sample is a script error; a sensor that fails later keeps its last value
-(check `temp.age`, or use the result of `read_temperatures()`, which
+(check `hw.temp.age`, or use the result of `read_temperatures()`, which
 reports a missing reading as `()`).
 
 The OD zero is not a device variable: it is measured per experiment by the
@@ -460,10 +461,10 @@ error that names the variable:
 
 | Check | Example message |
 |---|---|
-| the variable exists | `unknown variable 'temp.irr'` |
-| the script may write it | `'heater.duty' is not owned by this script (owner: none)`; `'cycle.mode' is an option and read-only for the script`; `'temp.ir' is a sensor` |
+| the variable exists | `unknown variable 'hw.temp.irr'` |
+| the script may write it | `'hw.heater.duty' is not owned by this script (owner: none)`; `'cycle.mode' is an option and read-only for the script`; `'hw.temp.ir' is a sensor` |
 | type | a float variable takes floats and ints, an int variable ints and integral floats; anything else is a type error |
-| range and `choices` | `'heater.duty' = 3: must be between 0 and 1` |
+| range and `choices` | `'hw.heater.duty' = 3: must be between 0 and 1` |
 | finite | NaN and infinities are rejected |
 
 Only numbers, bools and strings can be stored in device variables. Arrays
@@ -496,13 +497,13 @@ time only from `now()` and `wall_now()`.
 
 | Function | Returns | Notes |
 |---|---|---|
-| `measure_od_readings(n)` | array of float | `n` (1 to 16) raw laser readings, 0.25 s apart, each: laser at 0.5, band `CLEAR`, gain 1, 255 integration steps, all other lights off (the legacy `MeasureOD` protocol). Also sets `od.raw` to their mean. For procedures that convert each reading and average the ODs, as legacy does |
+| `measure_od_readings(n)` | array of float | `n` (1 to 16) raw laser readings, 0.25 s apart, each: laser at 0.5, band `CLEAR`, gain 1, 255 integration steps, all other lights off (the legacy `MeasureOD` protocol). Also sets `hw.od.raw` to their mean. For procedures that convert each reading and average the ODs, as legacy does |
 | `measure_od_raw(n)` | float | the mean of the same `n` readings |
 | `measure_spectrum(bands, gain, steps)` | map | one reading of the spectrometer with whatever light is on. `bands`: array of `"nm410"`, `"nm440"`, `"nm470"`, `"nm510"`, `"nm550"`, `"nm583"`, `"nm620"`, `"nm670"`, `"CLEAR"`, `"NIR"`, `"DARK"`; `gain`: the AS7341 gain index 0 to 10; `steps`: integration steps, up to 255. Returns counts by band: `#{ nm510: 1234, CLEAR: 5678 }` |
 | `measure_spectrum(bands, gain, steps, illumination)` | map | the same with its own light: `illumination` maps outputs to levels, `#{ LEDD: 0.1 }` (`LEDA` … `LEDI`, `LASER650`). All other lights are switched off for the reading and restored afterwards |
 | `measure_fp(led, bands, gain)` | map | legacy `MeasureFP`: `led` (`"LEDA"` … `"LEDI"`, `"LASER650"`) at level 0.1, `bands` = `[base, emit1]` or `[base, emit1, emit2]`, 255 steps. Returns `#{ base: b, emit: [e1/b, e2/b] }`: the base count and the emission ratios (raw counts if `b` is 0) |
 | `measure_fp(led, bands, gain, level)` | map | the same with an explicit LED level in [0, 1] |
-| `read_temperatures()` | map | a fresh reading: `#{ internal, external, ir, ir_glitch }`. A sensor that did not answer is `()`. `ir_glitch` is true when the HAL's glitch filter replaced an IR reading above 100 °C by the previous value. Also updates `temp.*` |
+| `read_temperatures()` | map | a fresh reading: `#{ internal, external, ir, ir_glitch }`. A sensor that did not answer is `()`. `ir_glitch` is true when the HAL's glitch filter replaced an IR reading above 100 °C by the previous value. Also updates `hw.temp.*` |
 
 Measurements are atomic operations of the HAL
 ([hal.md](hal.md), "Atomic measurements"): a measurement with its own
@@ -513,7 +514,7 @@ takes about 4 s. A measurement that fails throws an ordinary error, which
 
 OD is not computed by the runtime. The legacy formula lives in the scripts
 (`cycle`, per reading): `r = log10(zero / raw)`, `od = b·r + a·r²` with
-`a = od.cal_a`, `b = od.cal_b` and `zero = od_calibration.zero`; a raw
+`a = hw.od.cal_a`, `b = hw.od.cal_b` and `zero = od_calibration.zero`; a raw
 reading of at most 0.001 gives OD 0.
 
 ### 5.3 Timed actions: `pump_run` and `pulse`
@@ -538,7 +539,7 @@ whole reactor process dies in the meantime. This is what replaces
 
 * The script must own `ns`. `0 < seconds ≤ 86 400`; the HAL's own limits
   apply on top (a pump run at most 300 s, a pulse at most 3600 s).
-* The resource's `pumpN.rate` or `<ns>.level` must be 0, in the store and
+* The resource's `hw.pumpN.rate` or `<ns>.level` must be 0, in the store and
   in this run's writes: otherwise the slow PWM or the output level would
   fight the action. It stays 0 while the action runs.
 * The action starts **when the run returns** (section 3.4), in call order.
@@ -935,7 +936,7 @@ port reviewable line by line, which is how deviations are found.
 
     // Duty = P + I + MPC clamped to [0, 1]. Legacy, app.py:887-903 (the
     // heater's on/off flag follows from duty > 0 in the HAL).
-    heater.duty = clamp(p + integral + mpc, 0.0, 1.0);
+    hw.heater.duty = clamp(p + integral + mpc, 0.0, 1.0);
 ```
 
 ### 9.4 Scripts cannot sleep: continuation-passing style
@@ -984,7 +985,7 @@ fn handle_tick(ev) {
 // Step 1: stirrer off. The write applies when this handler returns, so the
 // settling time cannot be waited for here: continue in 5 s.
 fn start_cycle(t) {
-    stir.level = 0.0;
+    hw.stir.level = 0.0;
     state.started = persist.cycles + 1;        // this cycle's number
     state.start_t = t;
     state.cycle_ended = t + SETTLE_S + MEASURE_MAX_S + END_SLACK_S;
@@ -997,12 +998,12 @@ fn handle_settled(ev) {
     let n = state.started;
     let od = od_of_readings(measure_od_readings(4));
     // ... temperatures, FP, regulation -> p1, p2 ...
-    pump1.rate = p1;
+    hw.pump1.rate = p1;
     cycle.od = od;
     cycle.cycles = n;
     persist.cycles = n;
     emit("measured");
-    let t2 = pump2.period * p2.abs();
+    let t2 = hw.pump2.period * p2.abs();
     if t2 > 0.0 {
         pump_run("pump2", t2, #{ dir: dir, done: "pumpout_done" });  // timed by the HAL
         state.cycle_ended = now() + t2 + 0.5 + END_SLACK_S;
@@ -1042,7 +1043,7 @@ sequenceDiagram
     R->>C: handle_settled
     C->>H: OD, temperatures, FP measurements
     Note over C: regulation, record row
-    C->>H: pump1.rate, pump_run pump2
+    C->>H: hw.pump1.rate, pump_run pump2
     C-->>O: cycle.measured
     Note over H: pump 2 runs, timed by the HAL
     H-->>C: cycle.pumpout_done
@@ -1102,7 +1103,7 @@ pulse, a UV dose), use `pump_run` or `pulse`, not "on, one-shot, off":
 of `dose_done`. A one-shot is right for waits that are not an output being
 on: settling, the 0.5 s before stirring, the light's time limit.
 
-For a continuous but duty-cycled pump (the medium inflow), `pumpN.rate`
+For a continuous but duty-cycled pump (the medium inflow), `hw.pumpN.rate`
 with its slow PWM is the tool, as in legacy. Remember that a timed action
 needs the rate to be 0.
 
@@ -1229,7 +1230,7 @@ flowchart LR
     CB["c5, c6"]
     TH -- "variable thermostat.thermalized" --> OC
     OC -- "variables od_calibration.zero and calibrated" --> CY
-    CY -- "variable pump1.rate" --> TH
+    CY -- "variable hw.pump1.rate" --> TH
     CY -- "events cycle.started and cycle.measured" --> LI
     CY -- "event cycle.measured" --> CA
     CY -- "event cycle.pumped_out" --> CB
@@ -1263,7 +1264,7 @@ for the cooling by incoming medium, every 30 s.
 | `thermalized` | export, `persist: false` | false | the temperature has been at the target for the hold time |
 
 Each run reads the temperatures, then: MPC term `2.5 × (IR − external) ×
-pump1.rate` (0 while the external reading is 0); P gain 0.25 within ±2 °C
+hw.pump1.rate` (0 while the external reading is 0); P gain 0.25 within ±2 °C
 of the target and 0.5 outside; I gain 0.0005 per second, accumulated only
 within the band, reset on a set-point jump above 2 °C and clamped to
 [0, 1]; duty = P + I + MPC clamped to [0, 1]. Private memory: `persist`
@@ -1279,7 +1280,7 @@ inactive.
 | Deviation from legacy | Reason |
 |---|---|
 | The on/off switch (`Thermostat.ON`) is the activation; a deactivated script's heater goes to 0 | script system; replaces the legacy thread hand-over |
-| The MPC pumping factor is `pump1.rate` instead of `Pump1.target × Pump1.ON × OD.ON` | the same value: the rate is 0 when the regulation is off |
+| The MPC pumping factor is `hw.pump1.rate` instead of `Pump1.target × Pump1.ON × OD.ON` | the same value: the rate is 0 when the regulation is off |
 | Without a usable IR reading (no answer, a glitch the HAL replaced by the previous value, or a failed `read_temperatures()`) the duty is the integral alone, lowered by 0.02 per run (0 within 50 runs, 25 min); no P, no MPC. Logged at the first such run and when the duty reaches 0 | legacy regulated on the stale value and exited the whole program after 10 bus errors; here faults are handled by the HAL and the controller degrades in the safe direction |
 | `thermalized` and its filter | new; `od_calibration` waits for it |
 | The period is a constant; the duty is the only output | the HAL derives the heater's on/off from the duty |
@@ -1412,8 +1413,8 @@ While the culture grows undisturbed the growth rate is estimated from
 consecutive ODs with a learning rate of 0.05 and exported as
 `cycle.growth_rate`.
 
-**Outputs.** Pump 1 runs on its slow PWM (`pump1.rate`), continuously, as
-in legacy. Pump 2 pumps out once per cycle for `pump2.period × rate`
+**Outputs.** Pump 1 runs on its slow PWM (`hw.pump1.rate`), continuously, as
+in legacy. Pump 2 pumps out once per cycle for `hw.pump2.period × rate`
 seconds as a HAL-timed run; the stirrer stays off until 0.5 s after it has
 stopped.
 

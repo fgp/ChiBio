@@ -46,7 +46,7 @@ fn handle_measured(ev) {
                        kp: c2.kp, ki: c2.ki, integral: persist.integral });
     persist.integral = r.integral;
     let u = clamp(r.uv, 0.0, 1.0);
-    uv.level = u;
+    hw.uv.level = u;
     c2.uv_level = u;
     c2.integral = r.integral;
     log("C2 UV=" + u + " integral=" + r.integral);

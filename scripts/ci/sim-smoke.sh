@@ -56,9 +56,9 @@ ctl reactor M0 activate thermostat || fail "activate thermostat"
 step "variables update"
 vars() { ctl reactor M0 vars --all; }
 vars | grep -q 'thermostat.target' || fail "thermostat.target not among the variables"
-vars | grep -Eq '^heater.duty +[0-9.]*[1-9]' || fail "thermostat does not drive the heater (heater.duty is 0)"
+vars | grep -Eq '^hw\.heater\.duty +[0-9.]*[1-9]' || fail "thermostat does not drive the heater (hw.heater.duty is 0)"
 # The reactor samples the temperatures every few seconds: wait for a change.
-temps() { vars | grep -E '^temp\.(internal|external|ir) '; }
+temps() { vars | grep -E '^hw\.temp\.(internal|external|ir) '; }
 t0=$(temps)
 changed=
 for _ in $(seq 1 60); do

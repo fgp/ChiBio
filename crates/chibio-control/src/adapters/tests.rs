@@ -131,7 +131,7 @@ fn heater_lease_ttl_and_renewal() {
             duration: 30 * SEC
         }]
     );
-    h.set("heater.duty", 0.3, &o);
+    h.set("hw.heater.duty", 0.3, &o);
     let c = h.step();
     let lease = h.reactor.take_calls();
     assert!(lease.is_empty());
@@ -150,7 +150,7 @@ fn heater_lease_ttl_and_renewal() {
         assert_eq!(outs(&c), vec![(vec![(Output::Heat, 0.3)], Some(30 * SEC))]);
     }
     // Duty 0 clears without a TTL.
-    h.set("heater.duty", 0.0, &o);
+    h.set("hw.heater.duty", 0.0, &o);
     let c = h.step();
     assert_eq!(outs(&c), vec![(vec![(Output::Heat, 0.0)], None)]);
     // At zero the TTL refresh stops.
@@ -163,7 +163,7 @@ fn heater_lease_ttl_and_renewal() {
 fn heater_renewal_stops_when_owner_unhealthy() {
     let h = harness();
     let o = h.script("thermostat", &["heater"]);
-    h.set("heater.duty", 0.5, &o);
+    h.set("hw.heater.duty", 0.5, &o);
     h.step();
     h.reactor.take_calls();
     h.health.set_healthy(&o, false);
@@ -174,15 +174,15 @@ fn heater_renewal_stops_when_owner_unhealthy() {
         assert!(c.is_empty(), "{c:?}");
     }
     // New non-zero values are not applied either.
-    h.set("heater.duty", 0.9, &o);
+    h.set("hw.heater.duty", 0.9, &o);
     assert!(h.step().is_empty());
     // But writing zero is always applied (the safe direction).
-    h.set("heater.duty", 0.0, &o);
+    h.set("hw.heater.duty", 0.0, &o);
     let c = h.step();
     assert_eq!(outs(&c), vec![(vec![(Output::Heat, 0.0)], None)]);
     // Healthy again after the HAL lease expired: renewal fails, the adapter
     // takes a new lease and re-applies the desired value.
-    h.set("heater.duty", 0.4, &o);
+    h.set("hw.heater.duty", 0.4, &o);
     h.reactor.expire_leases();
     h.health.set_healthy(&o, true);
     let c = h.step();
@@ -205,7 +205,7 @@ fn unhealthy_owner_gets_no_new_lease() {
 fn step_returns_the_next_wakeup() {
     let h = harness();
     let o = h.script("thermostat", &["heater"]);
-    h.set("heater.duty", 0.3, &o);
+    h.set("hw.heater.duty", 0.3, &o);
     let t0 = h.clock.now();
     let next = h.ad.step();
     // Lease renewal in 10 s (sampler in 10 s too).
@@ -221,14 +221,14 @@ fn stir_is_applied_directly() {
     let h = harness();
     let o = h.script("cycle", &["stir"]);
     h.step();
-    h.set("stir.level", 0.5, &o);
+    h.set("hw.stir.level", 0.5, &o);
     assert_eq!(outs(&h.step()), vec![(vec![(Output::Stir, 0.5)], None)]);
-    h.set("stir.level", 0.7, &o);
+    h.set("hw.stir.level", 0.7, &o);
     assert_eq!(outs(&h.step()), vec![(vec![(Output::Stir, 0.7)], None)]);
-    h.set("stir.level", 0.0, &o);
+    h.set("hw.stir.level", 0.0, &o);
     assert_eq!(outs(&h.step()), vec![(vec![(Output::Stir, 0.0)], None)]);
     // The 10 s lease renewals do not re-send non-TTL outputs.
-    h.set("stir.level", 0.5, &o);
+    h.set("hw.stir.level", 0.5, &o);
     h.step();
     h.advance(10.0);
     let c = h.step();
@@ -240,9 +240,9 @@ fn stir_is_applied_directly() {
 fn uv_has_ttl_and_leds_are_direct() {
     let h = harness();
     let o = h.script("x", &["uv", "led_d", "laser"]);
-    h.set("uv.level", 0.5, &o);
-    h.set("led_d.level", 0.25, &o);
-    h.set("laser.level", 0.5, &o);
+    h.set("hw.uv.level", 0.5, &o);
+    h.set("hw.led_d.level", 0.25, &o);
+    h.set("hw.laser.level", 0.5, &o);
     let c = h.step();
     let mut v = outs(&c);
     v.sort_by(|a, b| format!("{:?}", a.0).cmp(&format!("{:?}", b.0)));
@@ -269,10 +269,10 @@ fn uv_has_ttl_and_leds_are_direct() {
 fn pump_slow_pwm_timing() {
     let h = harness();
     let o = h.script("cycle", &["pump1"]);
-    h.set("pump1.period", 20.0, &o);
+    h.set("hw.pump1.period", 20.0, &o);
     h.step();
     h.reactor.take_calls();
-    h.set("pump1.rate", 0.5, &o);
+    h.set("hw.pump1.rate", 0.5, &o);
     // Run the adapter second by second for 70 s and record when pumps start.
     let mut runs: Vec<(f64, Direction, f64)> = Vec::new();
     let mut t = 0.0;
@@ -282,7 +282,7 @@ fn pump_slow_pwm_timing() {
         if let Some((_, _)) = pending.first().filter(|(at, _)| *at <= t) {
             let (_, v) = pending.remove(0);
             h.store
-                .write("pump1.rate", v, Writer::Script("cycle"))
+                .write("hw.pump1.rate", v, Writer::Script("cycle"))
                 .unwrap();
         }
         let next = h.ad.step();
@@ -310,8 +310,8 @@ fn pump_slow_pwm_timing() {
 fn pump_continuous_and_period_change() {
     let h = harness();
     let o = h.script("cycle", &["pump2"]);
-    h.set("pump2.rate", 1.0, &o);
-    h.set("pump2.period", 40.0, &o);
+    h.set("hw.pump2.rate", 1.0, &o);
+    h.set("hw.pump2.period", 40.0, &o);
     let c = h.step();
     assert_eq!(
         pumps(&c),
@@ -327,7 +327,7 @@ fn pump_continuous_and_period_change() {
         vec![(PumpId::P2, Direction::Forward, 40.0)]
     );
     // Changing the period restarts.
-    h.set("pump2.period", 100.0, &o);
+    h.set("hw.pump2.period", 100.0, &o);
     assert_eq!(
         pumps(&h.step()),
         vec![(PumpId::P2, Direction::Forward, 100.0)]
@@ -338,7 +338,7 @@ fn pump_continuous_and_period_change() {
 fn pump_stops_on_unhealthy_owner_only_by_not_repeating() {
     let h = harness();
     let o = h.script("cycle", &["pump1"]);
-    h.set("pump1.rate", 0.5, &o);
+    h.set("hw.pump1.rate", 0.5, &o);
     assert_eq!(pumps(&h.step()).len(), 1);
     h.health.set_healthy(&o, false);
     for _ in 0..10 {
@@ -350,7 +350,7 @@ fn pump_stops_on_unhealthy_owner_only_by_not_repeating() {
         );
     }
     // Manual stop (rate 0) is still sent.
-    h.set("pump1.rate", 0.0, &o);
+    h.set("hw.pump1.rate", 0.0, &o);
     assert_eq!(
         pumps(&h.step()),
         vec![(PumpId::P1, Direction::Forward, 0.0)]
@@ -362,9 +362,9 @@ fn ledv_mixes_into_b_and_i() {
     let h = harness();
     let o = h.script("lights", &["led_b", "led_i", "led_v"]);
     h.step();
-    h.set("led_b.level", 0.5, &o);
-    h.set("led_i.level", 0.2, &o);
-    h.set("led_v.level", 0.5, &o);
+    h.set("hw.led_b.level", 0.5, &o);
+    h.set("hw.led_i.level", 0.2, &o);
+    h.set("hw.led_v.level", 0.5, &o);
     let c = outs(&h.step());
     assert_eq!(c.len(), 1);
     let m: std::collections::HashMap<_, _> = c[0].0.iter().copied().collect();
@@ -372,19 +372,19 @@ fn ledv_mixes_into_b_and_i() {
     assert!((m[&Output::Led(Led::B)] - 0.7).abs() < 1e-12, "{m:?}");
     assert!((m[&Output::Led(Led::I)] - 0.7).abs() < 1e-12, "{m:?}");
     // Saturates at 1.
-    h.set("led_v.level", 1.0, &o);
+    h.set("hw.led_v.level", 1.0, &o);
     let m: std::collections::HashMap<_, _> = outs(&h.step())[0].0.iter().copied().collect();
     assert!((m[&Output::Led(Led::B)] - 0.9).abs() < 1e-12);
     assert_eq!(m[&Output::Led(Led::I)], 1.0);
     // The scale is configurable.
-    h.set("led_v.scale", 1.0, &o);
+    h.set("hw.led_v.scale", 1.0, &o);
     let m: std::collections::HashMap<_, _> = outs(&h.step())[0].0.iter().copied().collect();
     assert_eq!(m[&Output::Led(Led::B)], 1.0);
     // Only LEDV on, others 0: B = v × scale.
-    h.set("led_b.level", 0.0, &o);
-    h.set("led_i.level", 0.0, &o);
-    h.set("led_v.scale", 0.4, &o);
-    h.set("led_v.level", 0.25, &o);
+    h.set("hw.led_b.level", 0.0, &o);
+    h.set("hw.led_i.level", 0.0, &o);
+    h.set("hw.led_v.scale", 0.4, &o);
+    h.set("hw.led_v.level", 0.25, &o);
     let m: std::collections::HashMap<_, _> = outs(&h.step())[0].0.iter().copied().collect();
     assert!((m[&Output::Led(Led::B)] - 0.1).abs() < 1e-12);
     assert!((m[&Output::Led(Led::I)] - 0.25).abs() < 1e-12);
@@ -399,10 +399,10 @@ fn ledv_mixes_into_b_and_i() {
 fn boot_epoch_change_reapplies_everything() {
     let h = harness();
     let o = h.script("all", &["heater", "stir", "pump1", "led_a"]);
-    h.set("heater.duty", 0.3, &o);
-    h.set("stir.level", 0.5, &o);
-    h.set("pump1.rate", 0.5, &o);
-    h.set("led_a.level", 0.1, &o);
+    h.set("hw.heater.duty", 0.3, &o);
+    h.set("hw.stir.level", 0.5, &o);
+    h.set("hw.pump1.rate", 0.5, &o);
+    h.set("hw.led_a.level", 0.1, &o);
     let first = h.step();
     assert_eq!(outs(&first).len(), 2); // heater (TTL) + one plain batch (stir, led_a)
     assert_eq!(pumps(&first).len(), 1);
@@ -426,7 +426,7 @@ fn boot_epoch_change_reapplies_everything() {
         vec![(PumpId::P1, Direction::Forward, 31.5)],
         "pump cycle restarted"
     );
-    assert_eq!(h.store.get("device.boot_epoch").unwrap(), Value::Int(2));
+    assert_eq!(h.store.get("hw.boot_epoch").unwrap(), Value::Int(2));
     assert_eq!(h.ad.status().boot_epoch, Some(2));
     // And not again.
     h.advance(1.0);
@@ -437,7 +437,7 @@ fn boot_epoch_change_reapplies_everything() {
 fn boot_epoch_seen_by_info_or_spectrum_also_reapplies() {
     let h = harness();
     let o = h.script("a", &["stir"]);
-    h.set("stir.level", 0.5, &o);
+    h.set("hw.stir.level", 0.5, &o);
     h.step();
     // Spectrum observer path.
     let m =
@@ -474,7 +474,7 @@ fn hal_errors_are_retried() {
             },
         },
     );
-    h.set("heater.duty", 0.3, &o);
+    h.set("hw.heater.duty", 0.3, &o);
     let t0 = h.clock.now();
     let next = h.ad.step();
     assert_eq!(next, t0 + 2 * SEC);
@@ -502,7 +502,7 @@ fn lease_conflict_and_device_gone() {
         },
     );
     let o = h.script("a", &["stir"]);
-    h.set("stir.level", 0.5, &o);
+    h.set("hw.stir.level", 0.5, &o);
     let c = h.step();
     assert!(outs(&c).is_empty());
     assert!(h.ad.status().errors.contains_key("acquire"));
@@ -538,7 +538,7 @@ fn ambiguous_error_resends() {
             message: "slow".into(),
         },
     );
-    h.set("stir.level", 0.5, &o);
+    h.set("hw.stir.level", 0.5, &o);
     h.step();
     h.advance(2.0);
     assert_eq!(outs(&h.step()), vec![(vec![(Output::Stir, 0.5)], None)]);
@@ -548,7 +548,7 @@ fn ambiguous_error_resends() {
 fn manual_owner_is_always_healthy_and_leased() {
     let h = harness();
     h.store
-        .write("heater.duty", Value::Float(0.2), Writer::Manual(&sess()))
+        .write("hw.heater.duty", Value::Float(0.2), Writer::Manual(&sess()))
         .unwrap();
     let c = h.step();
     assert!(matches!(&c[0], Call::Acquire { holder, .. } if holder == "dev1/manual-t1"));
@@ -564,17 +564,17 @@ fn sampler_refreshes_every_10s_and_on_demand() {
     let h = harness();
     let reads = |h: &H| count(&h.reactor.take_calls(), |c| *c == Call::ReadTemperatures);
     h.ad.step();
-    assert_eq!(h.store.get("temp.ir").unwrap(), Value::Float(26.0));
-    assert_eq!(h.store.get("temp.internal").unwrap(), Value::Float(25.0));
-    assert_eq!(h.store.get("temp.external").unwrap(), Value::Float(24.0));
-    assert_eq!(h.store.get("device.slot").unwrap(), Value::from("M0"));
-    assert_eq!(h.store.get("device.led_version").unwrap(), Value::Int(1));
+    assert_eq!(h.store.get("hw.temp.ir").unwrap(), Value::Float(26.0));
+    assert_eq!(h.store.get("hw.temp.internal").unwrap(), Value::Float(25.0));
+    assert_eq!(h.store.get("hw.temp.external").unwrap(), Value::Float(24.0));
+    assert_eq!(h.store.get("hw.slot").unwrap(), Value::from("M0"));
+    assert_eq!(h.store.get("hw.led_version").unwrap(), Value::Int(1));
     let _ = reads(&h);
     h.advance(9.0);
     h.ad.step();
     assert_eq!(reads(&h), 0);
     // Not refreshed yet; age grows.
-    assert_eq!(h.store.get("temp.age").unwrap(), Value::Float(9.0));
+    assert_eq!(h.store.get("hw.temp.age").unwrap(), Value::Float(9.0));
     h.reactor.set_temps(Temperatures {
         internal: Some(30.0),
         external: None,
@@ -584,13 +584,13 @@ fn sampler_refreshes_every_10s_and_on_demand() {
     h.advance(1.0);
     h.ad.step();
     assert_eq!(reads(&h), 1);
-    assert_eq!(h.store.get("temp.ir").unwrap(), Value::Float(31.0));
+    assert_eq!(h.store.get("hw.temp.ir").unwrap(), Value::Float(31.0));
     assert_eq!(
-        h.store.get("temp.external").unwrap(),
+        h.store.get("hw.temp.external").unwrap(),
         Value::Float(24.0),
         "a failed sensor keeps its last value"
     );
-    assert_eq!(h.store.get("temp.age").unwrap(), Value::Float(0.0));
+    assert_eq!(h.store.get("hw.temp.age").unwrap(), Value::Float(0.0));
     // On demand.
     h.reactor.set_temps(Temperatures {
         internal: Some(30.0),
@@ -600,8 +600,8 @@ fn sampler_refreshes_every_10s_and_on_demand() {
     });
     let t = h.ad.read_temperatures().unwrap();
     assert_eq!(t.ir, Some(32.5));
-    assert_eq!(h.store.get("temp.ir").unwrap(), Value::Float(32.5));
-    assert_eq!(h.store.get("temp.external").unwrap(), Value::Float(29.0));
+    assert_eq!(h.store.get("hw.temp.ir").unwrap(), Value::Float(32.5));
+    assert_eq!(h.store.get("hw.temp.external").unwrap(), Value::Float(29.0));
     // A glitch-filtered IR value does not make the age fresh.
     h.advance(5.0);
     h.reactor.set_temps(Temperatures {
@@ -612,7 +612,7 @@ fn sampler_refreshes_every_10s_and_on_demand() {
     });
     h.ad.read_temperatures().unwrap();
     h.ad.step();
-    assert_eq!(h.store.get("temp.age").unwrap(), Value::Float(5.0));
+    assert_eq!(h.store.get("hw.temp.age").unwrap(), Value::Float(5.0));
     // A failed read keeps values and is reported.
     h.reactor.fail_next(
         "read_temperatures",
@@ -622,11 +622,11 @@ fn sampler_refreshes_every_10s_and_on_demand() {
     );
     assert!(h.ad.read_temperatures().is_err());
     assert!(h.ad.status().errors.contains_key("sampler"));
-    assert_eq!(h.store.get("temp.ir").unwrap(), Value::Float(32.5));
+    assert_eq!(h.store.get("hw.temp.ir").unwrap(), Value::Float(32.5));
     // Sensors are read-only for everyone but the runtime.
     assert!(
         h.store
-            .write("temp.ir", Value::Float(1.0), Writer::Api)
+            .write("hw.temp.ir", Value::Float(1.0), Writer::Api)
             .is_err()
     );
 }
@@ -658,7 +658,7 @@ fn adapter_thread_applies_and_releases_on_stop() {
     );
     let th = ad.spawn();
     store
-        .write("stir.level", Value::Float(0.5), Writer::Manual(&sess()))
+        .write("hw.stir.level", Value::Float(0.5), Writer::Manual(&sess()))
         .unwrap();
     let wait = |f: &dyn Fn(&[Call]) -> bool| {
         for _ in 0..300 {
@@ -678,7 +678,7 @@ fn adapter_thread_applies_and_releases_on_stop() {
     );
     // A later change wakes the thread without waiting for any timer.
     store
-        .write("led_a.level", Value::Float(0.2), Writer::Manual(&sess()))
+        .write("hw.led_a.level", Value::Float(0.2), Writer::Manual(&sess()))
         .unwrap();
     assert!(wait(&|c| c.iter().any(
         |c| matches!(c, Call::SetOutputs { levels, .. } if levels == &[(Output::Led(Led::A), 0.2)])
@@ -722,7 +722,7 @@ fn measure_od_raw_returns_the_mean_raw_reading() {
     h.reactor.set_spectrum_fn(|_| vec![32500]);
     let raw = m.measure_od_raw(4).unwrap();
     assert_eq!(raw, 32500.0);
-    assert_eq!(h.store.get("od.raw").unwrap(), Value::Float(32500.0));
+    assert_eq!(h.store.get("hw.od.raw").unwrap(), Value::Float(32500.0));
     let calls = h.reactor.take_calls();
     assert_eq!(calls.len(), 4);
     match &calls[0] {
@@ -864,8 +864,8 @@ fn an_expired_manual_session_is_not_kept_alive_without_a_reaper() {
         .unwrap()
         .insert(sess(), clock.now() + Duration::from_secs(25));
     let w = Writer::Manual(&sess());
-    store.write("heater.duty", Value::Float(0.2), w).unwrap();
-    store.write("pump1.rate", Value::Float(1.0), w).unwrap();
+    store.write("hw.heater.duty", Value::Float(0.2), w).unwrap();
+    store.write("hw.pump1.rate", Value::Float(1.0), w).unwrap();
     ad.step();
     let c = calls();
     assert!(c.iter().any(|c| matches!(c, Call::SetOutputs { .. })), "{c:?}");
@@ -912,6 +912,6 @@ fn measure_od_readings_returns_the_single_readings() {
         vec![1000 + 100 * n.fetch_add(1, std::sync::atomic::Ordering::SeqCst)]
     });
     assert_eq!(m.measure_od_readings(3).unwrap(), vec![1000.0, 1100.0, 1200.0]);
-    assert_eq!(h.store.get("od.raw").unwrap(), Value::Float(1100.0));
+    assert_eq!(h.store.get("hw.od.raw").unwrap(), Value::Float(1100.0));
     assert!(m.measure_od_readings(0).is_err() && m.measure_od_readings(17).is_err());
 }

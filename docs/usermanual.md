@@ -435,7 +435,8 @@ chibioctl status
 A `<DEV>` argument names a reactor by slot (`M0`), device ID, or by its
 readable name in the current experiment. Durations are written like `90s`,
 `30m`, `6h`, times as epoch milliseconds or `2026-12-09T12:00:00Z`.
-Variables are written `namespace.name`, for example `cycle.od_target`.
+Variables are written `namespace.name`, for example `cycle.od_target`,
+those of the device `hw.group.name`, for example `hw.stir.level`.
 Values are parsed as `true`/`false`, integer, number or text.
 
 ### 3.2 Commands
@@ -480,13 +481,13 @@ Values are parsed as `true`/`false`, integer, number or text.
 | `script-state SCRIPT` | A script's saved state as JSON | `chibioctl reactor M0 script-state cycle` |
 | `restart` | Restart the reactor's process (through the supervisor) | `chibioctl reactor M0 restart` |
 
-Manual control from the shell: `reactor <DEV> set stir.level 0.5` writes a
+Manual control from the shell: `reactor <DEV> set hw.stir.level 0.5` writes a
 *raw* variable (an output) in a manual session. The session ends about 10
 seconds after the command returns, and the output goes safe. Add `--hold` to
 keep it alive until Ctrl-C, which releases it:
 
 ```sh
-chibioctl reactor M0 set stir.level 0.5 --hold
+chibioctl reactor M0 set hw.stir.level 0.5 --hold
 ```
 
 `reactor <DEV> release SESSION RESOURCE` gives back a resource of a session
@@ -555,7 +556,7 @@ chibioctl export
 ### 3.5 Test limits
 
 Unless it is told otherwise, `chibioctl` itself refuses a few things when
-it drives outputs: no direct write to `heater.*`, `pump*` or `uv.*`; no
+it drives outputs: no direct write to `hw.heater.*`, `hw.pump*` or `hw.uv.*`; no
 temperature set-point above 35 C; no stirrer, LED or laser level above 0.5.
 `--no-test-limits` lifts these.
 
@@ -719,8 +720,8 @@ example at the end of a cycle. The columns, in order:
 | `source` | Who recorded the row: a script name, or the runtime |
 | then one column per recorded value | Sorted by name; empty where a row has no value |
 
-The value columns are variable names such as `temp.ir`, `temp.internal`,
-`temp.external`, `heater.duty`, `stir.level`, `pump1.rate` to `pump4.rate`,
+The value columns are variable names such as `hw.temp.ir`, `hw.temp.internal`,
+`hw.temp.external`, `hw.heater.duty`, `hw.stir.level`, `hw.pump1.rate` to `hw.pump4.rate`,
 `thermostat.target`, and the values the scripts record, written as
 `<script>.<name>`, for example `cycle.od`, `cycle.od_target`,
 `cycle.growth_rate`, `cycle.pump1`, `cycle.pump2` and `cycle.fp1_emit1`.
@@ -949,7 +950,7 @@ Known limitations (the full list is in [openissues.md](openissues.md)):
   pumping.
 * The IR sensor of some reactors is noisy (about 1 C jumps); the thermostat
   is built to cope with that.
-* The web interface cannot set `pumpN.period` or `led_v.scale`.
+* The web interface cannot set `hw.pumpN.period` or `hw.led_v.scale`.
 * After a new experiment starts while the status of a reactor could not be
   read at that moment, the charts of that reactor may show the old
   experiment's last values for a short while.

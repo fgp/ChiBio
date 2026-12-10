@@ -136,7 +136,7 @@ fn reactor_control_over_rpc_with_a_simulated_hal() {
     assert!(matches!(od, MeasureResult::Od { raw, .. } if raw.is_finite()));
     let session = chibio_api::ids::ManualSession::new("rpc-test").unwrap();
     client
-        .manual_set(&session, &VarName::new("stir.level").unwrap(), Value::Float(0.5))
+        .manual_set(&session, &VarName::new("hw.stir.level").unwrap(), Value::Float(0.5))
         .unwrap();
     wait_for("stirring", || {
         sim.output_level(Slot::M0, chibio_api::ids::Output::Stir)

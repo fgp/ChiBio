@@ -162,7 +162,7 @@ fn status_does_not_wait_for_a_hal_call() {
     // `acquire`, holding its step lock.
     c.manual_set(
         &chibio_api::ids::ManualSession::new("s1").unwrap(),
-        &VarName::new("stir.level").unwrap(),
+        &VarName::new("hw.stir.level").unwrap(),
         Value::Float(0.5),
     )
     .unwrap();

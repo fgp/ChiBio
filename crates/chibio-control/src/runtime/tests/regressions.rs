@@ -8,8 +8,8 @@ fn shared_resolver_values_are_writable() {
     // The resolver returns a *shared* handle; a write through the indexer
     // must reach the store (a plain value would be "constant").
     let h = harness();
-    h.run(&[("w", r#"own(["stir"]); on(every(5.0), "run"); fn run(ev) { stir.level = 0.5; stir.level += 0.25; }"#)]);
-    assert_eq!(h.f("stir.level"), 0.75);
+    h.run(&[("w", r#"own(["stir"]); on(every(5.0), "run"); fn run(ev) { hw.stir.level = 0.5; hw.stir.level += 0.25; }"#)]);
+    assert_eq!(h.f("hw.stir.level"), 0.75);
     assert!(h.errors("w").is_empty());
 }
 
@@ -19,7 +19,7 @@ fn resolver_works_inside_helper_functions() {
     h.run(&[(
         "w",
         r#"own(["stir"]); on(every(5.0), "run"); state.v = 0.0;
-           fn inner() { stir.level = 0.25; state.v = temp.ir + stir.level; }
+           fn inner() { hw.stir.level = 0.25; state.v = hw.temp.ir + hw.stir.level; }
            fn outer() { inner(); }
            fn run(ev) { outer(); }"#,
     )]);
@@ -47,8 +47,8 @@ fn locals_shadow_namespaces() {
     h.run(&[(
         "w",
         r#"on(every(5.0), "run"); state.v = 0.0;
-           fn f(stir) { stir.level }
-           fn run(ev) { let heater = #{ duty: 7.0 }; state.v = heater.duty + f(#{ level: 1.0 }); }"#,
+           fn f(hw) { hw.stir.level }
+           fn run(ev) { let hw = #{ heater: #{ duty: 7.0 } }; state.v = hw.heater.duty + f(#{ stir: #{ level: 1.0 } }); }"#,
     )]);
     assert_eq!(h.state("w")["v"], 8.0);
 }
@@ -74,4 +74,37 @@ fn no_file_access_or_eval() {
     assert!(h.load(&[("w", r#"fn f(ev) { timestamp() }"#)]).is_ok());
     h.run(&[("w", r#"on(every(5.0), "run"); fn run(ev) { timestamp(); }"#)]);
     assert!(h.errors("w")[0].contains("timestamp"), "{:?}", h.errors("w"));
+}
+
+/// `hw` groups the device's variables; `hw["<group>"]` works for computed
+/// names, and scripts may have the names of groups.
+#[test]
+fn device_variables_are_in_hw() {
+    let h = harness();
+    h.load(&[
+        (
+            "stir",
+            r#"own(["stir", "led_a", "led_b"]); on(every(5.0), "run"); export("level", #{ default: 3.0 });
+               state.v = 0.0;
+               fn run(ev) {
+                   for x in ["a", "b"] { hw["led_" + x].level = 0.1; }
+                   hw.stir.level = 0.25; hw.stir.level += 0.25;
+                   stir.level = 4.0;
+                   state.v = hw.stir.level + stir.level;
+               }"#,
+        ),
+        ("bad2", r#"on(every(5.0), "f"); fn f(ev) { hw.nope.x = 1.0; }"#),
+        ("bad3", r#"on(every(5.0), "f"); fn f(ev) { hw.heater = hw.temp; }"#),
+    ])
+    .unwrap();
+    h.host.start(StartOptions::default()).unwrap();
+    for s in ["stir", "bad2", "bad3"] {
+        h.activate(s);
+    }
+    h.settle();
+    assert_eq!(h.state("stir")["v"], 4.5, "{:?}", h.errors("stir"));
+    assert_eq!((h.f("hw.led_a.level"), h.f("hw.led_b.level"), h.f("hw.stir.level")), (0.1, 0.1, 0.5));
+    assert_eq!(h.f("stir.level"), 4.0);
+    assert!(h.errors("bad2")[0].contains("hw.nope"), "{:?}", h.errors("bad2"));
+    assert!(!h.errors("bad3").is_empty());
 }

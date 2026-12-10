@@ -9,7 +9,7 @@ use chibio_api::vars::{Owner, VarName};
 const HEAT: &str = r#"
 own(["pump1"]);
 on(every(30.0), "c");
-fn c(ev) { pump1.rate = 0.1; }
+fn c(ev) { hw.pump1.rate = 0.1; }
 "#;
 
 fn name(s: &str) -> VarName {
@@ -30,7 +30,7 @@ fn an_unrenewed_session_expires_and_the_output_goes_safe() {
     let c = rig.coordinator();
     let a = session("page-a");
     c.join(inline(&[("heat", HEAT)])).unwrap();
-    c.manual_set(&a, &name("stir.level"), Value::Float(0.5)).unwrap();
+    c.manual_set(&a, &name("hw.stir.level"), Value::Float(0.5)).unwrap();
     rig.run_for(5.0);
     assert!(stir_level(&rig) > 0.0);
     assert_eq!(c.manual_keepalive(&a).unwrap(), vec!["stir".to_string()]);
@@ -57,8 +57,8 @@ fn sessions_do_not_take_over_from_each_other() {
     let c = rig.coordinator();
     let (a, b) = (session("a"), session("b"));
     c.join(inline(&[("heat", HEAT)])).unwrap();
-    c.manual_set(&a, &name("stir.level"), Value::Float(0.5)).unwrap();
-    match c.manual_set(&b, &name("stir.level"), Value::Float(0.2)) {
+    c.manual_set(&a, &name("hw.stir.level"), Value::Float(0.5)).unwrap();
+    match c.manual_set(&b, &name("hw.stir.level"), Value::Float(0.2)) {
         Err(ControlError::ResourceBusy { resource, owner }) => {
             assert_eq!(resource, "stir");
             assert_eq!(owner, "manual:a");
@@ -68,18 +68,18 @@ fn sessions_do_not_take_over_from_each_other() {
     // The other session's resource is not released by a stranger.
     c.release_manual(&b, "stir").unwrap();
     assert_eq!(c.store().owner_of("stir"), Some(Owner::Manual(a.clone())));
-    assert_eq!(c.store().get_f64("stir.level"), Some(0.5));
+    assert_eq!(c.store().get_f64("hw.stir.level"), Some(0.5));
     // The holder can still write; after its release the other takes over.
-    c.manual_set(&a, &name("stir.level"), Value::Float(0.4)).unwrap();
+    c.manual_set(&a, &name("hw.stir.level"), Value::Float(0.4)).unwrap();
     c.release_manual(&a, "stir").unwrap();
     assert_eq!(c.store().owner_of("stir"), Some(Owner::None));
-    assert_eq!(c.store().get_f64("stir.level"), Some(0.0));
-    c.manual_set(&b, &name("stir.level"), Value::Float(0.2)).unwrap();
+    assert_eq!(c.store().get_f64("hw.stir.level"), Some(0.0));
+    c.manual_set(&b, &name("hw.stir.level"), Value::Float(0.2)).unwrap();
     assert_eq!(c.store().owner_of("stir"), Some(Owner::Manual(b.clone())));
     // led_v takes led_b and led_i with it: all or nothing.
-    c.manual_set(&a, &name("led_b.level"), Value::Float(0.1)).unwrap();
+    c.manual_set(&a, &name("hw.led_b.level"), Value::Float(0.1)).unwrap();
     assert!(matches!(
-        c.manual_set(&b, &name("led_v.level"), Value::Float(0.1)),
+        c.manual_set(&b, &name("hw.led_v.level"), Value::Float(0.1)),
         Err(ControlError::ResourceBusy { owner, .. }) if owner == "manual:a"
     ));
     assert_eq!(c.store().owner_of("led_v"), Some(Owner::None));
@@ -97,11 +97,11 @@ fn scripts_and_sessions() {
     let rig = Rig::new();
     let c = rig.coordinator();
     let a = session("a");
-    c.manual_set(&a, &name("stir.level"), Value::Float(0.3)).unwrap();
-    c.manual_set(&a, &name("led_a.level"), Value::Float(0.3)).unwrap();
+    c.manual_set(&a, &name("hw.stir.level"), Value::Float(0.3)).unwrap();
+    c.manual_set(&a, &name("hw.led_a.level"), Value::Float(0.3)).unwrap();
     rig.start(&c, &[("heat", HEAT)]);
     // A script-owned resource: ResourceBusy naming the script.
-    match c.manual_set(&a, &name("pump1.rate"), Value::Float(0.2)) {
+    match c.manual_set(&a, &name("hw.pump1.rate"), Value::Float(0.2)) {
         Err(ControlError::ResourceBusy { resource, owner }) => {
             assert_eq!(resource, "pump1");
             assert_eq!(owner, "script:heat");
@@ -123,7 +123,7 @@ fn a_script_taking_a_resource_over_ends_the_sessions_claim() {
     let c = rig.coordinator();
     let a = session("a");
     c.join(inline(&[("heat", HEAT)])).unwrap();
-    c.manual_set(&a, &name("pump1.rate"), Value::Float(0.0)).unwrap();
+    c.manual_set(&a, &name("hw.pump1.rate"), Value::Float(0.0)).unwrap();
     assert_eq!(c.store().owner_of("pump1"), Some(Owner::Manual(a.clone())));
     c.activate_script("heat").unwrap();
     assert_eq!(c.store().owner_of("pump1"), Some(Owner::Script("heat".into())));
@@ -137,30 +137,30 @@ fn a_script_taking_a_resource_over_ends_the_sessions_claim() {
 fn raw_variables_are_rejected_by_set_variable_and_others_by_manual_set() {
     let rig = Rig::new();
     let c = rig.coordinator();
-    match c.set_variable(&name("stir.level"), Value::Float(0.5)) {
+    match c.set_variable(&name("hw.stir.level"), Value::Float(0.5)) {
         Err(ControlError::ReadOnly { name, reason }) => {
-            assert_eq!(name, "stir.level");
+            assert_eq!(name, "hw.stir.level");
             assert!(reason.contains("manual_set"), "{reason}");
         }
         r => panic!("{r:?}"),
     }
     assert!(matches!(
-        c.set_variable(&name("pump1.period"), Value::Float(30.0)),
+        c.set_variable(&name("hw.pump1.period"), Value::Float(30.0)),
         Err(ControlError::ReadOnly { .. })
     ));
     assert_eq!(c.store().owner_of("stir"), Some(Owner::None));
     // Not raw: manual_set points back to set_variable.
-    match c.manual_set(&session("a"), &name("od.cal_a"), Value::Float(1.0)) {
+    match c.manual_set(&session("a"), &name("hw.od.cal_a"), Value::Float(1.0)) {
         Err(ControlError::InvalidArgument { message }) => assert!(message.contains("set_variable")),
         r => panic!("{r:?}"),
     }
     assert!(matches!(
-        c.manual_set(&session("a"), &name("temp.ir"), Value::Float(1.0)),
+        c.manual_set(&session("a"), &name("hw.temp.ir"), Value::Float(1.0)),
         Err(ControlError::InvalidArgument { .. })
     ));
     // Range checks apply as before.
     assert!(matches!(
-        c.manual_set(&session("a"), &name("uv.level"), Value::Float(3.0)),
+        c.manual_set(&session("a"), &name("hw.uv.level"), Value::Float(3.0)),
         Err(ControlError::OutOfRange { .. })
     ));
 }
@@ -171,14 +171,14 @@ fn a_restart_ends_the_sessions() {
     let c = rig.coordinator();
     let a = session("a");
     c.join(inline(&[("heat", HEAT)])).unwrap();
-    c.manual_set(&a, &name("stir.level"), Value::Float(0.5)).unwrap();
+    c.manual_set(&a, &name("hw.stir.level"), Value::Float(0.5)).unwrap();
     rig.run_for(3.0);
     rig.shutdown(c);
     let c = rig.coordinator();
     assert_eq!(c.store().owner_of("stir"), Some(Owner::None));
     assert!(c.manual_keepalive(&a).unwrap().is_empty());
     // Nothing is restored, and the id can be used again.
-    c.manual_set(&a, &name("stir.level"), Value::Float(0.2)).unwrap();
+    c.manual_set(&a, &name("hw.stir.level"), Value::Float(0.2)).unwrap();
     assert_eq!(c.manual_keepalive(&a).unwrap(), vec!["stir".to_string()]);
 }
 
@@ -188,7 +188,7 @@ fn the_heater_cannot_be_controlled_manually() {
     let c = rig.coordinator();
     let a = session("a");
     assert!(matches!(
-        c.manual_set(&a, &name("heater.duty"), Value::Float(0.0)),
+        c.manual_set(&a, &name("hw.heater.duty"), Value::Float(0.0)),
         Err(ControlError::InvalidArgument { .. })
     ));
     assert_eq!(c.store().owner_of("heater"), Some(Owner::None));

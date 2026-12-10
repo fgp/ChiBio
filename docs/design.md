@@ -361,8 +361,8 @@ sequenceDiagram
     R-->>W: the stored value
     W-->>B: 200, name and value
     Note over S: next run of the control handler
-    S->>R: reads thermostat.target and temp.ir
-    S->>R: on return: writes heater.duty, a sample is recorded
+    S->>R: reads thermostat.target and hw.temp.ir
+    S->>R: on return: writes hw.heater.duty, a sample is recorded
     R->>A: change hook wakes the adapter thread
     A->>H: set_outputs(lease, HEAT, TTL)
     loop every 10 s while the script is healthy
@@ -741,7 +741,7 @@ filling and cleaning need.
 One `Store` per reactor process (`chibio-control/src/store/`), shared by
 script threads, API threads, the adapters and the recorder.
 
-**Variables.** A variable is named `<namespace>.<name>` and has metadata
+**Variables.** A variable is named `<namespace>.<name>` (the device's: `hw.<group>.<name>`) and has metadata
 (`VarMeta`) and a value (float, int, bool or string):
 
 | Metadata | Meaning |
@@ -758,16 +758,16 @@ script threads, API threads, the adapters and the recorder.
 
 | Kind | Examples | Written by |
 |---|---|---|
-| `raw` | `heater.duty`, `stir.level`, `pump1.rate`, `led_a.level`, `uv.level`, `laser.level` | the owner of the resource namespace |
-| `raw_config` | `pump1.period`, `led_v.scale` | the owner of the resource namespace |
-| `sensor` | `temp.ir`, `temp.internal`, `temp.external`, `temp.age` | the runtime |
-| `info` | `device.id`, `device.slot`, `device.boot_epoch` | the runtime |
-| `calibration` | `od.cal_a`, `od.cal_b` | the API |
+| `raw` | `hw.heater.duty`, `hw.stir.level`, `hw.pump1.rate`, `hw.led_a.level`, `hw.uv.level`, `hw.laser.level` | the owner of the resource namespace |
+| `raw_config` | `hw.pump1.period`, `hw.led_v.scale` | the owner of the resource namespace |
+| `sensor` | `hw.temp.ir`, `hw.temp.internal`, `hw.temp.external`, `hw.temp.age` | the runtime |
+| `info` | `hw.id`, `hw.slot`, `hw.boot_epoch` | the runtime |
+| `calibration` | `hw.od.cal_a`, `hw.od.cal_b` | the API |
 | `exported` | `thermostat.target`, `cycle.od` | the declaring script; the API if `writable` |
 | `option` | `cycle.mode` | the API only; read-only for the script |
 
-The namespaces of the raw resources, sensors and device information are
-fixed (`RAW_RESOURCES`, `RESERVED_NAMESPACES` in `chibio-api`); every
+The raw resources, the sensors and the device information are all in the
+namespace `hw`; it and the raw resources are fixed (`RAW_RESOURCES`, `RESERVED_NAMESPACES` in `chibio-api`); every
 script adds a namespace of its own name. The full list of variables a
 script sees is in [controlscripts.md](controlscripts.md), "Device
 variables".
@@ -825,10 +825,10 @@ afresh.
 
 | Variables | HAL calls |
 |---|---|
-| `heater.duty` | `set_outputs(HEAT)` with a TTL of min(`max_heat_ttl`, 30 s), refreshed every 10 s |
-| `uv.level` | `set_outputs(UV)` with a TTL, refreshed likewise |
-| `stir.level`, `laser.level`, `led_a.level` … `led_i.level` | `set_outputs` (the HAL does the stirrer's spin-up) |
-| `led_v.level`, `led_v.scale` | mixed into LED B (`led_b + led_v × scale`) and LED I (`led_i + led_v`), each limited to 1, as in the legacy program |
+| `hw.heater.duty` | `set_outputs(HEAT)` with a TTL of min(`max_heat_ttl`, 30 s), refreshed every 10 s |
+| `hw.uv.level` | `set_outputs(UV)` with a TTL, refreshed likewise |
+| `hw.stir.level`, `hw.laser.level`, `hw.led_a.level` … `hw.led_i.level` | `set_outputs` (the HAL does the stirrer's spin-up) |
+| `hw.led_v.level`, `hw.led_v.scale` | mixed into LED B (`led_b + led_v × scale`) and LED I (`led_i + led_v`), each limited to 1, as in the legacy program |
 | `pump{1..4}.rate` in [−1, 1], `pump{1..4}.period` (default 63 s) | slow PWM: once per period `run_pump(direction, |rate| × period)`; rate 0 stops the pump; a changed rate or period restarts the cycle |
 
 Scripts can also start a HAL-timed action directly (`pump_run`, `pulse`);
@@ -848,8 +848,8 @@ failed with an unknown outcome is retried a few times, so a deactivated
 script's outputs do not stay on until the lease expires.
 
 **Sensors.** Every 10 s the adapter thread reads the three thermometers
-into `temp.*` (a sensor that failed keeps its last value; `temp.age` is
-the age of the last good IR value) and refreshes `device.*` from the HAL's
+into `hw.temp.*` (a sensor that failed keeps its last value; `hw.temp.age` is
+the age of the last good IR value) and refreshes `hw.id`, `hw.slot`, … from the HAL's
 `info`.
 
 **Measurements are functions, not variables**, because each is one atomic
@@ -875,7 +875,7 @@ The script author's view (the API, the rules, examples) is in
   memory. Hardware functions are not available there. Loading a script is
   therefore free of side effects, which is what makes `library()` and
   `validate_config` possible.
-* **Device variables** are read and written as `heater.duty`,
+* **Device variables** are read and written as `hw.heater.duty`,
   `thermostat.target`: the engine resolves a namespace name to a handle
   whose property access goes to the store.
 * **One thread per active script** runs its handlers in the order they
@@ -946,7 +946,7 @@ and in the runtime's handling of a run are caught.
 
 A person can drive every actuator that no active script owns: pumps for
 filling and cleaning, the stirrer, LEDs. The heater is the exception: only a
-script (the thermostat) drives it, and `manual_set` refuses `heater.*`, as
+script (the thermostat) drives it, and `manual_set` refuses `hw.heater.*`, as
 legacy had no manual heater either. Manual control must
 not outlive the person watching it, so it belongs to a **manual session**
 with a dead-man switch:
@@ -1917,7 +1917,7 @@ leases and restarts itself. A run that merely fails is only reported; the
 script stays active.
 
 **Heater TTL renewal.** The heater is never switched on "until further
-notice". The adapters apply `heater.duty` with a TTL of at most 30 s and
+notice". The adapters apply `hw.heater.duty` with a TTL of at most 30 s and
 refresh it every 10 s. Whatever stops the refreshing (script hung,
 adapter thread dead, process killed, HAL unreachable) ends the heating
 within the TTL.
@@ -2227,7 +2227,7 @@ rules (the `deploy-and-run-on-device` skill): targets at most 35 °C.
 | Rust for the system | No garbage-collection pauses near the watchdog, small static binaries, strong typing where safety lives. Cross-compiling for the device is routine |
 | Static musl binaries | Independent of the old glibc on the device |
 | Rhai for the control loops | Embedded and sandboxed (no files, no network, cannot crash the host), with operation and size limits; scripts can be edited and tested without rebuilding. All control loops, including the standard ones, use the same mechanism users have |
-| Scripts access device variables directly (`heater.duty = u`) | Reads like the control law it implements; every write is still checked against ownership, type and range |
+| Scripts access device variables directly (`hw.heater.duty = u`) | Reads like the control law it implements; every write is still checked against ownership, type and range |
 | One standard `cycle` script for measuring and regulating the density | The steps of a cycle (stop stirring, settle, measure, dose, mix) are one sequence; splitting it needs more coordination than it saves |
 | Event-driven scripts without `sleep`; effects apply on return | A sleeping handler cannot be interrupted, checkpointed or deadline-checked cleanly, and it guesses when a pump has finished. Handlers as short transactions make failure and resume simple |
 | Missed timer runs execute once | After downtime a loop should act on the current state once, knowing how much time passed, not replay every missed tick |

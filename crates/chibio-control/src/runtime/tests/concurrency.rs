@@ -159,7 +159,7 @@ fn commit_with_emit_does_not_deadlock_against_status() {
 }
 
 const SLOW: &str = r#"on(every(1.0), "run"); fn run(ev) { measure_od_raw(16); }"#;
-const HEATER: &str = r#"own(["heater"]); on(every(1.0), "run"); fn run(ev) { heater.duty = 0.3; }"#;
+const HEATER: &str = r#"own(["heater"]); on(every(1.0), "run"); fn run(ev) { hw.heater.duty = 0.3; }"#;
 
 /// `stop()` releases script B's heater before script A (inside a long
 /// measurement, which needs virtual time to finish) has unwound.
@@ -167,11 +167,11 @@ const HEATER: &str = r#"own(["heater"]); on(every(1.0), "run"); fn run(ev) { hea
 fn stop_releases_ownership_before_joining_slow_scripts() {
     let h = harness();
     h.run(&[("a", SLOW), ("b", HEATER)]);
-    assert_eq!(h.f("heater.duty"), 0.3);
+    assert_eq!(h.f("hw.heater.duty"), 0.3);
     thread::scope(|sc| {
         let _end = OnDrop(|| h.clock.set_auto_advance(true));
         let stopper = sc.spawn(|| h.host.stop());
-        until("heater released by stop()", || h.f("heater.duty") == 0.0);
+        until("heater released by stop()", || h.f("hw.heater.duty") == 0.0);
         // Time has not advanced: `a` is still inside its measurement, so the
         // stop is still joining it.
         assert!(!stopper.is_finished());
@@ -205,7 +205,7 @@ fn spawn_failure_leaves_no_threads_and_no_ownership() {
     let h = harness();
     h.load(&[
         ("a", HEATER),
-        ("b", r#"own(["stir"]); on(every(1.0), "run"); fn run(ev) { stir.level = 0.5; }"#),
+        ("b", r#"own(["stir"]); on(every(1.0), "run"); fn run(ev) { hw.stir.level = 0.5; }"#),
     ])
     .unwrap();
     let base = h.clock.participant_count();
@@ -231,7 +231,7 @@ fn spawn_failure_leaves_no_threads_and_no_ownership() {
     assert_eq!(h.status("a").state, ScriptState::Inactive);
     // The host is still usable.
     h.activate("a");
-    assert_eq!(h.f("heater.duty"), 0.3);
+    assert_eq!(h.f("hw.heater.duty"), 0.3);
 }
 
 // ---- script liveness ---------------------------------------------------------

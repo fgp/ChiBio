@@ -245,7 +245,7 @@ pub fn var_snapshot() -> VarSnapshot {
                 value: Value::Int(-5),
                 updated: None,
             },
-            VarEntry { meta: meta("heater.on", VarKind::Raw, VarType::Bool, Value::Bool(false), Owner::Manual(ManualSession::new("s1").unwrap())), value: Value::Bool(true), updated: None },
+            VarEntry { meta: meta("hw.heater.on", VarKind::Raw, VarType::Bool, Value::Bool(false), Owner::Manual(ManualSession::new("s1").unwrap())), value: Value::Bool(true), updated: None },
             VarEntry { meta: meta("device.name", VarKind::Info, VarType::String, Value::String(String::new()), Owner::None), value: Value::String("röttgen \"x\"".into()), updated: None },
         ],
     }
@@ -378,7 +378,7 @@ pub fn history() -> HistoryRange {
         to_t_exp: 10.0,
         bucket_s: 5.0,
         series: vec![RangeSeries {
-            name: "temp.ir".into(),
+            name: "hw.temp.ir".into(),
             points: vec![RangePoint { t_exp: 1.5, min: 30.5, max: 0.1 + 0.2, mean: 20.0, n: 3, tentative: true, unresolved: false }],
         }],
         last_seq: 77,
@@ -396,9 +396,9 @@ pub fn variable_updates() -> VariableUpdates {
 /// Covers every `RecordBody` variant.
 pub fn record_page() -> RecordPage {
     let mut values = BTreeMap::new();
-    values.insert("temp.ir".to_string(), Value::Float(30.5));
+    values.insert("hw.temp.ir".to_string(), Value::Float(30.5));
     values.insert("cycle.count".to_string(), Value::Int(3));
-    values.insert("stir.on".to_string(), Value::Bool(false));
+    values.insert("hw.stir.on".to_string(), Value::Bool(false));
     values.insert("device.label".to_string(), Value::String("x".into()));
     let rec = |seq, body| Record { seq, body, source: "thermostat".into(), slot: Some(Slot::M2), t_wall: EpochMs(100 + seq as i64), t_exp: seq as f64 / 2.0, t_tentative: seq % 2 == 1, segment: 1 };
     RecordPage {

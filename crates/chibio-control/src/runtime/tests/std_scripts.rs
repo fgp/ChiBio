@@ -66,11 +66,8 @@ impl Pure {
         let cd: Arc<dyn Clock> = clock.clone();
         let store = Store::new(cd.clone(), &SafetyConfig::default());
         let env = Env::new(RuntimeEnv::new(store, cd, HealthRegistry::new()));
-        let mut ns: HashSet<String> = chibio_api::RAW_RESOURCES
-            .iter()
-            .map(|(n, _)| n.to_string())
-            .collect();
-        for n in ["temp", "od", "device", "cycle", "thermostat", "light", "od_calibration"] {
+        let mut ns: HashSet<String> = HashSet::new();
+        for n in ["hw", "cycle", "thermostat", "light", "od_calibration"] {
             ns.insert(n.into());
         }
         let c = load(name, src(name), &env, &Arc::new(ns))
@@ -331,7 +328,7 @@ impl Rig {
         self.h.get("thermostat.thermalized") == Value::Bool(true)
     }
     fn duty(&self) -> f64 {
-        self.h.f("heater.duty")
+        self.h.f("hw.heater.duty")
     }
     fn mem(&self, key: &str) -> f64 {
         self.h.state("thermostat")[key].as_f64().unwrap()
@@ -378,8 +375,8 @@ fn thermostat_matches_legacy_vectors() {
                 *skipped.entry("target rejected (cap)").or_default() += 1;
                 continue;
             }
-            if !r.api("pump1.rate", pumping) {
-                *skipped.entry("pump1.rate rejected").or_default() += 1;
+            if !r.api("hw.pump1.rate", pumping) {
+                *skipped.entry("hw.pump1.rate rejected").or_default() += 1;
                 continue;
             }
             r.step(Some(ir));
@@ -423,7 +420,7 @@ fn thermostat_blind_runs_and_usable_readings() {
     let blind = |integral: f64, external: f64, pump: f64| {
         let mut r = Rig::new(integral, 30.0);
         r.external = external;
-        assert!(r.api("pump1.rate", pump));
+        assert!(r.api("hw.pump1.rate", pump));
         r.step(Some(30.0)); // e = 0: the integral is unchanged
         let first = (r.duty(), r.mem("integral"));
         r.step(None);
@@ -894,7 +891,7 @@ fn chemostat_mode_pumps_at_the_set_rate() {
         ],
     );
     // pump2 runs once per cycle as a HAL-timed run (pump_run) of
-    // |p2| x pump2.period (63 s): measure its on-time in each cycle.
+    // |p2| x hw.pump2.period (63 s): measure its on-time in each cycle.
     let on_time = |s: &Sim, secs: f64| {
         let mut on = 0.0_f64;
         for _ in 0..(secs / 0.1).round() as usize {
@@ -906,14 +903,14 @@ fn chemostat_mode_pumps_at_the_set_rate() {
         on
     };
     let c1 = on_time(&s, 60.0); // cycle 1: flush with 0.25
-    assert!((s.f("pump1.rate") - 0.01).abs() < 1e-12);
-    assert_eq!(s.f("pump2.rate"), 0.0, "pump2 is driven by pump_run, not the rate");
+    assert!((s.f("hw.pump1.rate") - 0.01).abs() < 1e-12);
+    assert_eq!(s.f("hw.pump2.rate"), 0.0, "pump2 is driven by pump_run, not the rate");
     assert!((c1 - 0.25 * 63.0).abs() < 0.3, "cycle 1 flushes: on {c1} s");
     let c2 = on_time(&s, 60.0); // cycle 2: 4 * 0.01 + 0.07
     assert!((c2 - 0.11 * 63.0).abs() < 0.3, "cycle 2: on {c2} s");
     // The chemostat pumps in every cycle, also after cycle 15.
     s.run_for(20.0 * 60.0);
-    assert!((s.f("pump1.rate") - 0.01).abs() < 1e-12);
+    assert!((s.f("hw.pump1.rate") - 0.01).abs() < 1e-12);
     assert!(s.sim.op_count(Slot::M0, chibio_sim::OpKind::SetPump) > 0);
     s.assert_healthy();
     s.finish();
@@ -1058,10 +1055,10 @@ fn thermostat_flies_blind_while_the_ir_thermometer_fails() {
     // positive; blind runs must not use it.
     s.start(
         &["thermostat"],
-        &[("thermostat.target", Value::Float(34.0)), ("pump1.rate", Value::Float(0.02))],
+        &[("thermostat.target", Value::Float(34.0)), ("hw.pump1.rate", Value::Float(0.02))],
     );
     s.run_for(3.0 * 3600.0); // settle at the set-point
-    let steady = s.f("heater.duty");
+    let steady = s.f("hw.heater.duty");
     assert!(steady > 0.0, "no steady heating ({steady})");
 
     let integral = || s.host.script_state("thermostat").unwrap()["integral"].as_f64().unwrap();
@@ -1080,21 +1077,21 @@ fn thermostat_flies_blind_while_the_ir_thermometer_fails() {
             continue;
         }
         runs_seen = n;
-        let (d, i) = (s.f("heater.duty"), integral());
+        let (d, i) = (s.f("hw.heater.duty"), integral());
         assert!(
             (d - (i_prev - 0.02).max(0.0)).abs() < 1e-9 && (d - i).abs() < 1e-9,
             "run {n}: duty {d}, integral {i_prev} -> {i} (steady duty {steady})"
         );
-        assert_eq!(s.f("heater.duty"), d);
+        assert_eq!(s.f("hw.heater.duty"), d);
         i_prev = i;
         if n >= 51.0 {
             break;
         }
     }
     assert!(runs_seen >= 51.0, "only {runs_seen} blind runs");
-    assert_eq!(s.f("heater.duty"), 0.0, "duty not 0 after 51 blind runs");
+    assert_eq!(s.f("hw.heater.duty"), 0.0, "duty not 0 after 51 blind runs");
     s.run_for(600.0);
-    assert_eq!(s.f("heater.duty"), 0.0, "heater came back on while still blind");
+    assert_eq!(s.f("hw.heater.duty"), 0.0, "heater came back on while still blind");
     // One warning at the first blind run, at most one when the duty reached 0,
     // none per run.
     let logs = format!("{:?}", s.rec.events("script_log"));
@@ -1107,11 +1104,11 @@ fn thermostat_flies_blind_while_the_ir_thermometer_fails() {
     s.sim.set_sensor_fault(Slot::M0, TempSensor::Ir, None);
     s.run_for(600.0);
     assert_eq!(faults(), 0.0);
-    assert!(s.f("heater.duty") > 0.0, "heater stayed off after the readings returned");
+    assert!(s.f("hw.heater.duty") > 0.0, "heater stayed off after the readings returned");
     s.sim.set_sensor_fault(Slot::M0, TempSensor::Ir, Some(SensorFault::Fixed(120.0)));
     s.run_for(120.0);
     assert!(faults() >= 3.0);
-    assert!(s.f("heater.duty") <= 0.1, "garbage raised the duty: {}", s.f("heater.duty"));
+    assert!(s.f("hw.heater.duty") <= 0.1, "garbage raised the duty: {}", s.f("hw.heater.duty"));
     assert!(s.sim.snapshot(Slot::M0).unwrap().temp_c < 36.0);
 
     // Sensor back: normal control resumes and holds the set-point again.
@@ -1159,8 +1156,8 @@ fn timed_actions_report_their_end() {
     let log = s.store.get("t.log").unwrap().to_string();
     assert!(log.contains("lit@4") && log.contains("dosed;"), "{log}");
     assert_eq!(s.sim.pump_drive(Slot::M0, PumpId::P3), Some(PumpDrive::Off));
-    // led_d.level stayed 0 throughout: the pulse is the HAL's.
-    assert_eq!(s.f("led_d.level"), 0.0);
+    // hw.led_d.level stayed 0 throughout: the pulse is the HAL's.
+    assert_eq!(s.f("hw.led_d.level"), 0.0);
     s.finish();
 }
 
@@ -1172,7 +1169,7 @@ fn timed_action_arguments_are_checked() {
         (r#"pulse("stir", 0.2, 3.0);"#, "not a timed resource"),
         (r#"pulse("led_d", 0.0, 3.0);"#, "level must be in (0, 1]"),
         (r#"pulse("led_d", 0.2, 0.0);"#, "seconds must be"),
-        (r#"led_d.level = 0.1; pulse("led_d", 0.2, 3.0);"#, "led_d.level must be 0"),
+        (r#"hw.led_d.level = 0.1; pulse("led_d", 0.2, 3.0);"#, "hw.led_d.level must be 0"),
         (r#"pump_run("pump1", 2.0, #{ dir: 2 });"#, "dir must be 1 or -1"),
         (r#"pump_run("pump1", 2.0, #{ speed: 1 });"#, "unknown option"),
     ] {
@@ -1476,7 +1473,7 @@ fn cycle_needs_the_calibration() {
     h.adv(70.0);
     assert!(h.errors("cycle").is_empty(), "{:?}", h.errors("cycle"));
     assert_eq!(h.f("cycle.od"), 0.0);
-    assert_eq!(h.f("od.raw"), 30000.0);
+    assert_eq!(h.f("hw.od.raw"), 30000.0);
 }
 
 #[test]
@@ -1494,8 +1491,8 @@ fn od_calibration_rejects_an_implausible_zero_and_can_be_cancelled() {
     h.adv(60.0);
     assert_eq!(h.get("od_calibration.status"), Value::from("waiting_temperature"));
     assert_eq!(h.store.owner_of("stir"), Some(Owner::Script("od_calibration".into())));
-    assert_eq!(h.f("stir.level"), 0.5);
-    assert_eq!(h.f("od.raw"), 0.0, "no measurement while waiting");
+    assert_eq!(h.f("hw.stir.level"), 0.5);
+    assert_eq!(h.f("hw.od.raw"), 0.0, "no measurement while waiting");
     // A cancel leaves the previous zero and `calibrated` alone.
     h.host.deactivate("od_calibration", "user").unwrap();
     assert_eq!(h.get("od_calibration.calibrated"), Value::Bool(false));
@@ -1594,12 +1591,12 @@ fn cycle_averages_the_ods_of_the_single_readings() {
     h.activate("cycle");
     h.adv(70.0);
     assert!(h.errors("cycle").is_empty(), "{:?}", h.errors("cycle"));
-    let (a, b) = (h.f("od.cal_a"), h.f("od.cal_b"));
+    let (a, b) = (h.f("hw.od.cal_a"), h.f("hw.od.cal_b"));
     let ods: Vec<f64> = readings.iter().map(|r| od_from_raw(f64::from(*r), zero, a, b)).collect();
     let mean_of_ods = ods.iter().sum::<f64>() / 4.0;
     let mean_raw = readings.iter().map(|r| f64::from(*r)).sum::<f64>() / 4.0;
     let od_of_mean = od_from_raw(mean_raw, zero, a, b);
     assert!((mean_of_ods - od_of_mean).abs() > 1e-3, "the test must tell the two apart");
     assert!((h.f("cycle.od") - mean_of_ods).abs() < 1e-9, "{} vs {mean_of_ods}", h.f("cycle.od"));
-    assert_eq!(h.f("od.raw"), mean_raw, "od.raw stays the mean raw reading");
+    assert_eq!(h.f("hw.od.raw"), mean_raw, "hw.od.raw stays the mean raw reading");
 }

@@ -20,7 +20,7 @@ fn control(ev) {
     let e = thermostat.target - t.ir;
     let p = if e.abs() < 2.0 { 0.25 * e } else { 0.5 * e };
     if e.abs() < 2.0 { state.integral = clamp(state.integral + 0.0005 * 30.0 * e, 0.0, 1.0); }
-    heater.duty = clamp(p + state.integral, 0.0, 1.0);
+    hw.heater.duty = clamp(p + state.integral, 0.0, 1.0);
 }
 "#;
 
@@ -32,13 +32,13 @@ on(every(60.0), "cycle");
 state.cycles = 0;
 fn cycle(ev) {
     if cycle.fail { throw "asked to fail"; }
-    stir.level = 0.0;
+    hw.stir.level = 0.0;
     test_block(5.0);
     cycle.od = measure_od_raw(4);
     record(#{ od: cycle.od });
-    pump1.rate = 0.05;
-    pump2.rate = 0.27;
-    stir.level = 0.5;
+    hw.pump1.rate = 0.05;
+    hw.pump2.rate = 0.27;
+    hw.stir.level = 0.5;
     state.cycles += 1;
 }
 "#;
@@ -139,7 +139,7 @@ fn standard_scripts_against_hal_core_and_simulator() {
     // The thermostat heats towards 33 °C.
     let snap = s.sim.snapshot(Slot::M0).unwrap();
     assert!(snap.temp_c > 27.0 && snap.temp_c < 35.0, "{snap:?}");
-    assert!(s.store.get_f64("heater.duty").unwrap() >= 0.0);
+    assert!(s.store.get_f64("hw.heater.duty").unwrap() >= 0.0);
     // The cycle measured OD and drives pumps and the stirrer.
     let st = s.host.script_state("cycle").unwrap();
     assert!(st["cycles"].as_i64().unwrap() >= 19, "{st:?}");

@@ -25,7 +25,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// One entry of a reactor's data stream (docs/design.md, "Records").
 ///
 /// ```json
-/// { "seq": 18342, "kind": "sample", "values": {"cycle.od": 0.512, "temp.ir": 37.02},
+/// { "seq": 18342, "kind": "sample", "values": {"cycle.od": 0.512, "hw.temp.ir": 37.02},
 ///   "source": "cycle", "slot": "M0", "t_wall": 1765180800123, "t_exp": 86400.12,
 ///   "t_tentative": false, "segment": 3 }
 /// ```

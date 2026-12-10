@@ -11,7 +11,7 @@
 //! Decisions:
 //! * `measure_spectrum` without illumination does *not* set `exclusive_optics`
 //!   (it measures whatever light is on); with illumination it always does.
-//! * `measure_od_raw` returns the mean raw count (and sets `od.raw`); it
+//! * `measure_od_raw` returns the mean raw count (and sets `hw.od.raw`); it
 //!   applies no zero (docs/controlscripts.md, "od_calibration"). `measure_od_readings` returns
 //!   the single readings (the cycle averages the per-reading ODs, as legacy).
 //! * `measure_fp` defaults to LED level 0.1 (legacy), 255 steps.
@@ -106,7 +106,7 @@ impl Measure {
 
     /// `measure_od_readings(n)`, `1 ≤ n ≤ 16`: the raw `CLEAR` counts of `n`
     /// laser readings in order (legacy protocol: laser 0.5, gain 1, 255
-    /// steps, 0.25 s apart). Sets `od.raw` to their mean; applies no zero.
+    /// steps, 0.25 s apart). Sets `hw.od.raw` to their mean; applies no zero.
     /// (Legacy converts each reading to an OD and averages the ODs, so the
     /// callers that want an OD need the single readings.)
     pub fn measure_od_readings(&self, n: u32) -> HalResult<Vec<f64>> {
@@ -127,7 +127,7 @@ impl Measure {
         let raw = readings.iter().sum::<f64>() / f64::from(n);
         let _ = self
             .store
-            .write("od.raw", Value::Float(raw), Writer::Runtime);
+            .write("hw.od.raw", Value::Float(raw), Writer::Runtime);
         Ok(readings)
     }
 

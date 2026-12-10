@@ -88,7 +88,7 @@ fn entry_of(m: VarMeta) -> VarEntry {
 }
 
 fn busy(name: &str, owner: &Owner) -> ControlError {
-    let ns = name.split('.').next().unwrap_or(name).to_string();
+    let ns = name.split('.').nth(1).unwrap_or(name).to_string();
     ControlError::ResourceBusy { resource: ns, owner: owner.to_string() }
 }
 
@@ -202,10 +202,10 @@ impl FakeReactor {
         r.load(&stdvars::config_of(&["thermostat", "od_calibration", "cycle"])).expect("standard scripts load");
         // Realistic sensor / calibration values.
         for (n, v) in [
-            ("temp.internal", 30.5),
-            ("temp.external", 21.0),
-            ("temp.ir", 36.25),
-            ("od.raw", 42000.0),
+            ("hw.temp.internal", 30.5),
+            ("hw.temp.external", 21.0),
+            ("hw.temp.ir", 36.25),
+            ("hw.od.raw", 42000.0),
         ] {
             r.force(n, Value::Float(v));
         }
@@ -232,7 +232,7 @@ impl FakeReactor {
         st.started_once = false;
         st.configured = None;
         drop(st);
-        for (n, v) in [("temp.internal", 30.5), ("temp.external", 21.0), ("temp.ir", 36.25), ("od.raw", 42000.0)] {
+        for (n, v) in [("hw.temp.internal", 30.5), ("hw.temp.external", 21.0), ("hw.temp.ir", 36.25), ("hw.od.raw", 42000.0)] {
             self.force(n, Value::Float(v));
         }
     }
@@ -336,7 +336,7 @@ impl ReactorControl for FakeReactor {
         st.log.push(format!("release {session} {resource}"));
         let me = Owner::Manual(session.clone());
         for e in &mut st.vars {
-            if e.meta.owner == me && e.meta.name.as_str().split('.').next() == Some(resource) {
+            if e.meta.owner == me && e.meta.name.group() == Some(resource) {
                 e.meta.owner = Owner::None;
             }
         }
@@ -348,7 +348,7 @@ impl ReactorControl for FakeReactor {
         st.log.push(format!("keepalive {session}"));
         let me = Owner::Manual(session.clone());
         let mut held: Vec<String> =
-            st.vars.iter().filter(|e| e.meta.owner == me).map(|e| e.meta.name.as_str().split('.').next().unwrap().to_string()).collect();
+            st.vars.iter().filter(|e| e.meta.owner == me).map(|e| e.meta.name.group().unwrap().to_string()).collect();
         held.dedup();
         Ok(held)
     }

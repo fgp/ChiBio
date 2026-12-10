@@ -96,7 +96,7 @@ pub(super) fn harness_full(
         health.clone(),
         AdapterConfig::from_safety(&safety),
     );
-    ad.read_temperatures().unwrap(); // first sample: temp.* readable
+    ad.read_temperatures().unwrap(); // first sample: hw.temp.* readable
     let rec = MemoryRecorder::new();
     let hw = Hardware::new(reactor.clone(), store.clone(), c.clone(), ad.clone());
     let adapters = ad.clone();

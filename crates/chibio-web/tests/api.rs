@@ -70,8 +70,8 @@ async fn variables_with_metadata_and_owners() {
     assert_eq!(t["meta"]["owner"], "script:thermostat");
     assert_eq!(t["meta"]["kind"], "exported");
     assert_eq!(t["meta"]["type"], "float");
-    assert_eq!(find("led_a.level")["meta"]["owner"], "none");
-    assert_eq!(find("temp.ir")["meta"]["owner"], "runtime");
+    assert_eq!(find("hw.led_a.level")["meta"]["owner"], "none");
+    assert_eq!(find("hw.temp.ir")["meta"]["owner"], "runtime");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -80,10 +80,10 @@ async fn set_variable_and_error_mapping() {
     let url = |n: &str| format!("/api/v2/reactors/{A}/variables/{n}");
 
     // Raw variables are written with manual_set only (tests/stream.rs).
-    let (st, e) = s.put(&url("led_a.level"), json!({"value": 1})).await;
+    let (st, e) = s.put(&url("hw.led_a.level"), json!({"value": 1})).await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::FORBIDDEN, "read_only"));
 
-    let (st, e) = s.put(&url("temp.ir"), json!({"value": 20.0})).await;
+    let (st, e) = s.put(&url("hw.temp.ir"), json!({"value": 20.0})).await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::FORBIDDEN, "read_only"));
     let (st, e) = s.put(&url("thermostat.target"), json!({"value": 60.0})).await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::BAD_REQUEST, "out_of_range"));
@@ -93,7 +93,7 @@ async fn set_variable_and_error_mapping() {
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::NOT_FOUND, "unknown_variable"));
     let (st, _) = s.put(&url("Bad%20Name"), json!({"value": 1})).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    let (st, _) = s.put(&url("led_a.level"), json!({"valu": 1})).await;
+    let (st, _) = s.put(&url("hw.led_a.level"), json!({"valu": 1})).await;
     assert!(st.is_client_error());
 
     let (st, r) = s.put(&url("thermostat.target"), json!({"value": 34.5})).await;
@@ -151,12 +151,12 @@ async fn release_scripts_join_and_controllers() {
     assert!(e["error"]["message"].as_str().unwrap().contains("OD not calibrated"), "{e}");
     let (st, _) = s.post(&r("scripts/thermostat/activate"), None).await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(s.a.owner("heater.duty").to_string(), "script:thermostat");
+    assert_eq!(s.a.owner("hw.heater.duty").to_string(), "script:thermostat");
     let (st, _) = s.post(&r("scripts/nope/activate"), None).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     let (st, _) = s.post(&r("scripts/thermostat/deactivate"), None).await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(s.a.owner("heater.duty").to_string(), "none");
+    assert_eq!(s.a.owner("hw.heater.duty").to_string(), "none");
     let (st, _) = s.post(&r("all_off"), None).await;
     assert_eq!(st, StatusCode::OK);
     assert!(s.a.log().contains(&"all_off".to_string()));
@@ -405,7 +405,7 @@ async fn experiment_history_goes_to_the_supervisor() {
     let (st, _) = s.get(&h(&format!("current/history?device={A}&names=cycle.od&from=10&to=0"))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    let (st, r) = s.get(&h(&format!("current/history?device={A}&names=cycle.od,temp.ir&from=0&to=10&points=50"))).await;
+    let (st, r) = s.get(&h(&format!("current/history?device={A}&names=cycle.od,hw.temp.ir&from=0&to=10&points=50"))).await;
     assert_eq!(st, StatusCode::OK, "{r}");
     assert_eq!(r["last_seq"], 5);
     assert_eq!(r["series"][0]["name"], "cycle.od");
@@ -432,9 +432,9 @@ fn urlencode(s: &str) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn manual_control_needs_a_live_connection() {
     let s = Stack::new();
-    let (st, e) = s.put(&format!("/api/v2/reactors/{A}/manual/led_a.level"), json!({"session": "nobody", "value": 1})).await;
+    let (st, e) = s.put(&format!("/api/v2/reactors/{A}/manual/hw.led_a.level"), json!({"session": "nobody", "value": 1})).await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::CONFLICT, "no_session"));
-    let (st, _) = s.put(&format!("/api/v2/reactors/{A}/manual/led_a.level"), json!({"session": "bad id!", "value": 1})).await;
+    let (st, _) = s.put(&format!("/api/v2/reactors/{A}/manual/hw.led_a.level"), json!({"session": "bad id!", "value": 1})).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert!(!s.a.log().iter().any(|l| l.starts_with("manual_set")));
 }

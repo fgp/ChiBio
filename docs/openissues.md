@@ -20,7 +20,7 @@ files, docs/hal.md 1.2), and so says nothing about the room, a reactor or
 its medium. The driver decodes it exactly as legacy does for positive
 temperatures (`crates/chibio-hal/src/drivers/mcp9808.rs:22-27`,
 `app.py:1738-1742`), so legacy would show the same value. It feeds the
-thermostat's feed-forward term `2.5 × (IR − external) × pump1.rate`
+thermostat's feed-forward term `2.5 × (IR − external) × hw.pump1.rate`
 (`scripts/std/thermostat.rhai:106-107`):
 with IR 35 °C, external 40 °C and pump 1 at its clamp 0.02 the term is
 −0.25, about twice the steady duty (0.13), so the heater would switch off
@@ -42,7 +42,7 @@ maximum for the option (docs/todos.md, "Chemostat option: a maximum, or a diluti
 (Events review, minor 9, 2026-12-09.)
 
 ### C2–C4 keep the UV on while the cycle is off
-`c2`, `c3` and `c4` set `uv.level` on `cycle.measured` and hold it
+`c2`, `c3` and `c4` set `hw.uv.level` on `cycle.measured` and hold it
 (`scripts/std/custom/c2.rhai:46-54`). If `cycle` is switched off or its
 measurements fail, no event comes, the script stays healthy, the adapters keep refreshing the
 UV TTL, and the UV stays at its last level without end. `light` has a
@@ -126,7 +126,7 @@ takes, or reset after the script thread has ended.
 Raw variables are `persist: true`, so `Store::persisted_values`
 (`crates/chibio-control/src/store/mod.rs:791-798`), used by the periodic
 snapshot and at shutdown (`coordinator/mod.rs:1580`), includes e.g.
-`pump1.rate = 1` set by a manual session. After a resume
+`hw.pump1.rate = 1` set by a manual session. After a resume
 `store.restore` (`runtime/host.rs:503`) writes that value back with no
 owner. Not unsafe: the adapters drive owned resources only, and the next
 claim resets the value. But the UI shows an output as on that is off.
@@ -443,7 +443,7 @@ rate (2.000) show before the first cycle and while zigzag is off. Use
 ### Web UI: some settings cannot be set anywhere
 `od_calibration.stir_level` (the Controllers panel hides that script,
 `web/app/reactor/controllers.js:128`; `web/app/reactor/calibration.js:21`
-lists four of its five options), `pumpN.period` and `led_v.scale`.
+lists four of its five options), `hw.pumpN.period` and `hw.led_v.scale`.
 (Post-merge review, 2026-12-10.)
 
 ### Web UI: hook inside a dialog body function

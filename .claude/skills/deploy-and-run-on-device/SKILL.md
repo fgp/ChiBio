@@ -183,7 +183,7 @@ $C experiment create "test"
 $C reactor M0 join --script thermostat=lib:std/thermostat.rhai
 $C reactor M0 set thermostat.target 30
 $C reactor M0 activate thermostat
-$C reactor M0 set stir.level 0.5 --hold      # manual session, released on Ctrl-C
+$C reactor M0 set hw.stir.level 0.5 --hold      # manual session, released on Ctrl-C
 $C reactor M0 records --tail --limit 20
 $C reactor M0 all-off; $C experiment end
 ```

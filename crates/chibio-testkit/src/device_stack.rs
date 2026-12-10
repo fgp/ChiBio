@@ -52,8 +52,8 @@ describe(#{ title: "FT-9 hold", description: "Stirrer 0.5 and LEDA 0.1 (device c
 own(["stir", "led_a"]);
 on(every(10.0), "handle_tick");
 fn handle_tick(ev) {
-    stir.level = 0.5;
-    led_a.level = 0.1;
+    hw.stir.level = 0.5;
+    hw.led_a.level = 0.1;
 }
 "#;
 const HOLD_STIR: f64 = 0.5;
@@ -542,7 +542,7 @@ impl StackDeviceRig {
         let t = self.now();
         let n = self.stack.as_ref().map(|s| s.reactors()).unwrap_or(0);
         for i in 0..n {
-            match self.var_f64(i, "temp.ir") {
+            match self.var_f64(i, "hw.temp.ir") {
                 Some(ir) if ir > TOO_WARM_C => {
                     let since = *self.warm_since.entry(i).or_insert(t);
                     if t - since > TOO_WARM_S {
@@ -595,7 +595,7 @@ impl StackDeviceRig {
             last = (0..n)
                 .map(|i| {
                     let duty = c.device(st.device(i)).info().ok().map(|x| x.outputs.iter().filter(|o| o.output == Output::Heat).map(|o| o.level).fold(0.0, f64::max));
-                    (s.var_f64(i, "temp.ir"), duty)
+                    (s.var_f64(i, "hw.temp.ir"), duty)
                 })
                 .collect();
             said += 1;

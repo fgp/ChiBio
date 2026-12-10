@@ -1484,7 +1484,7 @@ impl Inner {
     }
 
     /// The OD of a raw laser reading by the experiment's calibration
-    /// (`od_calibration.zero`, `od.cal_a`, `od.cal_b`), or `None` while
+    /// (`od_calibration.zero`, `hw.od.cal_a`, `hw.od.cal_b`), or `None` while
     /// `od_calibration.calibrated` is not true (or the script is not loaded).
     ///
     /// Legacy averages the ODs of the single readings, not the OD of their
@@ -1495,8 +1495,8 @@ impl Inner {
             return None;
         }
         let zero = self.store.get_f64("od_calibration.zero")?;
-        let a = self.store.get_f64("od.cal_a")?;
-        let b = self.store.get_f64("od.cal_b")?;
+        let a = self.store.get_f64("hw.od.cal_a")?;
+        let b = self.store.get_f64("hw.od.cal_b")?;
         let sum: f64 = readings
             .iter()
             .map(|r| crate::adapters::measure::od_from_raw(*r, zero, a, b))

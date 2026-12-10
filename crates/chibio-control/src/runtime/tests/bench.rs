@@ -21,7 +21,7 @@ fn pi(e) {{
     GAIN * e + state.integral
 }}
 fn control(ev) {{
-    let e = s{i}.target - temp.ir;
+    let e = s{i}.target - hw.temp.ir;
     {res}.level = clamp(pi(e) * 0.01, 0.0, 1.0);
     state.hist.push(e);
     if state.hist.len() > 10 {{ state.hist.remove(0); }}

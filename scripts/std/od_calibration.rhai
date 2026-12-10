@@ -56,7 +56,7 @@
 // `rel_tol` or `n_min`); the script keeps measuring, as for any condition.
 //
 // OD formula (legacy, laser): r = log10(zero / raw), od = b r + a r^2 with
-// `od.cal_b` = b and `od.cal_a` = a; inverse: r = sqrt(od / a + (b / 2a)^2)
+// `hw.od.cal_b` = b and `hw.od.cal_a` = a; inverse: r = sqrt(od / a + (b / 2a)^2)
 // - b / 2a and zero = raw * 10^r. A zero outside 0 .. 100000 (legacy limits)
 // is not accepted: the script keeps measuring and warns once (`log_warn`)
 // when the condition starts.
@@ -210,7 +210,7 @@ fn enter_waiting() {
     od_calibration.slope = 0.0;
     od_calibration.status = "waiting_temperature";
     od_calibration.message = "waiting for the temperature (thermostat.thermalized)";
-    stir.level = od_calibration.stir_level;
+    hw.stir.level = od_calibration.stir_level;
 }
 
 fn handle_tick(ev) {
@@ -231,7 +231,7 @@ fn handle_tick(ev) {
     if now() < state.next_t - TICK_S / 2.0 { return; }
     state.busy = true;
     state.sample_start = now();
-    stir.level = 0.0;
+    hw.stir.level = 0.0;
     on(after(SETTLE_S), "handle_sample");
 }
 
@@ -246,12 +246,12 @@ fn handle_sample(ev) {
     } catch (e) {
         log_error("od_calibration: measurement failed: " + e);
         state.busy = false;
-        stir.level = od_calibration.stir_level;
+        hw.stir.level = od_calibration.stir_level;
         state.next_t = state.sample_start + od_calibration.interval_s;
         return;
     }
     state.busy = false;
-    stir.level = od_calibration.stir_level;
+    hw.stir.level = od_calibration.stir_level;
     state.next_t = state.sample_start + od_calibration.interval_s;
     let n_min = od_calibration.n_min;
     state.raws.push(raw);
@@ -271,7 +271,7 @@ fn handle_sample(ev) {
     }
 
     let true_od = od_calibration.true_od;
-    let zero = zero_from_raw(#{ raw: st.mean, true_od: true_od, a: od.cal_a, b: od.cal_b });
+    let zero = zero_from_raw(#{ raw: st.mean, true_od: true_od, a: hw.od.cal_a, b: hw.od.cal_b });
     if zero == () || zero <= ZERO_MIN || zero > ZERO_MAX {
         let why = "the zero for OD " + true_od + " would be " + zero
                   + ", outside 0 .. 100000: check the medium, the optics and the true OD";

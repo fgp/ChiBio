@@ -1,10 +1,10 @@
 //! The CLAUDE.md test limits, enforced by `chibioctl` itself for every
 //! command that drives outputs, whatever the HAL or the store would allow.
 //!
-//! * Heater: never directly (`heater.*` is refused); only through a
+//! * Heater: never directly (`hw.heater.*` is refused); only through a
 //!   temperature set-point (role `temperature_setpoint`, e.g.
 //!   `thermostat.target`) of at most 35 °C.
-//! * Pumps and UV: no direct writes (`pump*.*`, `uv.*`); the tubing is not
+//! * Pumps and UV: no direct writes (`hw.pump*.*`, `hw.uv.*`); the tubing is not
 //!   connected, and the scripts' pumping is bounded by their own settings.
 //! * Stirrer, LEDs, laser: levels ≤ 0.5.
 //! * `reactor activate` needs every
@@ -26,7 +26,7 @@ pub const MAX_LEVEL: f64 = 0.5;
 /// Checks an API write of `entry` to `value`.
 pub fn check_set(entry: &VarEntry, value: &Value) -> Result<()> {
     let name = entry.meta.name.as_str();
-    let ns = name.split('.').next().unwrap_or("");
+    let ns = entry.meta.name.group().unwrap_or("");
     if entry.meta.role == Some(VarRole::TemperatureSetpoint) || name == "thermostat.target" {
         check_setpoint(name, value)?;
         return Ok(());
@@ -114,35 +114,35 @@ mod tests {
     fn direct_writes() {
         assert!(
             check_set(
-                &entry("heater.duty", VarKind::Raw, None),
+                &entry("hw.heater.duty", VarKind::Raw, None),
                 &Value::Float(0.1)
             )
             .is_err()
         );
         assert!(
             check_set(
-                &entry("pump1.rate", VarKind::Raw, None),
+                &entry("hw.pump1.rate", VarKind::Raw, None),
                 &Value::Float(0.1)
             )
             .is_err()
         );
         assert!(
             check_set(
-                &entry("uv.level", VarKind::Raw, None),
+                &entry("hw.uv.level", VarKind::Raw, None),
                 &Value::Float(0.1)
             )
             .is_err()
         );
         assert!(
             check_set(
-                &entry("stir.level", VarKind::Raw, None),
+                &entry("hw.stir.level", VarKind::Raw, None),
                 &Value::Float(0.5)
             )
             .is_ok()
         );
         assert!(
             check_set(
-                &entry("stir.level", VarKind::Raw, None),
+                &entry("hw.stir.level", VarKind::Raw, None),
                 &Value::Float(0.6)
             )
             .is_err()

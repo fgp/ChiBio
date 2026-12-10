@@ -61,14 +61,14 @@ fn ns_of(led) {
 
 fn set_level(ns, v) {
     switch ns {
-        "led_a" => { led_a.level = v },
-        "led_b" => { led_b.level = v },
-        "led_c" => { led_c.level = v },
-        "led_d" => { led_d.level = v },
-        "led_e" => { led_e.level = v },
-        "led_f" => { led_f.level = v },
-        "led_g" => { led_g.level = v },
-        "laser" => { laser.level = v },
+        "led_a" => { hw.led_a.level = v },
+        "led_b" => { hw.led_b.level = v },
+        "led_c" => { hw.led_c.level = v },
+        "led_d" => { hw.led_d.level = v },
+        "led_e" => { hw.led_e.level = v },
+        "led_f" => { hw.led_f.level = v },
+        "led_g" => { hw.led_g.level = v },
+        "laser" => { hw.laser.level = v },
         _ => ()
     }
 }

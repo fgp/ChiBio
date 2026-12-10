@@ -16,17 +16,17 @@ const CHARTS = [
     { names: ['cycle.growth_rate', 'growth_rate'], label: 'growth rate' },
   ] },
   { title: 'Temperatures', unit: '°C', series: [
-    { names: ['temp.ir'], label: 'IR (culture)' },
-    { names: ['temp.internal'], label: 'internal', color: '#2f8f46' },
-    { names: ['temp.external'], label: 'external', color: '#8a4fb0' },
+    { names: ['hw.temp.ir'], label: 'IR (culture)' },
+    { names: ['hw.temp.internal'], label: 'internal', color: '#2f8f46' },
+    { names: ['hw.temp.external'], label: 'external', color: '#8a4fb0' },
     { names: ['thermostat.target'], label: 'target', color: '#c2571a', dash: true },
   ] },
   { title: 'Heater', unit: 'duty', series: [
-    { names: ['heater.duty'], label: 'heater duty' },
+    { names: ['hw.heater.duty'], label: 'heater duty' },
   ] },
   { title: 'Pumps', unit: 'rate', series: [
-    { names: ['cycle.pump1', 'pump1.rate'], label: 'pump 1' },
-    { names: ['cycle.pump2', 'pump2.rate'], label: 'pump 2', color: '#c2571a' },
+    { names: ['cycle.pump1', 'hw.pump1.rate'], label: 'pump 1' },
+    { names: ['cycle.pump2', 'hw.pump2.rate'], label: 'pump 2', color: '#c2571a' },
   ] },
 ];
 
@@ -130,11 +130,11 @@ export function Dashboard({ r }) {
   const od = latest(r, 'cycle.od');
   const odT = latest(r, 'cycle.od_target');
   const gr = latest(r, 'cycle.growth_rate');
-  const ir = latest(r, 'temp.ir');
-  const ti = latest(r, 'temp.internal');
-  const te = latest(r, 'temp.external');
+  const ir = latest(r, 'hw.temp.ir');
+  const ti = latest(r, 'hw.temp.internal');
+  const te = latest(r, 'hw.temp.external');
   const tt = latest(r, 'thermostat.target');
-  const stir = val(r, 'stir.level');
+  const stir = val(r, 'hw.stir.level');
 
   return html`
     <div class="rp-metrics card"><div class="card-body row">

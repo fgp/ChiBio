@@ -10,11 +10,11 @@ state.cycles = 0;
 state.hist = [];
 fn cycle(ev) {
     state.hist.push([ev.dt, ev.missed, ev.first, ev.dt_reliable]);
-    stir.level = 0.0;
+    hw.stir.level = 0.0;
     test_block(5.0);
     state.cycles += 1;
     cycle.od = state.cycles * 0.1;
-    stir.level = 0.5;
+    hw.stir.level = 0.5;
 }
 "#;
 

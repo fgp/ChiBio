@@ -32,7 +32,7 @@ pub const MAX_ATTACH_SECS: u64 = 600;
 pub const MAX_BURST_SECS: u64 = 60;
 /// F2: `delay_enter` per ioctl, in µs (2 s).
 pub const MAX_DELAY_US: u64 = 2_000_000;
-/// F2 (H1): bursts longer than this need `heater.duty <= MAX_H1_DUTY_LONG_BURST`.
+/// F2 (H1): bursts longer than this need `hw.heater.duty <= MAX_H1_DUTY_LONG_BURST`.
 pub const H1_LONG_BURST_SECS: u64 = 2;
 pub const MAX_H1_DUTY_LONG_BURST: f64 = 0.5;
 /// F2 (H1): last good IR read must be younger than this (seconds) ...

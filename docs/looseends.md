@@ -25,7 +25,7 @@ in docs/todos.md, "Review chemostat mode".
   (`crates/chibio-hal-core/src/ops.rs:248`); the spin-up runs only from
   standstill.
 * Effect: none in the cycle (it always restarts from standstill). Manual
-  changes and scripts that change `stir.level` between two non-zero values
+  changes and scripts that change `hw.stir.level` between two non-zero values
   get no kick.
 
 **The light goes off after 60 s when the next cycle is late.**
@@ -39,7 +39,7 @@ in docs/todos.md, "Review chemostat mode".
 **Values legacy logged every cycle that we do not record.**
 * Legacy CSV (app.py:1814-1855): the set-points of all LEDs, the laser and
   UV, `zigzag_target`, `media_vol`, `od_zero_setpoint`.
-* Ours: `led_*.level`, `laser.level` and `uv.level` have `record: false`
+* Ours: `led_*.level`, `hw.laser.level` and `hw.uv.level` have `record: false`
   (`crates/chibio-control/src/adapters/vars.rs:114-143`); the zigzag target
   is in `persist` only; the volume and the OD zero are options/exports
   without `record`.
@@ -65,7 +65,7 @@ flow of each pump with tubing connected (e.g. 30 s into a measuring
 cylinder; not possible under the device test rules, which allow only a few
 seconds without tubing), and the dilution rates actually used.
 
-Pump 1 runs `63 s × p1` per 63 s period (`pump1.period`, legacy
+Pump 1 runs `63 s × p1` per 63 s period (`hw.pump1.period`, legacy
 `cycleTime × 1.05`); at 1 ml/s and 20 ml that is a dilution rate
 D ≈ 189 × p1 per hour. Pump 2 runs once per cycle for
 `63 s × (4·p1 + 0.07)`.
@@ -226,7 +226,7 @@ re-applied once.
 
 ### Lock edges added after the lock inventory was written
 Reactor process: `adapters.st -> view` (leaf, what `status()` reads);
-`sampler -> Store` (+ hooks): `temp.age` is written under the sampler lock,
+`sampler -> Store` (+ hooks): `hw.temp.age` is written under the sampler lock,
 so `sampler` is not a leaf; `host.op -> host.inner`; `host.inner -> Store`
 in `stop` and `start`; `Slot.timers -> ctx.state` (a handler's commit and
 its `after` timers, and `snapshot`, are one critical section);

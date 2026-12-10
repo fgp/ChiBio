@@ -9,8 +9,8 @@
 //   * The legacy on/off switch (`Thermostat.ON`) is the script's activation;
 //     there is no `enabled` export. A stopped script's heater goes to 0
 //     (replaces the thread supersede / stop-during-sleep logic).
-//   * The MPC pumping factor is `pump1.rate` instead of
-//     `Pump1.target * Pump1.ON * OD.ON` (pump1.rate is 0 when the turbidostat
+//   * The MPC pumping factor is `hw.pump1.rate` instead of
+//     `Pump1.target * Pump1.ON * OD.ON` (hw.pump1.rate is 0 when the turbidostat
 //     is off, so the product is the same).
 //   * `read_temperatures()` is used instead of `MeasureTemp(M, 'IR')`.
 //   * IR sensor faults: legacy kept regulating on the last (stale) value and
@@ -21,7 +21,7 @@
 //     HAL keeps its over-temperature cut-off and the heater TTL.
 //   * New: `thermalized`, judged on an IIR-smoothed IR temperature.
 //   * The control period is a constant (30 s, the legacy `cycleTime`); the
-//     duty is written to `heater.duty` only (the HAL derives the heater's
+//     duty is written to `hw.heater.duty` only (the HAL derives the heater's
 //     on/off flag).
 //   * The legacy gains are slow: from a cold start (25 C) the simulator's
 //     vial is within 0.5 C of a 35 C target after about 20 min.
@@ -56,7 +56,7 @@ state.in_since = -1.0;       // experiment time since which ir_smooth was within
 
 fn handle_tick(ev) {
     // Read the IR thermometer. Legacy: `MeasureTemp(M, 'IR')`, app.py:852
-    // (adapted: `read_temperatures()` also refreshes `temp.external`).
+    // (adapted: `read_temperatures()` also refreshes `hw.temp.external`).
     // A failed call (every sensor, e.g. a bus error) is a blind run like a
     // missing IR value: the duty decays instead of staying where it was.
     let t = #{ ir: (), ir_glitch: false };
@@ -90,7 +90,7 @@ fn handle_tick(ev) {
         } else if was > 0.0 && duty <= 0.0 {
             log_warn("thermostat: still no usable IR reading, heater duty has decayed to 0");
         }
-        heater.duty = duty;
+        hw.heater.duty = duty;
         thermostat.thermalized = false;  // temperature unknown: the hold restarts
         state.in_since = -1.0;
         return;
@@ -100,11 +100,11 @@ fn handle_tick(ev) {
 
     // Set-point and MPC feed-forward for the cooling by incoming media.
     // Legacy, app.py:855 and 858-865 (adapted: the pumping factor is
-    // `pump1.rate`, see the header).
+    // `hw.pump1.rate`, see the header).
     let target = thermostat.target;
     let mpc = 0.0;
-    if temp.external > 0.0 {
-        mpc = 2.5 * (ir - temp.external) * pump1.rate;
+    if hw.temp.external > 0.0 {
+        mpc = 2.5 * (ir - hw.temp.external) * hw.pump1.rate;
     }
 
     // PI step with the +-2 deg C band: I gain 0.0005 per s, P gain 0.25
@@ -133,7 +133,7 @@ fn handle_tick(ev) {
 
     // Duty = P + I + MPC clamped to [0, 1]. Legacy, app.py:887-903 (the
     // heater's on/off flag follows from duty > 0 in the HAL).
-    heater.duty = clamp(p + integral + mpc, 0.0, 1.0);
+    hw.heater.duty = clamp(p + integral + mpc, 0.0, 1.0);
 
     // Smoothed temperature: a first-order IIR filter (one float, no buffer)
     // against single noisy IR readings (about +-1 deg C): ir_smooth moves by

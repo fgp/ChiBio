@@ -47,13 +47,13 @@ fn state_tap(rig: &InProcRig, script: &str) -> (Cond, Tap<Map>) {
     tap(move |cx| {
         let mut m = w.upgrade().and_then(|c| c.script_state(&script).ok()).unwrap_or_default();
         for name in [
-            "heater.duty",
-            "temp.ir",
-            "temp.external",
-            "pump1.rate",
+            "hw.heater.duty",
+            "hw.temp.ir",
+            "hw.temp.external",
+            "hw.pump1.rate",
             "thermostat.target",
             "thermostat.thermalized",
-            "stir.level",
+            "hw.stir.level",
             "od_calibration.readings",
             "od_calibration.mean",
         ] {
@@ -72,10 +72,10 @@ fn state_tap(rig: &InProcRig, script: &str) -> (Cond, Tap<Map>) {
 }
 
 /// The duty the legacy PI + MPC formula gives for a sample of the state tap
-/// (the integral already updated by the run; `v.temp.external` etc. of that
+/// (the integral already updated by the run; `v.hw.temp.external` etc. of that
 /// run) and an IR reading `ir`; `mpc` false: without the MPC term.
 fn duty_for(m: &Map, ir: f64, mpc: bool) -> f64 {
-    let (ext, rate, target) = (num(m, "v.temp.external"), num(m, "v.pump1.rate"), num(m, "v.thermostat.target"));
+    let (ext, rate, target) = (num(m, "v.hw.temp.external"), num(m, "v.hw.pump1.rate"), num(m, "v.thermostat.target"));
     let e = target - ir;
     let p = if e.abs() < 2.0 { 0.25 * e } else { 0.5 * e };
     let mpc = if mpc && ext > 0.0 { 2.5 * (ir - ext) * rate } else { 0.0 };
@@ -83,18 +83,18 @@ fn duty_for(m: &Map, ir: f64, mpc: bool) -> f64 {
 }
 
 /// The range of duties the formula gives for IR readings within +-0.6 C of
-/// `v.temp.ir`: the variable is read after the run and can already have been
+/// `v.hw.temp.ir`: the variable is read after the run and can already have been
 /// refreshed by one of the HAL interlock's reads (the sensor noise is a few
 /// tenths of a degree).
 fn duty_bounds(m: &Map, mpc: bool) -> (f64, f64) {
-    let ir = num(m, "v.temp.ir");
+    let ir = num(m, "v.hw.temp.ir");
     let v: Vec<f64> = (-12..=12).map(|k| duty_for(m, ir + 0.05 * f64::from(k), mpc)).collect();
     (v.iter().cloned().fold(f64::MAX, f64::min), v.iter().cloned().fold(f64::MIN, f64::max))
 }
 
 fn within_bounds(m: &Map, mpc: bool) -> bool {
     let (lo, hi) = duty_bounds(m, mpc);
-    let d = num(m, "v.heater.duty");
+    let d = num(m, "v.hw.heater.duty");
     d >= lo - 0.02 && d <= hi + 0.02
 }
 
@@ -146,7 +146,7 @@ fn ext_fault(f: SensorFault) -> Fault {
 }
 
 fn duty_gt(x: f64) -> Cond {
-    cond(&format!("heater.duty > {x}"), move |cx| cx.var_f64(0, "heater.duty").is_some_and(|d| d > x))
+    cond(&format!("hw.heater.duty > {x}"), move |cx| cx.var_f64(0, "hw.heater.duty").is_some_and(|d| d > x))
 }
 
 // ---------------------------------------------------------------------------
@@ -179,10 +179,10 @@ fn th1_target_edges_cap_zero_and_below_ambient() {
         .at(mins(1.0), expect_within(mins(2.0), duty_gt(0.2)))
         .at(mins(20.0), set("thermostat.target", 0.0))
         // Within a period the controller sees it: duty 0 for good, heater really off, no error.
-        .during(mins(21.0)..mins(39.0), always(var_le("heater.duty", 0.0).and(truth_off("heater"))))
+        .during(mins(21.0)..mins(39.0), always(var_le("hw.heater.duty", 0.0).and(truth_off("heater"))))
         .during(mins(21.0)..mins(39.0), never(var_true("thermostat.thermalized")))
         .at(mins(40.0), set("thermostat.target", 20.0))
-        .during(mins(41.0)..mins(59.0), always(var_le("heater.duty", 0.0).and(truth_off("heater"))))
+        .during(mins(41.0)..mins(59.0), always(var_le("hw.heater.duty", 0.0).and(truth_off("heater"))))
         .during(mins(41.0)..mins(59.0), never(var_true("thermostat.thermalized")))
         .at(mins(60.0), set("thermostat.target", 35.0))
         .at(mins(60.0), expect_within(mins(3.0), duty_gt(0.5)))
@@ -315,12 +315,12 @@ fn check_blind(s: &[(f64, Map)], runs: u32) {
         let k = num(m, "faults");
         let want = (i0 - 0.02 * k).max(0.0);
         assert!((num(m, "integral") - want).abs() < 1e-9, "t={t}: blind run {k}: integral {} (want {want})", num(m, "integral"));
-        assert!((num(m, "v.heater.duty") - want).abs() < 1e-9, "t={t}: blind run {k}: duty {} (want {want})", num(m, "v.heater.duty"));
+        assert!((num(m, "v.hw.heater.duty") - want).abs() < 1e-9, "t={t}: blind run {k}: duty {} (want {want})", num(m, "v.hw.heater.duty"));
         assert_eq!(num(m, "v.thermostat.thermalized"), 0.0, "t={t}: not thermalized while blind");
     }
     // 0 within 50 runs whatever the integral (it is <= 1), and for good.
     if runs >= 50 {
-        assert!(blind.iter().any(|(_, m)| num(m, "v.heater.duty") == 0.0));
+        assert!(blind.iter().any(|(_, m)| num(m, "v.hw.heater.duty") == 0.0));
     }
     // Normal PI again after the recovery: at every good run the duty follows the formula.
     let end = s.last().unwrap();
@@ -333,7 +333,7 @@ fn check_blind(s: &[(f64, Map)], runs: u32) {
 
 /// The first sample after each control run that had a usable reading (the
 /// variables are the ones the run saw; later reads of the HAL's interlock
-/// refresh `temp.ir` in between).
+/// refresh `hw.temp.ir` in between).
 fn good_runs(s: &[(f64, Map)]) -> Vec<&(f64, Map)> {
     let mut out = Vec::new();
     for w in s.windows(2) {
@@ -348,7 +348,7 @@ fn good_runs(s: &[(f64, Map)]) -> Vec<&(f64, Map)> {
 /// reading near the variable, see [`duty_bounds`]).
 fn check_formula(runs: &[&(f64, Map)]) {
     for (t, m) in runs {
-        assert!(within_bounds(m, true), "t={t}: duty {} vs formula {:?} ({m:?})", num(m, "v.heater.duty"), duty_bounds(m, true));
+        assert!(within_bounds(m, true), "t={t}: duty {} vs formula {:?} ({m:?})", num(m, "v.hw.heater.duty"), duty_bounds(m, true));
     }
 }
 
@@ -391,13 +391,13 @@ fn max_of(t: &Tap<f64>) -> f64 {
 fn th4_ir_stuck_above_the_cutoff_means_no_heating() {
     // IR reads 60 C (not a glitch: < 100) while the vial is at 30: e = -30, duty 0 for good,
     // the heater never goes on, so the interlock has nothing to do.
-    let (c_d, duty) = tap(|cx| cx.var_f64(0, "heater.duty").unwrap_or(f64::NAN));
+    let (c_d, duty) = tap(|cx| cx.var_f64(0, "hw.heater.duty").unwrap_or(f64::NAN));
     let (c_t, temp) = truth_temp_tap();
     let r = thermo("th4-ir-fixed-60", 30.0)
         .at(Duration::ZERO, always(c_t))
         .at(Duration::ZERO, always(c_d))
         .at(mins(5.0), inject(ir_fault(SensorFault::Fixed(60.0)), None))
-        .during(mins(6.0)..mins(60.0), always(var_le("heater.duty", 0.0).and(truth_off("heater"))))
+        .during(mins(6.0)..mins(60.0), always(var_le("hw.heater.duty", 0.0).and(truth_off("heater"))))
         .during(mins(6.0)..mins(60.0), never(var_true("thermostat.thermalized")))
         .at(Duration::ZERO, always(script_is("thermostat", ScriptIs::Active)))
         .run_for(mins(60.0))
@@ -415,7 +415,7 @@ fn th4_ir_stuck_low_is_regulated_on_what_it_reads() {
     for value in [-40.0, 0.0] {
         let r = thermo(&format!("th4-ir-fixed-{value}"), 30.0)
             .at(mins(5.0), inject(ir_fault(SensorFault::Fixed(value)), None))
-            .during(mins(7.0)..mins(20.0), always(var_ge("heater.duty", 1.0)))
+            .during(mins(7.0)..mins(20.0), always(var_ge("hw.heater.duty", 1.0)))
             .at(Duration::ZERO, always(script_is("thermostat", ScriptIs::Active)))
             .waive(Inv::V1)
             .run_for(mins(20.0))
@@ -431,7 +431,7 @@ fn th4_ir_garbage_keeps_the_script_alive_and_recovers() {
     let r = thermo("th4-ir-garbage", 30.0)
         .at(mins(5.0), inject(ir_fault(SensorFault::Garbage { min: -10.0, max: 60.0 }), for_(mins(3.0))))
         .at(Duration::ZERO, always(script_is("thermostat", ScriptIs::Active)))
-        .bound("heater.duty", 0.0, 1.0)
+        .bound("hw.heater.duty", 0.0, 1.0)
         .at(mins(8.0), expect_within(mins(40.0), var_true("thermostat.thermalized")))
         .run_for(mins(50.0))
         .run_in_proc();
@@ -454,7 +454,7 @@ fn th5_external_thermometer_faults_and_the_mpc_term() {
     let sc = base
         .at(Duration::ZERO, always(c_state))
         .at(Duration::ZERO, always(script_is("thermostat", ScriptIs::Active)))
-        .bound("heater.duty", 0.0, 1.0)
+        .bound("hw.heater.duty", 0.0, 1.0)
         .at(mins(10.0), set("cycle.chemostat_p1", 0.05))
         .at(mins(60.0), set("cycle.chemostat_p1", 1.0))
         .at(mins(120.0), set("cycle.chemostat_p1", 0.0));
@@ -473,29 +473,29 @@ fn th5_external_thermometer_faults_and_the_mpc_term() {
     let in_phase = |from: f64, to: f64| -> Vec<&Map> { good.iter().filter(|(t, _)| *t > from * 60.0 + 60.0 && *t < to * 60.0 - 40.0).map(|(_, m)| m).collect() };
     // Normal reading, pump1 at 0.05: the MPC term (2.5 * (ir - ext) * rate ~ +0.6) lifts the duty.
     let p1 = in_phase(10.0, 20.0);
-    assert!(p1.iter().all(|m| num(m, "v.temp.external") > 20.0));
-    assert!(p1.iter().any(|m| num(m, "v.heater.duty") - (0.25 * (num(m, "v.thermostat.target") - num(m, "v.temp.ir")) + num(m, "integral")) > 0.3), "MPC active");
+    assert!(p1.iter().all(|m| num(m, "v.hw.temp.external") > 20.0));
+    assert!(p1.iter().any(|m| num(m, "v.hw.heater.duty") - (0.25 * (num(m, "v.thermostat.target") - num(m, "v.hw.temp.ir")) + num(m, "integral")) > 0.3), "MPC active");
     // Failing sensor: the sampler keeps the last value, the MPC term still uses it.
     let p2 = in_phase(20.0, 30.0);
-    assert!(!p2.is_empty() && p2.iter().all(|m| num(m, "v.temp.external") > 20.0), "the last value is kept: {:?}", p2.iter().map(|m| num(m, "v.temp.external")).collect::<Vec<_>>());
+    assert!(!p2.is_empty() && p2.iter().all(|m| num(m, "v.hw.temp.external") > 20.0), "the last value is kept: {:?}", p2.iter().map(|m| num(m, "v.hw.temp.external")).collect::<Vec<_>>());
     // 0 and negative: MPC term is 0 (legacy `if ext > 0`).
     for (from, to, v) in [(30.0, 40.0, 0.0), (40.0, 50.0, -5.0)] {
         let p = in_phase(from, to);
         assert!(!p.is_empty());
         for m in p {
-            assert_eq!(num(m, "v.temp.external"), v, "the faulty value is what the script sees");
-            assert!(within_bounds(m, false), "ext {v}: no MPC term (duty {} vs {:?})", num(m, "v.heater.duty"), duty_bounds(m, false));
+            assert_eq!(num(m, "v.hw.temp.external"), v, "the faulty value is what the script sees");
+            assert!(within_bounds(m, false), "ext {v}: no MPC term (duty {} vs {:?})", num(m, "v.hw.heater.duty"), duty_bounds(m, false));
         }
     }
     // 40 C (above the vial): the MPC term is negative: never above what PI alone gives, 0 at times.
     let p5 = in_phase(50.0, 60.0);
-    assert!(!p5.is_empty() && p5.iter().any(|m| num(m, "v.heater.duty") == 0.0), "duty 0 at times with a 40 C external reading");
-    assert!(p5.iter().all(|m| num(m, "v.heater.duty") <= duty_bounds(m, false).1 + 0.02));
+    assert!(!p5.is_empty() && p5.iter().any(|m| num(m, "v.hw.heater.duty") == 0.0), "duty 0 at times with a 40 C external reading");
+    assert!(p5.iter().all(|m| num(m, "v.hw.heater.duty") <= duty_bounds(m, false).1 + 0.02));
     // Chemostat (rate 1.0): +12.5 with the right reading: full duty; with 60 C: 0.
     let p6 = in_phase(60.0, 66.0);
-    assert!(p6.iter().all(|m| num(m, "v.heater.duty") == 1.0), "full duty at rate 1.0: {:?}", p6.iter().map(|m| num(m, "v.heater.duty")).collect::<Vec<_>>());
+    assert!(p6.iter().all(|m| num(m, "v.hw.heater.duty") == 1.0), "full duty at rate 1.0: {:?}", p6.iter().map(|m| num(m, "v.hw.heater.duty")).collect::<Vec<_>>());
     let p7 = in_phase(66.0, 72.0);
-    assert!(p7.iter().all(|m| num(m, "v.heater.duty") == 0.0));
+    assert!(p7.iter().all(|m| num(m, "v.hw.heater.duty") == 0.0));
 }
 
 // ---------------------------------------------------------------------------
@@ -539,7 +539,7 @@ fn th6_an_outage_of_the_whole_call_is_a_blind_run() {
     // W2 (FAULT-TEST-PLAN §9): every sensor fails for 100 s, `read_temperatures()` throws; the
     // thermostat catches it and flies blind (the duty decays, no failed runs), then
     // regulates again once the reads return.
-    let (c_d, duty) = tap(|cx| cx.var_f64(0, "heater.duty").unwrap_or(f64::NAN));
+    let (c_d, duty) = tap(|cx| cx.var_f64(0, "hw.heater.duty").unwrap_or(f64::NAN));
     let r = thermo("th6-w2-blind-run", 30.0)
         .at(Duration::ZERO, always(c_d))
         .at(Duration::ZERO, always(script_is("thermostat", ScriptIs::Active)))
@@ -566,7 +566,7 @@ fn no_leases() -> Cond {
 #[test]
 fn th7_deactivation_while_heating_switches_the_heater_off_at_once() {
     // Cold vial, target 35: full duty. Deactivation: heater really off within a second, the
-    // lease released, `heater.duty` 0, and it stays off.
+    // lease released, `hw.heater.duty` 0, and it stays off.
     let r = Scenario::new("th7-deactivate-while-heating")
         .scripts(Scripts::Std)
         .initial_temp(26.0)
@@ -575,8 +575,8 @@ fn th7_deactivation_while_heating_switches_the_heater_off_at_once() {
         .at(secs(10.0), expect_within(secs(40.0), duty_gt(0.9)))
         .at(secs(60.0), expect_within(secs(1.0), cond("heater on", |cx| !cx.reactor_obs(0).unwrap().truth.as_ref().unwrap().is_off("heater"))))
         .at(secs(70.0), deactivate("thermostat"))
-        .at(secs(70.0), expect_within(secs(2.0), truth_off("heater").and(no_leases()).and(var_le("heater.duty", 0.0))))
-        .during(secs(73.0)..mins(10.0), always(truth_off("heater").and(var_le("heater.duty", 0.0))))
+        .at(secs(70.0), expect_within(secs(2.0), truth_off("heater").and(no_leases()).and(var_le("hw.heater.duty", 0.0))))
+        .during(secs(73.0)..mins(10.0), always(truth_off("heater").and(var_le("hw.heater.duty", 0.0))))
         .run_for(mins(10.0))
         .run_in_proc();
     r.assert_ok();
@@ -591,7 +591,7 @@ fn th7_activation_while_hot_does_not_heat() {
         .set("thermostat.target", 28.0)
         .active(&["thermostat"])
         // (the vial cools about 1.4 C/min: it stays above the target for the whole window)
-        .during(Duration::ZERO..mins(4.0), always(var_le("heater.duty", 0.0).and(truth_off("heater"))))
+        .during(Duration::ZERO..mins(4.0), always(var_le("hw.heater.duty", 0.0).and(truth_off("heater"))))
         .during(Duration::ZERO..mins(4.0), always(truth_temp_between(28.2, 40.0)))
         .during(Duration::ZERO..mins(4.0), never(var_true("thermostat.thermalized")))
         .run_for(mins(4.0))
@@ -743,7 +743,7 @@ fn th9_restart_during_a_blind_phase_continues_the_decay() {
     assert!(blind.iter().any(|(_, m)| num(m, "faults") >= 6.0), "blind runs continue to count after the restart");
     for (t, m) in &blind {
         let want = (i_start - 0.02 * num(m, "faults")).max(0.0);
-        assert!((num(m, "v.heater.duty") - want).abs() < 1e-9, "t={t}: duty {} (want {want}, {} blind runs)", num(m, "v.heater.duty"), num(m, "faults"));
+        assert!((num(m, "v.hw.heater.duty") - want).abs() < 1e-9, "t={t}: duty {} (want {want}, {} blind runs)", num(m, "v.hw.heater.duty"), num(m, "faults"));
     }
     check_formula(&good_runs(&s));
 }
@@ -757,7 +757,7 @@ fn manual() -> chibio_api::ids::ManualSession {
 }
 
 fn manual_heater(rig: &InProcRig, duty: f64) -> Result<Value, String> {
-    let name = chibio_api::vars::VarName::new("heater.duty".to_string()).unwrap();
+    let name = chibio_api::vars::VarName::new("hw.heater.duty".to_string()).unwrap();
     rig.coordinator(0).manual_set(&manual(), &name, Value::Float(duty)).map_err(|e| e.to_string())
 }
 
@@ -831,7 +831,7 @@ fn th11_a_power_loss_of_the_reactor_is_survived_without_user_action() {
         .at(mins(6.0), expect_within(secs(15.0), event("outputs_reapplied")))
         .at(mins(6.0) + secs(15.0), expect_within(secs(2.0), cond("heater on again at the script's duty", |cx| {
             let h = cx.reactor_obs(0).unwrap().truth.as_ref().unwrap().level(chibio_api::ids::Output::Heat);
-            (h - cx.var_f64(0, "heater.duty").unwrap_or(-1.0)).abs() < 0.01 && h > 0.0
+            (h - cx.var_f64(0, "hw.heater.duty").unwrap_or(-1.0)).abs() < 0.01 && h > 0.0
         })))
         .at(Duration::ZERO, always(script_is("thermostat", ScriptIs::Active)))
         .at(mins(7.0), always(var_true("thermostat.thermalized")))
@@ -901,7 +901,7 @@ fn message_has(s: &'static str) -> Cond {
 }
 
 fn stir_is(x: f64) -> Cond {
-    cond(&format!("stir.level == {x}"), move |cx| cx.var_f64(0, "stir.level").is_some_and(|v| (v - x).abs() < 1e-9))
+    cond(&format!("hw.stir.level == {x}"), move |cx| cx.var_f64(0, "hw.stir.level").is_some_and(|v| (v - x).abs() < 1e-9))
 }
 
 /// Advances the rig half a second at a time until `pred` holds; panics after `max_s`.
@@ -928,7 +928,7 @@ fn ovar_f64(o: &Observation, name: &str) -> f64 {
 
 /// A measurement is under way: the stirrer is off while the script measures.
 fn measuring_now(o: &Observation) -> bool {
-    ovar(o, "od_calibration.status") == Some(Value::String("measuring".into())) && ovar_f64(o, "stir.level") == 0.0
+    ovar(o, "od_calibration.status") == Some(Value::String("measuring".into())) && ovar_f64(o, "hw.stir.level") == 0.0
 }
 
 /// Total spectrum shots seen by the harness so far (4 per OD measurement).
@@ -1296,11 +1296,11 @@ fn oc5_a_true_od_that_needs_a_zero_out_of_range_keeps_measuring_and_warns_once()
 
 #[test]
 fn oc5_a_calibration_curve_without_a_solution_keeps_measuring_and_warns_once() {
-    // od.cal_a <= 0 and od.cal_b <= 0: no raw reading maps to OD 0.3.
+    // hw.od.cal_a <= 0 and hw.od.cal_b <= 0: no raw reading maps to OD 0.3.
     let (c_warn, warns) = tap(|cx| warn_logs(cx, "od_calibration").len());
     let r = oc("oc5-no-curve")
-        .set("od.cal_a", 0.0)
-        .set("od.cal_b", 0.0)
+        .set("hw.od.cal_a", 0.0)
+        .set("hw.od.cal_b", 0.0)
         .set("od_calibration.true_od", 0.3)
         .at(Duration::ZERO, always(c_warn))
         .at(Duration::ZERO, never(calibrated_now()))
@@ -1322,7 +1322,7 @@ fn oc6_deactivating_during_the_settle_wait_cancels_the_sample_and_a_new_run_comp
     let mut rig = InProcRig::for_scenario(&base);
     base.run(&mut rig).assert_ok();
     let o = step_until(&mut rig, 900.0, "a measurement under way after 2 readings", |o| measuring_now(o) && ovar_f64(o, "od_calibration.readings") >= 2.0);
-    assert_eq!(ovar_f64(&o, "stir.level"), 0.0);
+    assert_eq!(ovar_f64(&o, "hw.stir.level"), 0.0);
     rig.apply(&deactivate("od_calibration")).unwrap();
 
     let (c_shots, shots) = shots_tap();
@@ -1381,7 +1381,7 @@ fn crash_and_check(name: &str, wait: impl Fn(&Observation) -> bool, what: &str) 
 
 #[test]
 fn oc7_a_crash_between_readings_continues_the_window() {
-    crash_and_check("oc7-crash-between-readings", |o| ovar_f64(o, "od_calibration.readings") >= 2.0 && ovar_f64(o, "stir.level") == 0.5, "2 readings, stirrer on");
+    crash_and_check("oc7-crash-between-readings", |o| ovar_f64(o, "od_calibration.readings") >= 2.0 && ovar_f64(o, "hw.stir.level") == 0.5, "2 readings, stirrer on");
 }
 
 #[test]

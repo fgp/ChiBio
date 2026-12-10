@@ -177,7 +177,7 @@ fn sample_at(seg: u32, tentative: bool, t_exp: f64, t_wall: i64, v: f64) -> Reco
     Record {
         seq: 0,
         body: RecordBody::Sample {
-            values: [("cycle.od".to_string(), Value::Float(v)), ("temp.ir".to_string(), Value::Float(37.0))].into(),
+            values: [("cycle.od".to_string(), Value::Float(v)), ("hw.temp.ir".to_string(), Value::Float(37.0))].into(),
         },
         source: "cycle".into(),
         slot: Some(Slot::M2),
@@ -285,17 +285,17 @@ fn csv_export() {
     let lines: Vec<&str> = csv.lines().collect();
     assert_eq!(
         lines[0],
-        "reactor,device_id,seq,time_utc,t_wall_ms,t_exp_s,t_exp_h,segment,tentative,slot,source,cycle.od,manual.note,temp.ir,x.flag"
+        "reactor,device_id,seq,time_utc,t_wall_ms,t_exp_s,t_exp_h,segment,tentative,slot,source,cycle.od,hw.temp.ir,manual.note,x.flag"
     );
     assert_eq!(lines.len(), 4, "{csv}");
     assert_eq!(
         lines[1],
-        format!("\"Reactor, \"\"A\"\"\",D1,1,2026-12-08T15:30:00.000Z,{},3600,1,0,0,M2,cycle,0.5,,37,", T0.0)
+        format!("\"Reactor, \"\"A\"\"\",D1,1,2026-12-08T15:30:00.000Z,{},3600,1,0,0,M2,cycle,0.5,37,,", T0.0)
     );
     // seq 3 is in the unresolved segment 1 and skipped; seq 4 in segment 2 is corrected by +100 s.
     assert!(lines[2].starts_with(&format!("\"Reactor, \"\"A\"\"\",D1,4,2026-12-08T15:31:42.000Z,{},9100,", T0.0 + 102_000)), "{}", lines[2]);
-    assert!(lines[2].contains(",2,0,M2,cycle,0.7,,37,"));
-    assert!(lines[3].ends_with(",2,0,,manual,,\"a,b\"\"c\",,true"), "{}", lines[3]);
+    assert!(lines[2].contains(",2,0,M2,cycle,0.7,37,,"));
+    assert!(lines[3].ends_with(",2,0,,manual,,,\"a,b\"\"c\",true"), "{}", lines[3]);
     // D3 has no data: header only. D2 uses the sanitised readable name plus the id.
     let d3 = fs::read_to_string(dir.join("D3.csv")).unwrap();
     assert_eq!(d3.lines().count(), 1);

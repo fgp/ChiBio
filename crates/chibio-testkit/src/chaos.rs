@@ -497,7 +497,7 @@ pub fn scenario(cfg: &ChaosConfig) -> Scenario {
         .waive(Inv::V13)
         // pump1 stays in [0, 0.02] in turbidostat and (with the generator's
         // chemostat_p1 <= 0.02) in chemostat mode.
-        .bound("pump1.rate", 0.0, 0.02)
+        .bound("hw.pump1.rate", 0.0, 0.02)
         // V10 judges the recovery in the quiet tail.
         .check_config(CheckConfig {
             recovery_window_s: cfg.quiet_tail_min * 60.0 - 120.0,

@@ -20,7 +20,7 @@ fn tick(ev) {
     state.seen.push(ev.now);
     state.last_dt = ev.dt;
     counter.n = state.count;
-    heater.duty = clamp((counter.target - temp.ir) * 0.1, 0.0, 1.0);
+    hw.heater.duty = clamp((counter.target - hw.temp.ir) * 0.1, 0.0, 1.0);
 }
 "#;
 
@@ -34,8 +34,8 @@ fn every_runs_at_start_and_periodically_with_ev_fields() {
     let s = h.state("counter");
     assert_eq!(s["seen"], serde_json::json!([0.0, 10.0, 20.0]));
     assert_eq!(s["last_dt"], 10.0);
-    // temp.ir = 26 (mock), target capped at 35 by the test configuration → 30.
-    assert!((h.f("heater.duty") - 0.4).abs() < 1e-9);
+    // hw.temp.ir = 26 (mock), target capped at 35 by the test configuration → 30.
+    assert!((h.f("hw.heater.duty") - 0.4).abs() < 1e-9);
     assert_eq!(
         h.store.owner_of("heater"),
         Some(Owner::Script("counter".into()))
@@ -53,7 +53,7 @@ fn api_writes_are_seen_at_the_next_read() {
     h.run(&[("counter", COUNTER)]);
     h.set_api("counter.target", 28.0);
     h.adv(10.0);
-    assert!((h.f("heater.duty") - 0.2).abs() < 1e-9);
+    assert!((h.f("hw.heater.duty") - 0.2).abs() < 1e-9);
     // Over the safety cap (35 °C here): rejected for the API.
     assert!(h.store.write("counter.target", Value::Float(40.0), Writer::Api).is_err());
     // Options are written by the API only.
@@ -70,8 +70,8 @@ fn helpers_see_state_and_device_variables_and_locals_shadow() {
         own(["stir"]);
         on(every(5.0), "run");
         state.x = 0.0;
-        fn helper(k) { state.x += k; stir.level = 0.5; temp.ir }
-        fn shadow() { let temp = #{ ir: 99.0 }; temp.ir }
+        fn helper(k) { state.x += k; hw.stir.level = 0.5; hw.temp.ir }
+        fn shadow() { let hw = #{ temp: #{ ir: 99.0 } }; hw.temp.ir }
         fn run(ev) {
             let t = helper(2.0);
             state.ir = 0.0; // undeclared: error after the first statement
@@ -89,7 +89,7 @@ fn helpers_see_state_and_device_variables_and_locals_shadow() {
     );
     // Device writes are transactional too: the stir write (made in a
     // helper) of the failed run is discarded.
-    assert_eq!(h.f("stir.level"), 0.0);
+    assert_eq!(h.f("hw.stir.level"), 0.0);
 
     let h = harness();
     h.run(&[(
@@ -98,8 +98,8 @@ fn helpers_see_state_and_device_variables_and_locals_shadow() {
         on(every(5.0), "run");
         state.a = 0.0;
         state.b = 0.0;
-        fn helper() { state.a = temp.ir; }
-        fn shadow() { let temp = #{ ir: 99.0 }; temp.ir }
+        fn helper() { state.a = hw.temp.ir; }
+        fn shadow() { let hw = #{ temp: #{ ir: 99.0 } }; hw.temp.ir }
         fn run(ev) { helper(); state.b = shadow(); }
         "#,
     )]);
@@ -110,18 +110,18 @@ fn helpers_see_state_and_device_variables_and_locals_shadow() {
 #[test]
 fn write_checks_become_script_errors() {
     let h = harness();
-    h.set_api("stir.level", 0.5); // manual takes stir
+    h.set_api("hw.stir.level", 0.5); // manual takes stir
     let cases = [
-        ("heater.duty = 3;", "'heater.duty' = 3: must be between 0 and 1"),
-        ("temp.irr", "unknown variable 'temp.irr'"),
+        ("hw.heater.duty = 3;", "'hw.heater.duty' = 3: must be between 0 and 1"),
+        ("hw.temp.irr", "unknown variable 'hw.temp.irr'"),
         (
-            "stir.level = 0.2;",
-            "'stir.level' is not owned by this script (owner: manual:t1)",
+            "hw.stir.level = 0.2;",
+            "'hw.stir.level' is not owned by this script (owner: manual:t1)",
         ),
         ("w.mode = \"x\";", "'w.mode' is an option and read-only for the script"),
-        ("temp.ir = 3.0;", "'temp.ir' is a sensor"),
-        ("heater.duty = \"a\";", "heater.duty must be a number, not text"),
-        ("heater.duty = 1; heater.duty = 0.0/0.0;", "non-finite"),
+        ("hw.temp.ir = 3.0;", "'hw.temp.ir' is a sensor"),
+        ("hw.heater.duty = \"a\";", "hw.heater.duty must be a number, not text"),
+        ("hw.heater.duty = 1; hw.heater.duty = 0.0/0.0;", "non-finite"),
         ("state.n = \"s\";", "state.n is an int; cannot assign a string"),
         ("state.n = 1.5;", "state.n is an int"),
         ("state.f = Fn(\"w\");", "not plain data"),
@@ -135,7 +135,7 @@ fn write_checks_become_script_errors() {
         "own([\"heater\"]);\noption(\"mode\", #{{ default: \"a\" }});\nstate.n = 0;\nstate.f = 0;\n{src}"
     );
     let h2 = harness();
-    h2.set_api("stir.level", 0.5);
+    h2.set_api("hw.stir.level", 0.5);
     h2.run(&[("w", &src)]);
     h2.adv(cases.len() as f64);
     let errs = h2.errors("w");
@@ -153,9 +153,9 @@ fn ints_are_accepted_for_floats() {
     h.run(&[(
         "w",
         r#"own(["heater"]); on(every(5.0), "run"); state.f = 0.0;
-           fn run(ev) { heater.duty = 1; state.f = 2; }"#,
+           fn run(ev) { hw.heater.duty = 1; state.f = 2; }"#,
     )]);
-    assert_eq!(h.get("heater.duty"), Value::Float(1.0));
+    assert_eq!(h.get("hw.heater.duty"), Value::Float(1.0));
     assert_eq!(h.state("w")["f"], 2.0);
 }
 
@@ -193,7 +193,7 @@ fn top_level_rules() {
         ("sleep(1.0);", "sleep() is not available"),
         ("measure_od_raw(4);", "measure_od_raw() is not available at the top level"),
         ("record(#{a: 1});", "record() is not available at the top level"),
-        ("heater.duty = 0.5;", "writing 'heater.duty' is not allowed at the top level"),
+        ("hw.heater.duty = 0.5;", "writing 'hw.heater.duty' is not allowed at the top level"),
         ("on(every(1.0), \"nope\");", "handler 'nope' named in on(..) does not exist"),
         ("fn two(a, b) {} on(every(1.0), \"two\");", "handler 'two' must take exactly one parameter"),
         ("on(every(0.5), \"x\"); fn x(ev) {}", "every(p): p must be a number ≥ 1"),
@@ -210,10 +210,10 @@ fn top_level_rules() {
         assert!(e.contains(want), "{src}: want {want:?}, got {e:?}");
     }
     // Reserved / invalid names.
-    assert!(h.load(&[("heater", "")]).is_err());
+    assert!(h.load(&[("hw", "")]).is_err());
     assert!(h.load(&[("Bad", "")]).is_err());
     // Allowed: const, fn, log, reading device variables.
-    h.load(&[("t", "const A = [1, 2]; log(temp.ir); fn f(ev) {}")])
+    h.load(&[("t", "const A = [1, 2]; log(hw.temp.ir); fn f(ev) {}")])
         .unwrap();
 }
 
@@ -246,11 +246,11 @@ fn ownership_conflicts_are_rejected_at_activation() {
 #[test]
 fn manual_yields_at_start() {
     let h = harness();
-    h.set_api("heater.duty", 0.3);
+    h.set_api("hw.heater.duty", 0.3);
     assert_eq!(h.store.owner_of("heater"), Some(Owner::Manual(sess())));
     h.run(&[("a", "own([\"heater\"]);")]);
     assert_eq!(h.store.owner_of("heater"), Some(Owner::Script("a".into())));
-    assert_eq!(h.f("heater.duty"), 0.0);
+    assert_eq!(h.f("hw.heater.duty"), 0.0);
 }
 
 #[test]
@@ -340,7 +340,7 @@ fn record_log_and_measurements() {
     assert_eq!(v["r.ir"], Value::Float(26.0));
     assert_eq!(v["r.ratio"], Value::Float(1.0));
     assert_eq!(v["r.ok"], Value::Bool(true));
-    assert_eq!(h.f("od.raw"), 6500.0);
+    assert_eq!(h.f("hw.od.raw"), 6500.0);
     let logs = h.rec.events(chibio_api::data::events::SCRIPT_LOG);
     assert_eq!(logs.len(), 1);
     assert_eq!(logs[0].1["message"], "hello");
@@ -406,30 +406,30 @@ fn run_effects_apply_at_return() {
            on(every(100.0), "run");
            state.seen = 0.0;
            fn run(ev) {
-               stir.level = 0.3;
-               heater.duty = 0.1;
-               state.seen = stir.level;      // reads its own write
+               hw.stir.level = 0.3;
+               hw.heater.duty = 0.1;
+               state.seen = hw.stir.level;      // reads its own write
                record(#{ x: 1 });
                test_block(10.0);
                if ev.first { return; }
-               stir.level = 0.9;
+               hw.stir.level = 0.9;
                throw "fail";
            }"#,
     )]);
     h.adv(5.0);
     // In the run: nothing applied yet.
-    assert_eq!(h.f("stir.level"), 0.0);
-    assert_eq!(h.f("heater.duty"), 0.0);
+    assert_eq!(h.f("hw.stir.level"), 0.0);
+    assert_eq!(h.f("hw.heater.duty"), 0.0);
     assert!(h.rec.samples().is_empty());
     h.adv(6.0);
-    assert_eq!(h.f("stir.level"), 0.3);
-    assert_eq!(h.f("heater.duty"), 0.1);
+    assert_eq!(h.f("hw.stir.level"), 0.3);
+    assert_eq!(h.f("hw.heater.duty"), 0.1);
     assert_eq!(h.state("t")["seen"], 0.3);
     assert_eq!(h.rec.samples().len(), 1);
     // The second run fails: none of its writes or records apply.
     h.adv(100.0);
     assert_eq!(h.errors("t").len(), 1);
-    assert_eq!(h.f("stir.level"), 0.3);
+    assert_eq!(h.f("hw.stir.level"), 0.3);
     assert_eq!(h.rec.samples().len(), 1);
 }
 
@@ -448,14 +448,14 @@ fn sleep_is_not_available_and_writes_before_a_measurement_warn() {
         "m",
         r#"own(["stir"]); export("od", #{ default: 0.0 });
            on(every(100.0), "run");
-           fn run(ev) { stir.level = 0.0; m.od = measure_od_raw(1); }"#,
+           fn run(ev) { hw.stir.level = 0.0; m.od = measure_od_raw(1); }"#,
     )]);
     h.adv(5.0);
     let warns: Vec<_> = h
         .rec
         .events(chibio_api::data::events::SCRIPT_LOG)
         .into_iter()
-        .filter(|(s, d)| s == "m" && d["message"].as_str().unwrap().contains("measure_od_raw() after stir.level"))
+        .filter(|(s, d)| s == "m" && d["message"].as_str().unwrap().contains("measure_od_raw() after hw.stir.level"))
         .collect();
     assert_eq!(warns.len(), 1, "{:?}", h.rec.events(chibio_api::data::events::SCRIPT_LOG));
 }

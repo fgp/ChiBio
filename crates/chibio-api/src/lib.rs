@@ -58,16 +58,16 @@ pub use chibio_clock::EpochMs;
 pub use error::ParseError;
 pub use ids::{Band, DeviceId, Direction, LeaseId, Led, ManualSession, Output, PumpId, Resource, Slot};
 
-/// Namespaces defined by the runtime (raw resources, sensors, info, the
-/// script's own `state`). A script may not use one of these as its name
+/// Namespaces defined by the runtime (the device's `hw`, the script's own
+/// `state`, ...). A script may not use one of these as its name
 /// (docs/controlscripts.md, "Namespaces").
 pub const RESERVED_NAMESPACES: &[&str] = &[
-    "heater", "stir", "uv", "laser", "led_a", "led_b", "led_c", "led_d", "led_e", "led_f", "led_g", "led_h", "led_i",
-    "led_v", "pump1", "pump2", "pump3", "pump4", "temp", "od", "device", "state", "persist", "ev", "manual", "runtime", "hal",
+    vars::DEVICE_NAMESPACE, "state", "persist", "ev", "manual", "runtime", "hal",
     "global", "experiment",
 ];
 
-/// Raw resource namespaces that scripts can `own`, with the HAL resources
+/// Raw resources that scripts can `own` (their variables are
+/// `hw.<resource>.*`), with the HAL resources
 /// they map to (docs/controlscripts.md, "Raw variables"). `led_v` is virtual and
 /// requires owning `led_b` and `led_i` as well.
 pub const RAW_RESOURCES: &[(&str, &[Resource])] = {
@@ -101,7 +101,6 @@ mod tests {
     #[test]
     fn raw_resources_are_reserved_and_cover_all_hal_resources() {
         for (ns, _) in RAW_RESOURCES {
-            assert!(RESERVED_NAMESPACES.contains(ns), "{ns}");
             assert!(vars::is_identifier(ns));
         }
         let mut covered: Vec<Resource> = RAW_RESOURCES.iter().flat_map(|(_, r)| r.iter().copied()).collect();
@@ -109,7 +108,8 @@ mod tests {
         let mut all: Vec<Resource> = Resource::all().collect();
         all.sort();
         assert_eq!(covered, all);
-        assert!(!data::is_valid_script_name("heater"));
+        assert!(!data::is_valid_script_name("hw"));
+        assert!(data::is_valid_script_name("heater"));
         assert!(data::is_valid_script_name("thermostat"));
     }
 }

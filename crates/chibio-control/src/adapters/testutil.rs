@@ -421,8 +421,8 @@ pub fn api_write(
     name: &str,
     v: chibio_api::vars::Value,
 ) -> chibio_api::control::ControlResult<chibio_api::vars::Value> {
-    let ns = name.split('.').next().unwrap_or("");
-    if chibio_api::RAW_RESOURCES.iter().any(|(n, _)| *n == ns) {
+    let ns = name.split('.').nth(1).unwrap_or("");
+    if name.starts_with("hw.") && chibio_api::RAW_RESOURCES.iter().any(|(n, _)| *n == ns) {
         store.write(name, v, crate::store::Writer::Manual(&sess()))
     } else {
         store.write(name, v, crate::store::Writer::Api)

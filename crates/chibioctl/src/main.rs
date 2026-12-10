@@ -135,7 +135,7 @@ enum TimeCmd {
 #[derive(clap::Args)]
 struct HistoryArgs {
     /// Variables (repeatable and/or comma-separated, like the web API's
-    /// `names`), e.g. --names cycle.od,temp.ir.
+    /// `names`), e.g. --names cycle.od,hw.temp.ir.
     #[arg(long, required = true, value_delimiter = ',')]
     names: Vec<String>,
     /// Start of the range, experiment seconds (default 0).
@@ -234,8 +234,8 @@ enum ReactorCmd {
         #[arg(long)]
         prefix: Option<String>,
     },
-    /// Write a variable (test limits apply). A raw variable (`heater.duty`,
-    /// `pump1.rate`, ...) is manual control in a manual session: it ends
+    /// Write a variable (test limits apply). A raw variable (`hw.heater.duty`,
+    /// `hw.pump1.rate`, ...) is manual control in a manual session: it ends
     /// when the session is not renewed for 10 s (the output then goes
     /// safe), i.e. shortly after this command ends unless `--hold`.
     Set {
@@ -1285,10 +1285,10 @@ mod cli_tests {
     #[test]
     fn history_names_comma_separated_and_repeated() {
         let cli = Cli::try_parse_from([
-            "chibioctl", "reactor", "M0", "history", "--names", "temp.ir,heater.duty", "--names", "cycle.od",
+            "chibioctl", "reactor", "M0", "history", "--names", "hw.temp.ir,hw.heater.duty", "--names", "cycle.od",
         ])
         .unwrap();
         let Cmd::Reactor { cmd: ReactorCmd::History { query }, .. } = cli.cmd else { panic!("not reactor history") };
-        assert_eq!(query.query().names, ["temp.ir", "heater.duty", "cycle.od"]);
+        assert_eq!(query.query().names, ["hw.temp.ir", "hw.heater.duty", "cycle.od"]);
     }
 }

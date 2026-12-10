@@ -36,7 +36,7 @@
 //! deadline even if the coordinator's maintenance thread, which only does
 //! the bookkeeping (release, record), is late or gone. **Only for healthy
 //! owners** do they
-//! * renew leases and refresh the TTL of `heater.duty` / `uv.level`
+//! * renew leases and refresh the TTL of `hw.heater.duty` / `hw.uv.level`
 //!   (TTL = `min(max_*_ttl, 30 s)`, refreshed every lease-duration/3),
 //! * start or repeat pump runs, and apply any non-zero output.
 //!
@@ -54,13 +54,13 @@
 //! they believe is applied and re-apply every desired output and pump cycle.
 //!
 //! # Outputs
-//! * `heater.duty` → `HEAT` with a TTL, refreshed while healthy.
-//! * `stir.level` → `STIR` directly (the HAL does the spin-up).
-//! * `uv.level` → `UV` with a TTL; `laser.level` → `LASER650`;
+//! * `hw.heater.duty` → `HEAT` with a TTL, refreshed while healthy.
+//! * `hw.stir.level` → `STIR` directly (the HAL does the spin-up).
+//! * `hw.uv.level` → `UV` with a TTL; `hw.laser.level` → `LASER650`;
 //!   `led_a..i.level` → `LEDA..I`.
 //! * `led_v`: `LEDB = min(1, led_b + led_v·scale)`, `LEDI = min(1, led_i +
 //!   led_v)` (legacy).
-//! * `pump{n}.rate` ∈ [-1, 1] over `pump{n}.period`: slow PWM. Every period
+//! * `hw.pump{n}.rate` ∈ [-1, 1] over `hw.pump{n}.period`: slow PWM. Every period
 //!   `run_pump(dir, |rate|·period)`; a changed rate or period restarts the
 //!   cycle at once; rate 0 stops the pump; `|rate| = 1` re-issues a
 //!   full-period run every half period so it never gaps.
@@ -70,11 +70,11 @@
 //!
 //! # Sensors
 //! The sampler reads the temperatures every 10 s (and on demand through
-//! [`RawAdapters::read_temperatures`]) into `temp.internal/external/ir`
-//! (a sensor that failed keeps its last value) and `temp.age` (seconds since
+//! [`RawAdapters::read_temperatures`]) into `hw.temp.internal/external/ir`
+//! (a sensor that failed keeps its last value) and `hw.temp.age` (seconds since
 //! the last good IR value; a glitch-filtered IR value does not count as
 //! fresh; before the first good value the age counts from adapter start). It
-//! also refreshes `device.slot`, `device.led_version`, `device.boot_epoch`
+//! also refreshes `hw.slot`, `hw.led_version`, `hw.boot_epoch`
 //! from `info()`.
 //!
 //! Measurement functions live in [`measure`], the standard variable
@@ -220,9 +220,9 @@ pub struct AdapterConfig {
     /// Lease duration requested from the HAL (default 30 s, clamped to the
     /// safety config's lease bounds). Renewed at a third of it.
     pub lease_duration: Duration,
-    /// TTL used for `heater.duty > 0` (`min(max_heat_ttl, 30 s)`).
+    /// TTL used for `hw.heater.duty > 0` (`min(max_heat_ttl, 30 s)`).
     pub heat_ttl: Duration,
-    /// TTL used for `uv.level > 0` (`min(max_uv_ttl, 30 s)`).
+    /// TTL used for `hw.uv.level > 0` (`min(max_uv_ttl, 30 s)`).
     pub uv_ttl: Duration,
     /// Longest single pump run the HAL accepts.
     pub max_pump_run: Duration,
@@ -353,8 +353,8 @@ fn output_ns(o: Output) -> String {
 /// The desired-value variable of an output.
 fn output_var(o: Output) -> String {
     match o {
-        Output::Heat => "heater.duty".into(),
-        o => format!("{}.level", output_ns(o)),
+        Output::Heat => "hw.heater.duty".into(),
+        o => format!("hw.{}.level", output_ns(o)),
     }
 }
 
@@ -402,7 +402,7 @@ impl RawAdapters {
         store.subscribe(Arc::new(move |ev: &StoreEvent| {
             let relevant = match ev {
                 StoreEvent::Value { name, .. } => {
-                    RAW_RESOURCES.iter().any(|(ns, _)| *ns == name.namespace())
+                    RAW_RESOURCES.iter().any(|(ns, _)| Some(*ns) == name.group())
                 }
                 StoreEvent::Owner { .. } => true,
                 StoreEvent::Layout => false,
@@ -514,7 +514,7 @@ impl RawAdapters {
             }
         };
         let _ = self.store.write(
-            "device.boot_epoch",
+            "hw.boot_epoch",
             Value::Int(epoch as i64),
             Writer::Runtime,
         );
@@ -530,7 +530,7 @@ impl RawAdapters {
 
     // ---- sampler -------------------------------------------------------------
 
-    /// Reads the thermometers now (on demand) and updates `temp.*`. A sensor
+    /// Reads the thermometers now (on demand) and updates `hw.temp.*`. A sensor
     /// that failed keeps its last value; an error is returned only if the HAL
     /// call failed.
     pub fn read_temperatures(&self) -> HalResult<Temperatures> {
@@ -539,9 +539,9 @@ impl RawAdapters {
             Ok(t) => {
                 let now = self.clock.now();
                 for (name, v) in [
-                    ("temp.internal", t.internal),
-                    ("temp.external", t.external),
-                    ("temp.ir", t.ir),
+                    ("hw.temp.internal", t.internal),
+                    ("hw.temp.external", t.external),
+                    ("hw.temp.ir", t.ir),
                 ] {
                     if let Some(x) = v {
                         let _ = self.store.write(name, Value::Float(x), Writer::Runtime);
@@ -555,7 +555,7 @@ impl RawAdapters {
                     s.last_age = 0.0;
                     let _ = self
                         .store
-                        .write("temp.age", Value::Float(0.0), Writer::Runtime);
+                        .write("hw.temp.age", Value::Float(0.0), Writer::Runtime);
                 }
                 self.clear_err("sampler");
             }
@@ -577,10 +577,10 @@ impl RawAdapters {
                 };
                 let _ = self
                     .store
-                    .write("device.slot", Value::String(slot), Writer::Runtime);
+                    .write("hw.slot", Value::String(slot), Writer::Runtime);
                 let _ = self
                     .store
-                    .write("device.led_version", Value::Int(ver), Writer::Runtime);
+                    .write("hw.led_version", Value::Int(ver), Writer::Runtime);
                 self.observe_boot_epoch(info.boot_epoch);
                 self.clear_err("info");
             }
@@ -592,7 +592,7 @@ impl RawAdapters {
 
     fn update_age(&self, now: MonoTime) {
         // The write is under the sampler lock (order: sampler → store, never
-        // the reverse), so it cannot overtake a fresher `temp.age = 0` from
+        // the reverse), so it cannot overtake a fresher `hw.temp.age = 0` from
         // `read_temperatures`.
         let mut s = self.sampler.lock().unwrap_or_else(|e| e.into_inner());
         let age = now.saturating_duration_since(s.last_ir).as_secs_f64();
@@ -600,7 +600,7 @@ impl RawAdapters {
             s.last_age = age;
             let _ = self
                 .store
-                .write("temp.age", Value::Float(age), Writer::Runtime);
+                .write("hw.temp.age", Value::Float(age), Writer::Runtime);
         }
     }
 
@@ -611,11 +611,11 @@ impl RawAdapters {
         for o in Output::ALL {
             names.push(output_var(o));
         }
-        names.push("led_v.level".into());
-        names.push("led_v.scale".into());
+        names.push("hw.led_v.level".into());
+        names.push("hw.led_v.scale".into());
         for p in PumpId::ALL {
-            names.push(format!("pump{}.rate", p.number()));
-            names.push(format!("pump{}.period", p.number()));
+            names.push(format!("hw.pump{}.rate", p.number()));
+            names.push(format!("hw.pump{}.period", p.number()));
         }
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let vals = self.store.get_many(&refs).ok()?;
@@ -628,8 +628,8 @@ impl RawAdapters {
         for o in Output::ALL {
             let mut l = f[output_var(o).as_str()];
             match o {
-                Output::Led(Led::B) => l = (l + f["led_v.level"] * f["led_v.scale"]).min(1.0),
-                Output::Led(Led::I) => l = (l + f["led_v.level"]).min(1.0),
+                Output::Led(Led::B) => l = (l + f["hw.led_v.level"] * f["hw.led_v.scale"]).min(1.0),
+                Output::Led(Led::I) => l = (l + f["hw.led_v.level"]).min(1.0),
                 _ => {}
             }
             levels.insert(o, l);
@@ -639,8 +639,8 @@ impl RawAdapters {
             pumps.insert(
                 p,
                 (
-                    f[format!("pump{}.rate", p.number()).as_str()],
-                    f[format!("pump{}.period", p.number()).as_str()],
+                    f[format!("hw.pump{}.rate", p.number()).as_str()],
+                    f[format!("hw.pump{}.period", p.number()).as_str()],
                 ),
             );
         }

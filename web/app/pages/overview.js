@@ -32,7 +32,7 @@ function ReactorCard({ r }) {
   const alerts = (r.status?.alerts || []).slice(-2);
   const ctl = scriptStates(r);
   const calStatus = val(r, 'od_calibration.status');
-  const od = val(r, 'cycle.od'), ir = val(r, 'temp.ir'), gr = val(r, 'cycle.growth_rate');
+  const od = val(r, 'cycle.od'), ir = val(r, 'hw.temp.ir'), gr = val(r, 'cycle.growth_rate');
   const tt = val(r, 'thermostat.target'), odt = val(r, 'cycle.od_target');
   return html`<a class="card ov-card" href=${r.status && !r.status.joined ? href('reactor', r.id, 'setup') : href('reactor', r.id)}>
     <header>
@@ -50,7 +50,7 @@ function ReactorCard({ r }) {
         </div>
         ${(r.updates || []).length > 0 && html`<div class="ov-sparks">
           <div><${Spark} updates=${r.updates} name="cycle.od" color="var(--accent)" /><span class="muted">OD</span></div>
-          <div><${Spark} updates=${r.updates} name="temp.ir" color="var(--warn)" /><span class="muted">IR temp</span></div>
+          <div><${Spark} updates=${r.updates} name="hw.temp.ir" color="var(--warn)" /><span class="muted">IR temp</span></div>
         </div>`}`}
       ${ctl.length > 0 && html`<div class="row ov-ctl">${ctl.map((c) => html`
         <span class="ov-dot-label" title=${c.lastRunFailed ? ('last run failed: ' + (c.error || '')) : words(c.state || '')}>

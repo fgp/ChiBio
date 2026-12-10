@@ -55,7 +55,7 @@ measurement is probably a bug (user, 2026-12-10). What is known:
 * Legacy restarts pump 1's slow PWM every cycle (`SetOutputOn(M,'Pump1',1)`,
   app.py:2051): the pump runs `63 s × rate` right after the regulation
   step, once per 60 s cycle, while the stirrer is off. Ours writes
-  `pump1.rate` every cycle (`scripts/std/cycle.rhai:514`), but the adapter
+  `hw.pump1.rate` every cycle (`scripts/std/cycle.rhai:514`), but the adapter
   restarts the slow PWM only when the rate or period changed
   (`crates/chibio-control/src/adapters/mod.rs:1089`); otherwise it repeats
   on its own 63 s grid.
@@ -164,7 +164,7 @@ what it gets. (User, 2026-12-09; reworded 2026-12-10.)
 
 ### Web UI: charts and overview from metadata, not from script names
 `web/app/reactor/dashboard.js:10-31` and `web/app/pages/overview.js:34-57`
-name `cycle.*`, `thermostat.target`, `temp.*` and `od_calibration.status`;
+name `cycle.*`, `thermostat.target`, `hw.temp.*` and `od_calibration.status`;
 a custom script's recorded values are never charted. Backend extension:
 chart hints in `VarMeta` (e.g. `chart: "Temperatures"`, `overview: true`),
 also for `record()` keys such as `cycle.pump1`; the UI then plots every
@@ -226,7 +226,7 @@ From the feature list of the UI redesign, checked against `web/app/`:
 * custom inline scripts (upload or paste) in the setup (`RunConfig` supports
   `Inline` sources; `web/app/reactor/setup.js` offers library scripts only);
 * calibration history per reactor (the `od_calibration` records); editing
-  `od.cal_a` / `od.cal_b`;
+  `hw.od.cal_a` / `hw.od.cal_b`;
 * compare reactors on one chart; manual measurements as points on the
   charts; gaps marked on the charts (`web/app/reactor/chart.js:56` draws
   through them, `spanGaps: true`; tentative times show only as a banner,

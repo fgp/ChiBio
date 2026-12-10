@@ -39,7 +39,7 @@ fn handle_measured(ev) {
     persist.n += 1;
     let r = c4_step(#{ timept: timept, rategain: c4.rategain });
     let u = clamp(r.uv, 0.0, 1.0);
-    uv.level = u;
+    hw.uv.level = u;
     c4.uv_level = u;
     c4.timept = timept;
     log("C4 UV=" + u + " timept=" + timept);

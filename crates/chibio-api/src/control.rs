@@ -550,7 +550,7 @@ pub enum MeasureResult {
     Temperatures { temperatures: Temperatures },
     Spectrum { spectrum: Spectrum },
     /// `raw`: the mean raw laser reading. `od`: the OD by the experiment's
-    /// calibration (`od_calibration.zero`, `od.cal_a`/`od.cal_b`), `None`
+    /// calibration (`od_calibration.zero`, `hw.od.cal_a`/`hw.od.cal_b`), `None`
     /// while `od_calibration.calibrated` is false (or the script is not
     /// loaded).
     Od { raw: f64, od: Option<f64> },
@@ -589,7 +589,7 @@ pub trait ReactorControl: Send + Sync {
     ///
     /// * Exported variables: only if `writable`. Options: always.
     ///   Calibration: always.
-    /// * Raw variables (`heater.duty`, `pump1.rate`, `pump1.period`, …) are
+    /// * Raw variables (`hw.heater.duty`, `hw.pump1.rate`, `hw.pump1.period`, …) are
     ///   **not** written here: manual control goes through
     ///   [`manual_set`](Self::manual_set) and this call rejects them
     ///   (`ReadOnly`, the reason points to `manual_set`).
@@ -600,8 +600,8 @@ pub trait ReactorControl: Send + Sync {
     /// next read; hardware is applied asynchronously by the adapters.
     fn set_variable(&self, name: &VarName, value: Value) -> ControlResult<Value>;
 
-    /// Manual control of a raw variable (`heater.duty`, `pump1.rate`,
-    /// `pump1.period`, …; docs/design.md, "Manual control"), on behalf of a manual
+    /// Manual control of a raw variable (`hw.heater.duty`, `hw.pump1.rate`,
+    /// `hw.pump1.period`, …; docs/design.md, "Manual control"), on behalf of a manual
     /// `session` (an id the client chooses; the first call creates it).
     /// Plain on/off/value: there is no duration.
     ///
@@ -611,7 +611,7 @@ pub trait ReactorControl: Send + Sync {
     /// * Owned by a script, or by another manual session: `ResourceBusy`
     ///   naming the holder (`script:<name>` / `manual:<session>`).
     /// * Not a raw variable: `InvalidArgument` (use `set_variable`).
-    /// * `heater.*`: `InvalidArgument`; the heater is driven only by a
+    /// * `hw.heater.*`: `InvalidArgument`; the heater is driven only by a
     ///   script (no manual heater, as in legacy).
     /// * Validates like `set_variable`. Renews the session.
     ///

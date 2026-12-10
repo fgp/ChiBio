@@ -72,7 +72,7 @@ fn control(ev) {
     let e = thermostat.target - t.ir;
     let p = if e.abs() < 2.0 { 0.25 * e } else { 0.5 * e };
     if e.abs() < 2.0 { state.integral = clamp(state.integral + 0.0005 * 30.0 * e, 0.0, 1.0); }
-    heater.duty = clamp(p + state.integral, 0.0, 1.0);
+    hw.heater.duty = clamp(p + state.integral, 0.0, 1.0);
 }
 "#;
 
@@ -84,12 +84,12 @@ export("od_target", #{ default: 0.5, min: 0.0, max: 10.0, writable: true, record
 on(every(60.0), "cycle");
 state.cycles = 0;
 fn cycle(ev) {
-    stir.level = 0.0;
+    hw.stir.level = 0.0;
     test_block(5.0);
     cycle.od = measure_od_raw(4);
-    pump1.rate = 0.05;
-    pump2.rate = 0.27;
-    stir.level = 0.5;
+    hw.pump1.rate = 0.05;
+    hw.pump2.rate = 0.27;
+    hw.stir.level = 0.5;
     state.cycles += 1;
 }
 "#;

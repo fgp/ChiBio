@@ -68,7 +68,7 @@ impl Inner {
     ) -> ControlResult<Value> {
         // The heater is driven only by a script (the thermostat): a manual
         // duty has no regulation behind it. Legacy has no manual heater either.
-        if name.as_str().starts_with("heater.") {
+        if name.as_str().starts_with("hw.heater.") {
             return Err(chibio_api::control::ControlError::InvalidArgument {
                 message: "the heater cannot be controlled manually; use a thermostat script".into(),
             });

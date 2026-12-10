@@ -55,7 +55,7 @@ function Slider({ r, name, min = 0, max = 1, step = 0.01, disabled }) {
 // --- stirring ------------------------------------------------------------------
 
 function Stirring({ r }) {
-  const name = 'stir.level';
+  const name = 'hw.stir.level';
   const o = owner(r, name);
   const locked = scriptOf(o) !== null || !manualSession.value;
   const v = val(r, name);
@@ -80,12 +80,12 @@ function Stirring({ r }) {
  *  backend's manual-session expiry switches the pump off. */
 function Pump({ r, n, label }) {
   const ns = `pump${n}`;
-  const name = `${ns}.rate`;
+  const name = `hw.${ns}.rate`;
   const o = owner(r, name);
   const locked = scriptOf(o) !== null || !manualSession.value;
   const v = val(r, name);
   const dir = v > 0 ? 'forward' : v < 0 ? 'reverse' : 'stopped';
-  const period = val(r, `${ns}.period`);
+  const period = val(r, `hw.${ns}.period`);
   const set = (x) => () => setVar(r.id, name, x);
   return html`<div class="rp-out">
     <div class="rp-out-head"><strong>${label || `Pump ${n}`}</strong> <${Owner} o=${o} />
@@ -106,7 +106,7 @@ function Pump({ r, n, label }) {
 // --- LEDs ----------------------------------------------------------------------
 
 function Led({ r, id, label }) {
-  const name = `${id}.level`;
+  const name = `hw.${id}.level`;
   if (!r.vars[name]) return null;
   const o = owner(r, name);
   const locked = scriptOf(o) !== null || !manualSession.value;
@@ -123,7 +123,7 @@ function Led({ r, id, label }) {
 function manualNamespaces(r) {
   const set = new Set();
   for (const [name, v] of Object.entries(r.vars || {})) {
-    if (v.meta.kind === 'raw' && isMine(v.meta.owner)) set.add(name.split('.')[0]);
+    if (v.meta.kind === 'raw' && isMine(v.meta.owner)) set.add(name.split('.')[1]);
   }
   for (const n of manualHeld.value[r.id]?.held || []) set.add(n);
   return [...set];
@@ -214,7 +214,7 @@ function Fp({ r }) {
 
 export function Manual({ r }) {
   if (!r.status) return html`<p class="muted">The reactor does not respond: controls are unavailable.</p>`;
-  const ledV = r.vars['led_v.level'];
+  const ledV = r.vars['hw.led_v.level'];
   const err = manualHeld.value[r.id]?.error;
   return html`
     <div class="rp-manual-top row">

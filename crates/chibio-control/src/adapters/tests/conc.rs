@@ -1,4 +1,4 @@
-//! Concurrency regressions of the raw adapters (including `temp.age`).
+//! Concurrency regressions of the raw adapters (including `hw.temp.age`).
 
 use super::*;
 
@@ -8,8 +8,8 @@ use super::*;
 fn out_of_order_boot_epoch_reports_reapply_once() {
     let h = harness();
     let o = h.script("a", &["stir", "pump1"]);
-    h.set("stir.level", 0.5, &o);
-    h.set("pump1.rate", 0.5, &o);
+    h.set("hw.stir.level", 0.5, &o);
+    h.set("hw.pump1.rate", 0.5, &o);
     let first = h.step();
     assert_eq!(pumps(&first).len(), 1);
     // Reported by the adapter thread, then a stale report from another
@@ -41,7 +41,7 @@ fn out_of_order_boot_epoch_reports_reapply_once() {
 fn failed_release_is_retried() {
     let h = harness();
     let o = h.script("a", &["stir"]);
-    h.set("stir.level", 0.5, &o);
+    h.set("hw.stir.level", 0.5, &o);
     h.step();
     assert_eq!(h.reactor.live_leases(), 1);
     h.reactor.fail_next(
@@ -71,7 +71,7 @@ fn failed_release_is_retried() {
 fn release_retries_are_bounded() {
     let h = harness();
     let o = h.script("a", &["stir"]);
-    h.set("stir.level", 0.5, &o);
+    h.set("hw.stir.level", 0.5, &o);
     h.step();
     for _ in 0..20 {
         h.reactor.fail_next(
@@ -90,7 +90,7 @@ fn release_retries_are_bounded() {
     assert_eq!(releases, MAX_RELEASE_ATTEMPTS as usize);
 }
 
-/// `temp.age` written by the adapter step and by an on-demand reading
+/// `hw.temp.age` written by the adapter step and by an on-demand reading
 /// never ends up stale-high: the store always agrees with the sampler. (A
 /// stress test: it can only fail, not be forced to.)
 #[test]
@@ -119,8 +119,8 @@ fn temp_age_is_never_overtaken_by_a_stale_write() {
             h.ad.read_temperatures().unwrap();
             // Whenever the sampler lock is free, the store agrees with it.
             let s = h.ad.sampler.lock().unwrap();
-            let Value::Float(age) = h.store.get("temp.age").unwrap() else {
-                panic!("temp.age is not a float")
+            let Value::Float(age) = h.store.get("hw.temp.age").unwrap() else {
+                panic!("hw.temp.age is not a float")
             };
             assert_eq!(age, s.last_age, "the store disagrees with the sampler");
         }

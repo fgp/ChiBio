@@ -163,7 +163,7 @@ fn reactor_control_every_method() {
         assert_eq!(client.set_variable(&vn("thermostat.target"), v.clone()).unwrap(), v);
     }
     let sess = ManualSession::new("sess-1").unwrap();
-    assert_eq!(client.manual_set(&sess, &vn("heater.duty"), Value::Float(0.2)).unwrap(), Value::Float(0.2));
+    assert_eq!(client.manual_set(&sess, &vn("hw.heater.duty"), Value::Float(0.2)).unwrap(), Value::Float(0.2));
     assert_eq!(client.manual_keepalive(&sess).unwrap(), vec!["heater".to_string()]);
     client.release_manual(&sess, "heater").unwrap();
     assert_eq!(client.script_state("thermostat").unwrap(), script_state_map());
@@ -173,7 +173,7 @@ fn reactor_control_every_method() {
     client.activate_script("thermostat").unwrap();
     client.deactivate_script("thermostat").unwrap();
     client.deactivate_all().unwrap();
-    let q = HistoryQuery { names: vec!["temp.ir".into()], from_t_exp: Some(1.5), to_t_exp: None, max_points: 20 };
+    let q = HistoryQuery { names: vec!["hw.temp.ir".into()], from_t_exp: Some(1.5), to_t_exp: None, max_points: 20 };
     assert_eq!(client.history(q.clone()).unwrap(), history());
     assert_eq!(client.history(HistoryQuery::default()).unwrap(), history());
     assert_eq!(client.variable_updates(4, vec!["cycle.od".into()], 100).unwrap(), variable_updates());

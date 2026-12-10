@@ -130,7 +130,7 @@ pub fn metas(config: &RunConfig) -> Result<Vec<VarMeta>, chibio_api::control::Co
     let mut out = standard();
     for m in &mut out {
         if matches!(m.kind, VarKind::Raw | VarKind::RawConfig) {
-            let ns = m.name.as_str().split('.').next().unwrap_or("").to_string();
+            let ns = m.name.group().unwrap_or("").to_string();
             if let Some((script, _)) = decls.iter().find(|(_, d)| d.owns.contains(&ns)) {
                 m.owner = Owner::Script(script.clone());
             }

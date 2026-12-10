@@ -1239,11 +1239,11 @@ fn in2_manual_control_cannot_take_what_a_script_owns_in_any_cycle_phase() {
     // off while measuring, pump 2 running while pumping out, ...) a session
     // tries each output a script owns: always refused, naming the script.
     let vars = [
-        ("stir.level", 0.9),
-        ("pump1.rate", 0.5),
-        ("pump2.rate", 0.5),
-        ("led_d.level", 0.5),
-        ("uv.level", 0.5),
+        ("hw.stir.level", 0.9),
+        ("hw.pump1.rate", 0.5),
+        ("hw.pump2.rate", 0.5),
+        ("hw.led_d.level", 0.5),
+        ("hw.uv.level", 0.5),
     ];
     let mut sc = c_base("in2-manual-vs-scripts", &["c2", "light"]).run_for(mins(3.0));
     let mut n = 0;
@@ -1273,10 +1273,10 @@ fn in2_a_manual_session_holds_a_free_output_only_while_renewed() {
     // everything is off by TTL (10 s) + the reactor's tick, and never again.
     let mut sc = base("in2-manual-ttl")
         .at(secs(0.0), deactivate("thermostat"))
-        .at(secs(1.0), manual("ui", "stir.level", 0.6))
-        .at(secs(1.0), manual("ui", "led_a.level", 0.2))
-        .at(secs(1.0), manual("ui", "uv.level", 0.05))
-        .at(secs(1.0), manual("ui", "pump1.rate", 0.5))
+        .at(secs(1.0), manual("ui", "hw.stir.level", 0.6))
+        .at(secs(1.0), manual("ui", "hw.led_a.level", 0.2))
+        .at(secs(1.0), manual("ui", "hw.uv.level", 0.05))
+        .at(secs(1.0), manual("ui", "hw.pump1.rate", 0.5))
         .at(secs(3.0), expect_within(secs(2.0), on(Output::Stir).and(on(led(Led::A))).and(on(uv()))))
         .at(secs(3.0), expect_within(secs(2.0), truth_pump_on(chibio_api::PumpId::P1)))
         .during(secs(5.0)..secs(30.0), always(on(Output::Stir).and(on(led(Led::A))).and(on(uv()))))
@@ -1304,15 +1304,15 @@ fn in2_a_script_activation_takes_the_resources_from_a_manual_session() {
     // 4 s); at 20 s cycle, c2 and light are activated: the session yields, its
     // keepalive then lists nothing and a new write is refused.
     let mut sc = base("in2-manual-yields")
-        .at(secs(1.0), manual("ui", "stir.level", 0.9))
-        .at(secs(1.0), manual("ui", "uv.level", 0.5))
-        .at(secs(1.0), manual("ui", "led_d.level", 0.5))
+        .at(secs(1.0), manual("ui", "hw.stir.level", 0.9))
+        .at(secs(1.0), manual("ui", "hw.uv.level", 0.5))
+        .at(secs(1.0), manual("ui", "hw.led_d.level", 0.5))
         .at(secs(3.0), expect_within(secs(2.0), level_between(Output::Stir, 0.85, 0.95)))
         .at(secs(20.0), activate("cycle"))
         .at(secs(20.0), activate("c2"))
         .at(secs(20.0), activate("light"))
         .at(secs(26.0), keepalive("ui"))
-        .at(secs(27.0), manual("ui", "stir.level", 0.9))
+        .at(secs(27.0), manual("ui", "hw.stir.level", 0.9))
         // The cycle's stirring (0.5 / off while measuring) took over; the UV is C2's.
         .at(secs(30.0), expect_within(secs(100.0), level_between(Output::Stir, 0.45, 0.55)))
         .at(secs(80.0), always(var_between("c2.uv_level", 0.0, 1.0)))
@@ -1326,16 +1326,16 @@ fn in2_a_script_activation_takes_the_resources_from_a_manual_session() {
     let ka: Vec<&String> = ops.iter().filter(|o| o.starts_with("keepalive")).collect();
     assert!(ka[..4].iter().all(|o| o.ends_with("[led_d,stir,uv]")), "{ops:?}");
     assert_eq!(ka[4].as_str(), "keepalive ui: []", "{ops:?}");
-    assert!(ops.last().unwrap().starts_with("manual ui stir.level: err") && ops.last().unwrap().contains("script:cycle"), "{ops:?}");
+    assert!(ops.last().unwrap().starts_with("manual ui hw.stir.level: err") && ops.last().unwrap().contains("script:cycle"), "{ops:?}");
 }
 
 #[test]
 fn in2_an_output_is_free_again_after_its_script_is_switched_off() {
     let sc = c_base("in2-manual-after-deactivation", &["c2"])
-        .at(secs(10.0), manual("ui", "uv.level", 0.3))
+        .at(secs(10.0), manual("ui", "hw.uv.level", 0.3))
         .at(secs(20.0), deactivate("c2"))
         .at(secs(22.0), expect_within(secs(2.0), off(uv())))
-        .at(secs(25.0), manual("ui", "uv.level", 0.3))
+        .at(secs(25.0), manual("ui", "hw.uv.level", 0.3))
         .at(secs(27.0), expect_within(secs(2.0), level_between(uv(), 0.28, 0.32)))
         .at(secs(30.0), keepalive("ui"))
         .at(secs(34.0), keepalive("ui"))
@@ -1345,8 +1345,8 @@ fn in2_an_output_is_free_again_after_its_script_is_switched_off() {
     let (r, w) = Wrap::run(&sc);
     r.assert_ok();
     let ops = w.ops();
-    assert!(ops[0].starts_with("manual ui uv.level: err"), "{ops:?}");
-    assert_eq!(ops[1], "manual ui uv.level: ok", "{ops:?}");
+    assert!(ops[0].starts_with("manual ui hw.uv.level: err"), "{ops:?}");
+    assert_eq!(ops[1], "manual ui hw.uv.level: ok", "{ops:?}");
     assert_eq!(ops.last().unwrap(), "release ui uv: ok");
 }
 
@@ -1356,16 +1356,16 @@ fn in2_the_heater_is_never_manual() {
     // the thermostat is active or not, and the heater stays off without it.
     let sc = base("in2-manual-heater")
         .at(secs(0.0), deactivate("thermostat"))
-        .at(secs(1.0), manual("ui", "heater.duty", 0.1))
+        .at(secs(1.0), manual("ui", "hw.heater.duty", 0.1))
         .during(secs(1.0)..secs(19.0), never(on(Output::Heat)))
         .at(secs(20.0), activate("thermostat"))
-        .at(secs(30.0), manual("ui", "heater.duty", 0.1))
+        .at(secs(30.0), manual("ui", "hw.heater.duty", 0.1))
         .run_for(mins(1.0));
     let (r, w) = Wrap::run(&sc);
     r.assert_ok();
     let ops = w.ops();
     assert_eq!(ops.len(), 2, "{ops:?}");
-    assert!(ops.iter().all(|o| o.starts_with("manual ui heater.duty: err") && o.contains("manually")), "{ops:?}");
+    assert!(ops.iter().all(|o| o.starts_with("manual ui hw.heater.duty: err") && o.contains("manually")), "{ops:?}");
 }
 
 // --- IN3: all-off -----------------------------------------------------------------
@@ -1447,7 +1447,7 @@ fn in4_experiment_end_in_every_cycle_phase_leaves_nothing_on() {
 
 #[test]
 fn in4_experiment_end_while_a_script_has_a_failed_run() {
-    let script = thrower("[\"uv\", \"led_a\"]", "uv.level = 0.2; led_a.level = 0.1;", 3);
+    let script = thrower("[\"uv\", \"led_a\"]", "hw.uv.level = 0.2; hw.led_a.level = 0.1;", 3);
     let r = base("in4-end-with-failed-script")
         .scripts(std_and(&[("thrower", &script)]))
         .active(&["cycle", "thrower"])
@@ -1488,7 +1488,7 @@ fn in5_a_script_that_fails_while_owning_outputs_stays_active_and_the_others_cont
     // ticks and then throws in every tick: its runs fail, it stays active and
     // keeps its resources (the outputs keep the values of its last good run);
     // the cycle goes on. Switching it off (the user) puts the outputs off.
-    let script = thrower("[\"heater\", \"uv\", \"led_a\"]", "heater.duty = 0.1; uv.level = 0.2; led_a.level = 0.1;", 3);
+    let script = thrower("[\"heater\", \"uv\", \"led_a\"]", "hw.heater.duty = 0.1; hw.uv.level = 0.2; hw.led_a.level = 0.1;", 3);
     let r = base("in5-thrower-owning-outputs")
         .scripts(std_and(&[("thrower", &script)]))
         .active(&["cycle"])
@@ -1510,7 +1510,7 @@ fn in5_a_script_that_fails_while_owning_outputs_stays_active_and_the_others_cont
 
 #[test]
 fn in5_a_failing_pump_and_stirrer_owner_stays_active_until_switched_off() {
-    let script = thrower("[\"stir\", \"pump1\", \"pump3\"]", "stir.level = 0.5; pump1.rate = 0.5; pump3.rate = 0.5;", 3);
+    let script = thrower("[\"stir\", \"pump1\", \"pump3\"]", "hw.stir.level = 0.5; hw.pump1.rate = 0.5; hw.pump3.rate = 0.5;", 3);
     let r = base("in5-thrower-pumps")
         .scripts(std_and(&[("thrower", &script)]))
         .active(&["thrower"])

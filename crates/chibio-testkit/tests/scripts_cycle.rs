@@ -127,7 +127,7 @@ impl Tap {
                     .vars
                     .vars
                     .iter()
-                    .filter(|e| e.meta.name.as_str().starts_with("cycle.") || e.meta.name.as_str().starts_with("pump"))
+                    .filter(|e| e.meta.name.as_str().starts_with("cycle.") || e.meta.name.as_str().starts_with("hw.pump"))
                     .map(|e| (e.meta.name.to_string(), e.value.clone()))
                     .collect();
                 snaps.push(Snap { t, volume: tr.volume_ml, outputs: tr.outputs.clone(), pumps: tr.pumps, vars });
@@ -314,7 +314,7 @@ fn ci_turbidostat_two_zigzags() {
         .at(secs(0.0), expect_within(mins(45.0), two_zigzags))
         .at(secs(0.0), always(truth_od_between(0.40, 0.62)))
         .at(secs(30.0), always(truth_temp_between(29.0, 31.0)))
-        .bound("pump1.rate", 0.0, 0.02)
+        .bound("hw.pump1.rate", 0.0, 0.02)
         .bound("cycle.od_target", 0.5, 0.5)
         .check_interval(secs(2.0))
         .run_for(mins(45.0))
@@ -486,7 +486,7 @@ fn cy4_one_failed_measurement_skips_that_cycle_only() {
     let r = base("cy4-od-fails-once", &tap)
         .at(secs(182.0), inject(Fault::FailNext { count: 1, kind: FailKind::Bus, only: Some(OpKind::ReadSpectrum) }, None::<For>))
         .at(secs(186.0), expect_within(secs(3.0), stir_on()))
-        .at(secs(186.0), expect_within(secs(3.0), var_eq("pump1.rate", 0.0)))
+        .at(secs(186.0), expect_within(secs(3.0), var_eq("hw.pump1.rate", 0.0)))
         // pump 2 does not run for the failed cycle
         .during(secs(186.0)..secs(238.0), never(truth_pump_on(PumpId::P2)))
         .during(secs(186.0)..secs(238.0), never(event("cycle.measured")))
@@ -510,7 +510,7 @@ fn cy4_failures_for_three_cycles_then_recovery() {
     let tap = Tap::default();
     let r = base("cy4-od-fails-3-cycles", &tap)
         .at(secs(190.0), inject(spectrum_fails(), for_(mins(3.0))))
-        .during(secs(250.0)..secs(369.0), always(var_eq("pump1.rate", 0.0)))
+        .during(secs(250.0)..secs(369.0), always(var_eq("hw.pump1.rate", 0.0)))
         .during(secs(250.0)..secs(369.0), always(truth_off("pump1").and(truth_off("pump2"))))
         .during(secs(190.0)..secs(370.0), never(event("cycle.measured")))
         .at(secs(370.0), expect_within(secs(70.0), event("cycle.measured")))
@@ -530,7 +530,7 @@ fn cy4_failures_for_ever_never_fail_the_script() {
     let r = base("cy4-od-fails-for-ever", &tap)
         .at(secs(130.0), inject(spectrum_fails(), None::<For>))
         .at(secs(0.0), always(script_is("cycle", ScriptIs::Active)))
-        .at(secs(190.0), always(var_eq("pump1.rate", 0.0)))
+        .at(secs(190.0), always(var_eq("hw.pump1.rate", 0.0)))
         .at(secs(190.0), always(truth_off("pump2")))
         .allow(log_errors("measurement failed"))
         .waive(Inv::V10) // the fault is never cleared
@@ -800,7 +800,7 @@ fn cy9_saturated_stuck_and_garbage_readings() {
 fn cy10_od_beyond_the_calibrated_range() {
     for od in [3.0, 10.0] {
         let tap = Tap::default();
-        let r = base(&format!("cy10-od-{od}"), &tap).od(od).bound("pump1.rate", 0.0, 0.02).run_for(mins(8.0)).run_in_proc();
+        let r = base(&format!("cy10-od-{od}"), &tap).od(od).bound("hw.pump1.rate", 0.0, 0.02).run_for(mins(8.0)).run_in_proc();
         r.assert_ok(); // V8: every export finite and in its range; V7: no script error
         let s = tap.samples();
         assert!(s.iter().all(|x| x.od().is_finite() && x.od() >= 0.0), "{:?}", s.iter().map(|x| x.od()).collect::<Vec<_>>());
@@ -823,7 +823,7 @@ fn cy11_set_point_zero_and_tiny_saturate_pump_1_and_ten_stops_it() {
     // Legacy: a target <= 0 becomes 1e-6 (no log of 0). OD 0.6 is far above: pump 1 at the clamp from cycle 3.
     for target in [0.0, 1e-6] {
         let tap = Tap::default();
-        let r = base(&format!("cy11-target-{target}"), &tap).set("cycle.od_target", target).bound("pump1.rate", 0.0, 0.02).run_for(mins(8.0)).run_in_proc();
+        let r = base(&format!("cy11-target-{target}"), &tap).set("cycle.od_target", target).bound("hw.pump1.rate", 0.0, 0.02).run_for(mins(8.0)).run_in_proc();
         r.assert_ok();
         let s = tap.samples();
         assert!(s.iter().all(|x| x.f("od_target") == target), "the export is what was set");
@@ -843,7 +843,7 @@ fn cy11_set_point_jumps_up_and_down_in_a_running_experiment() {
     let r = base("cy11-target-jumps", &tap)
         .at(secs(300.0), set("cycle.od_target", 3.0))
         .at(secs(600.0), set("cycle.od_target", 0.5))
-        .bound("pump1.rate", 0.0, 0.02)
+        .bound("hw.pump1.rate", 0.0, 0.02)
         .run_for(mins(15.0))
         .run_in_proc();
     r.assert_ok();
@@ -864,7 +864,7 @@ fn cy11_od_jump_above_the_target_is_pumped_down_without_oscillation() {
     // The culture is at the target 0.5; at t = 600 the (true) OD jumps to 0.75: one spike-guard cycle, then
     // pump 1 saturates at 0.02 until the OD is back; it settles at the target without undershooting.
     let tap = Tap::default();
-    let r = base("cy11-od-jump", &tap).od(0.5).at(secs(600.0), sim_od(0.75)).bound("pump1.rate", 0.0, 0.02).run_for(mins(40.0)).run_in_proc();
+    let r = base("cy11-od-jump", &tap).od(0.5).at(secs(600.0), sim_od(0.75)).bound("hw.pump1.rate", 0.0, 0.02).run_for(mins(40.0)).run_in_proc();
     r.assert_ok();
     let s = tap.samples();
     let after: Vec<&Samp> = s.iter().filter(|x| x.t > 600.0).collect();
@@ -1043,7 +1043,7 @@ fn cy14_directions_and_volumes() {
         .at(secs(0.0), always(cond("volume <= vessel", |cx| cx.reactor_obs(cx.reactor).and_then(|o| o.truth.as_ref()).is_some_and(|t| t.volume_ml <= 20.0 + 1e-6))))
         .at(secs(100.0), expect_within(mins(3.0), pump_reversed(PumpId::P2)))
         .at(secs(100.0), expect_within(mins(5.0), pump_reversed(PumpId::P1)))
-        .bound("pump1.rate", -0.02, 0.0)
+        .bound("hw.pump1.rate", -0.02, 0.0)
         .run_for(mins(8.0))
         .run_in_proc();
     r.assert_ok();
@@ -1079,7 +1079,7 @@ fn cy15_zigzag_toggled_in_a_running_experiment() {
         .at(secs(600.0), set("cycle.zigzag", true))
         .at(secs(1300.0), set("cycle.zigzag", false))
         .at(secs(1700.0), set("cycle.zigzag", true))
-        .bound("pump1.rate", 0.0, 0.02)
+        .bound("hw.pump1.rate", 0.0, 0.02)
         .run_for(mins(34.0))
         .run_in_proc();
     r.assert_ok();
@@ -1109,7 +1109,7 @@ fn cy15_zigzag_toggled_in_a_running_experiment() {
 fn cy15_zigzag_width_zero_and_large() {
     // Width 0: the band collapses to the centre: bang-bang around it, no error, finite.
     let tap = Tap::default();
-    let r = base("cy15-zigzag-width-0", &tap).od(0.47).set("cycle.zigzag", true).set("cycle.zigzag_width", 0.0).bound("pump1.rate", 0.0, 0.02).run_for(mins(30.0)).run_in_proc();
+    let r = base("cy15-zigzag-width-0", &tap).od(0.47).set("cycle.zigzag", true).set("cycle.zigzag_width", 0.0).bound("hw.pump1.rate", 0.0, 0.02).run_for(mins(30.0)).run_in_proc();
     r.assert_ok();
     let s = tap.samples();
     assert!(s.iter().all(|x| x.od().is_finite() && x.f("growth_rate").is_finite() && x.f("od_target") == 0.5));
@@ -1132,7 +1132,7 @@ fn cy15_centre_changed_in_the_middle_of_a_phase() {
         .set("cycle.zigzag", true)
         .at(secs(400.0), set("cycle.od_target", 0.7))
         .at(secs(1200.0), set("cycle.od_target", 0.5))
-        .bound("pump1.rate", 0.0, 0.02)
+        .bound("hw.pump1.rate", 0.0, 0.02)
         .run_for(mins(32.0))
         .run_in_proc();
     r.assert_ok();
@@ -1155,7 +1155,7 @@ fn cy15_restart_in_the_dilution_phase_keeps_diluting() {
         if how == Restart::Clean {
             sc = sc.waive(Inv::V9); // testkit: see CY3
         }
-        let r = sc.at(secs(400.0), restart_reactor(how)).bound("pump1.rate", 0.0, 0.02).run_for(mins(14.0)).run_in_proc();
+        let r = sc.at(secs(400.0), restart_reactor(how)).bound("hw.pump1.rate", 0.0, 0.02).run_for(mins(14.0)).run_in_proc();
         r.assert_ok();
         let s = tap.samples();
         let after: Vec<&Samp> = s.iter().filter(|x| x.t > 405.0).take(4).collect();

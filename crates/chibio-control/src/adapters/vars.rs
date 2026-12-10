@@ -2,8 +2,8 @@
 //! raw actuator variables, their configuration, sensors, calibration, device
 //! info. [`declare_standard`] registers them in a [`Store`].
 //!
-//! Ranges honour the HAL's safety envelope (`SafetyConfig`): `heater.duty`
-//! is capped at `max_heater_duty`, `stir.level` at `max_stir`, pump periods
+//! Ranges honour the HAL's safety envelope (`SafetyConfig`): `hw.heater.duty`
+//! is capped at `max_heater_duty`, `hw.stir.level` at `max_stir`, pump periods
 //! at `max_pump_run`.
 
 use chibio_api::control::ControlResult;
@@ -14,13 +14,13 @@ use crate::store::Store;
 
 /// Default pump period in seconds (legacy: 60 s × 1.05).
 pub const DEFAULT_PUMP_PERIOD_S: f64 = 63.0;
-/// Default `led_v.scale` (legacy `ScaleFactor`).
+/// Default `hw.led_v.scale` (legacy `ScaleFactor`).
 pub const DEFAULT_LEDV_SCALE: f64 = 0.4;
 /// Legacy laser calibration constants (`LASERa`, `LASERb`).
 pub const DEFAULT_OD_CAL_A: f64 = 0.226;
 pub const DEFAULT_OD_CAL_B: f64 = 1.833;
 
-/// Static device facts for the `device.*` variables (updated later by the
+/// Static device facts for the `hw.<name>` variables (updated later by the
 /// sampler).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeviceFacts {
@@ -100,7 +100,7 @@ fn sensor(name: &str, unit: &str, desc: &str) -> VarMeta {
 pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
     let mut v = vec![
         raw(
-            "heater.duty",
+            "hw.heater.duty",
             0.0,
             safety.max_heater_duty,
             0.0,
@@ -108,7 +108,7 @@ pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
             "heater duty (applied with a TTL, renewed while the owner is healthy)",
         ),
         raw(
-            "stir.level",
+            "hw.stir.level",
             0.0,
             safety.max_stir,
             0.0,
@@ -116,18 +116,18 @@ pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
             "stirrer level (the HAL spins up; use 0.5)",
         ),
         raw(
-            "uv.level",
+            "hw.uv.level",
             0.0,
             1.0,
             0.0,
             false,
             "UV level (applied with a TTL)",
         ),
-        raw("laser.level", 0.0, 1.0, 0.0, false, "650 nm laser level"),
+        raw("hw.laser.level", 0.0, 1.0, 0.0, false, "650 nm laser level"),
     ];
     for l in 'a'..='i' {
         v.push(raw(
-            &format!("led_{l}.level"),
+            &format!("hw.led_{l}.level"),
             0.0,
             1.0,
             0.0,
@@ -136,7 +136,7 @@ pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
         ));
     }
     v.push(raw(
-        "led_v.level",
+        "hw.led_v.level",
         0.0,
         1.0,
         0.0,
@@ -144,7 +144,7 @@ pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
         "virtual white LED (mixes LEDB and LEDI)",
     ));
     v.push(config(
-        "led_v.scale",
+        "hw.led_v.scale",
         "",
         0.0,
         1.0,
@@ -154,7 +154,7 @@ pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
     let max_period = safety.max_pump_run.as_secs_f64().min(300.0);
     for n in 1..=4 {
         v.push(raw(
-            &format!("pump{n}.rate"),
+            &format!("hw.pump{n}.rate"),
             -1.0,
             1.0,
             0.0,
@@ -162,7 +162,7 @@ pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
             "pump rate, slow PWM over pump period",
         ));
         v.push(config(
-            &format!("pump{n}.period"),
+            &format!("hw.pump{n}.period"),
             "s",
             10.0_f64.min(max_period),
             max_period,
@@ -178,10 +178,10 @@ pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
         // Recorded at the source: every sample (after each handler run) carries them.
         v.push(VarMeta {
             record: true,
-            ..sensor(&format!("temp.{n}"), "°C", d)
+            ..sensor(&format!("hw.temp.{n}"), "°C", d)
         });
     }
-    v.push(sensor("temp.age", "s", "age of the newest IR value"));
+    v.push(sensor("hw.temp.age", "s", "age of the newest IR value"));
     for (n, d, desc) in [
         (
             "cal_a",
@@ -199,25 +199,25 @@ pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
             persist: true,
             description: Some(desc.into()),
             ..meta(
-                &format!("od.{n}"),
+                &format!("hw.od.{n}"),
                 VarKind::Calibration,
                 VarType::Float,
                 Value::Float(d),
             )
         });
     }
-    v.push(sensor("od.raw", "", "last raw laser reading of measure_od_raw"));
+    v.push(sensor("hw.od.raw", "", "last raw laser reading of measure_od_raw"));
     v.push(VarMeta {
         description: Some("device ID".into()),
         ..meta(
-            "device.id",
+            "hw.id",
             VarKind::Info,
             VarType::String,
             Value::String(dev.id.clone()),
         )
     });
     v.push(meta(
-        "device.slot",
+        "hw.slot",
         VarKind::Info,
         VarType::String,
         Value::String(dev.slot.clone()),
@@ -226,14 +226,14 @@ pub fn standard_vars(safety: &SafetyConfig, dev: &DeviceFacts) -> Vec<VarMeta> {
         min: Some(0.0),
         max: Some(2.0),
         ..meta(
-            "device.led_version",
+            "hw.led_version",
             VarKind::Info,
             VarType::Int,
             Value::Int(dev.led_version),
         )
     });
     v.push(meta(
-        "device.boot_epoch",
+        "hw.boot_epoch",
         VarKind::Info,
         VarType::Int,
         Value::Int(dev.boot_epoch),

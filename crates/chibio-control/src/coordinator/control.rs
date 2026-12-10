@@ -268,9 +268,9 @@ impl ReactorControl for Coordinator {
             MeasureRequest::Temperatures => {
                 let t = i.adapters.read_temperatures()?;
                 for (k, v) in [
-                    ("temp.internal", t.internal),
-                    ("temp.external", t.external),
-                    ("temp.ir", t.ir),
+                    ("hw.temp.internal", t.internal),
+                    ("hw.temp.external", t.external),
+                    ("hw.temp.ir", t.ir),
                 ] {
                     if let Some(v) = v {
                         rec.insert(k.to_string(), Value::Float(v));

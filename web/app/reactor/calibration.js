@@ -81,7 +81,7 @@ function Progress({ r }) {
   const n = val(r, 'od_calibration.n_min');
   const readings = val(r, 'od_calibration.readings');
   const therm = val(r, 'thermostat.thermalized');
-  const ir = val(r, 'temp.ir');
+  const ir = val(r, 'hw.temp.ir');
   const target = val(r, 'thermostat.target');
   const waiting = status === 'waiting_temperature';
   const hasStats = readings > 0;

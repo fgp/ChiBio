@@ -10,7 +10,7 @@ own(["stir"]);
 on(activate, "check");
 on(every(10.0), "tick");
 fn check(ev) { if !chk.ok { throw "not ready: set ok"; } }
-fn tick(ev) { stir.level = 0.3; }
+fn tick(ev) { hw.stir.level = 0.3; }
 "#;
 
 #[test]
@@ -32,7 +32,7 @@ fn the_activation_check_refuses_and_changes_nothing() {
     h.set_api("chk.ok", true);
     h.activate("chk");
     assert_eq!(h.store.owner_of("stir"), Some(Owner::Script("chk".into())));
-    assert_eq!(h.f("stir.level"), 0.3);
+    assert_eq!(h.f("hw.stir.level"), 0.3);
     assert_eq!(h.rec.events("script_activated").len(), 1);
 }
 
@@ -41,7 +41,7 @@ fn the_activation_check_refuses_and_changes_nothing() {
 #[test]
 fn the_activation_check_is_read_only() {
     for (what, body) in [
-        ("a raw write", "stir.level = 0.5;"),
+        ("a raw write", "hw.stir.level = 0.5;"),
         ("an export write", "c.x = 1.0;"),
         ("a state write", "state.n = 1;"),
         ("a persist write", "persist.m = 1;"),
@@ -62,7 +62,7 @@ fn the_activation_check_is_read_only() {
         assert!(matches!(e, ControlError::Script { .. }), "{what}: {e:?}");
         assert_eq!(h.status("c").state, ScriptState::Inactive, "{what}");
         assert_eq!(h.store.owner_of("stir"), Some(Owner::None), "{what}");
-        assert_eq!(h.f("stir.level"), 0.0, "{what}");
+        assert_eq!(h.f("hw.stir.level"), 0.0, "{what}");
         assert_eq!(h.f("c.x"), 0.0, "{what}");
     }
     // Reading is fine (variables, now()).
@@ -70,7 +70,7 @@ fn the_activation_check_is_read_only() {
     h.load(&[(
         "c",
         r#"on(activate, "check"); on(every(10.0), "tick");
-           fn check(ev) { let t = now(); let o = temp.ir; }
+           fn check(ev) { let t = now(); let o = hw.temp.ir; }
            fn tick(ev) { }"#,
     )])
     .unwrap();
@@ -115,13 +115,13 @@ fn self_deactivation_commits_the_run_first() {
     h.run(&[(
         "s",
         r#"own(["stir"]); on(every(10.0), "tick"); persist.n = 0;
-           fn tick(ev) { persist.n += 1; stir.level = 0.4; if persist.n >= 2 { deactivate(); } }"#,
+           fn tick(ev) { persist.n += 1; hw.stir.level = 0.4; if persist.n >= 2 { deactivate(); } }"#,
     )]);
     h.adv(25.0);
     assert_eq!(h.state("s")["n"], 2, "the last run's state is committed");
     assert_eq!(h.status("s").state, ScriptState::Inactive);
     assert_eq!(h.store.owner_of("stir"), Some(Owner::None));
-    assert_eq!(h.f("stir.level"), 0.0, "outputs go safe");
+    assert_eq!(h.f("hw.stir.level"), 0.0, "outputs go safe");
     assert!(h.errors("s").is_empty());
     let off = h.rec.events("script_deactivated");
     assert_eq!(off.len(), 1);
@@ -262,8 +262,8 @@ own(["stir"]);
 persist.done = 0;
 on(activate, "check");
 on(every(10.0), "run");
-fn check(ev) { if stir.level > 5.0 { throw "never"; } }
-fn run(ev) { measure_od_raw(16); persist.done += 1; stir.level = 0.4; }
+fn check(ev) { if hw.stir.level > 5.0 { throw "never"; } }
+fn run(ev) { measure_od_raw(16); persist.done += 1; hw.stir.level = 0.4; }
 "#;
 
 fn done(h: &H) -> i64 {
@@ -286,7 +286,7 @@ fn activation_after_a_deactivation_in_the_middle_of_a_run() {
     h.activate("s");
     h.adv(35.0);
     assert!(h.errors("s").is_empty(), "{:?}", h.errors("s"));
-    assert_eq!(h.f("stir.level"), 0.4);
+    assert_eq!(h.f("hw.stir.level"), 0.4);
     assert!(done(&h) >= 1, "the new run completed with its effects");
 }
 
@@ -343,9 +343,9 @@ own(["stir"]);
 persist.late = 0;
 on(activate, "check");
 on(every(20.0), "kick");
-fn check(ev) { let x = stir.level; }
+fn check(ev) { let x = hw.stir.level; }
 fn kick(ev) { on(after(5.0), "later"); }
-fn later(ev) { persist.late = 1; stir.level = 0.2; }
+fn later(ev) { persist.late = 1; hw.stir.level = 0.2; }
 "#;
     h.load(&[("o", one_shot)]).unwrap();
     h.host.start(StartOptions::default()).unwrap();
@@ -357,5 +357,5 @@ fn later(ev) { persist.late = 1; stir.level = 0.2; }
     h.adv(30.0);
     assert!(h.errors("o").is_empty(), "{:?}", h.errors("o"));
     assert_eq!(h.state("o")["late"], 1);
-    assert_eq!(h.f("stir.level"), 0.2);
+    assert_eq!(h.f("hw.stir.level"), 0.2);
 }

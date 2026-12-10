@@ -7,11 +7,11 @@
 //!   `thermostat`, …, and `state`) to a small handle object, **as a shared
 //!   value**: Rhai marks every resolver result read-only, but for shared
 //!   values it checks the inner value, which stays writable. That is what
-//!   makes `heater.duty = 0.3` work.
+//!   makes `hw.heater.duty = 0.3` work.
 //! * The resolver is engine-level, so it works in helper functions too. It
 //!   skips names that are in scope (a local `let temp = 5;` shadows the
 //!   namespace) and variables Rhai already resolved to a scope slot.
-//! * `heater.duty` has no property getter, so Rhai falls back to the string
+//! * `hw.heater.duty` has no property getter, so Rhai falls back to the string
 //!   indexer registered on the handle type: reads go to the store, writes go
 //!   through [`Store::write`] with this script as the writer (ownership, type
 //!   and range checks become ordinary script errors).
@@ -42,6 +42,7 @@ use chibio_api::data::events;
 use chibio_api::hal::{HalError, OutputLevel};
 use chibio_api::ids::{Band, Output};
 use chibio_api::vars::{
+    DEVICE_NAMESPACE,
     Owner, Value, VarKind, VarMeta, VarName, VarRole, VarType, is_identifier,
 };
 #[cfg(test)]
@@ -469,7 +470,8 @@ impl ScriptCtx {
 // Handle types
 // ---------------------------------------------------------------------------
 
-/// A device namespace (`heater`, `temp`, `thermostat`, …) as seen by Rhai.
+/// A namespace of variables (`thermostat`, `hw`) or a group of device variables
+/// (`hw.heater`, `hw.temp`) as seen by Rhai.
 #[derive(Clone)]
 pub(crate) struct NsHandle {
     ns: ImmutableString,
@@ -482,9 +484,17 @@ pub(crate) struct StateHandle(Arc<ScriptCtx>, Kind);
 
 const SAMPLED: [&str; 3] = ["internal", "external", "ir"];
 
+/// Whether `hw.<s>` is a group of variables.
+fn is_device_group(s: &str) -> bool {
+    matches!(s, "temp" | "od") || RAW_RESOURCES.iter().any(|(n, _)| *n == s)
+}
+
 fn ns_get(h: &mut NsHandle, key: &str) -> RResult<Dynamic> {
     h.ctx.check_stop()?;
     let full = format!("{}.{key}", h.ns);
+    if h.ns == DEVICE_NAMESPACE && is_device_group(key) {
+        return Ok(Dynamic::from(NsHandle { ns: full.into(), ctx: h.ctx.clone() }));
+    }
     if let Some(v) = pending_write(&h.ctx, &full) {
         return Ok(value_to_dynamic(&v));
     }
@@ -494,7 +504,7 @@ fn ns_get(h: &mut NsHandle, key: &str) -> RResult<Dynamic> {
         .store
         .get_entry(&full)
         .map_err(|e| rt(var_error(&e)))?;
-    if h.ns == "temp" && SAMPLED.contains(&key) && updated.is_none() {
+    if h.ns == "hw.temp" && SAMPLED.contains(&key) && updated.is_none() {
         return Err(rt(format!(
             "'{full}' has no value yet (no successful sample)"
         )));
@@ -505,6 +515,10 @@ fn ns_get(h: &mut NsHandle, key: &str) -> RResult<Dynamic> {
 fn ns_set(h: &mut NsHandle, key: &str, value: Dynamic) -> RResult<()> {
     h.ctx.check_stop()?;
     let full = format!("{}.{key}", h.ns);
+    // `hw.heater.duty = x` makes Rhai write `hw.heater` back as well.
+    if value.read_lock::<NsHandle>().is_some_and(|v| v.ns == full) {
+        return Ok(());
+    }
     if h.ctx.in_check() {
         return Err(rt(format!(
             "writing '{full}' is not allowed in the activation check (it may only read variables)"
@@ -972,7 +986,7 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
         if c.env.store.owner_of(ns) != Some(c.owner.clone()) {
             return Err(rt(format!("{what}: '{ns}' is not owned by this script (own([\"{ns}\"]))")));
         }
-        let var = if pump { format!("{ns}.rate") } else { format!("{ns}.level") };
+        let var = if pump { format!("hw.{ns}.rate") } else { format!("hw.{ns}.level") };
         let cur = match pending_write(c, &var) {
             Some(v) => v,
             None => c.env.store.get(&var).map_err(|e| rt(var_error(&e)))?,

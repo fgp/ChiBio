@@ -36,8 +36,8 @@
 //!   raise a wake-up `Signal`).
 //!
 //! # Decisions
-//! * A manual write to a `RawConfig` variable (e.g. `pump1.period`) also makes
-//!   the session take the namespace, like a write to `pump1.rate`.
+//! * A manual write to a `RawConfig` variable (e.g. `hw.pump1.period`) also makes
+//!   the session take the namespace, like a write to `hw.pump1.rate`.
 //! * A manual session taking `led_v` also takes `led_b` and `led_i` (all or nothing),
 //!   because the virtual LED mixes into them.
 //! * Values of `persist` variables can be exported and restored with
@@ -50,6 +50,7 @@ use chibio_api::{ManualSession, RAW_RESOURCES};
 use chibio_api::control::{ControlError, ControlResult};
 use chibio_api::safety::SafetyConfig;
 use chibio_api::vars::{
+    DEVICE_NAMESPACE,
     Owner, Value, VarEntry, VarKind, VarMeta, VarName, VarRole, VarSnapshot, VarType,
 };
 use chibio_clock::{Clock, EpochMs};
@@ -116,6 +117,11 @@ impl std::fmt::Debug for Store {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Store").finish_non_exhaustive()
     }
+}
+
+/// The raw resource (`heater`) of a device variable (`hw.heater.duty`).
+fn resource(n: &VarName) -> &str {
+    n.group().unwrap_or("")
 }
 
 fn raw_namespace(ns: &str) -> bool {
@@ -358,11 +364,11 @@ impl Store {
     }
 
     /// Removes every variable of namespace `ns` (a script's exports at the end
-    /// of a run). Raw namespaces cannot be removed.
+    /// of a run). The device's namespace cannot be removed.
     pub fn remove_namespace(&self, ns: &str) -> ControlResult<()> {
-        if raw_namespace(ns) {
+        if ns == DEVICE_NAMESPACE {
             return Err(ControlError::InvalidArgument {
-                message: format!("'{ns}' is a raw resource namespace"),
+                message: format!("'{ns}' is the device's namespace"),
             });
         }
         let mut g = self.lock();
@@ -509,8 +515,8 @@ impl Store {
             for (name, value) in writes {
                 let n = Self::parse(&name)?;
                 let (v, claim_ns) = Self::check_locked(&g, &n, &name, value, writer)?;
-                if claim_ns && !claims.iter().any(|c| c == n.namespace()) {
-                    claims.push(n.namespace().to_string());
+                if claim_ns && !claims.iter().any(|c| c == resource(&n)) {
+                    claims.push(resource(&n).to_string());
                 }
                 checked.push((n, v));
             }
@@ -587,13 +593,13 @@ impl Store {
                     match &meta.owner {
                         Owner::Script(_) => {
                             return Err(ControlError::ResourceBusy {
-                                resource: n.namespace().to_string(),
+                                resource: resource(n).to_string(),
                                 owner: meta.owner.to_string(),
                             });
                         }
                         Owner::Manual(o) if o != s => {
                             return Err(ControlError::ResourceBusy {
-                                resource: n.namespace().to_string(),
+                                resource: resource(n).to_string(),
                                 owner: meta.owner.to_string(),
                             });
                         }
@@ -734,7 +740,7 @@ impl Store {
         for slot in g
             .vars
             .values_mut()
-            .filter(|s| s.meta.name.namespace() == ns)
+            .filter(|s| resource(&s.meta.name) == ns)
         {
             slot.meta.owner = owner.clone();
             if slot.meta.kind == VarKind::Raw && slot.value != slot.meta.default {
@@ -814,7 +820,7 @@ impl Store {
 fn owner_in(g: &Inner, ns: &str) -> Option<Owner> {
     g.vars
         .values()
-        .find(|s| s.meta.name.namespace() == ns)
+        .find(|s| resource(&s.meta.name) == ns)
         .map(|s| s.meta.owner.clone())
 }
 

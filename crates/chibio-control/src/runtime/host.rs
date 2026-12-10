@@ -14,12 +14,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use chibio_api::RAW_RESOURCES;
 use chibio_api::control::{
     ControlError, ControlResult, HandlerRun, ScriptErrorInfo, ScriptState, ScriptStatus,
 };
 use chibio_api::data::{TimerState, events};
-use chibio_api::vars::{Owner, Value, VarKind, VarMeta, VarName};
+use chibio_api::vars::{DEVICE_NAMESPACE, Owner, Value, VarKind, VarMeta, VarName};
 use crate::store::Writer;
 use chibio_clock::Signal;
 use rhai::{Dynamic, Map};
@@ -209,12 +208,8 @@ fn sha256_hex(s: &str) -> String {
 }
 
 fn namespaces(names: &[String]) -> Arc<HashSet<String>> {
-    let mut s: HashSet<String> = RAW_RESOURCES.iter().map(|(n, _)| n.to_string()).collect();
-    for n in ["temp", "od", "device"] {
-        s.insert(n.to_string());
-    }
-    s.extend(names.iter().cloned());
-    Arc::new(s)
+    let device = std::iter::once(DEVICE_NAMESPACE.to_string());
+    Arc::new(device.chain(names.iter().cloned()).collect())
 }
 
 impl ScriptHost {

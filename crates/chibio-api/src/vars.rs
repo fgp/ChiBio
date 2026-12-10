@@ -19,12 +19,15 @@ use crate::ids::ManualSession;
 // Names
 // ---------------------------------------------------------------------------
 
-/// A variable name: `<namespace>.<name>`, e.g. `heater.duty`, `temp.ir`,
-/// `thermostat.target`.
+/// The namespace of the device's variables.
+pub const DEVICE_NAMESPACE: &str = "hw";
+
+/// A variable name: `<script>.<name>` (`thermostat.target`) for the variables
+/// of a script, `hw.<group>.<name>` (`hw.heater.duty`, `hw.temp.ir`) or
+/// `hw.<name>` (`hw.id`) for those of the device (docs/controlscripts.md,
+/// "Namespaces").
 ///
-/// Both parts match `[a-z][a-z0-9_]{0,31}`. Exactly one dot. Namespaces are
-/// either raw-resource / sensor namespaces defined by the runtime (see
-/// docs/controlscripts.md, "Namespaces", for the list) or script names.
+/// Every part matches `[a-z][a-z0-9_]{0,31}`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct VarName(String);
@@ -43,9 +46,16 @@ impl VarName {
     /// Validates `ns.name`.
     pub fn new(s: impl Into<String>) -> Result<Self, ParseError> {
         let s = s.into();
-        match s.split_once('.') {
-            Some((ns, n)) if is_identifier(ns) && is_identifier(n) => Ok(VarName(s)),
-            _ => Err(ParseError::new("VarName", &s)),
+        let parts: Vec<&str> = s.split('.').collect();
+        let ok = match parts[..] {
+            [_, _] => true,
+            [ns, _, _] => ns == DEVICE_NAMESPACE,
+            _ => false,
+        };
+        if ok && parts.iter().all(|p| is_identifier(p)) {
+            Ok(VarName(s))
+        } else {
+            Err(ParseError::new("VarName", &s))
         }
     }
 
@@ -54,14 +64,21 @@ impl VarName {
         VarName::new(format!("{ns}.{name}"))
     }
 
-    /// The namespace (before the dot).
+    /// The namespace (before the first dot): a script's name, or `hw`.
     pub fn namespace(&self) -> &str {
         self.0.split_once('.').map(|(a, _)| a).unwrap_or("")
     }
 
-    /// The name (after the dot).
+    /// The group of a device variable: `heater` for `hw.heater.duty`.
+    pub fn group(&self) -> Option<&str> {
+        let (ns, rest) = self.0.split_once('.')?;
+        let (group, _) = rest.split_once('.')?;
+        (ns == DEVICE_NAMESPACE).then_some(group)
+    }
+
+    /// The name (after the last dot).
     pub fn name(&self) -> &str {
-        self.0.split_once('.').map(|(_, b)| b).unwrap_or("")
+        self.0.rsplit_once('.').map(|(_, b)| b).unwrap_or("")
     }
 
     pub fn as_str(&self) -> &str {
@@ -196,19 +213,19 @@ pub enum VarRole {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VarKind {
-    /// Desired value of a raw actuator resource (e.g. `heater.duty`). Written
+    /// Desired value of a raw actuator resource (e.g. `hw.heater.duty`). Written
     /// by the resource's owner (a script or `manual`); the runtime keeps the
     /// hardware matching it while the owner is healthy.
     Raw,
-    /// Configuration of a raw resource (e.g. `pump1.period`, `led_v.scale`).
+    /// Configuration of a raw resource (e.g. `hw.pump1.period`, `hw.led_v.scale`).
     /// Written by the resource's owner.
     RawConfig,
-    /// A measured value maintained by the runtime (e.g. `temp.ir`). Read-only.
+    /// A measured value maintained by the runtime (e.g. `hw.temp.ir`). Read-only.
     Sensor,
-    /// Per-device calibration (`od.cal_a`, …). Written through the API and the
+    /// Per-device calibration (`hw.od.cal_a`, …). Written through the API and the
     /// calibration action; persisted.
     Calibration,
-    /// Device information (`device.id`, `device.slot`, …). Read-only.
+    /// Device information (`hw.id`, `hw.slot`, …). Read-only.
     Info,
     /// Declared by a script with `export`: written by that script, and by the
     /// API if `writable`.
@@ -400,8 +417,11 @@ mod tests {
     fn var_names() {
         let v = VarName::new("thermostat.target").unwrap();
         assert_eq!((v.namespace(), v.name()), ("thermostat", "target"));
-        assert!(VarName::new("led_a.level").is_ok());
-        for bad in ["heater", "a.b.c", "Heater.duty", ".x", "x.", "1a.b"] {
+        assert!(VarName::new("hw.led_a.level").is_ok());
+        let v = VarName::new("hw.led_a.level").unwrap();
+        assert_eq!((v.namespace(), v.group(), v.name()), ("hw", Some("led_a"), "level"));
+        assert_eq!(VarName::new("hw.id").unwrap().group(), None);
+        for bad in ["heater", "a.b.c", "hw.a.b.c", "hw..x", "Heater.duty", ".x", "x.", "1a.b"] {
             assert!(VarName::new(bad).is_err(), "{bad}");
         }
     }

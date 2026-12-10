@@ -42,7 +42,7 @@ fn cycle_runs_turbidostat_cycles() {
         .at(mins(1.0), always(run_joined()))
         .at(mins(1.0), always(var_between("cycle.od", 0.0, 2.0)))
         .at(mins(1.0), always(truth_temp_between(29.0, 31.0)))
-        .bound("pump1.rate", 0.0, 1.0)
+        .bound("hw.pump1.rate", 0.0, 1.0)
         .run_for(mins(13.0))
         .run_in_proc();
     r.assert_ok();
@@ -146,7 +146,7 @@ fn inline_script_with_heater_and_pump_passes_v1_to_v3() {
         own(["heater", "pump1"]);
         on(every(10.0), "tick");
         fn tick(ev) {
-            heater.duty = 0.2;
+            hw.heater.duty = 0.2;
             pump_run("pump1", 3.0, #{ dir: 1 });
         }
     "#;

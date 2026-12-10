@@ -11,13 +11,13 @@ use chibio_api::vars::{Owner, VarName};
 const HEAT: &str = r#"
 own(["heater"]);
 on(every(30.0), "c");
-fn c(ev) { heater.duty = 0.1; }
+fn c(ev) { hw.heater.duty = 0.1; }
 "#;
 
 const STIRRER: &str = r#"
 own(["stir"]);
 on(every(60.0), "c");
-fn c(ev) { stir.level = 0.5; }
+fn c(ev) { hw.stir.level = 0.5; }
 "#;
 
 const SLEEPER: &str = r#"
@@ -42,7 +42,7 @@ fn manual_control_and_conflicts() {
     let c = rig.coordinator();
     // Before any run: manual control is always possible.
     assert_eq!(
-        c.manual_set(&sess(), &name("stir.level"), Value::Float(0.5))
+        c.manual_set(&sess(), &name("hw.stir.level"), Value::Float(0.5))
             .unwrap(),
         Value::Float(0.5)
     );
@@ -62,7 +62,7 @@ fn manual_control_and_conflicts() {
     ));
 
     // Manual holds stir; the run's script takes it (manual yields).
-    c.manual_set(&sess(), &name("stir.level"), Value::Float(0.5))
+    c.manual_set(&sess(), &name("hw.stir.level"), Value::Float(0.5))
         .unwrap();
     rig.start(&c, &[("heat", HEAT), ("stirrer", STIRRER)]);
     assert_eq!(
@@ -70,7 +70,7 @@ fn manual_control_and_conflicts() {
         Some(Owner::Script("stirrer".into()))
     );
     // A script-owned resource: ResourceBusy naming the owner.
-    match c.manual_set(&sess(), &name("stir.level"), Value::Float(0.2)) {
+    match c.manual_set(&sess(), &name("hw.stir.level"), Value::Float(0.2)) {
         Err(ControlError::ResourceBusy { resource, owner }) => {
             assert_eq!(resource, "stir");
             assert_eq!(owner, "script:stirrer");
@@ -79,15 +79,15 @@ fn manual_control_and_conflicts() {
     }
     // Sensors are read-only, ranges are checked.
     assert!(matches!(
-        c.set_variable(&name("temp.ir"), Value::Float(1.0)),
+        c.set_variable(&name("hw.temp.ir"), Value::Float(1.0)),
         Err(ControlError::ReadOnly { .. })
     ));
     assert!(matches!(
-        c.manual_set(&sess(), &name("uv.level"), Value::Float(3.0)),
+        c.manual_set(&sess(), &name("hw.uv.level"), Value::Float(3.0)),
         Err(ControlError::OutOfRange { .. })
     ));
     // A free resource is taken by manual during the run.
-    c.manual_set(&sess(), &name("led_a.level"), Value::Float(0.2))
+    c.manual_set(&sess(), &name("hw.led_a.level"), Value::Float(0.2))
         .unwrap();
     rig.run_for(65.0);
     let recs = all_records(&c);
@@ -100,13 +100,13 @@ fn manual_control_and_conflicts() {
             .any(|r| event_data(r)["resource"] == "led_a" && event_data(r)["to"] == "manual:t1")
     );
     let vs = events(&recs, "variable_set");
-    assert!(vs.iter().any(|r| event_data(r)["name"] == "led_a.level"));
+    assert!(vs.iter().any(|r| event_data(r)["name"] == "hw.led_a.level"));
     // Manual sessions are not checkpointed: a restart ends them.
     rig.shutdown(c);
     let c = rig.coordinator();
     assert!(running(&c));
     assert_eq!(c.store().owner_of("led_a"), Some(Owner::None));
-    assert_eq!(c.store().get_f64("led_a.level"), Some(0.0));
+    assert_eq!(c.store().get_f64("hw.led_a.level"), Some(0.0));
     assert_eq!(
         c.store().owner_of("heater"),
         Some(Owner::Script("heat".into()))
@@ -263,12 +263,12 @@ fn records_are_filtered_and_paged_backwards_across_memory_and_database() {
     // Events early on (they end up older than the in-memory tail), samples
     // every 2 s, more events at the end.
     for i in 0..3 {
-        c.manual_set(&sess(), &name("led_a.level"), Value::Float(0.1 * (i + 1) as f64)).unwrap();
+        c.manual_set(&sess(), &name("hw.led_a.level"), Value::Float(0.1 * (i + 1) as f64)).unwrap();
         rig.run_for(10.0);
     }
     rig.run_for(2200.0);
     for i in 0..2 {
-        c.manual_set(&sess(), &name("led_a.level"), Value::Float(0.5 + 0.1 * i as f64)).unwrap();
+        c.manual_set(&sess(), &name("hw.led_a.level"), Value::Float(0.5 + 0.1 * i as f64)).unwrap();
         rig.run_for(10.0);
     }
     rig.run_for(65.0);
@@ -359,7 +359,7 @@ fn manual_od_uses_the_experiment_calibration() {
         .unwrap();
     let (raw2, od) = raw_of(c.measure(MeasureRequest::Od { n: 1 }).unwrap());
     // zero == raw: log10(1) = 0, OD 0 (the second reading may differ by noise).
-    let (a, b) = (store.get_f64("od.cal_a").unwrap(), store.get_f64("od.cal_b").unwrap());
+    let (a, b) = (store.get_f64("hw.od.cal_a").unwrap(), store.get_f64("hw.od.cal_b").unwrap());
     let want = crate::adapters::measure::od_from_raw(raw2, raw, a, b);
     assert_eq!(od, Some(want));
 }
