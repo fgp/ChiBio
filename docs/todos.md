@@ -123,6 +123,17 @@ split into a measuring script and a turbidostat/chemostat script is
 possible. Only worth it if users want to replace the regulation alone.
 (Refactoring plan D17, 2026-12-09.)
 
+### Runtime features for an exact legacy port
+`scripts/std/legacy_control.rhai` works around these:
+* **No event for a changed option.** Legacy acts at once when the user
+  operates a switch; the script polls every 5 s.
+* **No way to restart `hw.pumpN.rate`'s period, or to stop a `pump_run`.**
+  Legacy restarts the pumps in every cycle. An unchanged rate goes on
+  instead, so the script changes `hw.pumpN.period` by 1 µs to force a restart.
+* **No cancelling of one-shots.** A superseded chain is recognised by its
+  due time in `state` (legacy: `threadCount`).
+(Port of the legacy control loops, 2026-12-10.)
+
 ### Scripts activating other scripts
 A script can deactivate itself (`deactivate()`), but cannot switch another
 script on (e.g. `od_calibration` starting `cycle` when it has settled).

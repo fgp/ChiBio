@@ -38,7 +38,7 @@ fn the_library_lists_every_script_with_its_declarations() {
     let names: Vec<&str> = lib.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(
         names,
-        ["thermostat", "od_calibration", "cycle", "c1", "c2", "c3", "c4", "c5", "c6", "light"],
+        ["thermostat", "od_calibration", "cycle", "c1", "c2", "c3", "c4", "c5", "c6", "legacy_control", "light"],
         "standard set first, then by path"
     );
     assert!(lib.iter().all(|s| s.error.is_none()), "{lib:#?}");

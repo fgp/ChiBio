@@ -1488,6 +1488,31 @@ and give their dose as one HAL-timed `pulse` with a `dose_done` event.
 | `c3`: the controller output is limited to 1 before the exponential; `c4`: the exponent is limited to 50 | legacy raised `OverflowError`; the level is clamped to [0, 1] anyway |
 | `c3` `ki2` and `c4` `rategain` have defaults (0 and 0.01) | the legacy parameter file gave none |
 
+### 10.7 `legacy_control`
+
+The legacy software in one script, replicating `app.py` as exactly as the
+runtime allows: the experiment cycle, thermostat, turbidostat, chemostat,
+zigzag, light and OD calibration. It is an alternative to `thermostat`,
+`cycle`, `od_calibration` and `light`, and needs none of them; it cannot
+be active at the same time as they are, since it owns the heater, the
+stirrer, pumps 1 and 2, the LEDs and the laser. `light` and the custom
+programs do not work with it (they need `cycle`).
+
+Activation is legacy's "Experiment start" (which also starts the
+thermostat), deactivation "Experiment stop". The switches of the legacy UI
+are options: `thermostat_on` (default on), `od_on`, `chemostat_on` (has an
+effect only with `od_on`), `zigzag_on`, `light_on`, `fpN_on` (default
+off). To calibrate, put a medium of known OD into the vial, wait for a
+cycle, and write its OD to `calibrate_od`; until then `od_zero` is
+legacy's 65 000.
+
+It keeps what `cycle` and `thermostat` deliberately changed: for example
+the cycle time (no `min_mix_s`), the growth term's one-cycle-old time
+difference, the unclamped pump 2 target, pump 1's restart in every cycle,
+and regulating on a failed OD measurement (as a raw reading of 1). The
+script's header lists the event chain (what triggers what), the quirks and
+the deviations that remain.
+
 ---
 
 ## 11. Testing a script

@@ -28,6 +28,7 @@ const THERMOSTAT: &str = include_str!("../../../../../scripts/std/thermostat.rha
 const CYCLE: &str = include_str!("../../../../../scripts/std/cycle.rhai");
 const LIGHT: &str = include_str!("../../../../../scripts/std/light.rhai");
 const ODCAL: &str = include_str!("../../../../../scripts/std/od_calibration.rhai");
+const LEGACY_CONTROL: &str = include_str!("../../../../../scripts/std/legacy_control.rhai");
 const C1: &str = include_str!("../../../../../scripts/std/custom/c1.rhai");
 const C2: &str = include_str!("../../../../../scripts/std/custom/c2.rhai");
 const C3: &str = include_str!("../../../../../scripts/std/custom/c3.rhai");
@@ -40,6 +41,7 @@ const ALL: &[(&str, &str)] = &[
     ("cycle", CYCLE),
     ("light", LIGHT),
     ("od_calibration", ODCAL),
+    ("legacy_control", LEGACY_CONTROL),
     ("c1", C1),
     ("c2", C2),
     ("c3", C3),
@@ -1599,4 +1601,145 @@ fn cycle_averages_the_ods_of_the_single_readings() {
     assert!((mean_of_ods - od_of_mean).abs() > 1e-3, "the test must tell the two apart");
     assert!((h.f("cycle.od") - mean_of_ods).abs() < 1e-9, "{} vs {mean_of_ods}", h.f("cycle.od"));
     assert_eq!(h.f("hw.od.raw"), mean_raw, "hw.od.raw stays the mean raw reading");
+}
+
+// ---------------------------------------------------------------------------
+// legacy_control
+// ---------------------------------------------------------------------------
+
+/// Replays a `regulate_od*.json` file through `legacy_control`'s handlers: each step is a
+/// fresh activation with the legacy state as the script's `persist` defaults and the OD
+/// in place of the measured one; compared 5 s later (settled, measured, regulated).
+/// Unlike `cycle`, pump 2 is not clamped. Returns (compared, skipped) steps.
+fn replay_legacy_control(file: &str) -> (usize, usize) {
+    let v = vectors(file);
+    let (mut errs, mut steps, mut skipped) = (Vec::new(), 0, 0);
+    for case in v["cases"].as_array().unwrap() {
+        let cname = case["name"].as_str().unwrap();
+        for (k, st) in case["steps"].as_array().unwrap().iter().enumerate() {
+            let ctx = format!("{file}/{cname}[{k}]");
+            let (inp, want) = (&st["input"], &st["output"]);
+            let f = |k: &str| inp[k].as_f64().unwrap();
+            // Legacy crashes, and what the options or the script cannot be given.
+            if !want["exception"].is_null() || f("OD.target") < 0.0 || f("Experiment.cycles") < 1.0 {
+                skipped += 1;
+                continue;
+            }
+            let on = |k: &str| inp[k] == json!(1);
+            let mut code = LEGACY_CONTROL.to_string();
+            let mut put = |from: &str, to: String| {
+                assert_eq!(code.matches(from).count(), 1, "{from}");
+                code = code.replace(from, &to);
+            };
+            let array = |k: &str, n: usize| {
+                let a = inp[k].as_array().unwrap();
+                let a: Vec<f64> = a[a.len().saturating_sub(n)..].iter().map(|x| x.as_f64().unwrap()).collect();
+                format!("{a:?}")
+            };
+            put("persist.cycles = 0;", format!("persist.cycles = {};", f("Experiment.cycles") as i64 - 1));
+            put("persist.od_record = [];", format!("persist.od_record = {};", array("OD.record", 1)));
+            put("persist.time_record = [];", format!("persist.time_record = {};", array("time.record", 2)));
+            put("persist.pump1_record = [];", format!("persist.pump1_record = {};", array("Pump1.record", 10)));
+            put("persist.od_integral = 0.0;", format!("persist.od_integral = {:?};", f("OD.Integral")));
+            put("persist.od_integral2 = 0.0;", format!("persist.od_integral2 = {:?};", f("OD.Integral2")));
+            put("persist.zigzag_target = 0.0;", format!("persist.zigzag_target = {:?};", f("Zigzag.target")));
+            put("persist.zigzag_switch = 0;", format!("persist.zigzag_switch = {};", f("Zigzag.SwitchPoint") as i64));
+            put("persist.zigzag_was_on = false;", format!("persist.zigzag_was_on = {};", on("Zigzag.ON")));
+            put("growth_rate\", #{ default: 2.0,", format!("growth_rate\", #{{ default: {:?},", f("GrowthRate.current")));
+            put("let od_now = mean_od(readings);", format!("let od_now = {:?};", f("OD.current")));
+
+            let h = harness();
+            h.load(&[("legacy_control", &code)]).unwrap();
+            h.host.start(StartOptions::default()).unwrap();
+            let set = |k: &str, v: Value| h.set_api(&format!("legacy_control.{k}"), v);
+            set("od_on", Value::Bool(true));
+            set("od_target", Value::Float(f("OD.target")));
+            set("volume", Value::Float(f("Volume.target")));
+            set("chemostat_on", Value::Bool(on("Chemostat.ON")));
+            set("chemostat_p1", Value::Float(f("Chemostat.p1")));
+            set("zigzag_on", Value::Bool(on("Zigzag.ON")));
+            set("zigzag_width", Value::Float(f("Zigzag.Zig")));
+            set("pump1_direction", Value::Int(f("Pump1.direction") as i64));
+            set("pump2_direction", Value::Int(f("Pump2.direction") as i64));
+            h.activate("legacy_control");
+            h.adv(7.0); // settle 5 s + the pauses between the 4 readings
+            assert!(h.errors("legacy_control").is_empty(), "{ctx}: {:?}", h.errors("legacy_control"));
+            let m = h.state("legacy_control");
+            assert_eq!(m["cycles"], inp["Experiment.cycles"], "{ctx}");
+            steps += 1;
+            cmp(&mut errs, &ctx, "Pump1.target", &json!(h.f("hw.pump1.rate")), &want["Pump1.target"]);
+            // (The pump's duty is limited to 1; the target itself is not.)
+            let p2 = want["Pump2.target"].as_f64().unwrap().clamp(-1.0, 1.0);
+            cmp(&mut errs, &ctx, "Pump2.target", &json!(h.f("hw.pump2.rate")), &json!(p2));
+            cmp(&mut errs, &ctx, "OD.Integral", &m["od_integral"], &want["OD.Integral"]);
+            cmp(&mut errs, &ctx, "OD.Integral2", &m["od_integral2"], &want["OD.Integral2"]);
+            cmp(&mut errs, &ctx, "Zigzag.target", &m["zigzag_target"], &want["Zigzag.target"]);
+            cmp(&mut errs, &ctx, "Zigzag.SwitchPoint", &m["zigzag_switch"], &want["Zigzag.SwitchPoint"]);
+            cmp(&mut errs, &ctx, "GrowthRate.current", &json!(h.f("legacy_control.growth_rate")), &want["GrowthRate.current"]);
+        }
+    }
+    assert!(errs.is_empty(), "{} mismatches:\n{}", errs.len(), errs.join("\n"));
+    (steps, skipped)
+}
+
+#[test]
+fn legacy_control_regulation_matches_legacy_vectors() {
+    let (steps, skipped) = replay_legacy_control("regulate_od");
+    assert_eq!(steps + skipped, 94);
+    assert!(skipped <= 4, "{skipped}"); // cycle 0, target < 0, two legacy crashes
+    assert_eq!(replay_legacy_control("regulate_od_random"), (300, 0));
+}
+
+/// The chain of a cycle: what happens when, in two consecutive cycles, and that pump 1 is
+/// restarted by every regulation step although its rate does not change (legacy).
+#[test]
+fn legacy_control_cycle_chain() {
+    let s = sim(PhysicsParams::default(), 0.3, 5);
+    s.start(
+        &["legacy_control"],
+        &[
+            ("legacy_control.thermostat_target", Value::Float(33.0)),
+            ("legacy_control.od_zero", Value::Float(20_000.0)),
+            ("legacy_control.od_on", Value::Bool(true)),
+            ("legacy_control.chemostat_on", Value::Bool(true)),
+            ("legacy_control.chemostat_p1", Value::Float(0.05)),
+            ("legacy_control.light_on", Value::Bool(true)),
+        ],
+    );
+    // Switching times of pump 1, pump 2, the stirrer and the light.
+    let mut log: Vec<(f64, usize, bool)> = Vec::new();
+    let mut was = [false; 4];
+    for i in 1..=(20 * 60 * 10) {
+        s.run_for(0.1);
+        let lv = |o| s.sim.output_level(Slot::M0, o).unwrap_or(0.0) > 0.0;
+        let pump = |p| s.sim.pump_drive(Slot::M0, p) == Some(PumpDrive::Forward);
+        let is = [pump(PumpId::P1), pump(PumpId::P2), lv(Output::Stir), lv(Output::Led(Led::D))];
+        for k in 0..4 {
+            if is[k] != was[k] {
+                log.push((i as f64 / 10.0, k, is[k]));
+            }
+        }
+        was = is;
+    }
+    s.assert_healthy();
+    let times = |k: usize, on: bool| -> Vec<f64> {
+        log.iter().filter(|e| e.1 == k && e.2 == on).map(|e| e.0).collect()
+    };
+    let (p1, p2, stir, light) = (times(0, true), times(1, true), times(2, true), times(3, true));
+    assert!(p1.len() == 20 && p2.len() == 20 && stir.len() == 20 && light.len() == 20, "{log:?}");
+    for c in 0..20 {
+        let reg = p1[c] - 60.0 * c as f64; // the regulation step, in its cycle
+        assert!((5.0..12.0).contains(&reg), "cycle {}: pump 1 on at {reg}", c + 1);
+        assert!((p2[c] - p1[c]).abs() < 0.3 && (light[c] - p1[c]).abs() < 0.3, "cycle {}", c + 1);
+        // Pump 2's on-time: 63 s x 0.25 in the flush cycles, else 63 s x (4 x 0.05 + 0.07).
+        let on = 63.0 * if (c + 1) % 5 == 1 { 0.25 } else { 0.27 };
+        assert!((times(0, false)[c] - p1[c] - 3.15).abs() < 0.3, "cycle {}: pump 1's on-time", c + 1);
+        assert!((times(1, false)[c] - p2[c] - on).abs() < 0.3, "cycle {}: pump 2's on-time", c + 1);
+        assert!((stir[c] - p1[c] - on - 0.5).abs() < 0.4, "cycle {}: the stirrer waits for pump 2", c + 1);
+    }
+    for (k, t) in times(2, false).iter().enumerate() {
+        assert!((t - 60.0 * (k + 1) as f64).abs() < 0.5, "stirrer off at {t}");
+        assert!((times(3, false)[k] - t).abs() < 0.3, "light off with the stirrer");
+    }
+    s.finish();
 }
