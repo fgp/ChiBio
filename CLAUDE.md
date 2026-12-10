@@ -23,7 +23,7 @@ and follow it. The non-negotiable core, in case you read nothing else:
   test has its own hard cut-off (IR > 36 °C, missing/stale readings, test end)
   and uses a short TTL.
 - **All actuators:** only the legacy values and sequences (`app.py` on
-  `master`); stirring 0.5 in tests with the legacy spin-up; never change PWM
+  `legacy`); stirring 0.5 in tests with the legacy spin-up; never change PWM
   frequencies; pumps only a few seconds (tubing unconnected).
 - **Permissions:** nothing outside `/root/chibio`, `/tmp` and
   `/etc/systemd/system/chibio-*.service` without the user's explicit,
@@ -75,8 +75,9 @@ and follow it. The non-negotiable core, in case you read nothing else:
   pass.
 - Changes to the Phase 1 contracts (shared types and traits) need the user's
   sign-off.
-- `master` holds the legacy Python code that runs on the device. Don't change
-  it.
+- `legacy` holds the legacy Python code (`app.py`), which still runs on the
+  device until the cutover. Don't change it. `master` follows `rust` (the new
+  software) since 2026-12-10.
 
 ## Working as one of several parallel agents
 - **Your branch.** Work only on your own feature branch (`rust-wp-<n>-<topic>`)

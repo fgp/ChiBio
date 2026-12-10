@@ -20,7 +20,7 @@ would save about 2.5 min at twice the duty noise. Gains kept (user,
 2026-12-10). The simulator is slower (see docs/openissues.md).
 
 ### Control deviations from legacy
-From the comparison of `app.py` on `master` with `scripts/std/*.rhai`, the
+From the comparison of `app.py` on `legacy` with `scripts/std/*.rhai`, the
 adapters and the HAL (post-merge review, 2026-12-10). Each entry is a
 difference in control output or records that has no documented reason;
 nothing was changed. The deviations with a documented, accepted reason are

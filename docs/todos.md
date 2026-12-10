@@ -12,8 +12,9 @@ Not done. The device still boots the legacy `chibio.service`;
 `deploy/chibio-control.service` and `deploy/chibio-web.service` are
 installed there but disabled. Left to do, each step with the user's
 permission: enable the two units, disable (keep) `chibio.service`, test the
-rollback (disable the new units, enable the old one), merge `rust` into
-`master`. The procedure is not written down yet;
+rollback (disable the new units, enable the old one), update `/root/chibio` from `legacy` to `master` (done in
+the repository on 2026-12-10: `master` = new software, `legacy` = old).
+The procedure is not written down yet;
 it belongs in docs/usermanual.md, "System setup notes". (Refactoring plan
 §8, 2026-12-09.)
 
@@ -538,7 +539,7 @@ text). What depends on them:
   `crates/chibio-control/src/runtime/tests/std_scripts.rs`). Removing
   `app.py` therefore freezes the fixtures: keep `app.py` (or a copy under
   `tools/legacy_harness/`) as long as new vectors may be wanted. It is also
-  the reference for "close to legacy" (CLAUDE.md); `master` keeps it.
+  the reference for "close to legacy" (CLAUDE.md); the `legacy` branch keeps it.
 * `cb.sh`, `setup.sh`, the Adafruit tarball: nothing in the new stack. They
   install and start the legacy service; `setup.sh:15-16` copies `static/`
   and `templates/`, which are already removed on this branch, so it no

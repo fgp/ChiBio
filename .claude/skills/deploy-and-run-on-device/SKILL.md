@@ -52,7 +52,7 @@ element.**
 
 ## 2. ⚠️ ALL ACTUATORS: STAY WITHIN THE LEGACY RANGES ⚠️
 **The hardware is not fool-proof. Over-driving it can destroy it.** Only use
-values and sequences that the legacy software (`app.py` on `master`) uses. The
+values and sequences that the legacy software (`app.py` on the `legacy` branch) uses. The
 HAL enforces these in code (docs/hal.md, "Safety profiles and actuator
 envelope"); `chibioctl` and
 `chibio-hal-client` additionally enforce the test limits below.
@@ -76,7 +76,7 @@ envelope"); `chibioctl` and
   GitHub access. The login prints a banner; filter it out of parsed output.
   `chibio` is only an SSH alias: for HTTP from the dev machine (web UI on port
   5000, a dev `chibio-web` on another port) use the address **10.42.0.85**.
-- `/root/chibio` is a git checkout of fgp/ChiBio, initially on `master`. The
+- `/root/chibio` is a git checkout of fgp/ChiBio, initially on the legacy code (then `master`, now the `legacy` branch). The
   legacy software runs from it through `chibio.service`
   (`/etc/systemd/system/chibio.service`, still **enabled**).
 - Old data lives in `/root/chibio.old*` (not repositories). **Never modify or

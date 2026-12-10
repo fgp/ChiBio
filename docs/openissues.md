@@ -23,7 +23,7 @@ ambient. It feeds the thermostat's feed-forward term
 with IR 35 °C, external 40 °C and pump 1 at its clamp 0.02 the term is
 −0.25, about twice the steady duty (0.13), so the heater would switch off
 while pumping. Not measured on the device with pumping; compare with legacy
-on `master` before changing anything.
+on `legacy` before changing anything.
 (Thermostat convergence test, 2026-12-10; code re-checked 2026-12-10.)
 
 ### Chemostat: with `chemostat_p1` above about 0.65 inflow exceeds outflow

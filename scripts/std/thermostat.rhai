@@ -1,5 +1,5 @@
 // std/thermostat.rhai -- heater control (port of legacy `Thermostat()`,
-// app.py:839-915 on `master`; cited in the block comments as "app.py:NNN").
+// app.py:839-915 on `legacy`; cited in the block comments as "app.py:NNN").
 //
 // A PI controller with a model-predictive feed-forward term for the cooling
 // by incoming media, run every 30 s while the script is active; it also

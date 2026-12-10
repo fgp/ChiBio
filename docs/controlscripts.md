@@ -866,7 +866,7 @@ in [todos.md](todos.md).
 
 Every block of a handler gets a comment that says what it does. For
 control logic the comment also names the legacy code it mirrors (function
-and `app.py` line range on `master`) and says what was adapted. Code that
+and `app.py` line range on `legacy`) and says what was adapted. Code that
 has no legacy counterpart says so ("new in the rewrite"). This makes a
 port reviewable line by line, which is how deviations are found.
 

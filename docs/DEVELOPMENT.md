@@ -354,4 +354,5 @@ several parallel agents". In short:
   [design.md](design.md), [hal.md](hal.md) and
   [controlscripts.md](controlscripts.md)) need the user's sign-off:
   describe them in your report instead of making them silently.
-* `master` holds the legacy code that runs on the device; don't change it.
+* `legacy` holds the legacy code that still runs on the device; don't change it.
+  `master` follows `rust`.

@@ -36,7 +36,7 @@ Observation in every case: exports and options (`H::get` / `ReactorClient`
 vars), records and events (`MemoryRecorder` / `records`), script status
 (`status`, `script_error`, `script_failed`), and the simulator's ground truth
 (`SimBackend::snapshot`, `output_level`, `pump_drive`, `op_count`). "Legacy"
-= `app.py` on `master` (line numbers of `git show master:app.py`).
+= `app.py` on `legacy` (line numbers of `git show legacy:app.py`).
 `[new]` = not covered by an existing test; the others exist and are only
 listed for completeness of the matrix.
 
@@ -142,8 +142,8 @@ listed for completeness of the matrix.
 
 ## 3. Fault catalogue
 
-From the legacy code (`master:app.py`; the branches `MultiplexerRobustness`
-and `MultiplexerDataRobustness` are merged into `master`: PRs #9/#10, commits
+From the legacy code (`legacy:app.py`; the branches `MultiplexerRobustness`
+and `MultiplexerDataRobustness` are merged into the legacy code: PRs #9/#10, commits
 939e40f, 40491b2, a959aa9, ddda3f3, 4ada154, e36bc48) and from the rewrite's
 own failure paths. "Sim" / "FakeBus" / "Raw" = which injector can produce it ("Raw" = `strace`
 syscall injection on the device, per reactor but not per chip: §4.2)
