@@ -253,7 +253,7 @@ enum ReactorCmd {
     /// Add the reactor to the current experiment with its scripts (all
     /// inactive afterwards).
     Join {
-        /// The standard scripts (std/thermostat + std/cycle).
+        /// The standard scripts (thermostat, od_calibration, cycle).
         #[arg(long)]
         std: bool,
         /// A script: NAME=lib:PATH (library) or NAME=FILE (inline); repeatable.
@@ -398,7 +398,7 @@ enum FaultCmd {
 #[derive(Subcommand)]
 enum ScriptCmd {
     /// Run a script on the in-process simulator (virtual time) and print its
-    /// records and failures. Exit code 1 if it failed or logged errors.
+    /// records and failures. Exit code 1 if a run failed.
     Test {
         file: PathBuf,
         /// Simulated duration (e.g. 90s, 30m, 6h).

@@ -79,7 +79,7 @@
 //   resumed), delay_warned.
 //
 // Legacy quirks kept (see tests/fixtures/README.md):
-//   * pump1 is 0 in the first 3 cycles;  pump2 = 4 * pump1 + 0.07;
+//   * pump1 is 0 in the first 2 cycles;  pump2 = 4 * pump1 + 0.07;
 //     cycles % 5 == 1 flushes with pump2 = 0.25;
 //   * the `pastpumping` check after cycle 15 sums |pump1| of the current
 //     cycle and of the 9 records before the most recent one (the most recent
@@ -107,8 +107,6 @@
 //     of the slow PWM. A cycle starts only after the previous one has ended
 //     and the culture has been mixed for `min_mix_s` (above); legacy slept
 //     through the pump-out and started the next cycle right after.
-//   * Time between measurements is the time between cycle starts (normally
-//     the period; longer after a long pump-out).
 //   * Pump3/4, the `biofilm` spectra and the terminal text are not ported;
 //     `record()` replaces the legacy record lists / CSV.
 //
@@ -418,7 +416,7 @@ fn regulate_step(n, od) {
 
 // The FP<k> fields of the sample record (zeros while FP<k> is disabled).
 // Returns `row` with FP<k>'s fields (Rhai passes arguments by value: a
-// change to `row` in here alone is lost, as it was until 2026-12-10).
+// change to `row` in here alone would be lost).
 fn add_fp_fields(row, k) {
     let p = "fp" + k + "_";
     let on = cycle[p + "enabled"];

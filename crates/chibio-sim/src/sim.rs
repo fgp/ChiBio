@@ -18,7 +18,7 @@ use crate::rng::Rng;
 
 /// A bus jam is reported as `Degraded` for this long after the last one.
 const JAM_DEGRADED_FOR: Duration = Duration::from_secs(5);
-/// Unusable for longer than this is a `Fault` (legacy `bus_fault_after`).
+/// Unusable for longer than this is a `Fault` (the HAL's default `bus_fault_after`).
 const BUS_FAULT_AFTER: Duration = Duration::from_secs(10);
 
 /// Identifies one simulated reactor (the physical device), independent of the

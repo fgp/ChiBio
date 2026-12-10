@@ -3,8 +3,8 @@
 //! process, no real waiting) and prints its records and failures.
 //!
 //! The whole reactor runtime is used (store, adapters, script host,
-//! coordinator, storage in a temporary directory), with the test safety
-//! profile and a trusted clock, so what passes here behaves the same in a
+//! coordinator, storage in a temporary directory), with the default
+//! safety limits and a trusted clock, so what passes here behaves the same in a
 //! real run on the simulator.
 
 use std::collections::BTreeMap;

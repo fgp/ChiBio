@@ -15,6 +15,8 @@ Related documents:
 | [controlscripts.md](controlscripts.md) | the scripting API and how to write a control script |
 | [usermanual.md](usermanual.md) | the web interface, `chibioctl`, setup notes |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | building, testing, deploying |
+| [FAULT-TEST-PLAN.md](FAULT-TEST-PLAN.md) | the corner-case and fault-injection tests |
+| [debugging/](debugging/README.md) | tracing the I2C bus on the device |
 | [openissues.md](openissues.md), [todos.md](todos.md) | known problems, planned work |
 | [looseends.md](looseends.md) | background from the development that fits nowhere else |
 | [research/FORK-ROBUSTNESS.md](research/FORK-ROBUSTNESS.md) | how forks of the legacy software handled failing reactors |
@@ -132,11 +134,12 @@ one arrow for it.
 | `chibio-supervisor` | bin | Child processes, `ControlService`, clock trust | rpc, control (storage) |
 | `chibio-web` | bin | axum HTTP server, `/api/v2`, live stream, embedded frontend | api, rpc |
 | `chibioctl` | bin | CLI | rpc, control, hal-core, sim |
+| `chibio-testkit` | lib + bins, for tests only | Scenarios with fault injection, in process or against the real binaries, and invariant checks; the device fault campaign (`chibio-fault-campaign`) | control, hal-core, rpc, sim |
 
 Outside `crates/`: `scripts/std/` (the standard control scripts),
 `web/` (the browser app), `deploy/` (build and deploy scripts, systemd
 units), `tools/legacy_harness/` (records reference data from the legacy
-program), `tests/fixtures/` (that reference data).
+program), `tools/validation/` (measurements on the device), `tests/fixtures/` (that reference data).
 
 `chibio-api` is the contract between the components. The HAL traits have
 three implementations: `HalCore` (in process, over the real backend or the
@@ -292,7 +295,7 @@ failures into the same enums:
 `Timeout` and `Unavailable` mean **the outcome is unknown**: the operation
 may or may not have happened. Error messages of `ControlError` are written
 to be shown to the user as they are ("`thermostat.target` must be between 0
-and 35 °C", "`pump1` is controlled by script:cycle").
+and 50 °C", "`pump1` is controlled by script:cycle").
 
 ### 3.5 Reconnect and retries
 
@@ -623,8 +626,7 @@ stateDiagram-v2
 **Pause and resume within a process.** A failed poll of the HAL pauses the
 run at once if the connection is refused (the HAL process is gone), and
 after three failed polls in a row otherwise (a timeout does not mean the
-HAL is gone). While paused, handler deadlines are suspended, and a handler
-run that fails does not count towards the script's failure limit. When the
+HAL is gone). While paused, handler deadlines are suspended. When the
 device is Ready again the run continues: due handlers run once and see the
 gap in `ev.dt` and `ev.missed`. Experiment time runs through a pause. The
 events `device_unavailable` and `device_ready` mark it in the data.
@@ -981,7 +983,8 @@ The reactor keeps its last 20 alerts in memory and reports them in
 `status` for the user interface. An alert is raised when the heater
 becomes locked by the interlock, when the run is paused, when a script run
 fails, when a run cannot be resumed, and when
-writing data fails. Alerts are a convenience for display; the authoritative
+writing data fails. The heater-lock alert disappears when the heater
+unlocks; the others stay until newer ones push them out. Alerts are a convenience for display; the authoritative
 trace of the same events is in the records (`script_error`,
 `device_unavailable`, `heater_locked`, …).
 
@@ -1222,7 +1225,7 @@ CONFLICT (dev) DO UPDATE`).
 
 | Part of `CheckpointData` | Content |
 |---|---|
-| `run` (`RunCheckpoint`) | `active` (names of the active scripts), `elapsed_s` and `last_commit_wall` (experiment time and wall time, taken at the same instant), `segment`, `segment_tentative`, `unresolved_segments`, `last_flushed_seq` (equal to `last_record_seq`), `timers` per script (due times in experiment time, including queued named events), `last_runs` per script and handler, |
+| `run` (`RunCheckpoint`) | `active` (names of the active scripts), `elapsed_s` and `last_commit_wall` (experiment time and wall time, taken at the same instant), `segment`, `segment_tentative`, `unresolved_segments`, `last_flushed_seq` (equal to `last_record_seq`), `timers` per script (due times in experiment time, including queued named events), `last_runs` per script and handler |
 | `vars` (`VarsFile`) | every `persist`-flagged variable: desired raw outputs, calibration, exported and option values |
 | `script_state` | the committed `state` map of each script |
 
@@ -1739,8 +1742,8 @@ remove them.
 
 ### 9.2 `chibio-web`
 
-An [axum](https://crates.io/crates/axum) server (default
-`0.0.0.0:5000`), with three parts.
+An [axum](https://crates.io/crates/axum) server (port 80 in the systemd
+unit; `--listen`, by default `0.0.0.0:5000`), with three parts.
 
 **The HTTP API** (`/api/v2`, `crates/chibio-web/src/api.rs`) is a thin
 layer: each route makes one or a few RPC calls and returns the result as
@@ -1872,7 +1875,7 @@ it knows about the experiment.
 |---|---|---|---|
 | 1 | Hardware watchdog | the reactors' power supply | Reactors are powered only while the HAL toggles the watchdog pin. A dead or stuck HAL means all outputs off within about 2 s, except a heater or UV LED whose transistor has failed short: their 12 V is not switched ([hal.md](hal.md), section 1.2) |
 | 2 | HAL: watchdog gating | `chibio-hal` | The HAL stops toggling when it cannot do its job: an executor stuck in a bus call, or (for 3 s at a time) an unusable bus. A panic in a HAL thread aborts the process |
-| 3 | HAL: interlock and envelope | `chibio-hal` | Heater off and locked when the vial is too hot or its temperature cannot be read; hard caps on duty, levels and the length of pump runs and pulses; the legacy sequences (stirrer spin-up, PWM frequencies) |
+| 3 | HAL: interlock and envelope | `chibio-hal` | Heater off and locked when the vial is too hot; hard caps on duty, levels and the length of pump runs and pulses; the legacy sequences (stirrer spin-up, PWM frequencies) |
 | 4 | HAL: leases and TTLs | `chibio-hal` | Every output belongs to a lease that must be renewed (30 s); heater and UV additionally carry a TTL (at most 120 s); pump runs and pulses are timed by the HAL. An output whose client disappears switches off by itself |
 | 5 | HAL: fault isolation | `chibio-hal` | A reactor that misbehaves on the bus becomes `Faulted` and is switched off; the others continue |
 | 6 | Supervisor | `chibio-supervisor` | Restarts dead and hung processes; force-releases the leases of a dead reactor process |
@@ -1899,7 +1902,7 @@ set-point cap.
 
 **Set-point cap** (section 6.4). No script and no API call can store a
 temperature set-point outside the range of the safety configuration. This
-is the first line; the interlock's cut-off, 1 to 2 °C above the cap, is
+is the first line; the interlock's cut-off, 2 °C above the cap, is
 the backstop.
 
 **Ownership** (section 6.4). One writer per actuator at any time. The HAL
@@ -1907,10 +1910,11 @@ enforces the same through leases, so even a bug in the store cannot make
 two clients drive one output.
 
 **Liveness of scripts** (sections 6.5, 6.6). The adapters keep a script's
-outputs alive only while the script is healthy. A script that misses a
-deadline, fails three runs in a row or whose thread stalls is failed: its
-ownership is released and its outputs switched off at once. If the
-release itself cannot reach the HAL, the lease and TTL expire.
+outputs alive only while the script is healthy. While a run is over its
+deadline, the outputs are not renewed, so the lease and TTL expire. If the
+thread does not come back within 30 s, the reactor process releases its
+leases and restarts itself. A run that merely fails is only reported; the
+script stays active.
 
 **Heater TTL renewal.** The heater is never switched on "until further
 notice". The adapters apply `heater.duty` with a TTL of at most 30 s and
@@ -1920,8 +1924,8 @@ within the TTL.
 
 **Manual control** (section 6.7). An output set by hand stays on for at
 most the session TTL (10 s) after the client is gone, plus what the HAL
-still allows: a pump its current run, the heater its TTL, other outputs
-the remaining lease.
+still allows: a pump its current run, other outputs the remaining lease.
+The heater cannot be set by hand.
 
 **Commands that arrive late** (section 3.2). A request that switches
 something on is not started after its deadline; a request that switches
@@ -1944,7 +1948,7 @@ joining it) require a trusted clock.
 | Heater on while the HAL is dead or stuck | watchdog (1, 2) |
 | Heater on because its transistor has failed short | none in software: the watchdog does not switch the heater's 12 V. Unplug the reactor's 12 V supply |
 | Heater on in a reactor whose bus is jammed | HAL emergency-off and controlled power cycle (5; [hal.md](hal.md), "Faults and recovery") |
-| IR thermometer fails while heating | HAL interlock (3) |
+| IR thermometer fails while heating | the thermostat lowers its duty to 0 within 25 min (9); duty cap (3) |
 | Pump runs on (overflow, medium wasted) | every pump run has a duration and is stopped by the HAL (4), capped at `max_pump_run` (3); the slow PWM is repeated only for healthy owners (7) |
 | A pump dose is given twice because a call timed out | timed-out requests are not started later (section 3.2); the adapters re-send only when the outcome is unknown |
 | UV left on | UV TTL and lease (4) |
@@ -2086,7 +2090,7 @@ configuration are the defaults unless noted.
 | `safety_tick` | 250 ms | `chibio-api/src/hal.rs` `HalConfig` | backstop period of the HAL's safety thread |
 | `executor_stuck_after` / `bus_fault_after` | 5 s / 10 s | same | when the HAL stops the watchdog |
 | `default_lease` (`min` / `max`) | 30 s (1 / 120 s) | `SafetyConfig` | lease duration; the adapters renew at a third |
-| `max_heat_ttl` | 120 s (test: 30 s) | `SafetyConfig` | the adapters use min(this, 30 s), refreshed every 10 s |
+| `max_heat_ttl` | 120 s | `SafetyConfig` | the adapters use min(this, 30 s), refreshed every 10 s |
 | `max_uv_ttl` | 120 s | `SafetyConfig` | likewise |
 | `max_pump_run` / `max_pulse` | 300 s / 3600 s | `SafetyConfig` | longest HAL-timed action |
 | `interlock_read_interval` | 2 s | `SafetyConfig` | IR reads while heating |
@@ -2135,7 +2139,7 @@ How they fit together:
 | Event | Effect on hardware | Effect on the experiment | Recovery |
 |---|---|---|---|
 | A script throws, or exceeds a limit | none: the script stays active and keeps the outputs of its last good run | the run's effects are discarded; the script is invoked again at its next event; other scripts continue | `script_error` record and alert; "last run failed" on the status until the next good run |
-| A script hangs | its outputs go off when the monitor fails it (handler deadline, or 30 s stall) | other scripts continue | as above |
+| A script hangs | once its run is over its deadline, its outputs go off by lease and TTL | other scripts continue | the outputs are applied again when the run returns; if it does not within 30 s, the reactor process saves, restarts itself and resumes |
 | A reactor process crashes | its outputs go off: at the latest by lease (30 s) and heater TTL, in practice at the respawn about 1 s later (`force_release`); HAL-timed pump runs end on time | records and control state since the last commit (≤ 60 s) are lost; other reactors are not affected; manual sessions end | the supervisor respawns it; it resumes from the checkpoint with a new time segment and re-applies the outputs |
 | A reactor process hangs | outputs stay as long as its adapter thread still renews them; otherwise off by lease and TTL | — | the supervisor's ping fails 6 times: SIGTERM, then SIGKILL, then as above |
 | `chibio-hal` crashes or is killed | the watchdog stops: every reactor loses power | every reactor process pauses at its next poll; scripts keep their state | the supervisor respawns the HAL (back-off 1 s to 60 s); it boots, scans and initialises the chips; the reactor processes see a new HAL instance, take new leases, re-apply all outputs and continue |
@@ -2163,8 +2167,8 @@ How to run everything is in [DEVELOPMENT.md](DEVELOPMENT.md).
 
 Results of runs on the device are kept in [measurements/](measurements/):
 the on-device validation (soak, flash writes, kill tests, watchdog timing,
-load; the scripts are in `tools/validation/`) and the thermostat's
-convergence. What is not tested yet is listed in [todos.md](todos.md),
+load; the scripts are in `tools/validation/`), the thermostat's
+convergence, the device test and the fault campaign. What is not tested yet is listed in [todos.md](todos.md),
 "Tests and tooling" and "Before production use".
 
 | Level | What is tested | With | Where |
@@ -2172,13 +2176,15 @@ convergence. What is not tested yet is listed in [todos.md](todos.md),
 | Unit | types and their JSON forms, the store, the adapters, timers, the database writer and readers (including crashes in the middle of commits), clock corrections, CSV export | plain `cargo test` | `#[cfg(test)]` modules and `tests/` of each crate |
 | Golden traces | the chip drivers produce the same I2C register sequences and decoded values as the legacy program | a fake bus (`chibio-hal/src/fake.rs`) replaying traces recorded from the unmodified legacy `app.py` | `crates/chibio-hal/tests/golden.rs`, `tests/fixtures/golden/` |
 | Characterisation | the control math of the standard scripts (thermostat, OD regulation, zigzag) gives the same outputs as the legacy functions | vectors exported from the legacy program | `chibio-control/src/runtime/tests/std_scripts.rs`, `tests/fixtures/vectors/` |
-| HAL core | leases, TTLs, interlock, envelope, fault model, scan, power-cycle escalation, timing of pump stops, concurrency | the simulator backend on a virtual clock, with fault injection | `crates/chibio-hal-core/tests/`, `crates/chibio-hal/tests/` |
+| HAL core | leases, TTLs, interlock, envelope, fault model, scan, power-cycle escalation, timing of pump stops, concurrency | a mock backend, and the simulator on a virtual clock; the real drivers on the fake bus | `crates/chibio-hal-core/tests/`, `crates/chibio-hal/tests/` |
 | Reactor runtime | scripts → store → adapters → HAL core → simulator: lifecycle, activation, failures, resume after a crash with and without a trusted clock, manual sessions, history | in-process, virtual clock; a dropped `Coordinator` behaves like a crash | `chibio-control/src/coordinator/tests/`, `runtime/tests/` |
 | RPC | round trips, deadlines, error mapping, reconnects, the in-flight limit, latency | fake implementations of the traits over real sockets | `crates/chibio-rpc/tests/` |
 | Web | every route, the stream protocol, manual sessions, the lanes | a fake supervisor and fake reactors served over real RPC sockets | `crates/chibio-web/tests/` |
 | Full stack | the real binaries as processes on the simulator: kill −9 of a reactor process, the HAL and the supervisor; adoption; clean restart; end and export; clock trust; pointer repair | `chibio-supervisor --backend sim` | `crates/chibio-supervisor/tests/full_stack.rs` |
+| Corner cases and faults | the standard scripts in corner cases; bus, sensor and actuator faults, stopped and killed processes, random mixes of them ([FAULT-TEST-PLAN.md](FAULT-TEST-PLAN.md)) | scenarios with continuously checked invariants, in-process on the simulator or with the real binaries | `crates/chibio-testkit/tests/` |
 | Script tests | a user's script before it is used | `chibioctl script test <file> --sim <duration>`: the whole reactor runtime on an in-process simulator and virtual clock; hours run in seconds. See [controlscripts.md](controlscripts.md), "Testing a script" | `crates/chibioctl/src/scripttest.rs` |
 | On the device | the cross-compiled test binaries; hardware tests against real reactors, under the device rules | `deploy/device-test.sh`; hardware tests are `#[ignore]`d by default and hold the hardware lock | device |
+| Device fault campaign | the stack on the device under I2C faults and process lock-ups ([FAULT-TEST-PLAN.md](FAULT-TEST-PLAN.md), sections 4.2 to 5.3) | `deploy/fault-campaign.sh` | device |
 
 **The legacy harness** (`tools/legacy_harness/`) imports the unmodified
 legacy `app.py` on a development machine with fake hardware modules and
@@ -2195,11 +2201,11 @@ optical density through the legacy calibration curve (so a controller
 using the legacy formulas recovers the true density), LED light and
 fluorescence in the spectrometer bands, and a first-order thermal model
 with the three thermometers. It can inject faults: unplug and replug,
-NACKs, bus jams, power loss. Because it sits *below* the HAL core,
+NACKs, bus jams, power loss, wrong sensor readings. Because it sits *below* the HAL core,
 simulated runs exercise the real leases, TTLs, interlock and envelope.
 
 **Rules for tests that heat** on real hardware are part of the device
-rules: targets at most 35 °C, an own hard cut-off.
+rules (the `deploy-and-run-on-device` skill): targets at most 35 °C.
 
 ---
 

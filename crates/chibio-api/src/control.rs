@@ -163,11 +163,11 @@ pub enum ScriptState {
     /// runtime is stopped).
     Loaded,
     /// Joined, but the script is switched off: it holds no resources, runs
-    /// no handlers and receives no events. Its `state` and exports are kept.
+    /// no handlers and receives no events. Its `persist` and exports are kept.
     Inactive,
     /// Active and waiting for its next event.
     Idle,
-    /// Running a handler (possibly inside `sleep` or a measurement).
+    /// Running a handler (possibly inside a measurement).
     InHandler { handler: String, since: EpochMs },
 }
 
@@ -770,8 +770,6 @@ pub struct ExperimentInfo {
     /// Absolute folder path.
     pub path: String,
     /// Absolute path of the experiment database (`<path>/experiment.sqlite`).
-    /// `chibio-web` opens it read-only for long-range history (docs/design.md,
-    /// "Readers"); there is no path building on its side.
     pub db_path: String,
     /// Whether this is the current experiment.
     pub current: bool,
@@ -817,7 +815,7 @@ pub trait ControlService: Send + Sync {
     /// Known reactors with process state and socket paths.
     fn list_reactors(&self) -> ControlResult<Vec<ReactorEntry>>;
 
-    /// HAL scan now; spawns processes for new devices. Deadline 35 s.
+    /// HAL scan now; spawns processes for new devices. Deadline 60 s.
     fn rescan(&self) -> ControlResult<ScanResult>;
 
     fn health(&self) -> ControlResult<SystemHealth>;

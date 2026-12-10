@@ -2,8 +2,8 @@
 //! docs/design.md, "Experiments and data").
 //!
 //! The read code that the CSV export and the reactor's record queries use,
-//! in a crate of its own so that `chibio-web` can open experiment databases
-//! without linking the control runtime (docs/design.md, "Readers"). The write side
+//! in a crate of its own, so that it can be used without linking the control
+//! runtime (docs/design.md, "Readers"). The write side
 //! (`SupervisorDb`, `ReactorDb`, the schema) stays in `chibio-control`.
 //!
 //! | Item | Content |

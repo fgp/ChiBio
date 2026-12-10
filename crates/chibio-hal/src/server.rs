@@ -15,9 +15,9 @@
 //! lose power: the documented safe state.
 //!
 //! **Start-up order (real backend):** refuse if the legacy `app.py` runs →
-//! take the hardware lock (non-blocking; refuse if held) → refuse if a HAL
-//! already answers on the socket → open `/dev/i2c-2` and the GPIOs → start the
-//! core (watchdog, boot wait, executors, initial scan) → bind the socket →
+//! take the hardware lock (non-blocking; refuse if held) → open `/dev/i2c-2`
+//! and set up the GPIOs → refuse if a HAL already answers on the socket →
+//! start the core (watchdog, boot wait, executors, initial scan) → bind the socket →
 //! serve. The socket therefore exists only once the HAL is ready.
 
 use std::path::{Path, PathBuf};

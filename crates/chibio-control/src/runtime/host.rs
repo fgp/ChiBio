@@ -863,7 +863,7 @@ impl ScriptHost {
         }
     }
 
-    /// Status of every script (loaded scripts before the first start).
+    /// Status of every script (loaded scripts before the join).
     pub fn status(&self) -> Vec<ScriptStatus> {
         let g = lock(&self.inner);
         if g.slots.is_empty() {

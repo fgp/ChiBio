@@ -12,15 +12,14 @@ Partly done. The legacy service was renamed to `chibio-legacy.service` and
 disabled on 2026-12-10, so the device boots with neither stack running;
 `deploy/chibio-control.service` and `deploy/chibio-web.service` are
 installed there but disabled. Left to do, each step with the user's
-permission: enable the two units, test the
-rollback (disable the new units, enable the old one), update `/root/chibio` from `legacy` to `master` (done in
-the repository on 2026-12-10: `master` = new software, `legacy` = old).
+permission: enable the two units, test the rollback (disable the new units,
+enable the old one), update `/root/chibio` from `legacy` to `master`.
 The procedure is not written down yet;
 it belongs in docs/usermanual.md, "System setup notes". (Refactoring plan
 §8, 2026-12-09.)
 
 ### Exercise set-points above 35 °C on the device
-The limits are the legacy ones (cap 50 °C, cut-off 52 °C) since 2026-12-10,
+The limits are the legacy ones (cap 50 °C, cut-off 52 °C),
 but set-points above 35 °C have not been exercised. They need the user
 present.
 
@@ -312,8 +311,8 @@ killed because it is stuck in the kernel. Leaving the reactors off until
 someone notices is no option: cultures spoil quickly. (User, 2026-12-10.)
 
 ### `ScriptStatus.active` from the backend
-`web/app/states.js:16-20` derives "switched on" as "state is not inactive,
-failed or loaded"; any new state would count as on. Add `active: bool` to
+`web/app/states.js:16-20` derives "switched on" as "state is neither
+inactive nor loaded"; any new state would count as on. Add `active: bool` to
 `ScriptStatus` (`crates/chibio-api/src/control.rs:189`). (Post-merge
 review, 2026-12-10.)
 
@@ -378,7 +377,7 @@ with no trace of it in the experiment's data. (State specification §13,
 2026-12-09.)
 
 ### Notifications on faults
-Nothing tells the user about a faulted or quarantined reactor, a failed
+Nothing tells the user about a faulted or quarantined reactor, a failing
 script or a tripped heater lock unless the web page is open (banners,
 `status.alerts`). A notification hook (mail, chat webhook) outside the bus
 path, with short timeouts, was recommended from the fork's experience.
@@ -414,8 +413,6 @@ a thread.
 `gate()` reports "executor ... stuck in ... for N s" with `busy_for` (the
 length of the job, `crates/chibio-hal-core/src/lib.rs:604-610`), but the
 rule is now "no heartbeat for `executor_stuck_after`". Print the quiet time.
-The thread table in the same file (`lib.rs:17`) still lists a "stale-IR
-rule" for `hal-safety`; that rule no longer exists.
 (Timing fix review N4, 2026-12-09.)
 
 ### Scan confirmation sleep ignores the stop signal
@@ -505,43 +502,10 @@ reactor's `--no-supervisor` / `--hal-socket`
 (`crates/chibio-control/src/main.rs:57-64`) could be constants or
 test-only overrides. Low priority. (Independent review S14, 2026-12-09.)
 
-### Stale comments and small clean-ups in the code
-Found while the documents were rewritten; none affects behaviour.
-* `crates/chibio-hal-core/src/lib.rs:17` still names "the stale-IR rule"
-  (removed); the stuck-executor rule is "no progress", not "busy".
-* `crates/chibio-api/src/hal.rs:358, 792` and `backend.rs` say 2.78 ms per
-  integration step; the driver uses 2.8 ms as legacy does
-  (`crates/chibio-hal/src/drivers/as7341.rs:107`).
-* `HalAdmin::reprobe_slot` (`crates/chibio-api/src/hal.rs:825-831`) says a
-  successful probe re-initialises the reactor; a `Ready` reactor in the
-  same slot is left alone (`crates/chibio-hal-core/src/scan.rs:349`).
-* The module doc of `crates/chibio-hal/src/server.rs` puts "refuse if a HAL
-  already answers" before opening I2C/GPIO; the code opens the hardware
-  first.
-* `crates/chibio-api/src/data.rs:63-66` ("a sample at least once per
-  minute": there is no periodic sample) and `events::DEVICE_READY`
-  (`gap_s` is not written); `ClockTrust::Unconfirmed` in `time.rs`.
-* `crates/chibio-control/src/coordinator/mod.rs:13, 174, 1036` describe an
-  in-memory history that no longer exists; the module doc, `Run.config`,
-  `join_by` and `ScriptHost::status` still say "start" / "stop";
-  `storage/db/reactor.rs:36` ("last record is the time base").
-* `crates/chibio-control/src/main.rs:31-33`: the comment "How long a clean
-  shutdown may take" sits on `HAL_POLL_DEADLINE`.
-* `sleep` is still mentioned as a blocking call in
-  `crates/chibio-api/src/control.rs:170`, `runtime/engine.rs` (module doc,
-  `request_stop`) and `runtime/mod.rs` ("compute between runtime calls");
-  `runtime/tests/std_scripts.rs:3-5` names a `thermostat_step` function.
-* `ControlService::rescan` says "Deadline 35 s" (it is 60 s);
-  `ExperimentInfo.db_path` and the module doc of `chibio-store-read` say
-  that `chibio-web` opens the database (it never does).
-* `chibioctl reactor join --std` help says thermostat + cycle; the standard
-  set also has `od_calibration`.
-* `deploy/chibio-web.service` says the web service talks only to the
-  supervisor's socket; it also uses the reactor sockets.
-* Dead branches: the invalid-LED warning in `scripts/std/light.rhai:74-77`
-  and the mode check in `scripts/std/cycle.rhai:511-513` (`choices` is
-  enforced). The header of `cycle.rhai` lists "time between measurements is
-  start to start" twice.
+### Small clean-ups in the code
+None affects behaviour.
+* Dead branches: the invalid-LED warning in `scripts/std/light.rhai` and the
+  mode check in `scripts/std/cycle.rhai` (`choices` is enforced).
 * `record_dropped` is a string literal
   (`crates/chibio-control/src/coordinator/sink.rs:379`) without a constant
   in `chibio_api::data::events`; `WAL_LIMIT_BYTES` is used by a test only;
@@ -551,8 +515,7 @@ Found while the documents were rewritten; none affects behaviour.
 
 ### Remove the legacy code from the tree
 After a period of stable running. In the repo root: `app.py`, `cb.sh`,
-`setup.sh`, `Adafruit_BBIO-1.2.0.tar.gz` and `README.md` (still the legacy
-text). What depends on them:
+`setup.sh` and `Adafruit_BBIO-1.2.0.tar.gz`. What depends on them:
 * `app.py`: `tools/legacy_harness/harness.py:30` loads it unmodified to
   regenerate `tests/fixtures/golden/*.json` and `tests/fixtures/vectors/*.json`.
   The fixtures are checked in, and the Rust tests read only the fixtures
@@ -563,32 +526,17 @@ text). What depends on them:
   the reference for "close to legacy" (CLAUDE.md); the `legacy` branch keeps it.
 * `cb.sh`, `setup.sh`, the Adafruit tarball: nothing in the new stack. They
   install and start the legacy service; `setup.sh:15-16` copies `static/`
-  and `templates/`, which are already removed on this branch, so it no
-  longer works from this tree.
+  and `templates/`, which are not in the tree any more, so it does not
+  work from this tree.
 * `tests/fixtures/` and `tools/legacy_harness/` stay (golden and
   characterisation tests).
 (Refactoring plan §8, 2026-12-09.)
 
 ## Tests and tooling
 
-### Continuous integration
-The plan assumed CI running `cargo test`, `clippy` and the fixtures; there
-is no CI configuration in the repository (no `.github/`). Tests run by hand
-on the host and with `deploy/device-test.sh` on the device. Some tests are
-load-sensitive (docs/openissues.md, "Load-dependent test hangs"), which a
-CI runner would have to cope with. (Refactoring plan §11, 2026-12-09.)
-
-### Full-stack tests: web service and a faulted reactor
-`crates/chibio-supervisor/tests/full_stack.rs` starts the supervisor, the
-simulator HAL and two reactors, and kills each of them. Planned and missing:
-`chibio-web` as a real process in that stack (its tests in
-`crates/chibio-web/tests/` run against fake supervisor and reactor
-servers; killing the web service is not tested), and a reactor that goes
-`Faulted` in the full stack while the others continue (covered at the HAL
-level only: `crates/chibio-hal/tests/server_sim.rs`,
-`a_jammed_slot_is_quarantined_and_reprobed`). There is no automated test of
-the browser UI; it was checked by hand on the simulator. (Refactoring plan
-§7, 2026-12-09.)
+### Automated test of the browser UI
+There is none; the UI was checked by hand on the simulator. (Refactoring
+plan §7, 2026-12-09.)
 
 ### HAL safety tests on `FakeBus`
 The safety specification asked for a test of every lease, interlock,

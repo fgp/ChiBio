@@ -1096,11 +1096,7 @@ write pending):
    re-initialisation after a watchdog stop, 7.7); a slot that still jams
    goes back into quarantine with the normal back-off (30 s, 60 s, 300 s,
    repeated). No slot is ever quarantined for good: a reactor that comes
-   back is re-admitted by itself. (Earlier versions waited 10 minutes after
-   a power cycle and made a slot manual-re-admission only after two power
-   cycles in 30 minutes; user decision 2026-12-10: a reactor that never
-   comes back after a power loss is worse than another power cycle.) This is
-   safe: after a power cycle its heater is off, and the slot is only ever
+   back is re-admitted by itself. This is safe: after a power cycle its heater is off, and the slot is only ever
    selected again by a probe whose success re-initialises it with all
    outputs off. The controlled power cycle itself needs no rate limit, as
    it only happens while the output may be on and the TTL has run out.
@@ -1445,8 +1441,8 @@ core validates every argument before calling a backend.
 | `open_slot(slot)` | the per-slot handle; called once per slot at start-up, no bus traffic |
 | `set_watchdog_pin(high)` | drives the watchdog pin; the core's watchdog thread does the timing |
 | `bus_health()` | counters and bus state, no I/O |
-| `recover_bus()` | multiplexer reset and verification that the bus is free |
-| `sim_set_od(slot, od)` | simulator only; `Unsupported` otherwise |
+| `recover_bus()` | multiplexer reset and verification that the bus is free; after repeated failures also a reload of the I2C driver (7.6) |
+| `sim_set_od(slot, od)`, `sim_snapshot(slot)`, `fault_inject(spec)`, `fault_clear(id)`, `fault_list()` | simulator only; `Unsupported` otherwise |
 
 `SlotBackend` (owned and called by exactly one executor thread):
 
@@ -1531,24 +1527,28 @@ Physics, evaluated lazily on the clock, per reactor:
 * a first-order thermal model (ambient 25 °C, heater input, time constant
   of minutes) with the three thermometers, each with its own lag and noise.
 
-Fault injection (methods of `SimBackend`):
+Fault injection:
 
 | Target | Faults |
 |---|---|
 | Topology | plug, unplug, move a reactor to another slot, set a duplicate device ID, make the ID unreadable |
-| Slot | fail the next N operations (NACK, bus error, timeout; optionally one kind of operation), jam the bus, slow operations down, hang operations until released |
+| Slot | fail operations (NACK, bus error, timeout; optionally one kind of operation), carry a write out but report a failure, jam the bus, slow operations down, hang operations |
 | Bus | make the bus unusable |
-| Reactor | power-cycle, cut power, thermometer faults (stuck, fixed value, garbage, failing), spectrometer faults (stuck, saturated, garbage, failing), ambiguous LED detection |
+| Reactor | power-cycle, cut power, thermometer faults (stuck, fixed value, garbage, failing, offset, noise), spectrometer faults (stuck, saturated, garbage, failing, scaled, dark), ambiguous LED detection |
+
+Tests install faults through methods of `SimBackend`, or, also in a running
+simulated HAL, as a `FaultSpec` with a schedule (start, duration, bursts,
+probability, number of hits; `HalAdmin::fault_inject`, `chibioctl fault`).
 
 Tests read the ground truth through `snapshot`, `output_level`,
 `pump_drive`, `op_count` and `watchdog_stats`. Everything is deterministic
 for a seed. With "nominal latency" the operations take their real-hardware
 durations on the clock.
 
-The one admin operation for the simulator is `sim_set_od` (`chibioctl sim
-inoculate`): it sets the true density of a simulated vial, so that a demo
-or test can follow the real workflow of calibrating on a blank vial and
-then inoculating.
+`sim_set_od` (`chibioctl sim inoculate`) sets the true density of a
+simulated vial, so that a demo or test can follow the real workflow of
+calibrating on a blank vial and then inoculating. `sim_snapshot` (`chibioctl
+sim snapshot`) reports the ground truth of a running simulated HAL.
 
 ### 10.5 The hardware lock
 
@@ -1574,9 +1574,9 @@ the device-level transfers (address, register, value, in order) and the
 decoded results. Multiplexer transfers and legacy retry sleeps are not
 compared.
 
-The core has its own suites on the simulator and on `FakeBus` (leases and
+The core has its own suites on a mock backend and on the simulator (leases and
 envelope, interlock, faults and scans, jam escalation, unconfirmed off,
-completions, precise timing, concurrency), mostly on virtual time.
+completions, precise timing, concurrency).
 
 ### 10.7 Legacy fidelity and intended differences
 

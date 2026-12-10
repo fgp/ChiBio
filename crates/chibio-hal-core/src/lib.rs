@@ -14,7 +14,7 @@
 //! | Thread | Job |
 //! |---|---|
 //! | `hal-exec-Mx` (one per slot) | owns the slot's `SlotBackend`, runs jobs FIFO (safety jobs at the front) |
-//! | `hal-safety` | at every pump / pulse / spin-up deadline (within ms): pump stops, pulse ends, spin-up steps; every `safety_tick` (backstop): lease expiry, TTLs, the same deadlines, the stale-IR rule; queues safety passes / interlock reads; never touches the bus |
+//! | `hal-safety` | at every pump / pulse / spin-up deadline (within ms): pump stops, pulse ends, spin-up steps; every `safety_tick` (backstop): lease expiry, TTLs, the same deadlines; queues safety passes / interlock reads; never touches the bus |
 //! | `hal-maint` | bus recovery (`recover_bus` ≤ 1/s while unusable), backed-off re-probes of quarantined slots, auto-scan, re-initialisation after the watchdog was stopped |
 //! | `hal-watchdog` | toggles the watchdog pin with the legacy timing while [`HalHealth::healthy`] |
 //!
@@ -115,7 +115,7 @@ pub use crate::ops::ReactorHandle;
 pub struct HalCoreOptions {
     /// Back-off between re-probes of a quarantined (jammed) slot: the n-th
     /// re-probe waits `jam_backoff[n]`, the last entry repeats.
-    /// Default 30 s, 60 s, 300 s (docs/hal.md, "Scan").
+    /// Default 30 s, 60 s, 300 s (docs/hal.md, "Jammed slot").
     pub jam_backoff: Vec<Duration>,
     /// After a trip, the HAL keeps reading IR on its own for this long.
     /// Default 10 min (docs/hal.md, "Thermal interlock").
@@ -496,8 +496,8 @@ impl<B: Backend> Inner<B> {
     pub fn on_jam(self: &Arc<Self>, slot: Slot, detail: &str, sb: &mut Beat<B::Slot>) {
         let now = self.now();
         // While the HAL's own watchdog keeps (or may have kept) the reactors
-        // unpowered, a jam says nothing about this slot: an unpowered reactor
-        // holds the bus. Not a slot fault; if the pause is not entered yet,
+        // unpowered, a jam says nothing about this slot: without power the
+        // whole bus is dead. Not a slot fault; if the pause is not entered yet,
         // enter it so the normal re-initialisation follows.
         {
             let mut st = self.lock();
@@ -606,8 +606,9 @@ impl<B: Backend> Inner<B> {
         )
     }
 
-    /// `HalHealth::healthy`: no stuck executor and no sustained bus fault.
-    /// Returns the reason when unhealthy.
+    /// Whether to toggle the watchdog: no stuck executor, and no power cut in
+    /// progress (controlled power cycle or bus fault). Returns the reason if
+    /// not.
     pub fn gate(&self, now: MonoTime) -> Result<(), String> {
         if self.lock().powercycle_until.is_some_and(|u| now < u) {
             return Err(

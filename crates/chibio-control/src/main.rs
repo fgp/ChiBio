@@ -28,9 +28,9 @@ use chibio_rpc::client::{HalClient, SupervisorClient};
 use chibio_rpc::runtime::RpcRuntime;
 use clap::Parser;
 
-/// How long a clean shutdown may take before the process leaves anyway.
 /// Deadline of the reactor's polls of the HAL (`info`, `health`).
 const HAL_POLL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long a clean shutdown may take before the process leaves anyway.
 /// Must stay below the supervisor's `stop_grace` (30 s), which sends SIGKILL.
 const SHUTDOWN_BOUND: std::time::Duration = std::time::Duration::from_secs(25);
 /// How long the hurried exit waits for the leases to be released.

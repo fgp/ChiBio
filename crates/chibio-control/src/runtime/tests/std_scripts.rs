@@ -1,7 +1,7 @@
 //! Tests of the standard script library `scripts/std/`:
 //!
-//! 1. **Characterisation**: the pure functions of the scripts
-//!    (`thermostat_step`, `regulate_od`, `zigzag_step`) are called through
+//! 1. **Characterisation**: the control laws of the scripts (the
+//!    thermostat's handler, `regulate_od`, `zigzag_step`) are called through
 //!    the runtime's engine and compared with the legacy vectors in
 //!    `tests/fixtures/vectors/*.json`.
 //! 2. **Unit checks** of the custom programs' pure functions and loading of

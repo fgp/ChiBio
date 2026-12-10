@@ -19,7 +19,7 @@
 //! # Budgets and stopping
 //! Rhai's own operation limit counts per call; we need "per stretch between
 //! runtime calls", so the progress callback does the accounting itself:
-//! the *blocking* runtime calls (`sleep`, `measure_*`, `read_temperatures`)
+//! the *blocking* runtime calls (`measure_*`, `read_temperatures`)
 //! reset the operation count. The callback also checks
 //! the stop flag on every operation. Stops, deadlines and budget overruns are
 //! `ErrorTerminated`, which `try`/`catch` in a script cannot swallow.
@@ -163,7 +163,7 @@ pub(crate) struct ScriptCtx {
     pub state: Mutex<StateStore>,
     /// Set to stop the script; with `stop_sig` raised.
     pub stop: AtomicBool,
-    /// Interrupts `sleep` (raised on stop; never cleared).
+    /// Interrupts blocking waits (raised on stop).
     pub stop_sig: Signal,
     /// Wakes the idle thread (stop, resume, new timers, time shift).
     pub wake: Signal,
@@ -266,7 +266,7 @@ impl ScriptCtx {
     }
 
     /// Requests a stop: every runtime call and the progress callback fail
-    /// from now on; `sleep` returns at once.
+    /// from now on; blocking waits return at once.
     pub fn request_stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
         self.stop_sig.raise();

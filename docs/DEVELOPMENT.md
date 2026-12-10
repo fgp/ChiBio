@@ -27,24 +27,28 @@ crates/
                         `chibio-hal-client`, `chibio-hal-diag`             (lib + bins)
   chibio-sim/           simulator backend with fault injection             (lib)
   chibio-store-read/    read-only access to experiment databases (records,
-                        samples, history, checkpoints); used by the
-                        export and by chibio-web                           (lib)
+                        samples, history, checkpoints); used by
+                        chibio-control                                     (lib)
   chibio-control/       the reactor process: variable store, adapters,
                         Rhai runtime, storage; bin `chibio-reactor`        (lib + bin)
   chibio-supervisor/    bin `chibio-supervisor`: the main process          (bin)
   chibio-web/           bin `chibio-web`: web service, serves `web/`       (lib + bin)
   chibioctl/            bin `chibioctl`: command line, `script test`       (bin)
+  chibio-testkit/       tests only: scenarios, fault injection, invariant
+                        checks, device fault campaign                      (lib + bins)
 scripts/std/            the standard Rhai scripts (thermostat, od_calibration,
                         cycle, light, custom programs)
 web/                    browser app (index.html, app/, vendor/), embedded
                         into chibio-web at build time
-deploy/                 build.sh, deploy.sh, device-test.sh, env.sh;
+deploy/                 build.sh, deploy.sh, device-test.sh, fault-campaign.sh, env.sh;
                         systemd units chibio-control.service, chibio-web.service
+scripts/ci/             smoke test on the simulator, run by CI (.github/workflows/ci.yml)
 tools/legacy_harness/   exports golden I2C traces and vectors from legacy app.py
 tools/validation/       scripts for on-device measurements
 tests/fixtures/         legacy golden I2C traces and characterisation vectors
 docs/                   design, hal, controlscripts, usermanual, openissues,
-                        todos, looseends, legacy-architecture, measurements/
+                        todos, looseends, legacy-architecture, FAULT-TEST-PLAN,
+                        debugging/, measurements/, research/
 app.py, cb.sh, setup.sh legacy code (untouched until cutover)
 ```
 
@@ -89,7 +93,7 @@ functions' panics must be catchable).
 ```sh
 deploy/deploy.sh                       # build, then copy to chibio:/root/chibio/dev/<branch>/bin/
 deploy/deploy.sh --no-build
-deploy/deploy.sh --dest /root/chibio/bin   # production location (production location)
+deploy/deploy.sh --dest /root/chibio/bin   # the location the systemd units use
 ```
 Environment overrides: `CHIBIO_HOST` (default `chibio`), `CHIBIO_DEVICE_DIR`
 (default `/root/chibio/dev/<current branch>`). The script refuses
@@ -122,7 +126,7 @@ kernel's I2C driver (docs/hal.md 7.6) while another program has the bus open:
   test out, add `--exact hw_driver_reload`. It also fails if the driver does
   not crash any more; then it has served its purpose.
 
-Heating tests: see CLAUDE.md.
+Heating tests: see the `deploy-and-run-on-device` skill.
 
 ### The device fault campaign (docs/FAULT-TEST-PLAN.md §6.3)
 
@@ -290,7 +294,6 @@ chibioctl hal reset-fault <dev> | reset-heater-lock <dev>
 chibioctl sim inoculate <dev> <od> | sim snapshot <dev>                  # simulator HAL only
 chibioctl fault inject <bus|M0|device:ID> <kind...> [--start-after D] [--duration D] [--burst ON/OFF] [--probability P] [--count N]
 chibioctl fault inject --json-spec '<FaultSpec JSON>' | fault clear [id] | fault list   # simulator HAL only
-chibioctl sim inoculate <dev> <od>
 chibioctl script test <file.rhai> --sim 30m [--lib std/light.rhai] [--init VAR=VALUE] [--temp 25]
 ```
 `experiment` can be abbreviated `exp`. The complete command reference is in
@@ -300,7 +303,7 @@ enforces the CLAUDE.md test limits itself: no direct heater, pump or UV
 writes; stirrer/LED/laser ≤ 0.5; temperature set-points ≤ 35 °C; activating a script needs
 its temperature set-point ≤ 35 (set it first with `reactor set`). `--no-test-limits` lifts them. `script test` runs the whole reactor
 runtime on an in-process simulator and virtual clock (hours in seconds) and
-exits 1 if a run failed or a script logged errors. At present a script that
+exits 1 if a run failed. At present a script that
 needs `cycle` cannot be tested this way, and `--with-std` does not work
 (`cycle` needs `od_calibration`, and every attached script is activated at
 once): see [openissues.md](openissues.md), "`chibioctl script test
@@ -378,4 +381,4 @@ several parallel agents". In short:
   [design.md](design.md), [hal.md](hal.md) and
   [controlscripts.md](controlscripts.md)) need the user's sign-off:
   describe them in your report instead of making them silently.
-* `legacy` holds the legacy code that still runs on the device; don't change it.
+* `legacy` holds the legacy code; don't change it.

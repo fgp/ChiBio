@@ -10,7 +10,7 @@
 //!   transitions (waiting → idle, running ⇄ paused, pending resume), asks the
 //!   [`ClockTrustSource`] and applies clock confirmations, flushes records
 //!   and writes rate-limited checkpoints.
-//! * [`sink::DataSink`] — time context, record stream, history, alerts.
+//! * [`sink::DataSink`] — time context, record stream, alerts.
 //!   Script threads write into it through [`sink::RunRecorder`] without ever
 //!   waiting for disk I/O.
 //! * `control.rs` — `impl ReactorControl for Coordinator`.
@@ -171,7 +171,7 @@ const WEDGE_COMMIT_WAIT: Duration = Duration::from_secs(10);
 /// How often the readable name is re-read from the experiment database.
 const NAME_REFRESH: Duration = Duration::from_secs(30);
 
-/// Records read per query when a run is reopened (history and tail rebuild).
+/// Records read per query when a run is reopened (tail rebuild).
 const REPLAY_PAGE: usize = 5000;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -230,7 +230,7 @@ struct Base {
 /// experiment).
 struct Run {
     /// The run configuration (scripts): `None` until the
-    /// first start.
+    /// reactor has joined.
     config: Option<DbRunConfig>,
     /// `config` is not committed yet (it goes into the first start's commit).
     config_pending: bool,
@@ -1057,7 +1057,7 @@ impl Inner {
     }
 
     /// Opens an existing run: loads the snapshotted scripts and restores
-    /// calibration from the checkpoint, rebuilds history, tail and
+    /// calibration from the checkpoint, rebuilds the tail and
     /// corrections from the records, and attaches the writer.
     fn open_existing(
         &self,

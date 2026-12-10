@@ -425,7 +425,7 @@ listed in [looseends.md](looseends.md), "Control deviations from legacy".
 * For each owner the runtime holds a HAL lease on its resources and renews
   it, together with the heater and UV time-to-live and the pump repeats,
   only while the script is healthy (section 7). The outputs of a script
-  that hangs or fails therefore go off by themselves
+  that hangs, or whose process dies, therefore go off by themselves
   ([hal.md](hal.md), "Leases and TTLs").
 
 ### 4.4 Sensors, calibration, device information
@@ -1280,15 +1280,14 @@ inactive.
 |---|---|
 | The on/off switch (`Thermostat.ON`) is the activation; a deactivated script's heater goes to 0 | script system; replaces the legacy thread hand-over |
 | The MPC pumping factor is `pump1.rate` instead of `Pump1.target × Pump1.ON × OD.ON` | the same value: the rate is 0 when the regulation is off |
-| Without a usable IR reading (no answer, or a glitch the HAL replaced by the previous value) the duty is the integral alone, lowered by 0.02 per run (0 within 50 runs, 25 min); no P, no MPC. Logged at the first such run and when the duty reaches 0 | legacy regulated on the stale value and exited the whole program after 10 bus errors; here faults are handled by the HAL and the controller degrades in the safe direction |
+| Without a usable IR reading (no answer, a glitch the HAL replaced by the previous value, or a failed `read_temperatures()`) the duty is the integral alone, lowered by 0.02 per run (0 within 50 runs, 25 min); no P, no MPC. Logged at the first such run and when the duty reaches 0 | legacy regulated on the stale value and exited the whole program after 10 bus errors; here faults are handled by the HAL and the controller degrades in the safe direction |
 | `thermalized` and its filter | new; `od_calibration` waits for it |
 | The period is a constant; the duty is the only output | the HAL derives the heater's on/off from the duty |
 
 The legacy gains are kept. They are slow by design: from a cold start to
 35 °C the temperature is within 0.5 °C after 6 to 7 minutes on the device
 and `thermalized` after about 15 to 19 minutes
-([looseends.md](looseends.md), "Thermostat convergence with the legacy
-gains").
+([measurements/thermostat-convergence-2026-12-10.md](measurements/thermostat-convergence-2026-12-10.md)).
 
 ### 10.3 `od_calibration`
 

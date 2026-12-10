@@ -294,9 +294,8 @@ impl<B: Backend> Reactor for ReactorHandle<B> {
             let paused = st.paused;
             let d = st.device_mut(&id)?;
             if d.is_ready() && !paused && d.live_lease(lease, now).is_ok() {
-                // The interlock may have tripped during the unlocked write
-                // (e.g. the stale-reading rule): then the heater write must
-                // not be recorded; safing it makes the next pass write 0.
+                // The interlock may have tripped during the unlocked write:
+                // then the heater write must not be recorded; safing it makes the next pass write 0.
                 let mut heat_blocked = None;
                 let mut spinning = false;
                 for mut p in plan.into_iter().take(applied) {
@@ -918,8 +917,8 @@ impl<B: Backend> Inner<B> {
                     self.wake.raise();
                 }
             }
-            // A failed interlock read is handled by the stale rule; it does
-            // not count towards the failure counter (and is no success).
+            // A failed interlock read does not count towards the failure
+            // counter (and is no success).
             match read_err {
                 Some(e) => Err(HalError::Bus {
                     message: format!("interlock IR read failed: {e}"),

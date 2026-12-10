@@ -43,8 +43,8 @@ maximum for the option (docs/todos.md, "Chemostat option: a maximum, or a diluti
 
 ### C2–C4 keep the UV on while the cycle is off
 `c2`, `c3` and `c4` set `uv.level` on `cycle.measured` and hold it
-(`scripts/std/custom/c2.rhai:46-54`). If `cycle` is switched off or fails,
-no event comes, the script stays healthy, the adapters keep refreshing the
+(`scripts/std/custom/c2.rhai:46-54`). If `cycle` is switched off or its
+measurements fail, no event comes, the script stays healthy, the adapters keep refreshing the
 UV TTL, and the UV stays at its last level without end. `light` has a
 60 s limit for the same situation; these have none. Legacy ran the custom
 program inside the experiment loop, so its UV level also stayed when the
@@ -66,19 +66,9 @@ value. (UI backend spec review, minor 4, 2026-12-09.)
 `handle_sample` clears it (`scripts/std/od_calibration.rhai:221-256`). If
 `handle_sample` fails outside its `try` (its effects are then discarded
 and the one-shot is consumed), `busy` stays true and the stirrer at 0 for
-good: the ticks return early and succeed, which resets the failure
-counter. The cycle bounds the same situation with `MEASURE_MAX_S`. No such
+good: the ticks return early and succeed. The cycle bounds the same situation with `MEASURE_MAX_S`. No such
 failure is known today.
 (UI backend review, minor 10, 2026-12-10; re-checked 2026-12-10.)
-
-### A failed FP measurement leaves the cycle's FP exports mixed
-`measure_fp_k` writes `cycle.fpN_*` as it goes
-(`scripts/std/cycle.rhai:347-355`); when a later measurement of the same
-run fails, the `catch` in `handle_settled` returns normally
-(`cycle.rhai:491-501`), so the exports written so far are applied:
-`cycle.fpN_*` can then be from two different cycles, and the OD of that
-cycle is discarded. (Events review, minor 13, 2026-12-09; re-checked
-2026-12-10.)
 
 ### Script warnings do not reach the UI
 `log_warn` / `log_error` write a `script_log` record only
@@ -205,8 +195,7 @@ long. Liveness is decided by `ping`, so nothing is killed.
 supervisor's `stop_grace` of 30 s (`crates/chibio-supervisor/src/
 main.rs:181`). When the clean shutdown runs into the 25 s bound, the lease
 release that follows can be cut off by SIGKILL; the outputs then go off by
-lease expiry (<= 30 s) instead of at once. Also the doc comment "How long a
-clean shutdown may take" sits on `HAL_POLL_DEADLINE` (`main.rs:31-33`).
+lease expiry (<= 30 s) instead of at once.
 (Concurrency fix review M3, re-checked, 2026-12-09.)
 
 ### Join time of a long run is unknown, and the socket is bound after it
@@ -331,7 +320,7 @@ error naming the quarantine instead.
 (Concurrency fix review, nice to have for C16, 2026-12-09.)
 
 ### Thermal interlock: loose details
-* `overtemp_reads` has no upper limit (`crates/chibio-api/src/safety.rs:288`
+* `overtemp_reads` has no upper limit (`crates/chibio-api/src/safety.rs:211`
   checks only `>= 1`); a large value in `hal.toml` disables the trip.
 * The internal-thermometer fault rule runs only when a client calls
   `read_temperatures` (`crates/chibio-hal-core/src/ops.rs:656-660`), not on
@@ -339,8 +328,6 @@ error naming the quarantine instead.
 * `high_reads` also counts while the heater is off and has no age
   (`crates/chibio-hal-core/src/interlock.rs:80-93`), so one high read after
   heating starts can trip. Conservative; the pre-heat check relies on it.
-* Comments still name the removed stale-reading rule
-  (`crates/chibio-hal-core/src/lib.rs:17`, `ops.rs:297-299, 915`).
 (Events review, minors 14 and 16, 2026-12-09; re-checked 2026-12-10.)
 
 ### A watchdog pin that cannot be driven is not reported
@@ -379,15 +366,15 @@ full-stack test (`crates/chibio-supervisor/tests/full_stack.rs`,
 docs/measurements/validation-2026-12-09.md, "Kill and adoption on the
 device". (On-device validation, 2026-12-09.)
 
-### M0's IR sensor is noisy
-±1 °C single-reading jumps during the ramp and ≈ 0.6 °C spikes at steady
+### One reactor's IR sensor is noisy
+The reactor that was in slot M0 in the thermostat convergence test: ±1 °C single-reading jumps during the ramp and ≈ 0.6 °C spikes at steady
 state. The HAL's only IR glitch rule is the legacy one, a raw value above
 100 °C (`crates/chibio-hal-core/src/interlock.rs:56-63`), so these are
 passed on as good readings by design. `thermostat.thermalized` is now
 judged on an IIR-smoothed temperature (τ = 120 s,
 `scripts/std/thermostat.rhai:47, 129-136`); the control loop itself still
 uses the single reading (duty jitter ≈ 0.04). Open: is it the sensor
-hardware of M0, and should the regulation use the smoothed value too (a
+hardware of that reactor, and should the regulation use the smoothed value too (a
 change against legacy).
 (Thermostat convergence test, 2026-12-10; code re-checked 2026-12-10.)
 
@@ -448,9 +435,9 @@ mutex across the database write. Found by reading. (Documentation clean-up,
 epoch changes; the charts stay empty. (Post-merge review, 2026-12-10.)
 
 ### Web UI: overview shows defaults as measurements
-`web/app/pages/overview.js:35-49`: exports are never null (default 0), so
-"No measurements yet" cannot appear, and OD 0.000 / growth rate 0.000 show
-before the first cycle and while zigzag is off. Use
+`web/app/pages/overview.js:35-49`: exports are never null, so "No
+measurements yet" cannot appear, and the defaults of OD (0.000) and growth
+rate (2.000) show before the first cycle and while zigzag is off. Use
 `vars[name].updated == null`. (Post-merge review, 2026-12-10.)
 
 ### Web UI: some settings cannot be set anywhere
@@ -543,18 +530,11 @@ gain should be about 65–75 °C per unit duty, with a matching time constant.
 its bus stays `Degraded` for 5 s where the real backend uses 60 s
 (`BusConfig::degraded_for`). (Documentation clean-up, 2026-12-10.)
 
-### Load-dependent test hangs
-Under heavy host load (load ≈ 18), hal-core's `completions` test
-`wait_events_times_out_empty` hung for over 20 minutes; `faults_scan` and
+### Load-dependent test failures
+Under heavy host load (load ≈ 18), hal-core's `faults_scan` and
 `jam_escalation…` failed on timing assertions. They pass when run alone.
-Could not be re-measured. By reading, the hang is a race in the test, not
-in the HAL: the test thread advances the virtual clock by 1.5 s + 0.6 s
-after a real sleep of 100 ms
-(`crates/chibio-hal-core/tests/completions.rs:454-465`); if the spawned
-thread calls `wait_events` only after that, its 2 s deadline starts at
-virtual 2.1 s, nobody advances the clock again and `join` blocks for ever.
-The two timing failures were not analysed.
-(Existing entry; analysis 2026-12-10.)
+Not analysed.
+(Existing entry, 2026-12-10.)
 
 ## Other
 

@@ -9,7 +9,7 @@ and to be easy for users to extend.
 
 > **Status:** under active development; not yet installed on production
 > devices. The original (legacy) Python software, which is what runs on
-> Chi.Bio devices today, will be available on the `legacy` branch.
+> Chi.Bio devices today, is available on the `legacy` branch.
 
 ## What it does
 

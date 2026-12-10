@@ -186,8 +186,8 @@ its last run failed, with the calibration status next to `od_calibration`) and t
 two alerts. Clicking a card opens the reactor; a reactor that is not in the
 experiment opens its Setup tab and says "Not in the experiment".
 
-Note: OD and growth rate show 0.000 until the cycle has produced its first
-value (see Troubleshooting).
+Note: until the cycle has produced its first values, OD and growth rate show
+their defaults (0.000 and 2.000; see Troubleshooting).
 
 If no reactor is found the Overview says so and offers **System -> Rescan**
 (section 2.9).
@@ -217,9 +217,9 @@ Open the reactor's tab, then **Setup**.
   (Light, the custom programs C1 to C6, and any scripts you added, section
   4). A script that does not load shows its error and cannot be selected.
 * The backend checks the selection as you tick: errors (for example a
-  script that needs another script that is not selected, or two scripts that
-  would drive the same output) block the button; warnings are shown but do
-  not block.
+  script that needs another script that is not selected) block the button;
+  warnings (for example two scripts that drive the same output: only one of
+  them can be on at a time) are shown but do not block.
 * **Add to experiment** asks for confirmation. This is done once per
   experiment and the set of scripts cannot be changed afterwards. All
   controllers start switched off, and the page moves on to the Controllers
@@ -313,7 +313,8 @@ The Dashboard tab (the default) shows:
   experiment time;
 * range buttons **Last hour**, **Last 6 h**, **Last 24 h**, **Whole run**
   (times are experiment time, hours from the start). Drag across a chart to
-  zoom in; **Reset zoom** goes back and the view follows "now" again;
+  zoom in; the view then stays where it is until **Reset zoom**, which goes
+  back and follows "now" again;
 * charts: *Optical density* (with target), *Growth rate*, *Temperatures*
   (with target), *Heater* (duty) and *Pumps*. A chart appears once its
   values have been recorded.
@@ -466,13 +467,13 @@ Values are parsed as `true`/`false`, integer, number or text.
 
 | Command | Does | Example |
 |---|---|---|
-| `status` | Run state, whether joined, experiment time, last checkpoint, heater lock, scripts with failures and last error, alerts | `chibioctl reactor M0 status` |
+| `status` | Run state, whether joined, experiment time, last checkpoint, heater lock, scripts with state and last error, alerts | `chibioctl reactor M0 status` |
 | `vars [--all] [--prefix P]` | Variables with value, unit, kind and owner | `chibioctl reactor M0 vars --prefix cycle` |
 | `join [--std] [--script NAME=lib:PATH] [--script NAME=FILE] [--config FILE]` | Add the reactor to the experiment. Without options: the standard set (thermostat, od_calibration, cycle). `lib:PATH` takes a script from the library, `FILE` a file | `chibioctl reactor M0 join --std` |
 | `set NAME VALUE` | Write an option or a controller's writable value | `chibioctl reactor M0 set cycle.od_target 0.6` |
 | `activate SCRIPT` / `deactivate SCRIPT` | Switch a controller on or off | `chibioctl reactor M0 activate thermostat` |
 | `all-off` | Switch every controller off | `chibioctl reactor M0 all-off` |
-| `measure temps` / `measure od [N]` | One measurement (N laser readings, 1 to 10) | `chibioctl reactor M0 measure od` |
+| `measure temps` / `measure od [N]` | One measurement (N laser readings, 1 to 16) | `chibioctl reactor M0 measure od` |
 | `history --names VAR ...` | Like `experiment history`, for the live run | `chibioctl reactor M0 history --names cycle.od --from 3600` |
 | `records [--tail] [--follow] [--limit N] [--kind K] [--event E] [--source S]` | The reactor's data stream: samples and events (`--follow` keeps polling) | `chibioctl reactor M0 records --tail --follow` |
 | `updates [--after SEQ] [--names VAR]` | Live variable updates after a sequence number | `chibioctl reactor M0 updates --names cycle.od` |
@@ -646,7 +647,7 @@ Measured values: OD, Growth rate, the fluorescence values (base, emission 1
 and 2 per FP), and the cycle number. The OD, OD target, pump rates, growth
 rate and fluorescence values are recorded each cycle.
 
-Legacy behaviour that is kept on purpose: pump 1 stays off for the first 3
+Legacy behaviour that is kept on purpose: pump 1 stays off for the first two
 cycles; every fifth cycle flushes pump 2; and after cycle 15 a cycle stops
 both pumps if pump 1 has not run in the last ten cycles.
 
@@ -830,8 +831,9 @@ itself off.
 
 **Outputs go off when a controller stops.** Switching a controller off
 (its switch, **All off**, ending the experiment) puts the outputs it owned
-in their safe state. A controller that fails is stopped the same way.
-Outputs set by hand go safe about 10 seconds after the browser page that
+in their safe state. A controller whose run fails stays on and keeps its
+outputs (section 2.7); if its program hangs or dies, they go off by
+themselves. Outputs set by hand go safe about 10 seconds after the browser page that
 set them closes (section 2.9).
 
 **Stirring and pumps.** The stirrer always starts with a short spin-up burst
@@ -857,11 +859,13 @@ controllers are paused with their state kept, and its outputs go safe by
 themselves. Plug it back in, into any slot, and the reactor resumes. Press
 **Rescan slots** to find it at once, otherwise the next automatic scan does
 (within a minute). A `faulted` device (for example after a bus error or
-moisture on the reactor's connector) is unusable until the fault is cleared:
-press **Reset fault** on the System page (or `chibioctl hal reset-fault
-DEV`) once the cause is fixed. If a reactor jams the bus while its heater is
-on, the HAL switches the heater off at once and, if that does not work,
-briefly power-cycles all reactors; experiments continue afterwards.
+moisture on the reactor's connector) is unusable until the cause is fixed;
+the next automatic scan then brings it back. To try at once, press **Reset
+fault** on the System page (or `chibioctl hal reset-fault DEV`). If a reactor
+jams the bus while its heater is on, the HAL switches the heater off at once
+and, if that does not work, briefly power-cycles all reactors. If the bus as
+a whole stops working, the HAL power-cycles all reactors until it works
+again. Experiments continue afterwards.
 Details: [hal.md](hal.md), "Faults and recovery".
 
 ## 8. System setup notes
@@ -918,10 +922,10 @@ updated only between experiments.
 | "Supervisor unreachable" | The control stack is down or restarting: `systemctl status chibio-control`; wait a minute. Running experiments resume by themselves. |
 | "HAL down" / "HAL unhealthy" | See the HAL card on the System page (bus state, watchdog). A HAL that does not come back needs `systemctl restart chibio-control`. |
 | "No reactors found" | Plug a reactor in and press **Rescan slots** (System page, up to 35 s). Check the slot table: "unidentified" means the board's ID cannot be read. |
-| Reactor `faulted` | Fix the cause (moisture, connector), then **Reset fault**. |
+| Reactor `faulted` | Fix the cause (moisture, connector). It comes back by itself within a minute (after repeated jams up to five); **Reset fault** tries at once. |
 | Reactor `absent` / `paused` | It is unplugged or lost power. Reconnect; it resumes by itself. |
 | "Not in the experiment" | The reactor has not been added: Setup tab. |
-| Cannot add a reactor / validation error | Read the red messages on the Setup tab: a script that does not load, missing dependency (for example Light needs the cycle) or two scripts driving the same output. |
+| Cannot add a reactor / validation error | Read the red messages on the Setup tab: a script that does not load, or a missing dependency (for example Light needs the cycle). |
 | Cycle will not switch on: "OD not calibrated" | Calibrate first (section 2.6). |
 | Calibration stays at "waiting temperature" | The thermostat is off, or the temperature has not settled. Switch the thermostat on. Cancel with **Cancel the calibration**. |
 | A controller shows "the last run failed" | Read the message in the banner (and the alerts). The controller keeps running and tries again at its next event; fix the cause, or switch it off. |
@@ -934,8 +938,8 @@ updated only between experiments.
 
 Known limitations (the full list is in [openissues.md](openissues.md)):
 
-* The Overview shows OD 0.000 and growth rate 0.000 before the first cycle
-  value, and while zigzag is off.
+* The Overview shows defaults (OD 0.000, growth rate 2.000) before the first
+  cycle value; the growth rate means something only with zigzag on.
 * `chibioctl --json reactor DEV vars --prefix` ignores the prefix, and
   `chibioctl reactors` shows a reactor as joined for a few seconds after the
   experiment ended.

@@ -356,8 +356,8 @@ pub struct Temperatures {
 /// * `bands`: 1–11 distinct bands. More than 6 are measured in consecutive
 ///   shots of up to 6, in the given order, under the same illumination.
 /// * `gain`: 0–10 (AS7341 `AGAIN`: 0.5×, 1×, 2×, … 512×).
-/// * `steps`: 0–255 integration steps of 2.78 ms (`ASTEP` fixed by the
-///   driver); one shot takes about `(steps + 1) × 2.78 ms + 200 ms`.
+/// * `steps`: 0–255 integration steps of 2.8 ms (`ASTEP` fixed by the
+///   driver); one shot takes about `(steps + 1) × 2.8 ms + 200 ms`.
 /// * `illumination`: distinct outputs with [`Output::is_illumination`] (LEDs,
 ///   laser), levels in `[0, 1]`.
 ///
@@ -425,8 +425,8 @@ pub enum BusState {
     Ok,
     /// Recent multiplexer failures or resets; still working.
     Degraded,
-    /// Unrecoverable for longer than `bus_fault_after` (10 s): the watchdog
-    /// is no longer kicked (global, deliberate).
+    /// Unusable for longer than `bus_fault_after` (10 s): the power of all
+    /// reactors is cycled until the bus works again.
     Fault,
 }
 
@@ -502,8 +502,9 @@ pub struct HalHealth {
     pub uptime: Duration,
     /// The active safety configuration.
     pub safety: SafetyConfig,
-    /// Overall: all executors progressing and the bus not in `Fault`. This is
-    /// exactly the watchdog gate.
+    /// Overall: all executors progressing, the bus not in `Fault` and no
+    /// controlled power cycle. The watchdog toggles while healthy, and during
+    /// a bus fault whenever the power is on to try again.
     pub healthy: bool,
     pub bus: BusHealth,
     pub watchdog: WatchdogStatus,
@@ -540,7 +541,7 @@ impl Default for WatchdogConfig {
     }
 }
 
-/// Configuration of the HAL process (`hal.toml`). Every field has a default;
+/// Configuration of the HAL process (`hal.toml`). Every field has a default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct HalConfig {
@@ -790,7 +791,7 @@ pub trait Reactor: Send + Sync {
     fn read_temperatures(&self) -> HalResult<Temperatures>;
 
     /// Atomic spectrometer measurement with optional illumination; see
-    /// [`SpectrumRequest`]. Takes `shots × ((steps+1) × 2.78 ms + 0.2 s)`,
+    /// [`SpectrumRequest`]. Takes `shots × ((steps+1) × 2.8 ms + 0.2 s)`,
     /// ≤ ≈ 2 s. A failed shot is retried once with a chip reset (legacy);
     /// after that it fails with `Bus` — no fake "unity" values.
     fn measure_spectrum(&self, req: &SpectrumRequest) -> HalResult<Spectrum>;
@@ -825,9 +826,9 @@ pub trait HalAdmin: Send + Sync {
 
     /// Re-probes `slot` now ("re-probe now", docs/hal.md, "Scan"): runs the
     /// scan steps for that slot even if it is quarantined (bus jam) and its
-    /// back-off has not elapsed, or it was set to manual re-admission only.
-    /// A successful probe re-initialises the reactor there (`boot_epoch` + 1,
-    /// all outputs off). Returns the slot's new status. Fails with
+    /// back-off has not elapsed. A successful probe re-initialises the reactor
+    /// there (`boot_epoch` + 1, all outputs off) unless it was already Ready
+    /// in this slot. Returns the slot's new status. Fails with
     /// `InvalidArgument` for a slot the backend does not serve.
     fn reprobe_slot(&self, slot: Slot) -> HalResult<SlotStatus>;
 

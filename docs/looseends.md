@@ -9,25 +9,13 @@ planned enhancement ([todos.md](todos.md)).
 
 ## Control behaviour
 
-### Thermostat convergence with the legacy gains
-Measured on the device (docs/measurements/thermostat-convergence-2026-12-10.md,
-M0 and M2, cold start to 35 °C, stirring 0.5): IR ≥ 34.5 °C after 6–7 min,
-`thermalized` after 14.5 min (M2) and 18.5 min (M0), no oscillation, overshoot
-≈ 0.1–0.2 °C, steady duty ≈ 0.13. The legacy PI gains (P 0.25, I 0.0005/s)
-are close to a standard SIMC tuning for the fitted plant (≈ 70 °C per unit
-duty, τ ≈ 2300 s, effective delay ≈ 30 s); the tightest reasonable tuning
-would save about 2.5 min at twice the duty noise. Gains kept (user,
-2026-12-10). The simulator is slower (see docs/openissues.md).
-
 ### Control deviations from legacy
 From the comparison of `app.py` on `legacy` with `scripts/std/*.rhai`, the
 adapters and the HAL (post-merge review, 2026-12-10). Each entry is a
 difference in control output or records that has no documented reason;
 nothing was changed. The deviations with a documented, accepted reason are
-in docs/controlscripts.md, "The standard scripts". Three more were found
-and are handled elsewhere: pump 1's restart grid (docs/todos.md, "Review
-chemostat mode"), and the zigzag start target and the growth-rate start
-value, which now follow legacy (5.0 and 2.0).
+in docs/controlscripts.md, "The standard scripts". Pump 1's restart grid is
+in docs/todos.md, "Review chemostat mode".
 
 **A level change on a running stirrer skips the spin-up.**
 * Legacy: `SetOutputTarget` on a running output switches it off and on
@@ -135,48 +123,6 @@ goals and should be removed where they remain (a handler over its deadline is te
 stays active).
 (Timing review section 2.6, 2026-12-09.)
 
-### Limitations accepted by decision
-* **A change of the active set is not checkpointed at once.** Switching a
-  script on or off marks the checkpoint dirty; it is written with the next
-  commit (at most 60 s later) and is durable on flash after the next WAL
-  checkpoint (at most 15 min; `crates/chibio-control/src/storage/mod.rs`,
-  `StorageConfig`). If the reactor process crashes in the first window, or
-  power fails in the second, the run resumes with the previous active set:
-  a controller the user had switched off comes back on. An immediate,
-  durable checkpoint at every change was proposed and rejected by the user
-  (flash writes).
-* **`od_calibration` cannot tell whether the thermostat is on.** It waits
-  for `thermostat.thermalized`, which is false while the thermostat is
-  inactive, and it has no timeout: with the thermostat off the calibration
-  waits until the user cancels it (`scripts/std/od_calibration.rhai:7-9`).
-  A `wait_temperature` option or an `is_active("<script>")` native was
-  proposed and rejected.
-* **No dose validation.** A pump-out that does not fit the 60 s cycle
-  delays the next cycle; settings are not refused (but see
-  docs/openissues.md for `chemostat_p1` near 1).
-* **Events are named events only.** Runtime events (`runtime.resumed`,
-  `<script>.failed`) and variable-change events were considered and are
-  not planned; events carry no data, and there is no `cancel_event`.
-  Timed actions produce no completion records; an early end is a warning
-  in the script's log.
-(Events review, Part B, and events design decisions, 2026-12-09.)
-
-### Rhai facts the scripts rely on
-* Reserved words (`go`, `match`, `case`, `new`, `var`, …) can be variable
-  and map-key names but not function or handler names; map keys `switch`,
-  `if` … must be quoted; `export` and `default` are freed by the runtime's
-  tokenizer.
-* In debug builds the expression-depth limit is 32 (16 inside functions):
-  keep handlers shallow.
-* A field declared with an int default accepts floats only if integral;
-  `()` is allowed inside arrays and maps but not as a field value.
-* Device-variable writes are not transactional: a failed run's writes stay,
-  while its `persist`/`state` changes and its `after` one-shots are dropped.
-* A handler's run history (`ev.dt`, `ev.first`) is persisted only while it
-  has a pending timer.
-Carry these into docs/controlscripts.md if they are not there. (Scripting
-guide §10–11, 2026-12-09.)
-
 ## Timing and concurrency
 
 ### Why the timing constants are what they are (and which to leave alone)
@@ -187,7 +133,7 @@ the ones that exist today:
 |---|---|---|---|
 | Watchdog toggle | 50 ms high / 150 ms low | hardware, legacy; reactors drop out 1.5-1.9 s after the last toggle; measured period <= 221 ms under load (factor ~7) | all reactors lose power |
 | `boot_wait` | 2 s | legacy | none |
-| Heater / UV TTL | max 120 s (test 30 s); adapter uses min(max, 30 s), refreshed at every renewal (10 s) | generous against a thermal scale of minutes; expires only after three missed refreshes | off until the next refresh |
+| Heater / UV TTL | max 120 s; adapter uses min(max, 30 s), refreshed at every renewal (10 s) | generous against a thermal scale of minutes; expires only after three missed refreshes | off until the next refresh |
 | Lease | 30 s, renewed every 10 s, retry 2 s | arbitrary, sensible: about five attempts before expiry | outputs of that owner off, stirrer spins up again |
 | `max_pump_run` | 300 s | loose: about one vessel volume at ~4 ml/min | none (a cap) |
 | Interlock read | every 2 s while heating | far tighter than the physics, cheap | delays the over-temperature check only |
@@ -403,11 +349,8 @@ knowing without reading it:
   then stay flat;
 * 6.7 h soak on two reactors: no bus error, no multiplexer reset, 4.99
   watchdog pulses per second;
-* with a 35 °C target, single IR readings reached 35.69 °C during
-  settling: within 0.3 °C of the test profile's 36 °C cut-off (which needs
-  three readings in a row). A 35 °C target in the test profile has little
-  margin, more so with a noisy IR sensor (docs/openissues.md);
-* all runs used the test safety profile and had pumping off.
+* with a 35 °C target, single IR readings reached 35.69 °C during settling;
+* all runs had pumping off.
 (On-device validation, 2026-12-09.)
 
 ### Clock: details not covered elsewhere
@@ -448,9 +391,9 @@ knowing without reading it:
   timing (50 ms high every ≈ 200 ms, 2 s wait at start) is reused; the
   design assumes that any HAL restart trips it. Measured jitter of our
   pulse: docs/measurements/validation-2026-12-09.md, "Watchdog timing".
-* **A handler interrupted by a crash runs again from the top on resume**
-  (its `persist`/`state` changes were not committed, its device writes
-  were). The standard scripts are written so that repeating a cycle is
+* **A handler interrupted by a crash may run again from the top on resume**:
+  its effects were not applied, but its measurements were taken, and a run
+  that finished after the last checkpoint is forgotten. The standard scripts are written so that repeating a cycle is
   harmless; custom scripts must be too.
 * **Records of the last flush interval are lost at a crash** (≤ 60 s), and
   their `seq` numbers are used again after the resume (seen in the device
@@ -458,27 +401,6 @@ knowing without reading it:
   checkpoint (up to 15 min: commits are not fsynced one by one); records
   and controller state stay consistent with each other.
 (Refactoring plan §10 D9 and §11, SQLite storage plan §16, 2026-12-09.)
-
-### Simplifications considered and not taken
-From the independent review of the whole code base; recorded so they are
-not proposed again without new facts.
-* **Reactors as threads inside the supervisor** instead of one process
-  each: would save about 1.2–1.5k lines (child handling, adoption,
-  per-reactor polling), but a wedged thread could then only be cured by
-  restarting all reactors, and the Rhai engines would share one address
-  space. Kept: decided, built and validated on the device (27 MB RSS in
-  total, 2.4 % CPU).
-* **Hand-rolled JSON-lines RPC on blocking sockets** instead of tarpc +
-  tokio under blocking code: about 700–900 lines and fewer threads, but
-  deadlines, cancellation and pipelining would have to be re-made. Not
-  now; revisit only if the async/blocking bridge causes trouble.
-* **Dropping the synchronous `ReactorControl` / `ControlService` traits**
-  in favour of the generated clients: the tests use them for fakes. Kept.
-* **"Refuse to run until the clock is confirmed"** instead of provisional
-  timestamps and corrections (about 400 lines): would lose the unattended
-  resume after a power cut without network, a real case on a board without
-  a battery-backed clock. Kept.
-(Independent review §2, 2026-12-09.)
 
 ### Hardware dependency: the multiplexer reset line
 Clearing a jammed slot needs the multiplexer's RESET on P8_15 (`gpio47`,

@@ -24,7 +24,7 @@
 //     duty is written to `heater.duty` only (the HAL derives the heater's
 //     on/off flag).
 //   * The legacy gains are slow: from a cold start (25 C) the simulator's
-//     vial is within 0.5 C of the default 35 C target after about 20 min.
+//     vial is within 0.5 C of a 35 C target after about 20 min.
 //
 // The legacy vectors tests/fixtures/vectors/thermostat.json are replayed
 // through the handler (crates/chibio-control/src/runtime/tests/std_scripts.rs).

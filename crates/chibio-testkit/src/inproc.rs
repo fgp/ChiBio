@@ -135,7 +135,7 @@ impl InProcRig {
     /// As [`InProcRig::new`]; with `watchdog_power_model` the HAL toggles the
     /// watchdog pin and the simulator cuts the reactors' power when the HAL
     /// stops toggling (as the hardware does: the "controlled power cycle" of
-    /// docs/SAFETY.md needs it). Slower: 5 pin edges per virtual second.
+    /// docs/hal.md needs it). Slower: 5 pin edges per virtual second.
     pub fn new_with(seed: u64, n: usize, poll: Duration, watchdog_power_model: bool) -> InProcRig {
         assert!((1..=8).contains(&n), "1..=8 reactors");
         let clock = VirtualClock::new(T0);

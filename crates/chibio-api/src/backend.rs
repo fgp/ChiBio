@@ -109,7 +109,7 @@ pub enum BackendError {
 pub enum TempSensor {
     /// MCP9808 at `0x18`. Also the presence probe.
     Internal,
-    /// MCP9808 at `0x1b`.
+    /// MCP9808 at `0x1b`, on the control board (one for all reactors).
     External,
     /// MLX90614 at `0x5a`, object temperature (RAM `0x07`).
     Ir,
@@ -181,10 +181,12 @@ pub trait Backend: Send + Sync + 'static {
     ///
     /// **Verified on the device:** the reactors are powered *only* while this
     /// pin is toggling (50 ms high / 150 ms low). Without it every reactor
-    /// loses power and the I2C bus jams (`ETIMEDOUT`/`EBUSY`). Hence the core
+    /// and the multiplexer lose power and the I2C bus is dead
+    /// (`ETIMEDOUT`/`EBUSY`). Hence the core
     /// starts toggling first and waits `watchdog.boot_wait` (2 s) before the
     /// first probe/scan, and every bus access presupposes a running watchdog.
-    /// The simulator ignores this dependency.
+    /// The simulator models this dependency only on request
+    /// (`watchdog_powers_reactors`).
     fn set_watchdog_pin(&self, high: bool) -> Result<(), BackendError>;
 
     /// Current bus health (counters and state), cheap, no I/O.
@@ -193,8 +195,9 @@ pub trait Backend: Send + Sync + 'static {
     /// The mux-reset hook: pulses the multiplexer reset (P8_15 low, then
     /// high), leaves no channel selected and verifies that the bus is free
     /// (a transfer to the multiplexer itself succeeds). `Ok` = bus usable
-    /// again. Called by the core at most once per second while the bus is
-    /// `Degraded`/`Fault`. Must not be called concurrently with slot
+    /// again. After repeated failures the real backend also reloads the kernel's
+    /// I2C driver (docs/hal.md, "Global bus fault"). Called by the core at most
+    /// once per second while the bus is unusable and powered. Must not be called concurrently with slot
     /// operations' bursts (the backend takes its bus lock). The backend also
     /// performs the same reset internally while handling a slot jam
     /// ([`BackendError::BusJam`]).
@@ -293,7 +296,7 @@ pub trait SlotBackend: Send + 'static {
 
     /// Takes one spectrometer shot with whatever illumination is currently on
     /// (the core sets it). Blocks for the integration time,
-    /// `(steps + 1) × 2.78 ms + 0.2 s`, without holding the bus lock while
+    /// `(steps + 1) × 2.8 ms + 0.2 s`, without holding the bus lock while
     /// waiting. On failure retries once with a power-cycle of the chip
     /// (legacy `GetLight`), then returns the error. ≤ ≈ 1 s per attempt.
     fn read_spectrum(&mut self, shot: &SpectrumShot) -> Result<ShotResult, BackendError>;

@@ -63,8 +63,7 @@ pub struct Record {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RecordBody {
     /// Recorded values: the `record`-flagged variables (written by the
-    /// recorder after each handler run of a script that changed any, and at
-    /// least once per minute), or a script's own `record(#{..})` (keys
+    /// recorder after each successful handler run of a script), or a script's own `record(#{..})` (keys
     /// prefixed with `<script>.`).
     Sample { values: BTreeMap<String, Value> },
     /// Something happened; see [`events`] for the names and their `data`.
@@ -129,7 +128,7 @@ pub mod events {
     /// The HAL reported the device Faulted / Absent (`data`: state, reason);
     /// scripts pause.
     pub const DEVICE_UNAVAILABLE: &str = "device_unavailable";
-    /// The device is Ready again (`data`: slot, boot_epoch, gap_s).
+    /// The device is Ready again (`data`: slot, boot_epoch).
     pub const DEVICE_READY: &str = "device_ready";
     /// The device appeared in another slot (`data`: from, to).
     pub const SLOT_CHANGED: &str = "slot_changed";

@@ -8,7 +8,7 @@ then the HAL: all-off, watchdog stop), also SIGTERM to a hand-started
 supervisor, and if a chibio-hal process is still alive after 150 s, SIGKILL it
 (the watchdog lapses: the reactors lose power) -- when
   * an IR temperature exceeds LIMIT (env CHIBIO_MONITOR_LIMIT, default 33 C
-    for a 30 C target; at most 36 C, the HAL test profile's own cut-off),
+    for a 30 C target; at most 36 C),
   * an IR temperature is implausible (< 5 or > 80 C),
   * a slot's IR reading is missing 3 times in a row while a chibio-hal process
     exists (a dead HAL means no watchdog, i.e. no power: that is safe).

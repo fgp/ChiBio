@@ -32,8 +32,8 @@ pub struct Loaded {
     /// `None`: the device never started in this experiment.
     pub joined_at: Option<EpochMs>,
     pub run_config: Option<RunConfig>,
-    /// `None`: no checkpoint (fresh, or a crash before the first one; then
-    /// the last record is the time base, docs/design.md, "Resume at process start").
+    /// `None`: no checkpoint (the device has not joined; a run cannot be
+    /// resumed without one).
     pub checkpoint: Option<LoadedCheckpoint>,
     /// Highest record `seq` (0 = none); the next record gets `last_seq + 1`.
     pub last_seq: u64,
