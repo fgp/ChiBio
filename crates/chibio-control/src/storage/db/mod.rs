@@ -13,11 +13,11 @@
 //! Every read-write connection uses `journal_mode=WAL`, `synchronous=NORMAL`
 //! and `wal_autocheckpoint=0`: a commit appends to the WAL without an fsync.
 //! It is atomic and survives the crash of any process, but not a power loss.
-//! [`SupervisorDb::tick`] (once a minute) runs
+//! [`SupervisorDb::tick`] (every `wal_checkpoint_interval`, 15 min) runs
 //! `PRAGMA wal_checkpoint(PASSIVE)`, which fsyncs the WAL, copies the
 //! committed pages into the database file and fsyncs it: the experiment's one
 //! durability sync. A reactor calls [`ReactorDb::checkpoint_wal`] itself after
-//! its forced commits and every few minutes (the coordinator's `SELF_TICK`),
+//! its forced commits and every `wal_checkpoint_interval`,
 //! in case the supervisor's tick is missing. The WAL file's size is no signal
 //! for that: it never shrinks after a reset (only TRUNCATE shrinks it).
 //!

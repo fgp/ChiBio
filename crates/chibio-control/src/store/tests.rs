@@ -499,7 +499,7 @@ fn change_hooks() {
     let owners = Arc::new(AtomicUsize::new(0));
     let (v, o) = (values.clone(), owners.clone());
     let s2 = s.clone();
-    let id = s.subscribe(Arc::new(move |e: &StoreEvent| {
+    s.subscribe(Arc::new(move |e: &StoreEvent| {
         match e {
             StoreEvent::Value { .. } => v.fetch_add(1, Ordering::SeqCst),
             StoreEvent::Owner { .. } => o.fetch_add(1, Ordering::SeqCst),
@@ -524,10 +524,6 @@ fn change_hooks() {
         (values.load(Ordering::SeqCst), owners.load(Ordering::SeqCst)),
         (2, 2)
     );
-    s.unsubscribe(id);
-    s.write("heater.duty", Value::Float(0.1), Writer::Manual(&sess()))
-        .unwrap();
-    assert_eq!(values.load(Ordering::SeqCst), 2);
 }
 
 #[test]

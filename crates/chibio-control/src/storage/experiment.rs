@@ -240,7 +240,7 @@ impl ExperimentStore {
         Ok(e)
     }
 
-    /// The durability tick (once a minute, by the supervisor): commits of
+    /// The durability tick (every `wal_checkpoint_interval`, by the supervisor): commits of
     /// every process become durable (`wal_checkpoint(PASSIVE)`).
     pub fn tick(&self, folder: &str) -> Result<TickReport> {
         self.with_sup(folder, |db| db.tick())

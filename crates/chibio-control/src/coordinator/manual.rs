@@ -66,9 +66,7 @@ impl Inner {
         name: &VarName,
         value: Value,
     ) -> ControlResult<Value> {
-        // Renew first (under the table lock, which the reaper holds while it
-        // releases), so the reaper cannot expire the session between the
-        // renewal and the claim.
+        // Renew first, so the session is not about to expire when it claims.
         self.manual_renew(session);
         let old = self.store.get(name.as_str()).ok();
         let stored = self.store.write(name.as_str(), value, Writer::Manual(session))?;

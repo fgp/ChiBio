@@ -23,12 +23,6 @@ use super::Coordinator;
 use crate::storage::db::DbReader;
 use crate::store::Writer;
 
-impl Coordinator {
-    fn record_manual(&self, values: BTreeMap<String, Value>) {
-        self.inner.sink.sample("manual", values);
-    }
-}
-
 impl ReactorControl for Coordinator {
     fn ping(&self) -> ControlResult<PingInfo> {
         let i = &self.inner;
@@ -322,7 +316,7 @@ impl ReactorControl for Coordinator {
                 }
             }
         };
-        self.record_manual(rec);
+        self.inner.sink.sample("manual", rec);
         Ok(res)
     }
 

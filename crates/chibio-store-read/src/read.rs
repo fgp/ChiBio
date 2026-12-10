@@ -25,8 +25,7 @@ pub struct ExperimentMeta {
     pub created: EpochMs,
     pub created_clock: ClockTrust,
     pub ended: Option<EpochMs>,
-    /// Free-text notes (schema 2; empty for a schema-1 database that was
-    /// opened read-only).
+    /// Free-text notes.
     pub notes: String,
 }
 

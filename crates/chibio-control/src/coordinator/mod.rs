@@ -79,7 +79,7 @@
 //! script errors/failures (from the runtime),
 //! `ownership_changed` (store hook), `device_unavailable`, `device_ready`,
 //! `slot_changed`, `outputs_reapplied`, `heater_locked/unlocked`,
-//! `variable_set`, `od_calibrated`. Every record carries the slot from the
+//! `variable_set`. Every record carries the slot from the
 //! latest HAL `info`. Flushes: every `flush_interval` (60 s), at every
 //! lifecycle change and before every checkpoint.
 //!

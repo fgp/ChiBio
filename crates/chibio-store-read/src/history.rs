@@ -7,7 +7,7 @@
 //! statement (no cursor is held, so the WAL can always be reset), every
 //! statement has a time limit ([`ReadLimits::statement_timeout`], enforced by
 //! interrupting the statement), and the schema version is checked at open.
-//! The range is found with the index `records_t_exp (dev, t_exp)` (schema 2);
+//! The range is found with the index `records_t_exp (dev, t_exp)`;
 //! clock corrections (STATE.md §6.3) are applied from the `segments` table.
 //!
 //! The database lags the reactor by up to one flush interval (60 s). The
@@ -29,9 +29,9 @@ use crate::corrections::{ClockCorrections, TimeState};
 use crate::{DbError, Result, dev_of, last_seq, open_ro, read_segments};
 
 /// Most points per series a caller may ask for.
-pub const MAX_POINTS: usize = 10_000;
+pub const MAX_POINTS: usize = chibio_api::control::HISTORY_MAX_POINTS as usize;
 /// Most variable names per query.
-pub const MAX_NAMES: usize = 64;
+pub const MAX_NAMES: usize = chibio_api::control::HISTORY_MAX_NAMES;
 
 /// Limits of a long read.
 #[derive(Clone, Copy, Debug, PartialEq)]

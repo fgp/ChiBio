@@ -1,8 +1,7 @@
 //! Variable history for the API (docs/UI-BACKEND.md B9): the experiment
 //! database alone ([`from_db`], ended experiments) or the database plus the
 //! reactor's in-memory tail ([`with_tail`], a running reactor). Both answer a
-//! [`HistoryQuery`] with the same [`HistoryRange`]; `chibio_store_read::
-//! history_range` is only used from here.
+//! [`HistoryQuery`] with the same [`HistoryRange`].
 
 use std::path::Path;
 

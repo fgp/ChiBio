@@ -90,10 +90,6 @@ pub enum StoreEvent {
 /// Callback type of [`Store::subscribe`].
 pub type Hook = Arc<dyn Fn(&StoreEvent) + Send + Sync>;
 
-/// Handle to unsubscribe a hook.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HookId(u64);
-
 struct Slot {
     meta: VarMeta,
     value: Value,
@@ -112,7 +108,7 @@ struct Inner {
 /// The variable store. See the module docs.
 pub struct Store {
     inner: RwLock<Inner>,
-    hooks: Mutex<(u64, Vec<(u64, Hook)>)>,
+    hooks: Mutex<Vec<Hook>>,
     clock: Arc<dyn Clock>,
 }
 
@@ -207,7 +203,7 @@ impl Store {
                 version: 0,
                 cap: (safety.min_setpoint_c, safety.max_setpoint_c),
             }),
-            hooks: Mutex::new((0, Vec::new())),
+            hooks: Mutex::new(Vec::new()),
             clock,
         })
     }
@@ -222,22 +218,12 @@ impl Store {
 
     // ---- hooks -----------------------------------------------------------
 
-    /// Registers a change hook.
-    pub fn subscribe(&self, hook: Hook) -> HookId {
-        let mut h = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
-        h.0 += 1;
-        let id = h.0;
-        h.1.push((id, hook));
-        HookId(id)
-    }
-
-    /// Removes a hook.
-    pub fn unsubscribe(&self, id: HookId) {
+    /// Registers a change hook (for the life of the store).
+    pub fn subscribe(&self, hook: Hook) {
         self.hooks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .1
-            .retain(|(i, _)| *i != id.0);
+            .push(hook);
     }
 
     fn emit(&self, events: Vec<StoreEvent>) {
@@ -248,10 +234,7 @@ impl Store {
             .hooks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .1
-            .iter()
-            .map(|(_, h)| h.clone())
-            .collect();
+            .clone();
         for e in &events {
             for h in &hooks {
                 h(e);
@@ -490,11 +473,6 @@ impl Store {
                 })
                 .collect(),
         }
-    }
-
-    /// The store's write counter (as in `VarSnapshot::version`).
-    pub fn version(&self) -> u64 {
-        self.read().version
     }
 
     // ---- writes ----------------------------------------------------------------

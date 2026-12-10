@@ -321,21 +321,6 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-impl VarMeta {
-    /// Why `value` is not acceptable for this variable's range or choices, in
-    /// words a user can read ("must be between 6 and 3600 s"), or `None`.
-    /// Does not check the type.
-    pub fn violation(&self, value: &Value) -> Option<String> {
-        if !self.choices.is_empty() && !self.choices.contains(value) {
-            return Some(choices_text(&self.choices));
-        }
-        let x = value.as_f64()?;
-        let below = self.min.is_some_and(|m| x < m);
-        let above = self.max.is_some_and(|m| x > m);
-        (below || above).then(|| range_text(self.min, self.max, self.unit.as_deref()))
-    }
-}
-
 /// `"must be between 6 and 3600 s"`, `"must be at least 0 °C"`,
 /// `"must be at most 35 °C"` (the unit is left out when unknown or empty).
 pub fn range_text(min: Option<f64>, max: Option<f64>, unit: Option<&str>) -> String {

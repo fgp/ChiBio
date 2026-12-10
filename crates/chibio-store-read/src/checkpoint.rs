@@ -40,11 +40,6 @@ pub struct StoredCheckpoint {
     pub data: CheckpointData,
 }
 
-/// The JSON of a checkpoint (what the blob holds, uncompressed).
-pub fn checkpoint_json(data: &CheckpointData) -> Result<Vec<u8>> {
-    serde_json::to_vec(data).map_err(super::json_err("checkpoint"))
-}
-
 /// Compresses the JSON of a checkpoint into the `data` column's blob.
 pub fn compress_checkpoint_json(json: &[u8]) -> Result<Vec<u8>> {
     let io = |source| DbError::Io { path: "checkpoint".into(), source };
@@ -55,7 +50,7 @@ pub fn compress_checkpoint_json(json: &[u8]) -> Result<Vec<u8>> {
 
 /// The blob for the `data` column.
 pub fn encode_checkpoint(data: &CheckpointData) -> Result<Vec<u8>> {
-    compress_checkpoint_json(&checkpoint_json(data)?)
+    compress_checkpoint_json(&serde_json::to_vec(data).map_err(super::json_err("checkpoint"))?)
 }
 
 /// Decompresses a blob to the JSON text.
