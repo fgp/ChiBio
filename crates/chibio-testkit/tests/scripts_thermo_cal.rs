@@ -954,3 +954,455 @@ fn th11_a_faulted_device_pauses_the_script_without_running_a_handler() {
     let end = num(&s.last().unwrap().1, "last_good_t");
     assert_eq!(at_pause, end, "no handler ran while the run was paused");
 }
+
+// ===========================================================================
+// od_calibration
+// ===========================================================================
+//
+// Fast settings unless a test says otherwise: n_min 5, interval 10 s. The
+// thermostat holds the vial at 30 C (already there) and thermalizes after the
+// 300 s hold; each calibration needs about 6 min of virtual time.
+
+fn oc_base(name: &str) -> Scenario {
+    Scenario::new(name)
+        .scripts(Scripts::Std)
+        .initial_temp(30.0)
+        .set("thermostat.target", 30.0)
+        .set("od_calibration.n_min", 5i64)
+        .set("od_calibration.interval_s", 10.0)
+}
+
+/// The calibration with the thermostat, from t = 0.
+fn oc(name: &str) -> Scenario {
+    oc_base(name).active(&["thermostat", "od_calibration"])
+}
+
+fn calibrated_now() -> Cond {
+    var_true("od_calibration.calibrated")
+}
+
+fn status_is(s: &'static str) -> Cond {
+    cond(&format!("od_calibration.status == {s}"), move |cx| cx.var(0, "od_calibration.status") == Some(&Value::String(s.into())))
+}
+
+fn message_has(s: &'static str) -> Cond {
+    cond(&format!("od_calibration.message contains '{s}'"), move |cx| match cx.var(0, "od_calibration.message") {
+        Some(Value::String(m)) => m.contains(s),
+        _ => false,
+    })
+}
+
+fn stir_is(x: f64) -> Cond {
+    cond(&format!("stir.level == {x}"), move |cx| cx.var_f64(0, "stir.level").is_some_and(|v| (v - x).abs() < 1e-9))
+}
+
+/// Advances the rig half a second at a time until `pred` holds; panics after `max_s`.
+fn step_until(rig: &mut InProcRig, max_s: f64, what: &str, pred: impl Fn(&Observation) -> bool) -> Observation {
+    let mut t = 0.0;
+    loop {
+        let o = rig.observe().unwrap();
+        if pred(&o) {
+            return o;
+        }
+        assert!(t < max_s, "gave up waiting for: {what}");
+        rig.advance(secs(0.5)).unwrap();
+        t += 0.5;
+    }
+}
+
+fn ovar(o: &Observation, name: &str) -> Option<Value> {
+    o.reactors[0].vars.get(name).cloned()
+}
+
+fn ovar_f64(o: &Observation, name: &str) -> f64 {
+    ovar(o, name).and_then(|v| v.as_f64()).unwrap_or(f64::NAN)
+}
+
+/// A measurement is under way: the stirrer is off while the script measures.
+fn measuring_now(o: &Observation) -> bool {
+    ovar(o, "od_calibration.status") == Some(Value::String("measuring".into())) && ovar_f64(o, "stir.level") == 0.0
+}
+
+/// Total spectrum shots seen by the harness so far (4 per OD measurement).
+fn shots_tap() -> (Cond, Tap<usize>) {
+    let n = Arc::new(Mutex::new(0usize));
+    tap(move |cx| {
+        let mut g = n.lock().unwrap();
+        *g += cx.obs.shots.len();
+        *g
+    })
+}
+
+// ---------------------------------------------------------------------------
+// OC1: the temperature never settles
+// ---------------------------------------------------------------------------
+
+#[test]
+fn oc1_without_a_thermostat_it_waits_for_ever_and_a_cancel_keeps_the_old_zero() {
+    // Calibrated before (the preamble); the thermostat is switched off, the calibration activated.
+    let (c_shots, shots) = shots_tap();
+    let r = Scenario::new("oc1-no-thermostat")
+        .scripts(Scripts::Std)
+        .initial_temp(30.0)
+        .set("thermostat.target", 30.0)
+        .calibrated()
+        .at(Duration::ZERO, always(c_shots))
+        .at(Duration::ZERO, deactivate("thermostat"))
+        .at(secs(2.0), activate("od_calibration"))
+        .at(secs(3.0), expect_within(secs(10.0), status_is("waiting_temperature").and(stir_is(0.5))))
+        // for ever: no measurement (the spectrometer is not touched), the stirrer on, no error
+        .during(secs(15.0)..mins(20.0) - secs(1.0), always(status_is("waiting_temperature").and(stir_is(0.5)).and(calibrated_now())))
+        .at(mins(20.0), deactivate("od_calibration"))
+        // the cancel: stirrer released within the grace, previous result still there
+        .at(mins(20.0), expect_within(secs(2.0), truth_off("stir").and(status_is("idle"))))
+        .during(mins(20.0) + secs(3.0)..mins(21.0), always(calibrated_now().and(var_ge("od_calibration.zero", 1.0))))
+        .run_for(mins(21.0))
+        .run_in_proc();
+    r.assert_ok();
+    let n = shots.lock().unwrap().last().map(|x| x.1).unwrap();
+    // The 3 readings of the preamble are the only measurements: none after t = 0.
+    let after_t0 = shots.lock().unwrap().first().map(|x| x.1).unwrap();
+    assert_eq!(n, after_t0, "no spectrum shot while waiting for the temperature");
+}
+
+#[test]
+fn oc1_a_thermostat_that_never_thermalizes_or_fails_keeps_it_waiting() {
+    // Target 20 C: the vial cools towards the ambient 25 C and never gets there.
+    let r = oc("oc1-never-thermalizes")
+        .set("thermostat.target", 20.0)
+        .during(secs(10.0)..mins(20.0), always(status_is("waiting_temperature").and(stir_is(0.5))))
+        .during(secs(10.0)..mins(20.0), never(calibrated_now()))
+        .run_for(mins(20.0))
+        .run_in_proc();
+    r.assert_ok();
+    assert_eq!(r.stats["spectrum_shots"], 0, "no measurement: {:?}", r.stats);
+
+    // The thermostat fails while the calibration waits (W2: 3 failed runs): the calibration keeps waiting.
+    let r = oc("oc1-thermostat-fails")
+        .set("od_calibration.n_min", 200i64)
+        .allow(script_errors("read_temperatures"))
+        .allow(allow_event("script_failed"))
+        .at(secs(60.0), inject(all_sensors_fail(FailKind::Bus), for_(secs(100.0))))
+        .at(secs(60.0), expect_within(secs(120.0), script_is("thermostat", ScriptIs::Failed)))
+        .during(secs(200.0)..mins(12.0), always(status_is("waiting_temperature").and(stir_is(0.5)).and(script_is("od_calibration", ScriptIs::Active))))
+        .run_for(mins(12.0))
+        .run_in_proc();
+    r.assert_ok();
+}
+
+fn calib_records(cx: &CondCtx<'_>) -> Vec<(f64, f64, f64)> {
+    cx.log
+        .iter()
+        .filter_map(|o| match &o.record.body {
+            RecordBody::Sample { values } if values.contains_key("od_calibration.zero") => {
+                let g = |k: &str| values.get(k).and_then(|v| v.as_f64()).unwrap_or(f64::NAN);
+                Some((g("od_calibration.zero"), g("od_calibration.raw"), g("od_calibration.true_od")))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The calibration's `record(...)` exists (the script's `settled` event is a
+/// handler event, not a record; the record is what the harness can see).
+fn calibration_recorded() -> Cond {
+    cond("a calibration was recorded", |cx| !calib_records(cx).is_empty())
+}
+
+/// The (status, readings) of the calibration at every observation.
+fn progress_tap() -> (Cond, Tap<(String, i64)>) {
+    tap(|cx| {
+        let s = match cx.var(0, "od_calibration.status") {
+            Some(Value::String(s)) => s.clone(),
+            _ => String::new(),
+        };
+        (s, cx.var_f64(0, "od_calibration.readings").unwrap_or(-1.0) as i64)
+    })
+}
+
+#[test]
+fn oc0_baseline_settles_records_and_deactivates_itself() {
+    let (c_rec, recs) = tap(|cx| calib_records(cx));
+    let r = oc("oc0-baseline")
+        .at(Duration::ZERO, always(c_rec))
+        .at(Duration::ZERO, expect_within(mins(12.0), calibrated_now()))
+        .at(Duration::ZERO, expect_within(mins(12.0), calibration_recorded()))
+        // done: the script deactivated itself, the stirrer is back to its safe value
+        .at(Duration::ZERO, expect_within(mins(12.0), script_is("od_calibration", ScriptIs::Inactive).and(calibrated_now()).and(truth_off("stir"))))
+        .run_for(mins(12.0))
+        .run_in_proc();
+    r.assert_ok();
+    let recs = recs.lock().unwrap().last().unwrap().1.clone();
+    assert_eq!(recs.len(), 1, "one calibration record: {recs:?}");
+    let (zero, raw, true_od) = recs[0];
+    assert_eq!(true_od, 0.0);
+    assert!((zero - raw).abs() < 1e-6 * raw, "OD 0: the zero is the raw reading: {zero} vs {raw}");
+    assert!(zero > 1000.0 && zero < 100000.0);
+}
+
+// ---------------------------------------------------------------------------
+// OC2: the temperature leaves the tolerance
+// ---------------------------------------------------------------------------
+
+#[test]
+fn oc2_losing_the_temperature_between_tick_and_sample_starts_over() {
+    let base = oc("oc2-between-tick-and-sample").run_for(mins(1.0));
+    let mut rig = InProcRig::for_scenario(&base);
+    base.run(&mut rig).assert_ok();
+    // the third reading is taken (the window is filling) and the next measurement has started (stirrer off)
+    let o = step_until(&mut rig, 900.0, "a measurement under way with 2 readings", |o| measuring_now(o) && ovar_f64(o, "od_calibration.readings") >= 2.0);
+    assert!(ovar_f64(&o, "od_calibration.readings") >= 2.0);
+    // the thermostat is switched off now: `thermalized` is false at once, before the sample is taken
+    rig.apply(&deactivate("thermostat")).unwrap();
+    let (c_shots, shots) = shots_tap();
+    let (c_prog, prog) = progress_tap();
+    let after = after_restart("oc2-b")
+        .at(Duration::ZERO, always(c_shots))
+        .at(Duration::ZERO, always(c_prog))
+        .at(Duration::ZERO, expect_within(secs(8.0), status_is("waiting_temperature").and(stir_is(0.5)).and(var_eq("od_calibration.readings", 0i64))))
+        .during(secs(8.0)..mins(3.0), always(status_is("waiting_temperature").and(var_eq("od_calibration.readings", 0i64))))
+        .run_for(mins(3.0));
+    after.run(&mut rig).assert_ok();
+    assert_eq!(shots.lock().unwrap().last().map(|x| x.1), Some(0), "the sample that was due was not taken");
+    let _ = prog;
+}
+
+#[test]
+fn oc2_losing_the_temperature_mid_window_clears_the_window() {
+    let base = oc("oc2-mid-window").run_for(mins(1.0));
+    let mut rig = InProcRig::for_scenario(&base);
+    base.run(&mut rig).assert_ok();
+    step_until(&mut rig, 900.0, "2 readings", |o| ovar_f64(o, "od_calibration.readings") >= 2.0);
+    // the set-point moves by 3 C: thermalized goes false at the thermostat's next run
+    rig.apply(&set("thermostat.target", 33.0)).unwrap();
+    let (c_prog, prog) = progress_tap();
+    let after = after_restart("oc2-mid-window-b")
+        .at(Duration::ZERO, always(c_prog))
+        .at(Duration::ZERO, expect_within(secs(45.0), status_is("waiting_temperature").and(var_eq("od_calibration.readings", 0i64))))
+        // heats up, thermalizes again after the hold, and calibrates from an empty window
+        .at(Duration::ZERO, expect_within(mins(40.0), calibrated_now()))
+        .run_for(mins(40.0));
+    after.run(&mut rig).assert_ok();
+    let p: Vec<(String, i64)> = rel(&prog).into_iter().map(|x| x.1).collect();
+    let w = p.iter().position(|(s, _)| s == "waiting_temperature").expect("it went back to waiting");
+    let first_reading = p[w..].iter().find(|(s, n)| s == "measuring" && *n > 0).expect("it measured again");
+    assert_eq!(first_reading.1, 1, "the count restarts from the first reading after the wait");
+}
+
+// ---------------------------------------------------------------------------
+// OC3: option edges
+// ---------------------------------------------------------------------------
+
+#[test]
+fn oc3_n_min_3_settles_early_and_n_min_200_never_does() {
+    let r = oc("oc3-n-min-3").set("od_calibration.n_min", 3i64).at(Duration::ZERO, expect_within(mins(8.0), calibrated_now())).run_for(mins(8.0)).run_in_proc();
+    r.assert_ok();
+
+    let r = oc("oc3-n-min-200")
+        .set("od_calibration.n_min", 200i64)
+        .at(mins(8.0), always(status_is("measuring").and(message_has("of 200")).and(var_ge("od_calibration.readings", 8.0))))
+        .at(Duration::ZERO, never(calibrated_now()))
+        .run_for(mins(15.0))
+        .run_in_proc();
+    r.assert_ok();
+}
+
+#[test]
+fn oc3_interval_6_s_never_overlaps_two_measurements() {
+    // interval 6 s = 5 s settle + the measurement (4 readings 0.25 s apart): the next one is due
+    // at once. `state.busy` must keep the samples apart (V4/V5 would see the stirrer on during a shot).
+    let (c_prog, prog) = progress_tap();
+    let (c_shots, shots) = shots_tap();
+    let r = oc("oc3-interval-6")
+        .set("od_calibration.interval_s", 6.0)
+        .set("od_calibration.n_min", 200i64)
+        .at(Duration::ZERO, always(c_prog))
+        .at(Duration::ZERO, always(c_shots))
+        .run_for(mins(10.0))
+        .run_in_proc();
+    r.assert_ok();
+    let readings = rel(&prog).last().unwrap().1.1;
+    let n_shots = shots.lock().unwrap().last().unwrap().1 as i64;
+    assert!(readings >= 20, "it keeps measuring: {readings} readings");
+    // 4 laser shots per reading (the last reading may still be under way)
+    assert!((n_shots - 4 * readings).abs() <= 4, "{n_shots} shots for {readings} readings");
+}
+
+#[test]
+fn oc3_rel_tol_edges() {
+    // 1e-5: the noise is far larger than that: never settles, the message says why.
+    let r = oc("oc3-rel-tol-1e-5")
+        .set("od_calibration.rel_tol", 0.00001)
+        .at(Duration::ZERO, never(calibrated_now()))
+        .at(mins(10.0), always(message_has("noisy")))
+        .run_for(mins(15.0))
+        .run_in_proc();
+    r.assert_ok();
+
+    // 0.5: settles as soon as the window is full (5 readings).
+    let (c_prog, prog) = progress_tap();
+    let r = oc("oc3-rel-tol-0.5")
+        .set("od_calibration.rel_tol", 0.5)
+        .at(Duration::ZERO, always(c_prog))
+        .at(Duration::ZERO, expect_within(mins(8.0), calibrated_now()))
+        .run_for(mins(8.0))
+        .run_in_proc();
+    r.assert_ok();
+    let max = rel(&prog).iter().map(|x| x.1.1).max().unwrap();
+    // (the 5th reading is counted and the script settles and resets its exports in the same run)
+    assert_eq!(max, 4, "settled on the first full window");
+}
+
+#[test]
+fn oc3_stir_level_0_keeps_the_stirrer_off_while_waiting() {
+    let r = oc("oc3-stir-level-0")
+        .set("od_calibration.stir_level", 0.0)
+        .during(secs(10.0)..secs(290.0), always(status_is("waiting_temperature").and(stir_is(0.0)).and(truth_off("stir"))))
+        .at(Duration::ZERO, expect_within(mins(10.0), calibrated_now()))
+        .run_for(mins(10.0))
+        .run_in_proc();
+    r.assert_ok();
+}
+
+#[test]
+fn oc3_lowering_n_min_mid_window_trims_the_window() {
+    // rel_tol 1e-5 keeps it from settling, so the window stays observable
+    let base = oc("oc3-n-min-lowered").set("od_calibration.n_min", 10i64).set("od_calibration.rel_tol", 0.00001);
+    let rig = InProcRig::for_scenario(&base);
+    let (c_raws, raws) = {
+        let w = Arc::downgrade(rig.coordinator(0));
+        tap(move |_| w.upgrade().and_then(|c| c.script_state("od_calibration").ok()).and_then(|m| m.get("raws").and_then(|a| a.as_array().map(|a| a.len()))).unwrap_or(0))
+    };
+    let sc = base
+        .at(Duration::ZERO, always(c_raws))
+        // 7-8 readings are in the window (10 are needed); then the window size drops to 3
+        .at(secs(385.0), set("od_calibration.n_min", 3i64))
+        .at(Duration::ZERO, never(calibrated_now()))
+        .run_for(mins(8.0));
+    go(&sc, rig).assert_ok();
+    let before = rel(&raws).iter().filter(|(t, _)| *t < 385.0).map(|x| x.1).max().unwrap();
+    let after: Vec<usize> = rel(&raws).iter().filter(|(t, _)| *t > 400.0).map(|x| x.1).collect();
+    assert!(before >= 6, "a filling window: {before}");
+    assert!(after.iter().all(|n| *n == 3), "trimmed to the new n_min and kept there: {after:?}");
+}
+
+// ---------------------------------------------------------------------------
+// OC4: measurement failures and implausible readings
+// ---------------------------------------------------------------------------
+
+fn spectrum(f: SpectrumFault) -> Fault {
+    Fault::Spectrum(f)
+}
+
+#[test]
+fn oc4_a_failed_measurement_is_retried_and_the_calibration_completes() {
+    // The spectrometer fails for a while around the first readings.
+    let r = oc("oc4-fails-once")
+        .allow(log_errors("measurement failed"))
+        .at(secs(320.0), inject(spectrum(SpectrumFault::Fail(FailKind::Bus)), for_(secs(25.0))))
+        .at(Duration::ZERO, always(script_is("od_calibration", ScriptIs::Active).or(calibrated_now())))
+        .at(secs(320.0), expect_within(mins(10.0), calibrated_now()))
+        .run_for(mins(12.0))
+        .run_in_proc();
+    r.assert_ok();
+}
+
+#[test]
+fn oc4_a_spectrometer_that_fails_for_ever_logs_and_never_gives_up() {
+    // Documents: the script is not `Failed` by a persistent measurement failure (it catches the
+    // error), the stirrer is restored each time, and the user sees only the error logs: `status`
+    // stays "measuring" and the message stays at the last good text. See the report.
+    let r = oc("oc4-fails-for-ever")
+        .allow(log_errors("measurement failed"))
+        .at(secs(100.0), inject(spectrum(SpectrumFault::Fail(FailKind::Bus)), None))
+        .at(Duration::ZERO, always(script_is("od_calibration", ScriptIs::Active)))
+        .at(Duration::ZERO, never(calibrated_now()))
+        // the stirrer is back on between the attempts
+        .at(mins(10.0), expect_within(secs(10.0), stir_is(0.5)))
+        .run_for(mins(15.0))
+        .run_in_proc();
+    r.assert_ok();
+    assert!(r.stats["records"] > 0);
+}
+
+#[test]
+fn oc4_dead_laser_raw_0_never_settles() {
+    let r = oc("oc4-raw-0")
+        .at(Duration::ZERO, inject(spectrum(SpectrumFault::Stuck(0)), None))
+        .at(mins(8.0), always(message_has("no light reaches the sensor")))
+        .at(Duration::ZERO, never(calibrated_now()))
+        .run_for(mins(12.0))
+        .run_in_proc();
+    r.assert_ok();
+}
+
+#[test]
+fn oc4_garbage_readings_never_settle() {
+    let r = oc("oc4-garbage")
+        .at(Duration::ZERO, inject(spectrum(SpectrumFault::Garbage), None))
+        .at(mins(8.0), always(message_has("noisy").or(message_has("drifting"))))
+        .at(Duration::ZERO, never(calibrated_now()))
+        .run_for(mins(15.0))
+        .run_in_proc();
+    r.assert_ok();
+}
+
+#[test]
+fn oc4_saturated_or_stuck_readings_are_accepted_as_the_zero() {
+    // Documents the plausibility gap (see the report): a constant reading has no noise and no
+    // drift, so it "settles"; the zero is accepted as long as it lies in 0 .. 100000 (legacy
+    // accepted any value). 65535 (saturated) and a stuck 1234 are both taken silently.
+    for (name, f, want) in [("saturated", SpectrumFault::Saturated, 65535.0), ("stuck-1234", SpectrumFault::Stuck(1234), 1234.0)] {
+        let (c_rec, recs) = tap(|cx| calib_records(cx));
+        let r = oc(&format!("oc4-{name}"))
+            .at(Duration::ZERO, always(c_rec))
+            .at(Duration::ZERO, inject(spectrum(f), None))
+            .at(Duration::ZERO, expect_within(mins(12.0), calibrated_now()))
+            .run_for(mins(12.0))
+            .run_in_proc();
+        r.assert_ok();
+        let recs = recs.lock().unwrap().last().unwrap().1.clone();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].0, want, "{name}: the zero");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// OC5: no valid zero
+// ---------------------------------------------------------------------------
+
+#[test]
+fn oc5_a_true_od_that_needs_a_zero_out_of_range_keeps_measuring_and_warns_once() {
+    let (c_warn, warns) = tap(|cx| warn_logs(cx, "od_calibration").len());
+    let (c_prog, prog) = progress_tap();
+    let r = oc("oc5-true-od-10")
+        .set("od_calibration.true_od", 10.0)
+        .at(Duration::ZERO, always(c_warn))
+        .at(Duration::ZERO, always(c_prog))
+        .at(Duration::ZERO, never(calibrated_now()))
+        .at(Duration::ZERO, expect_within(mins(10.0), message_has("outside 0 .. 100000")))
+        .at(Duration::ZERO, always(script_is("od_calibration", ScriptIs::Active)))
+        .run_for(mins(14.0))
+        .run_in_proc();
+    r.assert_ok();
+    assert_eq!(warns.lock().unwrap().last().unwrap().1, 1, "warned once");
+    assert!(rel(&prog).last().unwrap().1.1 > 15, "it keeps measuring");
+}
+
+#[test]
+fn oc5_a_calibration_curve_without_a_solution_keeps_measuring_and_warns_once() {
+    // od.cal_a <= 0 and od.cal_b <= 0: no raw reading maps to OD 0.3.
+    let (c_warn, warns) = tap(|cx| warn_logs(cx, "od_calibration").len());
+    let r = oc("oc5-no-curve")
+        .set("od.cal_a", 0.0)
+        .set("od.cal_b", 0.0)
+        .set("od_calibration.true_od", 0.3)
+        .at(Duration::ZERO, always(c_warn))
+        .at(Duration::ZERO, never(calibrated_now()))
+        .at(Duration::ZERO, expect_within(mins(10.0), message_has("outside 0 .. 100000")))
+        .at(Duration::ZERO, always(script_is("od_calibration", ScriptIs::Active)))
+        .run_for(mins(14.0))
+        .run_in_proc();
+    r.assert_ok();
+    assert_eq!(warns.lock().unwrap().last().unwrap().1, 1, "warned once");
+}
