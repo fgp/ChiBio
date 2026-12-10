@@ -25,6 +25,13 @@
 #   --out DIR           where to put the fetched report (default ./fault-campaign-<ts>)
 #   --cleanup           only run the clean-up (stop campaign, stack) and exit
 #   --branch NAME       device directory name (default: the current branch)
+#   --detach            start the runner on the device with setsid nohup and
+#                       return at once (it survives this ssh session); prints
+#                       the report timestamp. Poll with --status TS, finish
+#                       with --collect TS
+#   --status TS         show the progress of a detached run
+#   --collect TS        clean up after a detached run (stops it if it still
+#                       runs) and fetch its report
 #
 # Environment: CHIBIO_HOST (default chibio), CHIBIO_DEVICE_DIR (see deploy/env.sh).
 #
@@ -228,6 +235,39 @@ echo "HAL socket is up"
 EOF
 }
 
+# Starts the runner detached on the device (setsid nohup): it survives the
+# ssh session. The runner cleans up its own stack per scenario; the final
+# clean-up is --collect.
+stage_campaign_detached() {
+    say "== campaign (detached): $SETS ($CAMPAIGN_MODE), report $DEST/report/$TS"
+    local only="${ONLY:-}"
+    remote campaign-detached "$DEST" "$SOCK" "$SETS" "$CAMPAIGN_MODE" "$TS" "$only" <<'EOF'
+set -u
+D=$1; S=$2; SETS=$3; M=$4; TS=$5; ONLY=""
+[ -n "${6:-}" ] && ONLY="--only $6"
+mkdir -p "$D/report/$TS" "$D/run"
+# shellcheck disable=SC2086
+setsid nohup "$D/bin/chibio-fault-campaign" --set "$SETS" --$M --socket-dir "$S" --report-dir "$D/report/$TS" \
+    --bin-dir "$D/bin" --script-dir "$D/scripts" $ONLY \
+    > "$D/report/$TS/campaign.stdout" 2> "$D/report/$TS/campaign.stderr" < /dev/null &
+echo $! > "$D/run/campaign.pid"
+echo "started campaign pid $! (report $D/report/$TS)"
+EOF
+    echo "$TS"
+}
+
+# Progress of a detached run: running or not, results so far, the last lines.
+stage_status() {
+    remote status "$DEST" "$TS" <<'EOF'
+set -u
+D=$1; TS=$2
+pid=$(cat "$D/run/campaign.pid" 2>/dev/null || true)
+if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo "running (pid $pid)"; else echo "not running"; fi
+grep -E '^[a-z0-9-]+ +[A-Z][a-z]+' "$D/report/$TS/campaign.stderr" 2>/dev/null | awk '{print $2}' | sort | uniq -c
+tail -2 "$D/report/$TS/campaign.stderr" 2>/dev/null | cut -c1-200
+EOF
+}
+
 stage_campaign() {
     say "== campaign: $SETS ($CAMPAIGN_MODE)"
     # ssh joins the arguments into one command line: pass the value alone.
@@ -299,7 +339,7 @@ stage_fetch() {
 # ---------------------------------------------------------------------------
 
 fc_main() {
-    local sets="" no_build=0 only="" out="" cleanup_only=0 plan_only=0 branch=""
+    local sets="" no_build=0 only="" out="" cleanup_only=0 plan_only=0 branch="" detach=0 status_ts="" collect_ts=""
     INSTALL_STRACE=0
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -312,6 +352,9 @@ fc_main() {
             --out) out="$2"; shift ;;
             --cleanup) cleanup_only=1 ;;
             --branch) branch="$2"; shift ;;
+            --detach) detach=1 ;;
+            --status) status_ts="$2"; shift ;;
+            --collect) collect_ts="$2"; shift ;;
             -h|--help) fc_usage; exit 0 ;;
             *) say "unknown option: $1"; fc_usage >&2; exit 2 ;;
         esac
@@ -328,6 +371,14 @@ fc_main() {
     ONLY="$only"
     OUT="${out:-$PWD/fault-campaign-$TS}"
 
+    if [ -n "$status_ts" ]; then TS="$status_ts"; stage_status; return 0; fi
+    if [ -n "$collect_ts" ]; then
+        TS="$collect_ts"; OUT="${out:-$PWD/fault-campaign-$TS}"
+        local crc=0
+        stage_cleanup || crc=$?
+        stage_fetch || true
+        return "$crc"
+    fi
     if [ "$cleanup_only" = 1 ]; then
         MODE=real
         stage_cleanup
@@ -346,6 +397,12 @@ fc_main() {
     stage_deploy
     stage_remote_preflight
     stage_strace
+
+    if [ "$detach" = 1 ]; then
+        [ "$CAMPAIGN_MODE" = execute ] || { say "--detach needs the runner's --execute mode"; exit 2; }
+        stage_campaign_detached
+        return 0
+    fi
 
     # From here on, always clean up and fetch, whatever happens.
     local rc=0
