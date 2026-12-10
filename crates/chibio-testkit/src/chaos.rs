@@ -172,7 +172,7 @@ fn random_fault(rng: &mut Rng) -> (Fault, f64) {
         27..=29 => (e(FaultKind::BusUnusable), rng.log_range(1.0, 20.0)),
         // B6: a slot jams the bus
         30..=33 => (e(FaultKind::Jam), rng.range(3.0, 40.0)),
-        // B7: slow bus (at most 60 ms: slower stalls the in-process run, F-SLOW), hung transfers
+        // B7: slow bus (at most 60 ms; longer delays: tests/faults.rs b7_*), hung transfers
         34..=37 => (
             e(FaultKind::Slow {
                 delay: secs_f(rng.range(0.01, 0.06)),

@@ -81,6 +81,7 @@
 //! declarations in [`vars`].
 
 pub mod measure;
+mod steplock;
 pub mod vars;
 
 #[cfg(test)]
@@ -93,6 +94,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
+
+use steplock::{StepGuard, StepLock};
 
 use chibio_api::RAW_RESOURCES;
 use chibio_api::hal::{HalError, HalResult, OutputLevel, Reactor, Temperatures};
@@ -374,10 +377,12 @@ pub struct RawAdapters {
     stopped: AtomicBool,
     reapply: AtomicBool,
     known_epoch: Mutex<Option<u64>>,
-    /// The step lock: only `step` and `shutdown` take it (and hold it across
-    /// their HAL calls, which also serialises concurrent steps). Nothing that
-    /// serves an API call or a script takes it; those use `view`.
-    st: Mutex<State>,
+    /// The step lock: `step`, `shutdown` and `start_action` (script threads)
+    /// take it and hold it across their HAL calls, which also serialises
+    /// concurrent steps. It waits through the clock (see [`steplock`]), so
+    /// it may be held across HAL calls that wait on virtual time. Status
+    /// reads use `view`.
+    st: StepLock<State>,
     view: Mutex<View>,
     sampler: Mutex<Sampler>,
 }
@@ -418,7 +423,7 @@ impl RawAdapters {
             stopped: AtomicBool::new(false),
             reapply: AtomicBool::new(false),
             known_epoch: Mutex::new(None),
-            st: Mutex::new(State::default()),
+            st: StepLock::new(State::default()),
             view: Mutex::new(View::default()),
             sampler: Mutex::new(Sampler {
                 next_sample: now,
@@ -457,8 +462,8 @@ impl RawAdapters {
         self.lock_view().leases = st.leases.len();
     }
 
-    fn lock_st(&self) -> MutexGuard<'_, State> {
-        self.st.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock_st(&self) -> StepGuard<'_, State> {
+        self.st.lock(&*self.clock)
     }
 
     fn healthy(&self, owner: &Owner) -> bool {

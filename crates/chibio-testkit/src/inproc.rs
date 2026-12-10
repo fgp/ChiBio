@@ -139,9 +139,8 @@ impl InProcRig {
     pub fn new_with(seed: u64, n: usize, poll: Duration, watchdog_power_model: bool) -> InProcRig {
         assert!((1..=8).contains(&n), "1..=8 reactors");
         let clock = VirtualClock::new(T0);
-        // A stalled clock (finding F-CLOCK-STALL) is reported after 20 s
-        // of real time instead of 60 s.
-        clock.set_quiesce_timeout(Duration::from_secs(20));
+        // A participant that does not block (a bug: see the VirtualClock
+        // docs) is reported after 60 s of real time (debug builds are slow).
         clock.set_quiesce_timeout(Duration::from_secs(60));
         let c: Arc<dyn Clock> = clock.clone();
         let mut builder = SimBuilder::new(c.clone()).seed(seed).first_n(n);

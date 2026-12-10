@@ -1176,6 +1176,11 @@ mod tests {
             let c = VirtualClock::new(START);
             let log = Arc::new(Mutex::new(Vec::new()));
             c.set_auto_advance(true);
+            // Held until all three threads are spawned: otherwise the first
+            // thread could block (and time advance) before the main thread
+            // takes the next thread's hold, so a later thread would start at
+            // a non-zero time (seen under load).
+            let spawning = c.hold();
             let mut hs = Vec::new();
             for (name, period) in [("fast", 7u64), ("mid", 11), ("slow", 13)] {
                 let log = log.clone();
@@ -1192,6 +1197,7 @@ mod tests {
                     }
                 }));
             }
+            drop(spawning);
             for h in hs {
                 h.join().unwrap();
             }
