@@ -3,7 +3,7 @@
 // Each OD reading buys at most one dose of medium: no reading, no medium.
 
 describe(#{ title: "Turbidostat", description: "Keeps the OD at the target by adding medium and removing waste." });
-needs(["stirring", "density"]);
+needs(["stirring", "od"]);
 own(["pump1", "pump2"]);
 option("target", #{ default: 0.5, min: 0.01, max: 10.0, unit: "OD", label: "OD target", step: 0.05, precision: 3 });
 option("volume", #{ default: 20.0, min: 1.0, max: 50.0, unit: "ml", label: "Culture volume" });
@@ -12,13 +12,13 @@ export("dose",   #{ default: 0.0, unit: "s", record: true, label: "Last dose of 
 
 const MAX_DOSE_S = 1.2;                  // legacy: rate 0.02, over 60 s
 
-on(event("density.measured"),    "handle_density");
+on(event("od.measured"),    "handle_od");
 on(event("stirring.drain"),      "handle_drain");
 on(event("turbidostat.drained"), "handle_drained");
 
 state.dose = 0.0;                        // seconds of pump 1 for this pause
 
-fn handle_density(info, value) {
+fn handle_od(info, value) {
     if value > turbidostat.target {
         let ml = turbidostat.volume * (value / turbidostat.target).ln();
         state.dose = min(ml / turbidostat.flow, MAX_DOSE_S);

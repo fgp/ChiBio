@@ -13,7 +13,7 @@ const THERMOSTAT: &str = include_str!("nextgen/thermostat.rhai");
 const TWO_CONDITIONS: Set = &[
     ("thermostat", THERMOSTAT),
     ("stirring", include_str!("nextgen/two_conditions/stirring.rhai")),
-    ("density", include_str!("nextgen/two_conditions/density.rhai")),
+    ("od", include_str!("nextgen/two_conditions/od.rhai")),
     ("turbidostat", include_str!("nextgen/two_conditions/turbidostat.rhai")),
     ("fluorescence", include_str!("nextgen/two_conditions/fluorescence.rhai")),
 ];
@@ -22,7 +22,7 @@ const TWO_CONDITIONS: Set = &[
 const CHEMOSTAT: Set = &[
     ("thermostat", THERMOSTAT),
     ("chemostat", include_str!("nextgen/chemostat/chemostat.rhai")),
-    ("density", include_str!("nextgen/chemostat/density.rhai")),
+    ("od", include_str!("nextgen/chemostat/od.rhai")),
     ("turbidostat", include_str!("nextgen/chemostat/turbidostat.rhai")),
     ("fluorescence", include_str!("nextgen/chemostat/fluorescence.rhai")),
 ];
@@ -36,6 +36,15 @@ impl Run {
     /// The scripts, on a warm culture of OD `od`, pump 1 being believed
     /// to deliver `flow` ml/s.
     fn new(scripts: Set, od: f64, flow: f64) -> Run {
+        let r = Run::uncalibrated(scripts, od, flow);
+        if r.c.store().get("od.calibrated").is_ok() {
+            r.set("od.zero", Value::Float(20_000.0)); // (the simulator's)
+            r.set("od.calibrated", Value::Bool(true));
+        }
+        r
+    }
+
+    fn uncalibrated(scripts: Set, od: f64, flow: f64) -> Run {
         let rig = Rig::with_poll(Duration::from_secs(10));
         rig.sim.set_temp(Slot::M0, 34.0);
         rig.sim.set_od(Slot::M0, od);
@@ -50,6 +59,14 @@ impl Run {
 
     fn od(&self) -> f64 {
         self.rig.sim.snapshot(Slot::M0).unwrap().od
+    }
+
+    fn set(&self, name: &str, v: Value) {
+        self.c.store().write(name, v, crate::store::Writer::Runtime).unwrap();
+    }
+
+    fn is(&self, name: &str) -> bool {
+        self.c.store().get(name).unwrap() == Value::Bool(true)
     }
 
     fn var(&self, name: &str) -> f64 {
@@ -109,7 +126,7 @@ fn turbidostat_holds_the_target(scripts: Set) {
         r.rig.sim.snapshot(Slot::M0).unwrap().temp_c, r.rig.sim.snapshot(Slot::M0).unwrap().volume_ml);
     assert!((mean - 0.5).abs() < 0.015, "mean {mean}");
     assert!(lo > 0.48 && hi < 0.53, "{lo} .. {hi}");
-    assert!((r.var("density.value") - r.od()).abs() < 0.03, "{} vs {}", r.var("density.value"), r.od());
+    assert!((r.var("od.value") - r.od()).abs() < 0.03, "{} vs {}", r.var("od.value"), r.od());
     assert!(r.var("fluorescence.emission") > 0.0);
 
     for od in [0.7, 0.4] {
@@ -157,10 +174,10 @@ fn nextgen_chemostat_turbidostat_corrects_a_wrong_flow() {
 #[test]
 fn nextgen_chemostat_turbidostat_uses_the_time_between_runs() {
     let r = Run::new(CHEMOSTAT, 0.5, 4.0);
-    r.c.deactivate_script("density").unwrap(); // the test gives the readings
+    r.c.deactivate_script("od").unwrap(); // the test gives the readings
     let reading = |after: f64| {
         r.rig.run_for(after);
-        r.c.store().write("density.value", Value::Float(0.52), crate::store::Writer::Runtime).unwrap();
+        r.c.store().write("od.value", Value::Float(0.52), crate::store::Writer::Runtime).unwrap();
         r.rig.run_for(0.5);
         r.var("chemostat.pump1_rate")
     };
@@ -231,7 +248,7 @@ fn stirring_pauses_for_measuring_and_draining(scripts: Set) {
     r.finish();
 }
 
-/// No OD, no medium: without `density` the pumps stay off and the stirrer
+/// No OD, no medium: without `od` the pumps stay off and the stirrer
 /// carries on.
 #[test]
 fn nextgen_no_medium_without_a_reading() {
@@ -240,7 +257,7 @@ fn nextgen_no_medium_without_a_reading() {
     let on = |p| r.rig.sim.pump_on_total_s(Slot::M0, p).unwrap();
     r.rig.run_for(300.0);
     assert!(on(PumpId::P1) > 2.0);
-    r.c.deactivate_script("density").unwrap();
+    r.c.deactivate_script("od").unwrap();
     r.rig.run_for(90.0);
     let before = (on(PumpId::P1), on(PumpId::P2));
     let mut stirred = 0;
@@ -250,6 +267,103 @@ fn nextgen_no_medium_without_a_reading() {
     }
     assert_eq!(before, (on(PumpId::P1), on(PumpId::P2)));
     assert!(stirred > 420, "stirred for {stirred} of 600 s");
+    r.finish();
+}
+
+/// The same for the chemostat, whose rates would stay as they are.
+#[test]
+fn nextgen_chemostat_no_medium_without_a_reading() {
+    let r = Run::new(CHEMOSTAT, 0.6, 0.5);
+    let on = || {
+        let p = |p| r.rig.sim.pump_on_total_s(Slot::M0, p).unwrap();
+        (p(PumpId::P1), p(PumpId::P2))
+    };
+    r.rig.run_for(300.0);
+    assert!(on().0 > 2.0);
+    r.c.deactivate_script("od").unwrap();
+    r.rig.run_for(90.0);
+    let before = on();
+    r.rig.run_for(600.0);
+    assert_eq!(before, on());
+    r.rig.stop(&r.c); // (not `finish`: the turbidostat warns that no OD comes)
+}
+
+/// The calibration: waits for the temperature, then for the readings to settle. Until then
+/// there is no OD and no pumping.
+#[test]
+fn nextgen_od_calibrates_first() {
+    let r = Run::uncalibrated(CHEMOSTAT, 0.0, 0.5);
+    r.rig.sim.set_temp(Slot::M0, 25.0);
+    let status = || r.c.store().get("od.status").unwrap().to_string();
+    let mut minutes = 0;
+    while !r.is("thermostat.thermalized") {
+        r.rig.run_for(60.0);
+        minutes += 1;
+        assert!(minutes < 60, "not warm");
+        assert_eq!(r.var("od.readings"), 0.0);
+        assert!(status().contains("waiting for the temperature"), "{}", status());
+    }
+    let warm = minutes;
+    // It starts over when the temperature changes.
+    r.rig.run_for(300.0);
+    assert!(r.var("od.readings") >= 4.0, "{}", status());
+    r.rig.sim.set_temp(Slot::M0, 30.0);
+    r.rig.run_for(240.0);
+    assert!(!r.is("thermostat.thermalized") && r.var("od.readings") == 0.0, "{}", status());
+    while !r.is("thermostat.thermalized") {
+        r.rig.run_for(60.0);
+        minutes += 1;
+        assert!(minutes < 120, "not warm again");
+    }
+    minutes = 0;
+    while !r.is("od.calibrated") {
+        r.rig.run_for(60.0);
+        minutes += 1;
+        assert!(minutes < 40, "{}: error {}, drift {}", status(), r.var("od.error"), r.var("od.drift"));
+    }
+    let zero = r.var("od.zero");
+    eprintln!("warm after {warm} min, calibrated {minutes} min after it was warm again: zero {zero:.0}");
+    assert!(minutes >= 19 && (zero / 20_000.0 - 1.0).abs() < 0.005, "{minutes} min, zero {zero}");
+    let on = |p| r.rig.sim.pump_on_total_s(Slot::M0, p).unwrap();
+    assert_eq!((on(PumpId::P1), on(PumpId::P2)), (0.0, 0.0));
+
+    // Once only: neither the temperature nor the medium's OD matters any more.
+    r.rig.sim.set_od(Slot::M0, 0.3);
+    r.set("od.medium_od", Value::Float(1.0));
+    r.rig.sim.set_temp(Slot::M0, 30.0);
+    r.c.deactivate_script("od").unwrap();
+    r.c.activate_script("od").unwrap();
+    r.rig.run_for(180.0);
+    assert!((r.var("od.value") - r.od()).abs() < 0.02, "{} vs {}", r.var("od.value"), r.od());
+    assert_eq!(r.var("od.zero"), zero);
+    r.finish();
+}
+
+/// While the readings drift there is no calibration; and the OD of the medium counts.
+#[test]
+fn nextgen_od_calibration_waits_for_the_drift_to_end() {
+    let r = Run::uncalibrated(CHEMOSTAT, 0.0, 0.5);
+    r.set("od.medium_od", Value::Float(0.1));
+    let mut od = 0.2;
+    let mut warm = 0;
+    for _ in 0..90 {
+        od -= 0.001; // per minute: 0.02 over 20 readings
+        r.rig.sim.set_od(Slot::M0, od);
+        r.rig.run_for(60.0);
+        warm += r.is("thermostat.thermalized") as u32;
+        assert!(!r.is("od.calibrated"), "calibrated while drifting");
+    }
+    assert!(warm > 40, "warm for {warm} min");
+    assert!(r.var("od.drift") > 0.01 || r.var("od.drift") < -0.01, "{}", r.var("od.drift"));
+    let mut minutes = 0;
+    while !r.is("od.calibrated") {
+        r.rig.sim.set_od(Slot::M0, 0.1);
+        r.rig.run_for(60.0);
+        minutes += 1;
+        assert!(minutes < 40, "never calibrated");
+    }
+    eprintln!("calibrated {minutes} min after the drift: zero {:.0}", r.var("od.zero"));
+    assert!((r.var("od.zero") / 20_000.0 - 1.0).abs() < 0.01, "{}", r.var("od.zero"));
     r.finish();
 }
 

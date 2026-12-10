@@ -1,7 +1,7 @@
 // turbidostat.rhai: sets the chemostat's pump rates from the OD.
 
 describe(#{ title: "Turbidostat", description: "Keeps the OD at the target by setting the chemostat's pump rates." });
-needs(["chemostat", "density"]);
+needs(["chemostat", "od"]);
 option("target", #{ default: 0.5, min: 0.01, max: 10.0, unit: "OD", label: "OD target", step: 0.05, precision: 3 });
 option("volume", #{ default: 20.0, min: 1.0, max: 50.0, unit: "ml", label: "Culture volume" });
 option("flow",   #{ default: 4.0, min: 0.01, max: 10.0, unit: "ml/s", label: "Flow of pump 1" });   // 4: as in legacy
@@ -14,11 +14,15 @@ state.integral1 = 0.0;
 state.integral2 = 0.0;
 
 on(event("chemostat.settled"), "handle_settled");
-on(updated("density.value"),   "handle_density");
+on(updated("od.value"),   "handle_od");
 
-fn handle_settled(info) { hold("chemostat.settled", 10.0); }   // pump only once the rates are set
+fn handle_settled(info) {
+    chemostat.pump1_rate = 0.0;          // no OD, no pumping
+    chemostat.pump2_rate = 0.0;
+    if od.calibrated { hold("chemostat.settled", 10.0); }   // pump only once the rates are set
+}
 
-fn handle_density(info, value) {
+fn handle_od(info, value) {
     release("chemostat.settled");
     let rate = 0.0;
     let dt = now() - state.last_time;
@@ -34,12 +38,12 @@ fn handle_density(info, value) {
 // The rate of pump 1 for this OD, which has changed by `change` since the last
 // time, `dt` seconds ago: legacy's PI controller (RegulateOD). As there, only
 // the proportional term uses dt; the integrals count runs.
-fn regulate(od, change, dt) {
-    let error = od - turbidostat.target;
+fn regulate(value, change, dt) {
+    let error = value - turbidostat.target;
 
     // Proportional: dilutes to the target within the time between two runs.
     let rate = 0.0;
-    if od > 0.0 { rate = (od / turbidostat.target).ln() * turbidostat.volume / (turbidostat.flow * dt); }
+    if value > 0.0 { rate = (value / turbidostat.target).ln() * turbidostat.volume / (turbidostat.flow * dt); }
 
     // Integral 1, fast: while above the target, e.g. when pump 1 delivers too little.
     if error < 0.01 {
