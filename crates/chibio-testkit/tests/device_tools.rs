@@ -1,5 +1,5 @@
 //! Host tests of the device tooling (FT-8): the `strace` driver against a
-//! test process doing I2C-like ioctls on a regular file, and the guard, the
+//! test process doing I2C-like ioctls on a regular file, the
 //! campaign runner and the thread lookup against `chibio-hal --backend sim`.
 //! Nothing here touches the device or any hardware.
 //!
@@ -13,12 +13,11 @@ use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use chibio_testkit::device::{Abort, Campaign, Config, DeviceRig, Mode, RpcRig, Set, catalogue};
-use chibio_testkit::guard::{GuardBeat, RunnerState, StateDir, now_ms};
 use chibio_testkit::report::Outcome;
 use chibio_testkit::strace::{self, Errno, ExecThread, Injection, Pattern, Plan, Tools};
 
 fn bins_dir() -> PathBuf {
-    Path::new(env!("CARGO_BIN_EXE_chibio-fault-guard")).parent().unwrap().to_path_buf()
+    Path::new(env!("CARGO_BIN_EXE_chibio-fault-campaign")).parent().unwrap().to_path_buf()
 }
 
 fn build_hal() -> PathBuf {
@@ -246,7 +245,6 @@ fn rules_in_front_of_a_live_target() {
         class: chibio_testkit::strace::HeaterClass::H0,
         profile_test: true,
         backend_real: true,
-        guard_alive: true,
         heat_off_asserted: true,
         h1: vec![],
         pump_busy_or_planned: false,
@@ -297,20 +295,6 @@ impl Drop for SimHal {
     }
 }
 
-fn spawn_guard(hal: &SimHal, state: &Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_chibio-fault-guard"))
-        .arg("--socket-dir")
-        .arg(hal.sock_dir())
-        .arg("--state-dir")
-        .arg(state)
-        .args(["--poll-secs", "0.3"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap()
-}
-
 #[test]
 fn hal_threads_found_by_name_and_watchdog_excluded() {
     let hal = SimHal::start(&[]);
@@ -333,91 +317,21 @@ fn hal_threads_found_by_name_and_watchdog_excluded() {
     assert_eq!(c.join(" "), format!("timeout 120 strace -p {} -P /dev/i2c-2 -e trace=ioctl -o /dev/null -e inject=ioctl:error=EREMOTEIO:when=20+20", m0.tid));
 }
 
-#[test]
-fn guard_runs_quietly_and_trips_on_ir_above_36() {
-    // Healthy: no trip, heartbeat and polls advance, the runner's heartbeat keeps it calm.
-    let hal = SimHal::start(&[]);
-    let state_tmp = tempfile::tempdir().unwrap();
-    let state = StateDir(state_tmp.path().to_path_buf());
-    let mut g = spawn_guard(&hal, state_tmp.path());
-    let t0 = Instant::now();
-    while t0.elapsed() < Duration::from_secs(3) {
-        state.write_runner(&RunnerState { heartbeat_ms: now_ms(), scenario: "t".into(), class: Some("H0".into()), ..Default::default() }).unwrap();
-        std::thread::sleep(Duration::from_millis(300));
-    }
-    assert!(g.try_wait().unwrap().is_none(), "the guard must not trip on a healthy sim");
-    let beat = state.read_beat().expect("guard heartbeat");
-    assert!(beat.polls >= 3 && beat.last_hal_ok_ms.is_some(), "{beat:?}");
-    assert!(beat.ir.iter().any(|(_, ir)| ir.is_some()), "the guard reads IR: {beat:?}");
-    assert!(state.guard_alive(now_ms()));
-    let _ = g.kill();
-    let _ = g.wait();
-    drop(hal);
-
-    // A vial at 40 degC: trip, the HAL is SIGKILLed, trip.json says why.
-    let mut hal = SimHal::start(&["--sim-initial-temp", "40"]);
-    let state_tmp = tempfile::tempdir().unwrap();
-    let state = StateDir(state_tmp.path().to_path_buf());
-    let mut g = spawn_guard(&hal, state_tmp.path());
-    let t0 = Instant::now();
-    let status = loop {
-        state.write_runner(&RunnerState { heartbeat_ms: now_ms(), scenario: "t".into(), class: Some("H0".into()), ..Default::default() }).unwrap();
-        if let Some(s) = g.try_wait().unwrap() {
-            break s;
-        }
-        assert!(t0.elapsed() < Duration::from_secs(20), "the guard did not trip");
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    assert_eq!(status.code(), Some(3));
-    let trip = state.read_trip().expect("trip.json");
-    assert!(trip.reason.contains("IR"), "{trip:?}");
-    assert!(trip.killed.iter().any(|k| k.contains("chibio-hal")), "{trip:?}");
-    let hs = wait_for("hal exit", Duration::from_secs(5), || hal.child.try_wait().unwrap());
-    use std::os::unix::process::ExitStatusExt;
-    assert_eq!(hs.signal(), Some(9), "the HAL was SIGKILLed: {hs:?}");
-    assert!(!state.guard_alive(now_ms()), "a trip ends the campaign");
-    assert!(std::fs::read_to_string(state.log_path()).unwrap().contains("TRIP"));
+fn campaign_cfg(report: &Path, mode: Mode, only: &str) -> Config {
+    Config { mode, tools: Tools::default(), only: Some(only.into()), report_dir: report.to_path_buf(), check_all_strace: false }
 }
 
 #[test]
-fn guard_trips_on_a_stale_runner_and_on_the_scenario_time_limit() {
+fn campaign_refuses_the_production_profile_and_the_wrong_backend() {
     let hal = SimHal::start(&[]);
-    let state_tmp = tempfile::tempdir().unwrap();
-    let state = StateDir(state_tmp.path().to_path_buf());
-    // The scenario's deadline is already over.
-    state.write_runner(&RunnerState { heartbeat_ms: now_ms() + 120_000, scenario: "late".into(), class: Some("H0".into()), deadline_ms: Some(now_ms() - 1), ..Default::default() }).unwrap();
-    let mut g = spawn_guard(&hal, state_tmp.path());
-    let status = wait_for("trip", Duration::from_secs(20), || g.try_wait().unwrap());
-    assert_eq!(status.code(), Some(3));
-    assert!(state.read_trip().unwrap().reason.contains("time limit"));
-    // A second guard refuses to start over an old trip.
-    let again = spawn_guard(&hal, state_tmp.path()).wait().unwrap();
-    assert_eq!(again.code(), Some(2));
-}
-
-fn campaign_cfg(state: &Path, report: &Path, mode: Mode, only: &str) -> Config {
-    Config { mode, tools: Tools::default(), state_dir: state.to_path_buf(), only: Some(only.into()), report_dir: report.to_path_buf(), check_all_strace: false }
-}
-
-#[test]
-fn campaign_refuses_without_a_live_guard_and_with_the_production_profile() {
-    let hal = SimHal::start(&[]);
-    let st = tempfile::tempdir().unwrap();
     let rep = tempfile::tempdir().unwrap();
     let mut rig = RpcRig::new(hal.sock_dir());
-    let mut c = Campaign::new(campaign_cfg(st.path(), rep.path(), Mode::Execute, "x"), &mut rig);
-    // Execute on a sim HAL for a real-backend set: refused (backend) - and without a guard.
+    let mut c = Campaign::new(campaign_cfg(rep.path(), Mode::Execute, "x"), &mut rig);
+    // Execute on a sim HAL for a real-backend set: refused (backend).
     let e = c.preflight(Set::DeviceH0).unwrap_err();
     assert!(matches!(e, Abort::Refused(_)), "{e}");
-    // device-sim fits the backend but there is still no guard.
-    let e = c.preflight(Set::DeviceSim).unwrap_err().to_string();
-    assert!(e.contains("guard"), "{e}");
-    // With a fresh guard heartbeat it passes.
-    StateDir(st.path().to_path_buf()).write_beat(&GuardBeat { heartbeat_ms: now_ms(), pid: 1, polls: 1, last_hal_ok_ms: None, ir: vec![] }).unwrap();
+    // device-sim fits the backend.
     assert!(c.preflight(Set::DeviceSim).is_ok());
-    // A stale one does not.
-    StateDir(st.path().to_path_buf()).write_beat(&GuardBeat { heartbeat_ms: now_ms() - 60_000, pid: 1, polls: 1, last_hal_ok_ms: None, ir: vec![] }).unwrap();
-    assert!(c.preflight(Set::DeviceSim).is_err());
     drop(hal);
 
     // The production profile is refused whatever else holds.
@@ -426,8 +340,7 @@ fn campaign_refuses_without_a_live_guard_and_with_the_production_profile() {
     std::fs::write(&cfg, "[safety]\nprofile = \"production\"\n").unwrap();
     let hal = SimHal::start(&["--config", cfg.to_str().unwrap()]);
     let mut rig = RpcRig::new(hal.sock_dir());
-    StateDir(st.path().to_path_buf()).write_beat(&GuardBeat { heartbeat_ms: now_ms(), pid: 1, polls: 1, last_hal_ok_ms: None, ir: vec![] }).unwrap();
-    let mut c = Campaign::new(campaign_cfg(st.path(), rep.path(), Mode::Execute, "x"), &mut rig);
+    let mut c = Campaign::new(campaign_cfg(rep.path(), Mode::Execute, "x"), &mut rig);
     let e = c.preflight(Set::DeviceSim).unwrap_err().to_string();
     assert!(e.contains("Production") || e.contains("not Test"), "{e}");
 }
@@ -435,15 +348,10 @@ fn campaign_refuses_without_a_live_guard_and_with_the_production_profile() {
 #[test]
 fn dry_run_plans_strace_steps_against_the_sim_hal() {
     let hal = SimHal::start(&[]);
-    let st = tempfile::tempdir().unwrap();
     let rep = tempfile::tempdir().unwrap();
-    // A live guard (the real binary), so that the whole refusal path is the real one.
-    let mut guard = spawn_guard(&hal, st.path());
-    let state = StateDir(st.path().to_path_buf());
-    wait_for("guard heartbeat", Duration::from_secs(10), || state.guard_alive(now_ms()).then_some(()));
     let mut rig = RpcRig::new(hal.sock_dir());
     assert!(rig.health().unwrap().backend == chibio_api::hal::BackendKind::Sim);
-    let mut c = Campaign::new(campaign_cfg(st.path(), rep.path(), Mode::DryRun, "h0-delay-50ms"), &mut rig);
+    let mut c = Campaign::new(campaign_cfg(rep.path(), Mode::DryRun, "h0-delay-50ms"), &mut rig);
     c.run_sets(&[Set::DeviceH0]).expect("dry run");
     let r = &c.report.results[0];
     assert_eq!(r.name, "h0-delay-50ms");
@@ -456,25 +364,17 @@ fn dry_run_plans_strace_steps_against_the_sim_hal() {
     // Nothing was attached.
     assert!(strace::leftover_strace(Path::new("/proc"), Some(&[])).is_empty());
     assert!(rep.path().join("fault-report.md").exists() && rep.path().join("fault-report.jsonl").exists());
-    let _ = guard.kill();
-    let _ = guard.wait();
 }
 
 #[test]
 fn execute_without_prerequisites_is_refused_and_rules_are_enforced_in_the_run() {
     let hal = SimHal::start(&[]);
-    let st = tempfile::tempdir().unwrap();
     let rep = tempfile::tempdir().unwrap();
-    let mut guard = spawn_guard(&hal, st.path());
-    let state = StateDir(st.path().to_path_buf());
-    wait_for("guard heartbeat", Duration::from_secs(10), || state.guard_alive(now_ms()).then_some(()));
     let mut rig = RpcRig::new(hal.sock_dir());
-    let mut c = Campaign::new(campaign_cfg(st.path(), rep.path(), Mode::Execute, "x"), &mut rig);
+    let mut c = Campaign::new(campaign_cfg(rep.path(), Mode::Execute, "x"), &mut rig);
     // H1 scenario in Execute mode on the sim: its prerequisites have not passed.
     let s = catalogue(Set::DeviceH1).into_iter().find(|s| s.name == "h1-isolated-S5-M0").unwrap();
-    let r = c.run_scenario(&s).unwrap();
+    let r = c.run_scenario(&s);
     assert_eq!(r.result, Outcome::Error);
     assert!(r.first_failure.unwrap().contains("prerequisite"), "no strace was attached");
-    let _ = guard.kill();
-    let _ = guard.wait();
 }

@@ -2,7 +2,7 @@
 # Device fault campaign (docs/FAULT-TEST-PLAN.md §6.3, FT-8/FT-9): cross-builds,
 # deploys to /root/chibio/dev/<branch>/, makes sure `strace` is available
 # (the one-time install of §4.2, only with --install-strace), checks the
-# device is free, starts the stack and the guard, runs the chosen set(s) with
+# device is free, starts the stack, runs the chosen set(s) with
 # chibio-fault-campaign and fetches the report. Always cleans up.
 #
 #   deploy/fault-campaign.sh --set device-h0[,device-h2,device-h1] [options]
@@ -16,12 +16,12 @@
 #                       scripts it would run); run nothing, touch nothing
 #   --plan-only         run the campaign runner in its own dry-run mode (it
 #                       validates and prints every strace step, attaches
-#                       nothing, signals nothing); the stack and guard start
+#                       nothing, signals nothing); the stack starts
 #   --install-strace    allow the one-time strace install of plan §4.2
 #   --no-build          use the binaries already built
 #   --only STR          only scenarios whose name contains STR
 #   --out DIR           where to put the fetched report (default ./fault-campaign-<ts>)
-#   --cleanup           only run the clean-up (stop campaign, guard, stack) and exit
+#   --cleanup           only run the clean-up (stop campaign, stack) and exit
 #   --branch NAME       device directory name (default: the current branch)
 #
 # Environment: CHIBIO_HOST (default chibio), CHIBIO_DEVICE_DIR (see deploy/env.sh).
@@ -32,8 +32,9 @@
 # service is stopped and left stopped; the HAL takes /tmp/chibio-hw.lock
 # itself (so this script only checks that it is free, and never wraps the HAL
 # in flock); the HAL runs the test safety profile (the default, no config is
-# passed); nothing is rebooted; the guard (no bus access) runs for the whole
-# campaign.
+# passed); nothing is rebooted. There is no separate watchdog process: the backstops
+# are the HAL's own over-temperature interlock (36 degC in the test profile),
+# the heater TTL and the hardware watchdog (plan §5).
 #
 # Sourcing this file only defines the functions.
 
@@ -108,11 +109,11 @@ stage_build() {
 stage_deploy() {
     say "== deploy to $CHIBIO_HOST:$DEST"
     fc_check_dest "$DEST"
-    run ssh "$CHIBIO_HOST" "mkdir -p '$DEST/bin' '$DEST/state' '$DEST/run' '$DEST/logs' '$DEST/report' '$DEST/data'"
+    run ssh "$CHIBIO_HOST" "mkdir -p '$DEST/bin' '$DEST/run' '$DEST/logs' '$DEST/report' '$DEST/data'"
     # The stack binaries (the common deploy script), then the campaign tools.
     run "$FC_SCRIPT_DIR/deploy.sh" --no-build --dest "$DEST/bin"
     local out="$CHIBIO_ROOT/target/$CHIBIO_TARGET/release" f files=()
-    for f in chibio-fault-guard chibio-fault-campaign chibio-ioctl-probe; do
+    for f in chibio-fault-campaign chibio-ioctl-probe; do
         if [ "$DRY" = 1 ] || [ -f "$out/$f" ]; then files+=("$out/$f"); else say "missing $out/$f (build first)"; exit 1; fi
     done
     run scp -q "${files[@]}" "$CHIBIO_HOST:$DEST/bin/"
@@ -143,8 +144,7 @@ if [ "$MODE" = real ]; then
     if ! flock -n /tmp/chibio-hw.lock true; then echo "STOP: /tmp/chibio-hw.lock is held (another agent uses the hardware)"; exit 23; fi
     echo "hardware lock is free"
 fi
-if [ -e "$D/state/trip.json" ]; then echo "STOP: $D/state/trip.json exists from an earlier trip; read it, then remove it"; exit 24; fi
-rm -f "$D"/state/runner.json "$D"/state/guard.json "$D"/run/*.pid
+rm -f "$D"/run/*.pid
 echo "ok"
 EOF
 }
@@ -202,9 +202,9 @@ echo ok
 EOF
 }
 
-# Starts the stack (ad hoc, as the skill's section 7), then the guard.
+# Starts the stack (ad hoc, as the skill's section 7).
 stage_start() {
-    say "== start stack and guard"
+    say "== start stack"
     local backend_args
     if [ "$MODE" = sim ]; then
         backend_args="--backend sim --sim-nominal-latency --sim-watchdog-powers-reactors"
@@ -214,7 +214,7 @@ stage_start() {
     remote start "$DEST" "$SOCK" "$backend_args" <<'EOF'
 set -eu
 D=$1; S=$2; BACKEND=$3
-mkdir -p "$S" "$D/run" "$D/logs" "$D/state"
+mkdir -p "$S" "$D/run" "$D/logs"
 # No --hal-config: the HAL runs the test safety profile.
 nohup setsid "$D/bin/chibio-supervisor" $BACKEND --socket-dir "$S" --data-dir "$D/data" --script-dir "$D/scripts" \
     > "$D/logs/supervisor.log" 2>&1 < /dev/null &
@@ -222,15 +222,6 @@ echo $! > "$D/run/supervisor.pid"
 for i in $(seq 1 120); do [ -S "$S/hal.sock" ] && break; sleep 1; done
 [ -S "$S/hal.sock" ] || { echo "STOP: the HAL did not come up in 120 s"; tail -20 "$D/logs/supervisor.log"; exit 40; }
 echo "HAL socket is up"
-GPIO=""
-[ -r /sys/class/gpio/gpio45/value ] && GPIO="--gpio-value /sys/class/gpio/gpio45/value"
-# shellcheck disable=SC2086
-nohup setsid "$D/bin/chibio-fault-guard" --socket-dir "$S" --state-dir "$D/state" $GPIO \
-    > "$D/logs/guard.log" 2>&1 < /dev/null &
-echo $! > "$D/run/guard.pid"
-for i in $(seq 1 30); do [ -s "$D/state/guard.json" ] && break; sleep 1; done
-[ -s "$D/state/guard.json" ] || { echo "STOP: the guard did not start"; tail -20 "$D/logs/guard.log"; exit 41; }
-echo "guard is running (pid $(cat "$D/run/guard.pid"))"
 EOF
 }
 
@@ -243,18 +234,18 @@ set -u
 D=$1; S=$2; SETS=$3; M=$4; TS=$5; ONLY=${6:-}
 mkdir -p "$D/report/$TS"
 # shellcheck disable=SC2086
-"$D/bin/chibio-fault-campaign" --set "$SETS" --$M --socket-dir "$S" --state-dir "$D/state" --report-dir "$D/report/$TS" $ONLY \
+"$D/bin/chibio-fault-campaign" --set "$SETS" --$M --socket-dir "$S" --report-dir "$D/report/$TS" $ONLY \
     > "$D/report/$TS/campaign.stdout" 2> "$D/report/$TS/campaign.stderr" &
 echo $! > "$D/run/campaign.pid"
 wait $!
 rc=$?
-echo "campaign exit status $rc (0 passed, 1 failures, 2 refused, 3 guard tripped)"
+echo "campaign exit status $rc (0 passed, 1 failures, 2 refused)"
 tail -5 "$D/report/$TS/campaign.stderr"
 exit $rc
 EOF
 }
 
-# Always runs: campaign, then stack, then the guard; verifies the device is idle.
+# Always runs: campaign, then stack; verifies the device is idle.
 stage_cleanup() {
     say "== clean-up"
     remote cleanup "$DEST" "$SOCK" <<'EOF'
@@ -272,16 +263,13 @@ if stop supervisor TERM; then
     for i in $(seq 1 70); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
     if kill -0 "$pid" 2>/dev/null; then echo "supervisor did not stop in 70 s: SIGKILL (reactors, HAL: the watchdog cuts power)"; fi
 fi
-# Whatever is still running of the stack goes now, in the guard's order.
+# Whatever is still running of the stack goes now, in the order of the stack.
 for n in chibio-supervisor chibio-reactor chibio-hal; do pkill -KILL -f "$n .*$S" 2>/dev/null || true; done
-sleep 1
-stop guard TERM || true
 sleep 1
 pkill -TERM -x strace 2>/dev/null || true
 left=$(pgrep -a 'chibio-(hal|reactor|supervisor|fault)|strace' || true)
 if [ -n "$left" ]; then echo "STILL RUNNING:"; echo "$left"; fi
 systemctl is-active --quiet chibio && echo "WARNING: the legacy service is active" || echo "legacy chibio service: stopped"
-[ -e "$D/state/trip.json" ] && { echo "GUARD TRIP RECORDED:"; cat "$D/state/trip.json"; }
 rm -f "$D"/run/*.pid
 [ -z "$left" ]
 EOF
@@ -290,13 +278,12 @@ EOF
 stage_fetch() {
     say "== fetch the report to $OUT"
     if [ "$DRY" = 1 ]; then
-        echo "+ scp -r $CHIBIO_HOST:$DEST/report/$TS $OUT; scp -r $CHIBIO_HOST:$DEST/logs $OUT/logs; scp -r $CHIBIO_HOST:$DEST/state $OUT/state" >&2
+        echo "+ scp -r $CHIBIO_HOST:$DEST/report/$TS $OUT; scp -r $CHIBIO_HOST:$DEST/logs $OUT/logs" >&2
         return 0
     fi
     mkdir -p "$OUT"
     scp -qr "$CHIBIO_HOST:$DEST/report/$TS/." "$OUT/" || true
     scp -qr "$CHIBIO_HOST:$DEST/logs" "$OUT/logs" || true
-    scp -qr "$CHIBIO_HOST:$DEST/state" "$OUT/state" || true
     echo "report: $OUT/fault-report.md" >&2
 }
 
@@ -365,7 +352,7 @@ fc_main() {
         stage_cleanup || { say "clean-up reported problems"; [ "$rc" = 0 ] && rc=1; }
     fi
     stage_fetch || true
-    say "done (status $rc; 0 passed, 1 failures, 2 refused, 3 guard tripped, others: set-up or clean-up problems)"
+    say "done (status $rc; 0 passed, 1 failures, 2 refused, others: set-up or clean-up problems)"
     return "$rc"
 }
 

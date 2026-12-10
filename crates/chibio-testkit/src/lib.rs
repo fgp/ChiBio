@@ -26,7 +26,6 @@
 pub mod chaos;
 pub mod device;
 pub mod fault;
-pub mod guard;
 pub mod inproc;
 pub mod invariants;
 pub mod observe;
