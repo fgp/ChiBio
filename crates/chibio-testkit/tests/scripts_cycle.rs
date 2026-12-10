@@ -1,0 +1,574 @@
+//! FT-5b: corner cases of the cycle script (docs/FAULT-TEST-PLAN.md §2.3,
+//! rows CY1-CY17), closed loop on the simulator, in-process on virtual time.
+//!
+//! Legacy reference: `git show master:app.py` (`runExperiment` L2152,
+//! `RegulateOD` L1949, `Zigzag` L2064). Every scenario runs the continuous
+//! invariants V1-V10, V13 (see `chibio-testkit`); a waiver says why.
+//!
+//! Timing of the standard cycle in these scenarios (virtual seconds from the
+//! activation): a cycle starts on the 5 s tick grid, the stirrer goes off,
+//! the measurement is taken 5 s later and takes 0.8 s (4 laser readings),
+//! pump 2 runs `63 s x rate` right after it, 0.5 s later the stirrer is back.
+//! A scenario that needs a particular phase finds the times in a dry run of
+//! the same scenario (deterministic, same seed): `timing()`.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use chibio_api::backend::PumpDrive;
+use chibio_api::data::RecordBody;
+use chibio_api::ids::{Output, PumpId};
+use chibio_api::vars::Value;
+use chibio_testkit::observe::{ObsRecord, ShotTrace};
+use chibio_testkit::*;
+
+// ---------------------------------------------------------------------------
+// Data collection: a condition that is always true and copies what it sees
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct Snap {
+    t: f64,
+    od_true: f64,
+    volume: f64,
+    outputs: Vec<(Output, f64)>,
+    pumps: [PumpDrive; 4],
+    vars: BTreeMap<String, Value>,
+}
+
+impl Snap {
+    fn stir(&self) -> f64 {
+        self.level(Output::Stir)
+    }
+    fn level(&self, o: Output) -> f64 {
+        self.outputs.iter().find(|(x, _)| *x == o).map(|(_, l)| *l).unwrap_or(0.0)
+    }
+    fn f(&self, name: &str) -> f64 {
+        self.vars.get(name).and_then(|v| v.as_f64()).unwrap_or(f64::NAN)
+    }
+}
+
+/// One `cycle.measured` sample.
+#[derive(Clone, Debug)]
+struct Samp {
+    t: f64,
+    v: BTreeMap<String, Value>,
+}
+
+impl Samp {
+    fn f(&self, k: &str) -> f64 {
+        self.v.get(&format!("cycle.{k}")).and_then(|v| v.as_f64()).unwrap_or(f64::NAN)
+    }
+    fn od(&self) -> f64 {
+        self.f("od")
+    }
+    fn p1(&self) -> f64 {
+        self.f("pump1")
+    }
+    fn p2(&self) -> f64 {
+        self.f("pump2")
+    }
+}
+
+/// A contiguous run of a pump (1 observation = 1 s resolution unless the
+/// scenario sets a finer `check_interval`).
+#[derive(Clone, Debug)]
+struct Run {
+    start: f64,
+    end: f64,
+    drive: PumpDrive,
+}
+
+#[derive(Clone, Default)]
+struct Tap {
+    snaps: Arc<Mutex<Vec<Snap>>>,
+    recs: Arc<Mutex<Vec<ObsRecord>>>,
+    shots: Arc<Mutex<Vec<ShotTrace>>>,
+    samps: Arc<Mutex<Vec<Samp>>>,
+    seen: Arc<Mutex<usize>>,
+    t0: Arc<Mutex<Option<f64>>>,
+}
+
+impl Tap {
+    /// Always true; copies the records, shots and a snapshot of reactor 0 at
+    /// each observation. Times are scenario times (t = 0 at the activation).
+    fn cond(&self) -> Cond {
+        let me = self.clone();
+        cond("tap", move |cx| {
+            let t0 = *me.t0.lock().unwrap().get_or_insert(cx.obs.t);
+            let t = cx.obs.t - t0;
+            {
+                let mut seen = me.seen.lock().unwrap();
+                let mut recs = me.recs.lock().unwrap();
+                for r in &cx.log[*seen..] {
+                    let mut r = r.clone();
+                    r.t -= t0;
+                    if let ("cycle", RecordBody::Sample { values }) = (r.record.source.as_str(), &r.record.body) {
+                        if values.contains_key("cycle.pump1") {
+                            me.samps.lock().unwrap().push(Samp { t: r.t, v: values.clone() });
+                        }
+                    }
+                    recs.push(r);
+                }
+                *seen = cx.log.len();
+            }
+            let mut snaps = me.snaps.lock().unwrap();
+            if snaps.last().is_some_and(|s| s.t >= t - 1e-9) {
+                return true;
+            }
+            me.shots.lock().unwrap().extend(cx.obs.shots.iter().filter(|s| s.reactor == 0).map(|s| {
+                let mut s = s.clone();
+                s.t -= t0;
+                s
+            }));
+            if let Some(o) = cx.reactor_obs(0) {
+                let tr = o.truth.as_ref().unwrap();
+                // Only the variables of the cycle and the pumps (copying all of them costs 3x).
+                let vars = o
+                    .vars
+                    .vars
+                    .iter()
+                    .filter(|e| e.meta.name.as_str().starts_with("cycle.") || e.meta.name.as_str().starts_with("pump"))
+                    .map(|e| (e.meta.name.to_string(), e.value.clone()))
+                    .collect();
+                snaps.push(Snap { t, od_true: tr.od, volume: tr.volume_ml, outputs: tr.outputs.clone(), pumps: tr.pumps, vars });
+            }
+            true
+        })
+    }
+
+    fn snaps(&self) -> Vec<Snap> {
+        self.snaps.lock().unwrap().clone()
+    }
+
+    fn recs(&self) -> Vec<ObsRecord> {
+        self.recs.lock().unwrap().clone()
+    }
+
+    fn shots(&self) -> Vec<ShotTrace> {
+        self.shots.lock().unwrap().clone()
+    }
+
+    /// The `cycle.measured` samples (the cycle's own `record(..)`).
+    fn samples(&self) -> Vec<Samp> {
+        self.samps.lock().unwrap().clone()
+    }
+
+    /// `script_log` records at `level` ("warn" / "error") containing `text`: (t, message).
+    fn logs(&self, level: &str, text: &str) -> Vec<(f64, String)> {
+        self.recs()
+            .iter()
+            .filter_map(|r| match &r.record.body {
+                RecordBody::Event { event, data } if event == "script_log" && data.get("level").and_then(|l| l.as_str()) == Some(level) => {
+                    let m = data.get("message").and_then(|m| m.as_str()).unwrap_or("").to_string();
+                    m.contains(text).then_some((r.t, m))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The runs of pump `i` (0-based) from the snapshots.
+    fn runs(&self, i: usize) -> Vec<Run> {
+        let mut out: Vec<Run> = Vec::new();
+        let mut cur: Option<Run> = None;
+        let mut last_t = 0.0;
+        for s in self.snaps() {
+            let d = s.pumps[i];
+            match (&mut cur, d) {
+                (None, PumpDrive::Off) => {}
+                (None, d) => cur = Some(Run { start: s.t, end: s.t, drive: d }),
+                (Some(r), d) if d == r.drive => r.end = s.t,
+                (Some(_), PumpDrive::Off) => {
+                    let mut r = cur.take().unwrap();
+                    r.end = s.t;
+                    out.push(r);
+                }
+                (Some(_), d) => {
+                    let mut r = cur.replace(Run { start: s.t, end: s.t, drive: d }).unwrap();
+                    r.end = s.t;
+                    out.push(r);
+                }
+            }
+            last_t = s.t;
+        }
+        if let Some(mut r) = cur {
+            r.end = last_t;
+            out.push(r);
+        }
+        out
+    }
+
+    /// The snapshot at or right after `t`.
+    fn snap_at(&self, t: f64) -> Snap {
+        let s = self.snaps();
+        s.iter().find(|s| s.t >= t - 1e-9).or(s.last()).cloned().expect("snapshots")
+    }
+
+    /// After every sample (not within `within` s of the end, not in `skip`) the stirrer is on again within `within` s.
+    #[track_caller]
+    fn assert_stirrer_returns(&self, what: &str, within: f64, skip: Option<(f64, f64)>) {
+        let snaps = self.snaps();
+        let end = snaps.last().map(|s| s.t).unwrap_or(0.0);
+        for s in self.samples().iter().filter(|s| s.t + within < end && !skip.is_some_and(|(a, b)| s.t >= a && s.t <= b)) {
+            assert!(
+                snaps.iter().any(|x| x.t > s.t && x.t <= s.t + within && x.stir() > 0.05),
+                "{what}: the stirrer did not come back within {within} s after the cycle measured at {:.1}",
+                s.t
+            );
+        }
+    }
+
+    /// The cycle number (`cycle.cycles`) of a sample.
+    fn n_of(&self, s: &Samp) -> i64 {
+        self.snap_at(s.t + 0.01).f("cycle.cycles") as i64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scenario building blocks
+// ---------------------------------------------------------------------------
+
+/// Standard scripts, calibrated; a culture of true OD 0.6 (above the target
+/// 0.5, so the turbidostat pumps from the 3rd cycle), vial at 30 C.
+fn base(name: &str, tap: &Tap) -> Scenario {
+    Scenario::new(name)
+        .scripts(Scripts::Std)
+        .initial_temp(30.0)
+        .set("thermostat.target", 30.0)
+        .calibrated()
+        .od(0.6)
+        .active(&["cycle"])
+        .at(secs(0.0), always(tap.cond()))
+}
+
+fn stir_on() -> Cond {
+    cond("stirrer on (truth)", |cx| cx.reactor_obs(cx.reactor).and_then(|o| o.truth.as_ref()).is_some_and(|t| t.level(Output::Stir) > 0.05))
+}
+
+fn pump_reversed(p: PumpId) -> Cond {
+    cond(&format!("{p:?} runs in reverse (truth)"), move |cx| {
+        cx.reactor_obs(cx.reactor).and_then(|o| o.truth.as_ref()).is_some_and(|t| t.pumps[p as usize] == PumpDrive::Reverse)
+    })
+}
+
+/// Number of complete zigzags in an OD series: a reading >= `hi`, then one <= `lo`.
+fn count_zigzags(ods: &[f64], hi: f64, lo: f64) -> usize {
+    let (mut n, mut up) = (0, false);
+    for &o in ods {
+        if !up && o >= hi {
+            up = true;
+        } else if up && o <= lo {
+            up = false;
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Times of one cycle (its n-th, 1-based) found in a dry run of `sc`.
+#[derive(Clone, Copy, Debug)]
+struct Timing {
+    /// When the `measured` sample was written.
+    measured: f64,
+    /// When pump 2 started / ended (0.25 s resolution).
+    p2_on: f64,
+    p2_off: f64,
+}
+
+/// Dry run of `make()` for `n` cycles; the observation interval is 0.25 s.
+fn timing(n: usize, make: impl Fn(&Tap) -> Scenario) -> Timing {
+    let tap = Tap::default();
+    let r = make(&tap).check_interval(secs(0.25)).run_for(secs(60.0 * n as f64 + 40.0)).run_in_proc();
+    r.assert_ok();
+    let s = tap.samples();
+    let measured = s[n - 1].t;
+    let runs = tap.runs(1);
+    let run = runs.iter().find(|r| r.start >= measured - 0.3).expect("pump 2 run of the cycle");
+    Timing { measured, p2_on: run.start, p2_off: run.end + 0.25 }
+}
+
+// ---------------------------------------------------------------------------
+// The CI smoke test
+// ---------------------------------------------------------------------------
+
+/// Thermostat on, a culture inoculated near the target temperature (sim OD
+/// 0.47), turbidostat + zigzag: the OD rises to the upper zigzag target, the
+/// dilution brings it down, twice. About 44 min of virtual time.
+#[test]
+fn ci_turbidostat_two_zigzags() {
+    let tap = Tap::default();
+    let t = tap.clone();
+    let two_zigzags = cond("two zigzags (OD >= 0.54, then <= 0.47)", move |_| {
+        let ods: Vec<f64> = t.samples().iter().map(|s| s.od()).collect();
+        count_zigzags(&ods, 0.54, 0.47) >= 2
+    });
+    let r = Scenario::new("ci-turbidostat-two-zigzags")
+        .scripts(Scripts::Std)
+        .initial_temp(29.5)
+        .set("thermostat.target", 30.0)
+        .set("cycle.zigzag", true)
+        .calibrated()
+        .od(0.47)
+        .active(&["cycle"])
+        .at(secs(0.0), always(tap.cond()))
+        .at(secs(0.0), expect_within(mins(45.0), two_zigzags))
+        .at(secs(0.0), always(truth_od_between(0.40, 0.62)))
+        .at(secs(30.0), always(truth_temp_between(29.0, 31.0)))
+        .bound("pump1.rate", 0.0, 0.02)
+        .bound("cycle.od_target", 0.5, 0.5)
+        .check_interval(secs(2.0))
+        .run_for(mins(45.0))
+        .run_in_proc();
+    r.assert_ok();
+    println!("ci_turbidostat_two_zigzags: wall {:.2} s, virtual {:.0} s", r.wall_s, r.virtual_s);
+
+    let s = tap.samples();
+    let ods: Vec<f64> = s.iter().map(|x| x.od()).collect();
+    assert_eq!(count_zigzags(&ods, 0.54, 0.47), 2, "exactly two zigzags in 45 min: {ods:?}");
+    // The cycle runs on a 60 s grid.
+    for w in s.windows(2) {
+        assert!((w[1].t - w[0].t - 60.0).abs() <= 2.0, "period {:.1} s at t={:.0}", w[1].t - w[0].t, w[1].t);
+    }
+    // Start at target 5.0: no pumping in the growth phase before the first
+    // peak, and the exported set-point is never the swapped zigzag target.
+    let first_peak = ods.iter().position(|o| *o >= 0.54).expect("a first peak");
+    assert!(s[..=first_peak].iter().all(|x| x.p1() == 0.0), "pump 1 stays off while growing to the upper target");
+    assert!(s.iter().all(|x| x.f("od_target") == 0.5), "od_target never leaks the zigzag target");
+    // Dilution phases pump at the clamp, the growth phases not at all.
+    assert!(s.iter().any(|x| (x.p1() - 0.02).abs() < 1e-9));
+    assert!(s.iter().all(|x| (0.0..=0.02 + 1e-9).contains(&x.p1())));
+    // The growth estimate starts at 2.0, is frozen for the first 6 cycles (cycles > 6) and during dilution.
+    assert!(s[..6].iter().all(|x| x.f("growth_rate") == 2.0), "{:?}", s[..7].iter().map(|x| x.f("growth_rate")).collect::<Vec<_>>());
+    let g_end = s.last().unwrap().f("growth_rate");
+    assert!(g_end < 2.0 && g_end > 0.8, "estimate moves from 2.0 towards the true rate (~1.1 /h): {g_end}");
+    for w in s.windows(2) {
+        if w[1].p1() > 0.0 && w[0].p1() > 0.0 {
+            assert_eq!(w[0].f("growth_rate"), w[1].f("growth_rate"), "no update during dilution (t={:.0})", w[1].t);
+        }
+    }
+    // Volume never above the vessel, culture always there.
+    assert!(tap.snaps().iter().all(|x| x.volume <= 20.0 + 1e-6 && x.volume >= 18.0));
+}
+
+// ---------------------------------------------------------------------------
+// CY1: activation without a calibration
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cy1_activation_without_calibration_is_refused() {
+    let r = Scenario::new("cy1-uncalibrated").scripts(Scripts::Std).active(&["cycle"]).run_for(mins(1.0)).run_in_proc();
+    assert_eq!(r.result, Outcome::Error, "{}", r.to_markdown());
+    let e = r.error.clone().unwrap_or_default();
+    assert!(e.contains("OD not calibrated"), "activation error: {e}");
+}
+
+#[test]
+fn cy1_activation_without_the_calibration_script_is_refused() {
+    // The experiment has no `od_calibration` at all: the `needs` check.
+    // The rig panics when the run cannot join with the script set.
+    let scripts: Vec<(String, String)> = std_scripts().into_iter().filter(|(n, _)| n != "od_calibration").collect();
+    assert!(scripts.iter().any(|(n, _)| n == "cycle"));
+    let sc = Scenario::new("cy1-no-od-calibration-script").scripts(Scripts::Inline(scripts)).active(&["cycle"]).run_for(mins(1.0));
+    let e = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sc.run_in_proc())).expect_err("joining with `cycle` but without `od_calibration` is refused");
+    let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+    assert!(msg.contains("needs the script `od_calibration`"), "the error names the missing script: {msg}");
+}
+
+// ---------------------------------------------------------------------------
+// CY2 / CY3: deactivation and restarts in each phase of a cycle
+// ---------------------------------------------------------------------------
+
+/// The scenario of CY2/CY3: culture above the target; the 4th cycle is the
+/// one that is disturbed, it pumps with both pumps.
+fn phase_base(name: &str, tap: &Tap) -> Scenario {
+    base(name, tap).check_interval(secs(0.25))
+}
+
+/// (name, time of the disturbance) for each phase of the 4th cycle.
+fn phases() -> Vec<(&'static str, f64)> {
+    let tm = timing(4, |tap| phase_base("dry", tap));
+    vec![
+        ("settling", tm.measured - 3.8),
+        ("measuring", tm.measured - 0.4),
+        ("pump2 running", tm.p2_on + 3.0),
+        ("pumpout_done..pumped_out", tm.p2_off + 0.1),
+    ]
+}
+
+#[test]
+fn cy2_deactivation_in_each_phase_stops_everything_and_reactivation_continues() {
+    for (phase, td) in phases() {
+        let tap = Tap::default();
+        let react = td + 25.0;
+        let r = phase_base(&format!("cy2-deactivate-{phase}"), &tap)
+            .at(secs(td), deactivate("cycle"))
+            .at(secs(td), expect_within(secs(2.0), truth_off("pump1").and(truth_off("pump2"))))
+            // Nothing of the aborted cycle is reported afterwards.
+            .during(secs(td + 0.05)..secs(react - 0.1), never(event("cycle.measured")))
+            .at(secs(react), activate("cycle"))
+            .run_for(secs(react + 150.0))
+            .run_in_proc();
+        r.assert_ok();
+        let s = tap.samples();
+        let before = s.iter().filter(|x| x.t < td).count();
+        let after: Vec<&Samp> = s.iter().filter(|x| x.t > react).collect();
+        assert!(after.len() >= 2, "{phase}: cycles after the re-activation: {}", after.len());
+        // The aborted cycle is gone, `cycles` just continues counting what was measured.
+        let n_after = tap.n_of(after[0]);
+        assert_eq!(n_after, before as i64 + 1, "{phase}: cycles continues (before: {before})");
+        assert_eq!(tap.snaps().last().unwrap().f("cycle.cycles") as usize, s.len(), "{phase}");
+        // The first cycle after a re-activation has no known time step: pump 1 stays off.
+        assert!(before >= 3, "{phase}: pump 1 pumped before ({before} cycles)");
+        assert_eq!(after[0].p1(), 0.0, "{phase}: first cycle after re-activation: dt unknown, pump 1 off");
+        assert!((after[1].p1() - 0.02).abs() < 1e-9, "{phase}: and regulation resumes: {}", after[1].p1());
+        tap.assert_stirrer_returns(phase, 40.0, Some((td - 30.0, react)));
+    }
+}
+
+#[test]
+fn cy3_reactor_restart_in_each_phase_resumes_without_a_second_pump_out() {
+    for how in [Restart::Crash, Restart::Clean] {
+        for (phase, td) in phases() {
+            let tap = Tap::default();
+            let mut sc = phase_base(&format!("cy3-restart-{how:?}-{phase}"), &tap);
+            if how == Restart::Clean {
+                // Testkit finding: after a clean restart `InProcRig` continues reading at the newest committed
+                // record, skipping the ones the shutdown wrote after the last observation: V9 reports a gap.
+                sc = sc.waive(Inv::V9);
+            }
+            let r = sc
+                .at(secs(td), restart_reactor(how))
+                .at(secs(td), expect_within(secs(75.0), event("cycle.measured")))
+                .at(secs(td + 1.0), always(run_joined()))
+                .run_for(secs(td + 200.0))
+                .run_in_proc();
+            r.assert_ok();
+            let name = format!("{how:?} in {phase}");
+            let s = tap.samples();
+            let runs2 = tap.runs(1);
+            // Each pump-out belongs to one cycle: at most one run per sample, none longer than planned + 1 s.
+            for run in &runs2 {
+                let owner = s.iter().rev().find(|x| x.t <= run.start + 0.3);
+                let owner = owner.unwrap_or_else(|| panic!("{name}: pump 2 run at {:.1} without a measurement before it", run.start));
+                let planned = owner.p2().abs() * 63.0;
+                assert!(run.end - run.start <= planned + 1.5, "{name}: run {run:?} longer than planned {planned:.1} s");
+                let n = runs2.iter().filter(|o| s.iter().rev().find(|x| x.t <= o.start + 0.3).map(|x| x.t) == Some(owner.t)).count();
+                assert_eq!(n, 1, "{name}: {n} pump-out runs for the cycle measured at {:.1}", owner.t);
+            }
+            // Pump 1's slow PWM is never left on (planned 1.26 s per pulse).
+            for run in tap.runs(0) {
+                assert!(run.end - run.start <= 1.26 + 2.0, "{name}: pump 1 on for {:.1} s", run.end - run.start);
+            }
+            // `state` and `persist` survive the restart and the clock is confirmed (the rig's trust is
+            // `Synced`): the time step is known, regulation goes on at once. (The unreliable-clock path
+            // is the reactor crate's: `ev.dt_reliable`.)
+            let first = s.iter().find(|x| x.t > td + 0.3).expect("a cycle after the restart");
+            assert!((first.p1() - 0.02).abs() < 1e-9, "{name}: first cycle after the restart: pump 1 {}", first.p1());
+            // A clean restart while pump 2 runs stops the pump and loses its completion: the stirrer
+            // stays off until the end of the next cycle (up to one period + the pump-out).
+            tap.assert_stirrer_returns(&name, 85.0, None);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CY4: measurement failures
+// ---------------------------------------------------------------------------
+
+fn spectrum_fails() -> Fault {
+    Fault::Spectrum(SpectrumFault::Fail(FailKind::Bus))
+}
+
+#[test]
+fn cy4_one_failed_measurement_skips_that_cycle_only() {
+    let tap = Tap::default();
+    // Cycle 4 (start ~180.75, measures at ~185.75; pump 1 pumps since cycle 3): the first spectrum read fails.
+    let r = base("cy4-od-fails-once", &tap)
+        .at(secs(182.0), inject(Fault::FailNext { count: 1, kind: FailKind::Bus, only: Some(OpKind::ReadSpectrum) }, None::<For>))
+        .at(secs(186.0), expect_within(secs(3.0), stir_on()))
+        .at(secs(186.0), expect_within(secs(3.0), var_eq("pump1.rate", 0.0)))
+        // pump 2 does not run for the failed cycle
+        .during(secs(186.0)..secs(238.0), never(truth_pump_on(PumpId::P2)))
+        .during(secs(186.0)..secs(238.0), never(event("cycle.measured")))
+        .at(secs(239.0), expect_within(secs(10.0), event("cycle.measured")))
+        .at(secs(0.0), always(script_is("cycle", ScriptIs::Active)))
+        .allow(log_errors("measurement failed"))
+        .run_for(secs(330.0))
+        .run_in_proc();
+    r.assert_ok();
+    let s = tap.samples();
+    let ts: Vec<i64> = s.iter().map(|x| x.t.round() as i64).collect();
+    assert_eq!(ts, vec![6, 66, 126, 246, 306], "the next cycle is on time; the failed one has no sample");
+    assert_eq!(tap.n_of(&s[3]), 4, "the failed cycle is not counted");
+    assert_eq!(tap.logs("error", "measurement failed").len(), 1);
+    // The cycle after the failure still regulates (pump 1 at the clamp, the time step is start to start).
+    assert!((s[3].p1() - 0.02).abs() < 1e-9, "{}", s[3].p1());
+}
+
+#[test]
+fn cy4_failures_for_three_cycles_then_recovery() {
+    let tap = Tap::default();
+    let r = base("cy4-od-fails-3-cycles", &tap)
+        .at(secs(190.0), inject(spectrum_fails(), for_(mins(3.0))))
+        .during(secs(250.0)..secs(369.0), always(var_eq("pump1.rate", 0.0)))
+        .during(secs(250.0)..secs(369.0), always(truth_off("pump1").and(truth_off("pump2"))))
+        .during(secs(190.0)..secs(370.0), never(event("cycle.measured")))
+        .at(secs(370.0), expect_within(secs(70.0), event("cycle.measured")))
+        .at(secs(0.0), always(script_is("cycle", ScriptIs::Active)))
+        .allow(log_errors("measurement failed"))
+        .waive(Inv::V13) // the cycle starts every 60 s but a failed one writes nothing: V13 counts measured cycles
+        .run_for(secs(520.0))
+        .run_in_proc();
+    r.assert_ok();
+    assert_eq!(tap.logs("error", "measurement failed").len(), 3);
+    tap.assert_stirrer_returns("after failures", 40.0, None);
+}
+
+#[test]
+fn cy4_failures_for_ever_never_fail_the_script() {
+    let tap = Tap::default();
+    let r = base("cy4-od-fails-for-ever", &tap)
+        .at(secs(130.0), inject(spectrum_fails(), None::<For>))
+        .at(secs(0.0), always(script_is("cycle", ScriptIs::Active)))
+        .at(secs(190.0), always(var_eq("pump1.rate", 0.0)))
+        .at(secs(190.0), always(truth_off("pump2")))
+        .allow(log_errors("measurement failed"))
+        .waive(Inv::V10) // the fault is never cleared
+        .waive(Inv::V13)
+        .run_for(mins(12.0))
+        .run_in_proc();
+    r.assert_ok();
+    let n_err = tap.logs("error", "measurement failed").len();
+    assert!(n_err >= 8, "one error per cycle: {n_err}");
+    assert_eq!(tap.samples().len(), 3, "no further sample");
+    // The stirrer is off for the 5 s of each settling only.
+    let late: Vec<Snap> = tap.snaps().into_iter().filter(|s| s.t > 300.0).collect();
+    let on = late.iter().filter(|s| s.stir() > 0.05).count();
+    assert!(on as f64 > 0.8 * late.len() as f64, "stirrer on {on} of {} observations", late.len());
+}
+
+#[test]
+fn cy4_a_failing_external_or_ir_thermometer_does_not_stop_the_cycle() {
+    use chibio_api::backend::TempSensor;
+    // `read_temperatures()` gives `()` for a missing External / IR reading: the measurement goes on, the
+    // cycle keeps regulating. (The Internal thermometer is the presence probe: 5 failed reads make the HAL
+    // fault the device, which only a scan clears: not a T1 matter, see FT-6/FT-7.)
+    for sensor in [TempSensor::External, TempSensor::Ir] {
+        let tap = Tap::default();
+        let r = base(&format!("cy4-thermometer-{sensor:?}-fails"), &tap)
+            .at(secs(130.0), inject(Fault::Sensor { sensor, fault: SensorFault::Fail(FailKind::Bus) }, for_(mins(3.0))))
+            .at(secs(0.0), always(script_is("cycle", ScriptIs::Active)))
+            .at(secs(130.0), expect_within(secs(65.0), event("cycle.measured")))
+            .allow(log_errors("no usable IR reading")) // the thermostat's warning is a warn: nothing to allow
+            .waive(Inv::V1) // the thermostat flies blind while the IR sensor is down
+            .waive(Inv::V10)
+            .run_for(mins(9.0))
+            .run_in_proc();
+        r.assert_ok();
+        assert_eq!(tap.logs("error", "measurement failed").len(), 0, "{sensor:?}");
+        let n = tap.samples().iter().filter(|s| s.t > 130.0 && s.t < 310.0).count();
+        assert_eq!(n, 3, "{sensor:?}: the cycle goes on");
+        tap.assert_stirrer_returns(&format!("{sensor:?}"), 40.0, None);
+    }
+}
