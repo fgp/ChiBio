@@ -34,3 +34,14 @@ hang. Options: HTTP/2 (needs TLS in browsers), or one shared stream per
 browser across its tabs (BroadcastChannel; note that B8 ties manual
 sessions to a stream connection). Needs a decision. (Web session,
 2026-12-10.)
+
+## Simulated experiments from the web UI
+Users who change a control script should be able to try it on a simulated
+experiment in accelerated time and watch it in the web UI, and to act on the
+simulated culture while it runs: inoculate, dilute and so on. Today the
+simulator is a developer tool: it is chosen when the stack starts, and the
+culture is changed only through `chibioctl sim …` (e.g. `sim inoculate`,
+backed by `HalAdmin::sim_set_od`). Needs a decision on how a simulated
+experiment is started next to (or instead of) the real hardware, how the UI
+shows that it is simulated, and which culture controls it offers.
+(User, 2026-12-10.)
