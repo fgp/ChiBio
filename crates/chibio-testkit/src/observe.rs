@@ -1,0 +1,163 @@
+//! What a rig reports at every observation, and the context conditions are
+//! evaluated in. Everything here is tier-agnostic: the in-process rig fills
+//! it from the coordinators and the simulator, `StackRig` (FT-7) from RPC
+//! calls (`ReactorControl`, `HalClient`, the sim snapshot).
+//!
+//! Times in an [`Observation`] are *rig* seconds (since the rig started).
+//! The runner reports them shifted so that t = 0 is the end of the
+//! preamble (the preamble then has negative times).
+
+use chibio_api::backend::PumpDrive;
+use chibio_api::control::ReactorStatus;
+use chibio_api::data::{Record, RecordBody};
+use chibio_api::hal::{HalHealth, ReactorInfo};
+use chibio_api::ids::{Output, PumpId};
+use chibio_api::vars::{Value, VarSnapshot};
+
+/// Ground truth from the simulator (T1 directly, T2/T3 via `sim_snapshot`;
+/// `None` on real hardware).
+#[derive(Clone, Debug)]
+pub struct Truth {
+    pub temp_c: f64,
+    pub ambient_c: f64,
+    pub od: f64,
+    pub volume_ml: f64,
+    pub powered: bool,
+    /// Effective level of every output.
+    pub outputs: Vec<(Output, f64)>,
+    /// H-bridge state of the pumps 1..4.
+    pub pumps: [PumpDrive; 4],
+}
+
+impl Truth {
+    pub fn level(&self, o: Output) -> f64 {
+        self.outputs.iter().find(|(x, _)| *x == o).map(|(_, l)| *l).unwrap_or(0.0)
+    }
+
+    pub fn pump_on(&self, p: PumpId) -> bool {
+        self.pumps[p as usize] != PumpDrive::Off
+    }
+
+    /// A raw resource namespace (`heater`, `pump1`, ...) is really off.
+    pub fn is_off(&self, namespace: &str) -> bool {
+        for (ns, res) in chibio_api::RAW_RESOURCES {
+            if *ns == namespace {
+                return res.iter().all(|r| match r {
+                    chibio_api::Resource::Output(o) => self.level(*o) <= 1e-9,
+                    chibio_api::Resource::Pump(p) => !self.pump_on(*p),
+                });
+            }
+        }
+        true
+    }
+}
+
+/// The optical state around one spectrometer shot (a probe in the backend,
+/// in-process only; T2 has none).
+#[derive(Clone, Debug)]
+pub struct ShotTrace {
+    pub reactor: usize,
+    /// Rig time of the start of the shot.
+    pub t: f64,
+    pub stir_start: f64,
+    pub stir_end: f64,
+    /// Optical outputs (LEDs, UV, laser) on at the start / end of the shot.
+    pub optical_start: Vec<Output>,
+    pub optical_end: Vec<Output>,
+}
+
+/// A record with the (scenario) time it was produced at and its reactor.
+#[derive(Clone, Debug)]
+pub struct ObsRecord {
+    pub t: f64,
+    pub reactor: usize,
+    pub record: Record,
+}
+
+/// One reactor at one observation.
+#[derive(Clone, Debug)]
+pub struct ReactorObs {
+    pub index: usize,
+    pub device: String,
+    pub status: ReactorStatus,
+    pub vars: VarSnapshot,
+    /// The HAL's view (leases, outputs with TTLs, pumps, state, boot epoch).
+    pub hal: Option<ReactorInfo>,
+    pub truth: Option<Truth>,
+}
+
+/// Process-level data of T2/T3 rigs (V11, V12); `None` in-process.
+#[derive(Clone, Debug, Default)]
+pub struct ProcessObs {
+    pub pids: Vec<(String, u32)>,
+    pub rss_kb: Vec<(String, u64)>,
+    pub watchdog_kicks: Option<u64>,
+    pub hal_healthy: Option<bool>,
+}
+
+/// Everything the checks look at, at one instant.
+#[derive(Clone, Debug)]
+pub struct Observation {
+    /// Rig time in seconds (since the rig started; the report shifts it so
+    /// that t = 0 is the end of the preamble).
+    pub t: f64,
+    pub reactors: Vec<ReactorObs>,
+    /// Records created since the previous observation (all reactors, in
+    /// order per reactor).
+    pub new_records: Vec<ObsRecord>,
+    /// Spectrum shots completed since the previous observation.
+    pub shots: Vec<ShotTrace>,
+    pub hal: Option<HalHealth>,
+    pub process: Option<ProcessObs>,
+}
+
+/// Script events that are not records themselves but can be derived from
+/// one: `cycle.measured` is the `record(...)` sample the cycle script writes
+/// once per finished measurement (its keys are prefixed `cycle.` and include
+/// `cycle.pump1`). Returns the names a record stands for.
+pub fn derived_events(r: &Record) -> Vec<String> {
+    let mut out = Vec::new();
+    match &r.body {
+        RecordBody::Event { event, .. } => out.push(event.clone()),
+        RecordBody::Sample { values } if r.source == "cycle" && values.contains_key("cycle.pump1") => {
+            out.push("cycle.measured".to_string());
+        }
+        _ => {}
+    }
+    out
+}
+
+/// What a condition sees: the observation, the records of the evaluated
+/// window and the reactor it is bound to.
+pub struct CondCtx<'a> {
+    pub obs: &'a Observation,
+    /// All records so far (rig time).
+    pub log: &'a [ObsRecord],
+    /// Event conditions look at records with `since < t <= obs.t`.
+    pub since: f64,
+    /// The reactor the condition is bound to (`Cond::on`).
+    pub reactor: usize,
+}
+
+impl<'a> CondCtx<'a> {
+    pub fn reactor_obs(&self, r: usize) -> Option<&'a ReactorObs> {
+        self.obs.reactors.get(r)
+    }
+
+    pub fn var(&self, r: usize, name: &str) -> Option<&'a Value> {
+        self.reactor_obs(r)?.vars.get(name)
+    }
+
+    pub fn var_f64(&self, r: usize, name: &str) -> Option<f64> {
+        self.var(r, name)?.as_f64()
+    }
+
+    /// Did an event named `name` occur on reactor `r` in the window?
+    pub fn event_in_window(&self, r: usize, name: &str) -> bool {
+        self.log
+            .iter()
+            .rev()
+            .take_while(|o| o.t > self.since)
+            .any(|o| o.reactor == r && o.t <= self.obs.t && derived_events(&o.record).iter().any(|e| e == name))
+    }
+}

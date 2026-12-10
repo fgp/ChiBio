@@ -1,0 +1,20 @@
+[package]
+name = "chibio-testkit"
+description = "Dev-only test harness: scenarios, the Rig abstraction, the in-process rig on virtual time, continuous invariant checks and the fault-test report (docs/FAULT-TEST-PLAN.md, FT-3)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+chibio-api = { workspace = true }
+chibio-clock = { workspace = true }
+chibio-control = { workspace = true }
+chibio-hal-core = { workspace = true }
+chibio-sim = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
