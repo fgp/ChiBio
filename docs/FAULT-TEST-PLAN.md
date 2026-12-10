@@ -485,8 +485,12 @@ combines a HAL lock-up with a heater that may be on.
   matters most and has only been checked electrically with
   `chibio-hal-diag emergency-off`). With the jam emulated (`ETIMEDOUT` on every ioctl of that slot's
   executor), the HAL cannot write the off itself, so the heater stays on until the power cycle:
-  expected ≤ 1 s TTL + ≈ 2 s. **This exceeds the letter of the 1-s rule and
-  needs the user's explicit go-ahead; without it, H2 is not run.**
+  expected ≤ 1 s TTL + ≈ 2 s ≈ 3 s on. This exceeds the letter of the 1-s
+  rule; **approved by the user** for exactly this scenario: M0/M2 only, test
+  profile, guard running (its deadline for H2: heater reported or presumed
+  on for > 6 s → trip), and only after HW-0, HW-0b and the H0 jam scenarios
+  (`ETIMEDOUT` slot outages with the heater off) have passed in the same
+  campaign run. At most 3 repetitions per reactor, ≥ 2 min apart.
 
 **F5 — The guard.** An independent process (`chibio-fault-guard`, no bus
 access, no lock) runs for the whole T3 campaign and must be alive before any
@@ -625,7 +629,7 @@ where meaningful and are skipped otherwise.
 | `device-sim` | `lockups` subset on the BeagleBone with `--backend sim` (1 core: real timing margins, no hardware) | T2 on device | ≈ 40 min |
 | `device-h0` | `strace` install check and HW-S0 (overhead); HW-0, HW-0b, the stop-length sweep and "stutter" of §5.3; `strace`: isolated failures at S = 2, 5, 20, 100 on one and on all executors (B1, B2), slot outage 1/5/30/60 s with `EREMOTEIO` (B3, R1 emulated → `Faulted` → recovery) and with `ETIMEDOUT` (B6: jam quarantine and re-probe), all executors 3 s and 15 s (B4 → `BusFault` → watchdog stops → re-init), `delay_enter` 50 ms / 500 ms / 2 s (B7; pump stop precision with a 2 s pump run *before* the injection only); all signals × {0.5, 3, 15, 45 s} | T3 | ≈ 90 min |
 | `device-h1` | thermostat at 30 °C + cycle `mode off` (stir, OD, no pumping), every `strace` pattern of `device-h0` repeated with the heater regulating: isolated failures S = 2 … 100; slot outages 1/5/30/60 s with `EREMOTEIO` and `ETIMEDOUT` (blocked heater-off → controlled power cycle; blind runs TH3; CY4); whole bus 3 s and 15 s; `delay_enter` up to 2 s; reactor/supervisor/web signals; HAL STOP 3 s and 15 s and KILL; 2 h soak with S = 200 and a random 5 s burst every 10 min | T3 | ≈ 4 h |
-| `device-h2` | jam with heater (needs go-ahead) | T3 | 10 min |
+| `device-h2` | (approved) emulated jam with the heater on per class H2, on M0 then M2, up to 3× each; runs after `device-h0` passed (HW-0, HW-0b, H0 jam scenarios), before `device-h1`. Asserts: emergency off attempted, controlled power cycle within TTL + ≈ 2 s, `boot_epoch` + 1 everywhere, slot re-admitted after `strace` ends, IR rise < 1 °C | T3 | ≈ 15 min |
 
 `cargo test` (the CI-free host run) includes `scripts`, `faults` and 10
 `chaos` seeds. `lockups` and `stack-faults` are `#[ignore]`d and run with
@@ -664,7 +668,7 @@ parallel. Branch names `rust-wp-ft<n>-<topic>`.
 | **FT-6** fault matrix + chaos (T1) | 2 | §3.1–3.4, `chaos` generator | `…/tests/faults.rs`, `…/tests/chaos.rs`, `chibio-testkit/src/chaos.rs` | FT-1, FT-3 |
 | **FT-7** `StackRig` + lock-ups (T2) | 2 | process rig (from `full_stack.rs`; that file stays), signals, V11/V12, `lockups`, `stack-faults`, storage/clock | `chibio-testkit/src/stack.rs`, `…/tests/lockups.rs`, `…/tests/stack_faults.rs` | FT-0, FT-1, FT-3 |
 | **FT-8** guard + campaign runner + `strace` injector | 3 | bins `chibio-fault-guard`, `chibio-fault-campaign` (armv7); the `strace` driver (`src/strace.rs`: thread lookup by name, limits and H1 pre-checks of F1/F2 enforced in code, `timeout`, clean-up check; unit-tested on the host against `chibio-hal --backend sim` for the process handling, and against a small test binary doing I2C-like ioctls on a pty/regular fd for the injection itself); `deploy/fault-campaign.sh` (incl. the `strace` install step of §4.2); device scenario sets with heater classes enforced in code; dry run of every non-`strace` step on the sim (`device-sim`) | `chibio-testkit/src/bin/*`, `chibio-testkit/src/{device,strace}.rs`, `deploy/` | FT-7 |
-| **FT-9** device campaign | 4 | install `strace` (§4.2 steps 1–6, disk space reported), HW-S0 overhead check, then `device-sim`, `device-h0`, `device-h1` (and `h2` if allowed); report in docs/VALIDATION.md §fault campaign | device; docs | FT-8; one agent at a time on the device |
+| **FT-9** device campaign | 4 | install `strace` (§4.2 steps 1–6, disk space reported), HW-S0 overhead check, then `device-sim`, `device-h0`, `device-h1` `device-h2`; report in docs/VALIDATION.md §fault campaign | device; docs | FT-8; one agent at a time on the device |
 | **FT-fix-*** | any | one package per confirmed finding, in the owning crate / script | as found | triage |
 
 FT-5a–c and FT-6 are the bulk of goal (1) and need no contract change: they
@@ -693,8 +697,9 @@ stay untouched; the contract changes serve only the simulator in T2.
    F1–F8 of §5.2 and the residual risks of §5.3; skill: a pointer to it and
    the `strace` install note. **docs/DEVELOPMENT.md**: `chibioctl fault …`,
    `chibioctl sim snapshot`, the campaign runner.
-6. **Decision, not a contract:** whether scenario H2 (heater on up to ≈ 3 s
-   at duty 0.3 under an emulated jam) may run on the device.
+6. **Decided (not a contract):** scenario H2 (heater on up to ≈ 3 s at duty
+   0.3 under an emulated jam) is approved by the user, under the conditions
+   of F4.
 
 No change to `HalHealth`, `ReactorControl`/`ControlService`, the scripts'
 API or storage formats. Smaller alternative if even this is too much: keep
