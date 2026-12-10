@@ -141,9 +141,37 @@ fn nextgen_turbidostat_with_a_wrong_flow_settles_above_the_target() {
     turbidostat_with_a_wrong_flow_settles_above_the_target(TWO_CONDITIONS);
 }
 
+/// The same with legacy's PI controller: its integrals make up for the flow.
 #[test]
-fn nextgen_chemostat_turbidostat_with_a_wrong_flow_settles_above_the_target() {
-    turbidostat_with_a_wrong_flow_settles_above_the_target(CHEMOSTAT);
+fn nextgen_chemostat_turbidostat_corrects_a_wrong_flow() {
+    let r = Run::new(CHEMOSTAT, 0.5, 4.0);
+    r.rig.run_for(3.0 * 3600.0);
+    let (mean, lo, hi) = stats(&r.ods(120.0));
+    eprintln!("chemostat: flow 4 assumed: mean {mean:.4}, {lo:.4} .. {hi:.4}");
+    assert!((mean - 0.5).abs() < 0.015 && hi - lo < 0.05, "{mean}, {lo} .. {hi}");
+    r.finish();
+}
+
+/// A late run of the handler makes the proportional term smaller: it uses the real time
+/// between two runs.
+#[test]
+fn nextgen_chemostat_turbidostat_uses_the_time_between_runs() {
+    let r = Run::new(CHEMOSTAT, 0.5, 4.0);
+    r.c.deactivate_script("density").unwrap(); // the test gives the readings
+    let reading = |after: f64| {
+        r.rig.run_for(after);
+        r.c.store().write("density.value", Value::Float(0.52), crate::store::Writer::Runtime).unwrap();
+        r.rig.run_for(0.5);
+        r.var("chemostat.pump1_rate")
+    };
+    assert_eq!(reading(10.0), 0.0, "the first reading");
+    // Integral 2 adds 0.01 x 0.02 per reading.
+    let p = |dt: f64| 0.7 * (0.52f64 / 0.5).ln() * 20.0 / (4.0 * dt);
+    for (k, dt) in [60.0, 120.0, 60.0].into_iter().enumerate() {
+        let (rate, want) = (reading(dt - 0.5), p(dt) + 0.0002 * (k + 1) as f64);
+        assert!((rate - want).abs() < 2e-5, "after {dt} s: {rate}, not {want}");
+    }
+    r.rig.stop(&r.c); // (not `finish`: late readings let a hold expire, which is a warning)
 }
 
 fn turbidostat_with_a_wrong_flow_settles_above_the_target(scripts: Set) {

@@ -8,6 +8,11 @@ option("flow",   #{ default: 4.0, min: 0.01, max: 10.0, unit: "ml/s", label: "Fl
 
 const MAX_RATE = 0.02;                   // as in legacy
 
+state.last_od = 0.0;
+state.last_time = -1.0;                  // none yet
+state.integral1 = 0.0;
+state.integral2 = 0.0;
+
 on(event("chemostat.settled"), "handle_settled");
 on(updated("density.value"),   "handle_density");
 
@@ -15,14 +20,41 @@ fn handle_settled(info) { hold("chemostat.settled", 10.0); }   // pump only once
 
 fn handle_density(info, value) {
     release("chemostat.settled");
-    let rate1 = 0.0;
-    let rate2 = 0.0;
-    if value > turbidostat.target {
-        // Dilutes to the target within a minute.
-        let ml = turbidostat.volume * (value / turbidostat.target).ln();
-        rate1 = min(ml / turbidostat.flow / 60.0, MAX_RATE);
-        rate2 = 4.0 * rate1 + 0.07;      // as in legacy
+    let rate = 0.0;
+    let dt = now() - state.last_time;
+    if state.last_time >= 0.0 && dt > 0.0 {
+        rate = clamp(regulate(value, value - state.last_od, dt), 0.0, MAX_RATE);
     }
-    chemostat.pump1_rate = rate1;
-    chemostat.pump2_rate = rate2;
+    state.last_od = value;
+    state.last_time = now();
+    chemostat.pump1_rate = rate;
+    chemostat.pump2_rate = if rate > 0.0 { 4.0 * rate + 0.07 } else { 0.0 };   // 4 x + 0.07: as in legacy
+}
+
+// The rate of pump 1 for this OD, which has changed by `change` since the last
+// time, `dt` seconds ago: legacy's PI controller (RegulateOD). As there, only
+// the proportional term uses dt; the integrals count runs.
+fn regulate(od, change, dt) {
+    let error = od - turbidostat.target;
+
+    // Proportional: dilutes to the target within the time between two runs.
+    let rate = 0.0;
+    if od > 0.0 { rate = (od / turbidostat.target).ln() * turbidostat.volume / (turbidostat.flow * dt); }
+
+    // Integral 1, fast: while above the target, e.g. when pump 1 delivers too little.
+    if error < 0.01 {
+        state.integral1 = 0.0;
+    } else if change.abs() < 0.05 && error > 0.025 {
+        state.integral1 += 0.1 * error;
+    }
+    // Integral 2, slow, and a smaller gain near the target.
+    if error.abs() > 0.1 && change.abs() < 0.05 {
+        state.integral2 = 0.0;
+    } else if change.abs() < 0.1 {
+        state.integral2 += 0.01 * error;
+        rate *= 0.7;
+    }
+
+    if change > 0.04 { return 0.0; }     // a jump: noise
+    rate + state.integral1 + state.integral2
 }
