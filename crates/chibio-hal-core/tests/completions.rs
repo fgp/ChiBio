@@ -112,6 +112,7 @@ fn tagged_pump_completes_with_actual_times() {
     v.slow(Some(ms(3)));
     // (Calls complete at frozen time: only backend calls take virtual time,
     // so drive the clock while the call runs.)
+    let t0 = v.clock.now();
     std::thread::scope(|sc| {
         let h = sc.spawn(|| rx.run_pump(g, PumpId::P1, Direction::Reverse, ms(1000), Some(42)));
         while !h.is_finished() {
@@ -120,6 +121,9 @@ fn tagged_pump_completes_with_actual_times() {
         }
         h.join().unwrap().unwrap();
     });
+    // The loop may spin a few more 1 ms steps after the start write; on a
+    // slow machine that shifts the pump's start within [t0, t_ret].
+    let spin = v.clock.now() - t0;
     assert!(v.events(0).events.is_empty(), "nothing completed yet");
     v.run(ms(1300));
     let ev = v.events(0);
@@ -134,7 +138,7 @@ fn tagged_pump_completes_with_actual_times() {
     assert_eq!(v.be.w().r(Slot::M0).pump(PumpId::P1), PumpDrive::Off);
     // age: time since the stop, at the moment of the reply.
     let a1 = c.age;
-    assert!(a1 >= ms(250) && a1 <= ms(350), "age {a1:?}");
+    assert!(a1 >= ms(250) && a1 <= ms(350) + spin, "age {a1:?} (spin {spin:?})");
     v.run(ms(500));
     let a2 = only(&v.events(0)).age;
     assert!(abs_diff(a2, a1 + ms(500)) <= ms(1), "{a1:?} -> {a2:?}");
