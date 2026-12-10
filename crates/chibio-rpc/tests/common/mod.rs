@@ -426,7 +426,7 @@ pub fn measure_result_for(req: &MeasureRequest) -> MeasureResult {
         MeasureRequest::Temperatures => MeasureResult::Temperatures { temperatures: temperatures() },
         MeasureRequest::Spectrum { .. } => MeasureResult::Spectrum { spectrum: spectrum() },
         MeasureRequest::Od { .. } => MeasureResult::Od { raw: 1234.5 },
-        MeasureRequest::Fp { .. } => MeasureResult::Fp { base: 10.0, emit: vec![1.0, 2.5, 3.25] },
+        MeasureRequest::Fp { .. } => MeasureResult::Fp { counts: vec![10.0, 2.5, 3.25] },
     }
 }
 

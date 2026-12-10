@@ -538,8 +538,7 @@ pub enum MeasureRequest {
         #[serde(default = "od_readings")]
         n: u32,
     },
-    /// `measure_fp(led, bands, gain)`: base band first, then up to two
-    /// emission bands.
+    /// `measure_fp(led, bands, gain)`: up to three bands.
     Fp { led: Output, bands: Vec<Band>, gain: u8 },
 }
 
@@ -551,9 +550,8 @@ pub enum MeasureResult {
     Spectrum { spectrum: Spectrum },
     /// `raw`: the mean raw laser reading.
     Od { raw: f64 },
-    /// `base` counts and the emission ratios `emit / base` (legacy
-    /// `MeasureFP`).
-    Fp { base: f64, emit: Vec<f64> },
+    /// The counts of the bands, in the order of the request.
+    Fp { counts: Vec<f64> },
 }
 
 /// Liveness information.

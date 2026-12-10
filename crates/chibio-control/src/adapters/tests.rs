@@ -734,8 +734,7 @@ fn measure_fp() {
             None,
         )
         .unwrap();
-    assert_eq!(r.base, 1000.0);
-    assert_eq!(r.emit, vec![0.5, 0.25]);
+    assert_eq!(r, vec![1000.0, 500.0, 250.0]);
     match &h.reactor.take_calls()[0] {
         Call::Spectrum(q) => {
             assert_eq!(
@@ -746,7 +745,7 @@ fn measure_fp() {
         }
         c => panic!("{c:?}"),
     }
-    // Explicit level; zero base gives raw counts.
+    // Explicit level.
     h.reactor.set_spectrum_fn(|_| vec![0, 7, 9]);
     let r = m
         .measure_fp(
@@ -756,7 +755,7 @@ fn measure_fp() {
             Some(0.3),
         )
         .unwrap();
-    assert_eq!(r.emit, vec![7.0, 9.0]);
+    assert_eq!(r, vec![0.0, 7.0, 9.0]);
     // Validation.
     assert!(m.measure_fp(Output::Heat, &[Band::Clear], 1, None).is_err());
     assert!(m.measure_fp(Output::Uv, &[Band::Clear], 1, None).is_err());

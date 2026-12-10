@@ -45,7 +45,7 @@ fn every_part_is_delivered() {
                let r = result;
                if info.error != () { throw info.error; }
                record(#{ od: r.od[1], n: r.od.len(), ir: r.temperatures.ir, glitch: r.temperatures.ir_glitch,
-                         base: r.fp.a.base, ratio: r.fp.a.emit[0], none: r.fp.b.emit.len(),
+                         base: r.fp.a[0], emission: r.fp.a[1], len: r.fp.b.len(),
                          nm510: r.spectra.dark.nm510, nir: r.spectra.lit.NIR,
                          now: now(), time: info.time });
            }"#,
@@ -62,8 +62,8 @@ fn every_part_is_delivered() {
     assert_eq!(v("ir"), Value::Float(26.0));
     assert_eq!(v("glitch"), Value::Bool(false));
     assert_eq!(v("base"), Value::Float(6500.0));
-    assert_eq!(v("ratio"), Value::Float(1.0));
-    assert_eq!(v("none"), Value::Int(0));
+    assert_eq!(v("emission"), Value::Float(6500.0));
+    assert_eq!(v("len"), Value::Int(1));
     assert_eq!(v("nm510"), Value::Int(6500));
     assert_eq!(v("nir"), Value::Int(6500));
     for k in ["now", "time"] {
@@ -108,7 +108,7 @@ fn a_failed_part_leaves_the_others() {
                state.error = info.error;
                state.od = result.od != ();
                state.ir = result.temperatures.ir;
-               state.base = result.fp.a.base;
+               state.base = result.fp.a[0];
            }"#,
     )]);
     let s = h.state("m");

@@ -579,13 +579,22 @@ fn fp_request(k) {
        level: legacy_control[fp + "_level"] }
 }
 
-// Exports the result `m` of the measurement "fp1", ...
-fn export_fp(fp, m) {
+// Exports the result of the measurement "fp1", ...: the counts of the base and emission bands,
+// app.py:1715-1721.
+fn export_fp(fp, counts) {
     // QUIRK: a failed measurement counts as base 1 and emission 0, as for the OD.
-    if m == () { m = #{ base: 1.0, emit: [0.0, 0.0] }; }
-    legacy_control[fp + "_base"] = m.base;
-    legacy_control[fp + "_emit1"] = m.emit[0];
-    legacy_control[fp + "_emit2"] = if m.emit.len() > 1 { m.emit[1] } else { 0.0 };   // "OFF"
+    if counts == () { counts = [1.0, 0.0, 0.0]; }
+    let base = counts[0];
+    let emit1 = counts[1];
+    let emit2 = if counts.len() > 2 { counts[2] } else { 0.0 };   // "OFF"
+    // legacy: "This might happen if you try to measure in CLEAR whilst also having CLEAR as baseband! "
+    if base > 0.0 {
+        emit1 /= base;
+        emit2 /= base;
+    }
+    legacy_control[fp + "_base"] = base;
+    legacy_control[fp + "_emit1"] = emit1;
+    legacy_control[fp + "_emit2"] = emit2;
 }
 
 // DEVIATION: the row holds the results only; legacy's CSV also logs the set-points of all LEDs etc.

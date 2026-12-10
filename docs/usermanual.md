@@ -314,7 +314,7 @@ measurement. It works whether or not the reactor is in an experiment.
 * **Pumps 3 and 4**, and **LEDs** (white (virtual), LED A to I) with
   sliders that write when released.
 * **Measurements**: *Temperatures*, *Measure OD*, *Measure spectrum* (gain
-  and steps), *Measure FP* (fluorescence: LED, base and emission bands,
+  and steps), *Measure FP* (fluorescence: LED, up to three bands,
   gain; the LED is on only briefly).
 
 Rules you will notice:

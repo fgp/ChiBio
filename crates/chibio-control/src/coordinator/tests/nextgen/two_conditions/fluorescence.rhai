@@ -13,6 +13,6 @@ fn handle_settled(info) {
 
 fn handle_fp(info, result) {
     release("stirring.settled");
-    fluorescence.base     = result.fp.gfp.base;
-    fluorescence.emission = result.fp.gfp.emit[0];
+    fluorescence.base     = result.fp.gfp[0];
+    fluorescence.emission = result.fp.gfp[1] / result.fp.gfp[0];
 }

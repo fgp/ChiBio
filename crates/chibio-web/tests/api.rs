@@ -195,7 +195,7 @@ async fn measurements() {
         .await;
     assert_eq!(r["spectrum"]["readings"][1]["band"], "CLEAR");
     let (_, r) = s.post(&m, Some(json!({"kind": "fp", "led": "LEDD", "bands": ["CLEAR", "nm510"], "gain": 10}))).await;
-    assert_eq!(r["emit"], json!([0.25]));
+    assert_eq!(r["counts"], json!([1000.0, 500.0]));
     let (st, _) = s.post(&m, Some(json!({"kind": "bogus"}))).await;
     assert!(st.is_client_error());
 

@@ -184,24 +184,25 @@ function Spectrum({ r }) {
 
 function Fp({ r }) {
   const [led, setLed] = useState('LEDD');
-  const [base, setBase] = useState('nm510');
-  const [e1, setE1] = useState('nm550');
-  const [e2, setE2] = useState('OFF');
+  const [b1, setB1] = useState('CLEAR');
+  const [b2, setB2] = useState('nm510');
+  const [b3, setB3] = useState('OFF');
   const [gain, setGain] = useState(1);
   const [res, setRes] = useState(null);
+  const bands = [b1, b2, b3].filter((b) => b !== 'OFF');
   const sel = (v, set, opts) => html`<select value=${v} onChange=${(e) => set(e.target.value)}>${opts.map((o) => html`<option value=${o}>${o}</option>`)}</select>`;
   return html`<div class="rp-meas">
     <div class="row">
       <label class="rp-secs">LED ${sel(led, setLed, LEDS.map((l) => 'LED' + l.toUpperCase()))}</label>
-      <label class="rp-secs">Base ${sel(base, setBase, BANDS)}</label>
-      <label class="rp-secs">Emission 1 ${sel(e1, setE1, FP_BANDS)}</label>
-      <label class="rp-secs">Emission 2 ${sel(e2, setE2, FP_BANDS)}</label>
+      <label class="rp-secs">Band 1 ${sel(b1, setB1, BANDS)}</label>
+      <label class="rp-secs">Band 2 ${sel(b2, setB2, FP_BANDS)}</label>
+      <label class="rp-secs">Band 3 ${sel(b3, setB3, FP_BANDS)}</label>
       <label class="rp-secs">Gain <select value=${gain} onChange=${(e) => setGain(+e.target.value)}>
         ${[...Array(11).keys()].map((g) => html`<option value=${g}>${g}</option>`)}</select></label>
-      <${Action} run=${async () => setRes(await measure(r.id, { kind: 'fp', led, bands: [base, e1, e2].filter((b) => b !== 'OFF'), gain }))}>Measure FP<//>
+      <${Action} run=${async () => { const m = await measure(r.id, { kind: 'fp', led, bands, gain }); setRes({ bands, counts: m.counts }); }}>Measure FP<//>
     </div>
     <div class="muted">Switches the LED on briefly (level 0.1).</div>
-    ${res && html`<${Result}><${KV} rows=${[['Base counts', num(res.base, 1)], ...res.emit.map((x, i) => [`Emission ${i + 1} / base`, num(x, 4)])]} /><//>`}
+    ${res && html`<${Result}><${KV} rows=${res.bands.map((b, i) => [`${b} (counts)`, num(res.counts[i], 0)])} /><//>`}
   </div>`;
 }
 

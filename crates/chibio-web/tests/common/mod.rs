@@ -521,8 +521,7 @@ impl ReactorControl for FakeReactor {
             },
             MeasureRequest::Od { .. } => MeasureResult::Od { raw: 30000.0 },
             MeasureRequest::Fp { bands, .. } => MeasureResult::Fp {
-                base: 1000.0,
-                emit: bands.iter().skip(1).enumerate().map(|(i, _)| 0.25 * (i as f64 + 1.0)).collect(),
+                counts: (1..=bands.len()).map(|i| 1000.0 / i as f64).collect(),
             },
         })
     }

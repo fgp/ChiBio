@@ -300,15 +300,11 @@ impl ReactorControl for Coordinator {
                 MeasureResult::Od { raw }
             }
             MeasureRequest::Fp { led, bands, gain } => {
-                let f = m.measure_fp(led, &bands, gain, None)?;
-                rec.insert("manual.fp_base".into(), Value::Float(f.base));
-                for (k, e) in f.emit.iter().enumerate() {
-                    rec.insert(format!("manual.fp_emit{}", k + 1), Value::Float(*e));
+                let counts = m.measure_fp(led, &bands, gain, None)?;
+                for (b, c) in bands.iter().zip(&counts) {
+                    rec.insert(format!("manual.fp_{}", b.name()), Value::Float(*c));
                 }
-                MeasureResult::Fp {
-                    base: f.base,
-                    emit: f.emit,
-                }
+                MeasureResult::Fp { counts }
             }
         };
         self.inner.sink.sample("manual", rec);

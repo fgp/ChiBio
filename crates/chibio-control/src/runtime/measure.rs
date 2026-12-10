@@ -123,7 +123,7 @@ impl Fp {
             .ok_or_else(|| bad(format!("{what}: '{led}' is not an LED or the laser")))?;
         let b = bands(need(&mut m, "bands", &what)?, &what)?;
         if b.len() > 3 {
-            return Err(bad(format!("{what}: 1 to 3 bands (base, emit1, emit2)")));
+            return Err(bad(format!("{what}: 1 to 3 bands")));
         }
         let g = gain(&need(&mut m, "gain", &what)?, &what)?;
         let l = m.remove("level").map(|l| level(&l, &what)).transpose()?;
@@ -221,12 +221,7 @@ impl Request {
             if cancel.is_raised() {
                 break;
             }
-            let r = hw.measure.measure_fp(f.led, &f.bands, f.gain, f.level).map(|x| {
-                let mut m = Map::new();
-                m.insert("base".into(), Dynamic::from_float(x.base));
-                m.insert("emit".into(), floats(x.emit));
-                Dynamic::from_map(m)
-            });
+            let r = hw.measure.measure_fp(f.led, &f.bands, f.gain, f.level).map(floats);
             fps.insert(name.as_str().into(), part(name, r, &mut errors));
         }
         result.insert("fp".into(), Dynamic::from_map(fps));

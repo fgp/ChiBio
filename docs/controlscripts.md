@@ -588,7 +588,7 @@ fn handle_measured(info, result) {
     if info.error != () { log_error("measurement failed: " + info.error); return; }
     let readings = result.od;                 // [61234.0, 61198.0, 61240.0, 61187.0]
     let t = result.temperatures.ir;           // 36.9
-    let ratio = result.fp.fp1.emit[0];
+    let counts = result.fp.fp1;               // [5678.0, 1234.0]
 }
 ```
 
@@ -598,7 +598,7 @@ The request has these parts, all optional, at least one:
 |---|---|---|
 | `od: n` | `od`: array of float | `n` (1 to 16) raw laser readings, 0.25 s apart, each: laser at 0.5, band `CLEAR`, gain 1, 255 integration steps, all other lights off (the legacy `MeasureOD` protocol). Also sets `hw.od.raw` to their mean |
 | `temperatures: true` | `temperatures`: `#{ internal, external, ir, ir_glitch }` | a fresh reading of the thermometers. A sensor that did not answer is `()`. `ir_glitch` is true when the HAL's glitch filter replaced an IR reading above 100 °C by the previous value. Also updates `hw.temp.*` |
-| `fp: #{ name: #{ led, bands, gain, level }, .. }` | `fp.<name>`: `#{ base, emit }` | legacy `MeasureFP`, any number of them under names of your choice: `led` (`"LEDA"` … `"LEDI"`, `"LASER650"`) at `level` in [0, 1] (optional, default 0.1), `bands` = `[base, emit1]` or `[base, emit1, emit2]`, `gain`: the AS7341 gain index 0 to 10, 255 steps. `base` is the base count, `emit` the array of emission ratios `[e1/base, e2/base]` (raw counts if `base` is 0) |
+| `fp: #{ name: #{ led, bands, gain, level }, .. }` | `fp.<name>`: array of float | legacy `MeasureFP`, any number of them under names of your choice: `led` (`"LEDA"` … `"LEDI"`, `"LASER650"`) at `level` in [0, 1] (optional, default 0.1), `bands`: 1 to 3, `gain`: the AS7341 gain index 0 to 10, 255 steps. The counts, in the order of `bands`. (Legacy divides the emission bands by a base band, usually `CLEAR`; the scripts do that) |
 | `spectra: #{ name: #{ bands, gain, steps, light }, .. }` | `spectra.<name>`: counts by band, `#{ nm510: 1234, CLEAR: 5678 }` | readings of the spectrometer. `bands`: array of `"nm410"`, `"nm440"`, `"nm470"`, `"nm510"`, `"nm550"`, `"nm583"`, `"nm620"`, `"nm670"`, `"CLEAR"`, `"NIR"`, `"DARK"`; `steps`: integration steps, up to 255. `light` (optional) maps outputs to levels, `#{ LEDD: 0.1 }`: all other lights are switched off for the reading and restored afterwards. Without it, whatever light is on stays on |
 
 * **Order.** The parts are measured one after the other, always in the

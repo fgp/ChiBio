@@ -38,14 +38,6 @@ pub const OD_READING_PAUSE: Duration = Duration::from_millis(250);
 /// Default FP LED level (legacy).
 pub const FP_DEFAULT_LEVEL: f64 = 0.1;
 
-/// Result of [`Measure::measure_fp`].
-#[derive(Clone, Debug, PartialEq)]
-pub struct FpMeasurement {
-    pub base: f64,
-    /// `emit / base` for each emission band (raw counts if `base == 0`).
-    pub emit: Vec<f64>,
-}
-
 /// The measurement functions of one reactor.
 pub struct Measure {
     reactor: Arc<dyn Reactor>,
@@ -131,15 +123,15 @@ impl Measure {
         Ok(r.iter().sum::<f64>() / r.len() as f64)
     }
 
-    /// `measure_fp(led, bands, gain[, level])`: `bands` = `[base, emit1,
-    /// emit2]` (1–3 bands).
+    /// `measure_fp(led, bands, gain[, level])`: the counts of the 1 to 3
+    /// `bands`, in their order (the scripts divide by the base band's).
     pub fn measure_fp(
         &self,
         led: Output,
         bands: &[Band],
         gain: u8,
         level: Option<f64>,
-    ) -> HalResult<FpMeasurement> {
+    ) -> HalResult<Vec<f64>> {
         if !led.is_illumination() {
             return Err(HalError::invalid(format!(
                 "measure_fp: {led} is not an illumination output"
@@ -147,7 +139,7 @@ impl Measure {
         }
         if bands.is_empty() || bands.len() > 3 {
             return Err(HalError::invalid(
-                "measure_fp: 1 to 3 bands (base, emit1, emit2)",
+                "measure_fp: 1 to 3 bands",
             ));
         }
         let level = level.unwrap_or(FP_DEFAULT_LEVEL);
@@ -158,15 +150,9 @@ impl Measure {
         }
         let s =
             self.measure_spectrum(bands, gain, MEASURE_STEPS, &[OutputLevel::new(led, level)])?;
-        let counts: Vec<f64> = bands
+        Ok(bands
             .iter()
             .map(|b| f64::from(s.get(*b).unwrap_or(0)))
-            .collect();
-        let base = counts[0];
-        let emit = counts[1..]
-            .iter()
-            .map(|e| if base > 0.0 { e / base } else { *e })
-            .collect();
-        Ok(FpMeasurement { base, emit })
+            .collect())
     }
 }
