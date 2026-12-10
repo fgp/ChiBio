@@ -1,7 +1,7 @@
 # Chi.Bio OS — notes for agents
 
-This branch family (`rust`, `rust-wp-*`) holds the Rust rewrite
-(ChiBioSquared). Its design is described in
+This repository (`master`, work packages on `rust-wp-*` branches) holds the
+Rust rewrite (ChiBioSquared). Its design is described in
 [docs/design.md](docs/design.md), [docs/hal.md](docs/hal.md) and
 [docs/controlscripts.md](docs/controlscripts.md); the user's view in
 [docs/usermanual.md](docs/usermanual.md). The legacy system is described in
@@ -68,20 +68,19 @@ and follow it. The non-negotiable core, in case you read nothing else:
   bit-perfect). The code structure may differ.
 
 ## Branching
-- `rust` is the integration branch. Do each work package on its own branch
-  created from `rust` (e.g. `rust-wp-2.1-rpc`), in its own worktree.
-- Merge back into `rust` only when the package's "Done" criteria (from its
+- `master` is the integration branch. Do each work package on its own branch
+  created from `master` (e.g. `rust-wp-2.1-rpc`), in its own worktree.
+- Merge back into `master` only when the package's "Done" criteria (from its
   task description or its entry in docs/todos.md) are met and its tests
   pass.
 - Changes to the Phase 1 contracts (shared types and traits) need the user's
   sign-off.
 - `legacy` holds the legacy Python code (`app.py`), which still runs on the
-  device until the cutover. Don't change it. `master` follows `rust` (the new
-  software) since 2026-12-10.
+  device until the cutover. Don't change it.
 
 ## Working as one of several parallel agents
 - **Your branch.** Work only on your own feature branch (`rust-wp-<n>-<topic>`)
-  in your own worktree. Commit there. **Don't merge into `rust` and don't
+  in your own worktree. Commit there. **Don't merge into `master` and don't
   push**; the coordinating session does that.
 - **Your crates.** Only touch the crates and files your work package owns. If
   you need a change to a shared contract (`chibio-api`, docs/design.md,

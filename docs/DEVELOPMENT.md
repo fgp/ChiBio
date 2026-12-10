@@ -363,10 +363,9 @@ while it runs.
 See [`CLAUDE.md`](../CLAUDE.md), "Branching" and "Working as one of
 several parallel agents". In short:
 
-* `rust` is the integration branch. Each work package is done on its own
-  branch `rust-wp-<n>-<topic>` (a `rust/…` prefix is impossible while a
-  branch called `rust` exists), in its own worktree, created from `rust`.
-* Commit on your branch; don't merge into `rust` and don't push: the
+* `master` is the integration branch. Each work package is done on its own
+  branch `rust-wp-<n>-<topic>`, in its own worktree, created from `master`.
+* Commit on your branch; don't merge into `master` and don't push: the
   coordinating session does that.
 * Only touch your own crates. Changes to the shared contracts (the
   `chibio-api` crate, `chibio-clock`'s `Clock` trait, and
@@ -374,4 +373,3 @@ several parallel agents". In short:
   [controlscripts.md](controlscripts.md)) need the user's sign-off:
   describe them in your report instead of making them silently.
 * `legacy` holds the legacy code that still runs on the device; don't change it.
-  `master` follows `rust`.
