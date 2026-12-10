@@ -130,8 +130,9 @@ enum TimeCmd {
 
 #[derive(clap::Args)]
 struct HistoryArgs {
-    /// Variables (repeatable), e.g. --names cycle.od.
-    #[arg(long, required = true)]
+    /// Variables (repeatable and/or comma-separated, like the web API's
+    /// `names`), e.g. --names cycle.od,temp.ir.
+    #[arg(long, required = true, value_delimiter = ',')]
     names: Vec<String>,
     /// Start of the range, experiment seconds (default 0).
     #[arg(long)]
@@ -1229,4 +1230,21 @@ fn hal(ctx: &Ctx, cmd: HalCmd) -> Result<()> {
         HalCmd::ResetHeaterLock { device } => hal.reset_heater_lock(&ctx.hal_device(&device)?)?,
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    /// `--names a,b` is two variables, like the web API's `names=a,b`
+    /// (it used to be one variable called "a,b", with no points).
+    #[test]
+    fn history_names_comma_separated_and_repeated() {
+        let cli = Cli::try_parse_from([
+            "chibioctl", "reactor", "M0", "history", "--names", "temp.ir,heater.duty", "--names", "cycle.od",
+        ])
+        .unwrap();
+        let Cmd::Reactor { cmd: ReactorCmd::History { query }, .. } = cli.cmd else { panic!("not reactor history") };
+        assert_eq!(query.query().names, ["temp.ir", "heater.duty", "cycle.od"]);
+    }
 }

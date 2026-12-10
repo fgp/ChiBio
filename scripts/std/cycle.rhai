@@ -344,21 +344,30 @@ fn regulate_od(i) {
 // The cycle
 // ---------------------------------------------------------------------------
 
-// One FP measurement (legacy MeasureFP for FP<k>); a helper to keep nesting shallow.
+// One FP measurement (legacy MeasureFP for FP<k>); a helper to keep nesting
+// shallow. Returns the values to write; nothing is written here.
 fn measure_fp_k(k) {
     let p = "fp" + k + "_";
     let e2 = cycle[p + "emit2_band"];
     let bands = [cycle[p + "base_band"], cycle[p + "emit1_band"]];
     if e2 != "OFF" { bands.push(e2); }
     let r = measure_fp(cycle[p + "led"], bands, cycle[p + "gain"]);
-    cycle[p + "base"] = r.base;
-    cycle[p + "emit1"] = r.emit[0];
-    cycle[p + "emit2"] = if e2 != "OFF" { r.emit[1] } else { 0.0 };
+    #{ p: p, base: r.base, emit1: r.emit[0], emit2: if e2 != "OFF" { r.emit[1] } else { 0.0 } }
 }
 
+// All enabled FP measurements first, then the writes: a write before the
+// next (blocking) measure_fp() would trigger the runtime's "writes take
+// effect only when the handler returns" warning on every cycle with two or
+// more FP channels.
 fn measure_fps() {
+    let results = [];
     for k in 1..4 {
-        if cycle["fp" + k + "_enabled"] { measure_fp_k(k); }
+        if cycle["fp" + k + "_enabled"] { results.push(measure_fp_k(k)); }
+    }
+    for r in results {
+        cycle[r.p + "base"] = r.base;
+        cycle[r.p + "emit1"] = r.emit1;
+        cycle[r.p + "emit2"] = r.emit2;
     }
 }
 
@@ -408,6 +417,8 @@ fn regulate_step(n, od) {
 }
 
 // The FP<k> fields of the sample record (zeros while FP<k> is disabled).
+// Returns `row` with FP<k>'s fields (Rhai passes arguments by value: a
+// change to `row` in here alone is lost, as it was until 2026-12-10).
 fn add_fp_fields(row, k) {
     let p = "fp" + k + "_";
     let on = cycle[p + "enabled"];
@@ -415,6 +426,7 @@ fn add_fp_fields(row, k) {
         row[p + s] = 0.0;
         if on { row[p + s] = cycle[p + s]; }
     }
+    row
 }
 
 // The cycle's sample record (legacy record lists / CSV row).
@@ -422,7 +434,7 @@ fn record_cycle(od, p1, p2) {
     let row = #{ od: od, od_target: cycle.od_target, pump1: p1, pump2: p2 };
     row.growth_rate = 0.0;
     if cycle.zigzag && cycle.mode != "off" { row.growth_rate = cycle.growth_rate; }
-    for k in 1..4 { add_fp_fields(row, k); }
+    for k in 1..4 { row = add_fp_fields(row, k); }
     record(row);
 }
 
