@@ -812,3 +812,251 @@ fn cy10_od_beyond_the_calibrated_range() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// CY11: set-point corner cases
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cy11_set_point_zero_and_tiny_saturate_pump_1_and_ten_stops_it() {
+    // Legacy: a target <= 0 becomes 1e-6 (no log of 0). OD 0.6 is far above: pump 1 at the clamp from cycle 3.
+    for target in [0.0, 1e-6] {
+        let tap = Tap::default();
+        let r = base(&format!("cy11-target-{target}"), &tap).set("cycle.od_target", target).bound("pump1.rate", 0.0, 0.02).run_for(mins(8.0)).run_in_proc();
+        r.assert_ok();
+        let s = tap.samples();
+        assert!(s.iter().all(|x| x.f("od_target") == target), "the export is what was set");
+        assert!(s.iter().skip(2).all(|x| (x.p1() - 0.02).abs() < 1e-9), "target {target}: {:?}", s.iter().map(|x| x.p1()).collect::<Vec<_>>());
+        assert!(s.iter().all(|x| x.p2().is_finite() && x.p2() <= 1.0));
+    }
+    // Target 10: far above the OD: the dilution never starts.
+    let tap = Tap::default();
+    let r = base("cy11-target-10", &tap).set("cycle.od_target", 10.0).run_for(mins(8.0)).run_in_proc();
+    r.assert_ok();
+    assert!(tap.samples().iter().all(|x| x.p1() == 0.0));
+}
+
+#[test]
+fn cy11_set_point_jumps_up_and_down_in_a_running_experiment() {
+    let tap = Tap::default();
+    let r = base("cy11-target-jumps", &tap)
+        .at(secs(300.0), set("cycle.od_target", 3.0))
+        .at(secs(600.0), set("cycle.od_target", 0.5))
+        .bound("pump1.rate", 0.0, 0.02)
+        .run_for(mins(15.0))
+        .run_in_proc();
+    r.assert_ok();
+    let s = tap.samples();
+    let sel = |a: f64, b: f64| s.iter().filter(|x| x.t > a && x.t < b).collect::<Vec<_>>();
+    assert!(sel(250.0, 300.0).iter().all(|x| x.p1() > 0.0), "pumping towards 0.5 before the jump");
+    let up = sel(310.0, 600.0);
+    assert!(up.len() >= 4 && up.iter().all(|x| x.p1() == 0.0), "target 3.0: pump 1 off: {:?}", up.iter().map(|x| x.p1()).collect::<Vec<_>>());
+    assert!(up.iter().all(|x| x.f("od_target") == 3.0));
+    let down = sel(610.0, 900.0);
+    assert!(down.iter().all(|x| x.f("od_target") == 0.5));
+    assert!(down.iter().all(|x| x.p1() > 0.01), "target back at 0.5 with the OD above it: pump 1 saturates: {:?}", down.iter().map(|x| x.p1()).collect::<Vec<_>>());
+    assert!(down.last().unwrap().od() < up.last().unwrap().od(), "the OD comes down again");
+}
+
+#[test]
+fn cy11_od_jump_above_the_target_is_pumped_down_without_oscillation() {
+    // The culture is at the target 0.5; at t = 600 the (true) OD jumps to 0.75: one spike-guard cycle, then
+    // pump 1 saturates at 0.02 until the OD is back; it settles at the target without undershooting.
+    let tap = Tap::default();
+    let r = base("cy11-od-jump", &tap).od(0.5).at(secs(600.0), sim_od(0.75)).bound("pump1.rate", 0.0, 0.02).run_for(mins(40.0)).run_in_proc();
+    r.assert_ok();
+    let s = tap.samples();
+    let after: Vec<&Samp> = s.iter().filter(|x| x.t > 600.0).collect();
+    assert_eq!(after[0].p1(), 0.0, "the OD jump itself is a spike for the guard (> 0.04 per cycle)");
+    let mut it = after.iter().skip(1).take_while(|x| x.od() > 0.56);
+    assert!(it.all(|x| (x.p1() - 0.02).abs() < 1e-9), "saturated while far above the target");
+    assert!(after.iter().all(|x| x.od() > 0.43), "no undershoot: min {}", after.iter().map(|x| x.od()).fold(f64::MAX, f64::min));
+    assert!(after.last().unwrap().od() < 0.56, "settled near the target: {}", after.last().unwrap().od());
+    // No growing oscillation: the swing in the last 10 min is smaller than the one after the jump.
+    let tail: Vec<f64> = s.iter().filter(|x| x.t > 40.0 * 60.0 - 600.0).map(|x| x.od()).collect();
+    let (lo, hi) = tail.iter().fold((f64::MAX, f64::MIN), |(l, h), o| (l.min(*o), h.max(*o)));
+    assert!(hi - lo < 0.08, "last 10 min swing {:.3}", hi - lo);
+}
+
+// ---------------------------------------------------------------------------
+// CY12: start-up, flush and "nothing pumped recently" rules
+// ---------------------------------------------------------------------------
+
+/// The expected pump-2 rate of cycle `n` when pump 1 has never pumped (OD below the target).
+fn p2_without_pumping(n: i64) -> f64 {
+    if n > 15 {
+        0.0
+    } else if n % 5 == 1 {
+        0.25
+    } else {
+        0.07
+    }
+}
+
+#[test]
+fn cy12_first_cycles_flush_and_pastpumping_without_pumping() {
+    for restart in [false, true] {
+        let tap = Tap::default();
+        let mut sc = base(&format!("cy12-no-pumping-restart-{restart}"), &tap).od(0.3);
+        if restart {
+            sc = sc.at(secs(600.0), restart_reactor(Restart::Crash));
+        }
+        let r = sc.run_for(mins(19.0)).run_in_proc();
+        r.assert_ok();
+        let s = tap.samples();
+        assert!(s.len() >= 17, "{} cycles", s.len());
+        for x in &s {
+            let n = tap.n_of(x);
+            assert_eq!(x.p1(), 0.0, "cycle {n}");
+            assert!((x.p2() - p2_without_pumping(n)).abs() < 1e-9, "cycle {n}: pump 2 {} (restart: {restart})", x.p2());
+        }
+    }
+}
+
+#[test]
+fn cy12_first_three_cycles_do_not_pump_and_the_flush_survives_pumping() {
+    let tap = Tap::default();
+    let r = base("cy12-pumping", &tap).run_for(mins(19.0)).run_in_proc();
+    r.assert_ok();
+    let s = tap.samples();
+    assert_eq!((s[0].p1(), s[1].p1()), (0.0, 0.0), "cycles 1 and 2: no pumping");
+    assert!((s[2].p1() - 0.02).abs() < 1e-9, "cycle 3 regulates: {}", s[2].p1());
+    assert_eq!((s[0].p2(), s[5].p2(), s[10].p2(), s[15].p2()), (0.25, 0.25, 0.25, 0.25), "cycles 1, 6, 11, 16 flush; 16 too: pump 1 pumped lately");
+    assert!((s[3].p2() - 0.15).abs() < 1e-9);
+}
+
+// ---------------------------------------------------------------------------
+// CY13: mode switches
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cy13_mode_switches_take_effect_at_the_next_regulation_step() {
+    let tap = Tap::default();
+    let r = base("cy13-mode-switches", &tap)
+        .set("cycle.chemostat_p1", 0.01)
+        .at(secs(250.0), set("cycle.mode", "chemostat"))
+        .at(secs(450.0), set("cycle.mode", "off"))
+        .at(secs(650.0), set("cycle.mode", "turbidostat"))
+        .at(secs(850.0), set("cycle.mode", "chemostat"))
+        .at(secs(1000.0), set("cycle.mode", "off"))
+        .run_for(mins(19.0))
+        .run_in_proc();
+    r.assert_ok();
+    let s = tap.samples();
+    let rng = |a: f64, b: f64| s.iter().filter(|x| x.t > a && x.t < b).collect::<Vec<_>>();
+    assert!(rng(150.0, 250.0).iter().all(|x| (x.p1() - 0.02).abs() < 1e-9), "turbidostat");
+    let chemo = rng(260.0, 450.0);
+    assert!(chemo.len() >= 3 && chemo.iter().all(|x| x.p1() == 0.01 && (x.p2() - (0.04 + 0.07)).abs() < 1e-9 || x.p2() == 0.25), "chemostat: pump 1 at the set rate: {:?}", chemo.iter().map(|x| (x.p1(), x.p2())).collect::<Vec<_>>());
+    let off = rng(460.0, 650.0);
+    assert!(off.len() >= 3 && off.iter().all(|x| x.p1() == 0.0 && x.p2() == 0.0), "off: no regulation, pumps 0 (also the flush): {:?}", off.iter().map(|x| (x.p1(), x.p2())).collect::<Vec<_>>());
+    let tb = rng(660.0, 850.0);
+    assert!(tb.len() >= 3 && tb.iter().all(|x| x.p1() >= 0.0 && x.p1() <= 0.02), "turbidostat again");
+    let chemo2 = rng(860.0, 1000.0);
+    assert!(chemo2.iter().all(|x| x.p1() == 0.01));
+    assert!(rng(1010.0, 1200.0).iter().all(|x| x.p1() == 0.0 && x.p2() == 0.0));
+    // The cycle goes on throughout: measurements, OD, stirring.
+    assert!(s.iter().all(|x| x.od() > 0.0));
+    tap.assert_stirrer_returns("mode switches", 40.0, None);
+}
+
+#[test]
+fn cy13_switching_off_during_the_pump_out_lets_the_run_finish() {
+    let tm = timing(4, |tap| phase_base("dry", tap));
+    let tap = Tap::default();
+    let r = phase_base("cy13-off-during-pump-out", &tap).at(secs(tm.p2_on + 3.0), set("cycle.mode", "off")).run_for(secs(tm.p2_on + 150.0)).run_in_proc();
+    r.assert_ok();
+    let run = tap.runs(1).into_iter().find(|r| r.start >= tm.p2_on - 0.3).expect("the pump-out run");
+    let planned = 0.15 * 63.0;
+    assert!((run.end - run.start - planned).abs() <= 1.5, "pump 2 ran {:.2} s of the planned {planned:.2} s", run.end - run.start);
+    let after: Vec<Samp> = tap.samples().into_iter().filter(|x| x.t > tm.p2_on + 5.0).collect();
+    assert!(after.len() >= 2 && after.iter().all(|x| x.p1() == 0.0 && x.p2() == 0.0), "{after:?}");
+}
+
+#[test]
+fn cy13_an_invalid_mode_is_rejected_by_the_store() {
+    let tap = Tap::default();
+    let r = base("cy13-invalid-mode", &tap).at(secs(30.0), set("cycle.mode", "batch")).run_for(mins(2.0)).run_in_proc();
+    assert_eq!(r.result, Outcome::Error, "{}", r.to_markdown());
+    let e = r.error.clone().unwrap_or_default();
+    assert!(e.contains("cycle.mode") && e.contains("turbidostat"), "the error names the choices: {e}");
+}
+
+// ---------------------------------------------------------------------------
+// CY14: chemostat edges, volume, directions
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cy14_chemostat_rates_are_not_clamped_for_pump_1() {
+    for p1 in [0.0, 0.02, 1.0] {
+        let tap = Tap::default();
+        let mut sc = base(&format!("cy14-chemostat-p1-{p1}"), &tap).set("cycle.mode", "chemostat").set("cycle.chemostat_p1", p1);
+        if p1 > 0.5 {
+            // Pump 2 runs 63 s: a cycle takes more than the period (CY5): V13 expects 60 s.
+            // Pump 1 at 1.0 runs continuously (for ever: the slow-PWM adapter renews it, 474 s in a row at
+            // 0.25 s resolution): V3's "longest run" (HAL max_pump_run 300 s + 1 s) cannot tell that
+            // from an overlong run. Finding for the V3 owner / the HAL.
+            sc = sc.waive(Inv::V13).waive(Inv::V3);
+        }
+        let r = sc.run_for(mins(9.0)).run_in_proc();
+        r.assert_ok();
+        let s = tap.samples();
+        for x in s.iter().skip(1) {
+            let n = tap.n_of(x);
+            assert_eq!(x.p1(), p1, "cycle {n}");
+            let want = if n % 5 == 1 { 0.25 } else { (4.0 * p1 + 0.07).min(1.0) };
+            assert!((x.p2() - want).abs() < 1e-9, "p1 {p1}, cycle {n}: pump 2 {} (want {want})", x.p2());
+        }
+        // The vessel never overflows beyond its volume, whatever is pumped.
+        assert!(tap.snaps().iter().all(|x| x.volume <= 20.0 + 1e-6));
+        if p1 == 1.0 {
+            let on = tap.snaps().iter().filter(|x| x.t > 30.0 && x.pumps[0] == PumpDrive::Forward).count();
+            let total = tap.snaps().iter().filter(|x| x.t > 30.0).count();
+            assert!(on as f64 > 0.95 * total as f64, "pump 1 runs continuously at 1.0: {on} of {total}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "known todo, docs/todos.md `Review chemostat mode`: the adapter repeats pump 1's slow PWM on its own 63 s grid when the rate is unchanged, legacy restarts it every cycle (app.py:2051): 60/63 of the inflow, pulses drift into the measurement"]
+fn cy14_chemostat_pump_1_pulses_once_per_cycle_right_after_the_regulation_step() {
+    let tap = Tap::default();
+    let r = base("cy14-chemostat-p1-restart-grid", &tap).set("cycle.mode", "chemostat").set("cycle.chemostat_p1", 0.02).run_for(mins(30.0)).run_in_proc();
+    r.assert_ok();
+    let s = tap.samples();
+    let runs = tap.runs(0);
+    // Legacy: one pulse per cycle, starting within a second or two of the sample.
+    for x in s.iter().skip(1) {
+        assert!(runs.iter().any(|p| p.start >= x.t - 0.5 && p.start <= x.t + 3.0), "no pump 1 pulse right after the cycle measured at {:.1}", x.t);
+    }
+}
+
+#[test]
+fn cy14_directions_and_volumes() {
+    // Both pumps reversed: negative rates, reverse drive, the vessel still never above its volume.
+    let tap = Tap::default();
+    let r = base("cy14-reverse-pumps", &tap)
+        .set("cycle.mode", "chemostat")
+        .set("cycle.chemostat_p1", 0.02)
+        .set("cycle.pump1_direction", -1.0)
+        .set("cycle.pump2_direction", -1.0)
+        .at(secs(0.0), always(cond("volume <= vessel", |cx| cx.reactor_obs(cx.reactor).and_then(|o| o.truth.as_ref()).is_some_and(|t| t.volume_ml <= 20.0 + 1e-6))))
+        .at(secs(100.0), expect_within(mins(3.0), pump_reversed(PumpId::P2)))
+        .at(secs(100.0), expect_within(mins(5.0), pump_reversed(PumpId::P1)))
+        .bound("pump1.rate", -0.02, 0.0)
+        .run_for(mins(8.0))
+        .run_in_proc();
+    r.assert_ok();
+    let s = tap.samples();
+    assert!(s.iter().skip(1).all(|x| x.p1() == -0.02 && x.p2() < 0.0), "signed rates: {:?}", s.iter().map(|x| (x.p1(), x.p2())).collect::<Vec<_>>());
+    // Culture volume 1 ml (p1 = growth / 240: tiny) and 50 ml (clamped) in the turbidostat formula.
+    let mut p1_at = Vec::new();
+    for v in [1.0, 50.0] {
+        let tap = Tap::default();
+        let r = base(&format!("cy14-volume-{v}"), &tap).set("cycle.volume_ml", v).run_for(mins(6.0)).run_in_proc();
+        r.assert_ok();
+        let x = tap.samples()[2].clone(); // cycle 3: the first regulated one (integrator 1 has one step)
+        assert!(x.p1().is_finite() && (0.0..=0.02 + 1e-9).contains(&x.p1()));
+        p1_at.push(x.p1());
+    }
+    assert!(p1_at[0] < p1_at[1], "a small culture needs a smaller pump rate for the same dilution: {p1_at:?}");
+}
