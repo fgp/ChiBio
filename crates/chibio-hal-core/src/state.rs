@@ -12,6 +12,7 @@
 //! raced with such a transition re-checks its lease before recording, so the
 //! safe value always wins.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -534,9 +535,6 @@ pub(crate) enum SlotKind {
         device: Option<DeviceId>,
         next_probe: MonoTime,
         attempts: u32,
-        /// HEAT or UV may still be on in this (unreachable) reactor: the
-        /// emergency off failed; a controlled power cycle is scheduled.
-        hot: bool,
     },
 }
 
@@ -599,8 +597,6 @@ pub(crate) struct State {
     /// (or are about to be) unpowered because the watchdog stopped. Device
     /// operations fail with `Unavailable` meanwhile.
     pub paused: bool,
-    /// A controlled power cycle is due at this time (docs/hal.md, "Jammed slot").
-    pub powercycle_at: Option<MonoTime>,
     /// A controlled power cycle is running: the watchdog is held off until
     /// this time.
     pub powercycle_until: Option<MonoTime>,
@@ -612,10 +608,20 @@ pub(crate) struct State {
     pub wd_stopped_at: Option<MonoTime>,
     /// Slots where HEAT, UV or a pump may be on although the core no longer
     /// tracks them (the bookkeeping was dropped without a confirmed off).
-    /// A successful all-off or init of the slot removes it; otherwise the
-    /// next controlled power cycle covers it (docs/hal.md, "Dropped output bookkeeping needs a confirmed off").
-    pub unconfirmed_off: BTreeSet<Slot>,
+    /// A successful all-off or init of the slot removes it; a slot that is
+    /// still here at its deadline causes a controlled power cycle
+    /// (docs/hal.md, "Dropped output bookkeeping needs a confirmed off").
+    pub unconfirmed_off: BTreeMap<Slot, Unconfirmed>,
     pub shutting_down: bool,
+}
+
+/// See [`State::unconfirmed_off`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Unconfirmed {
+    /// When the power is cycled unless an off is confirmed before.
+    pub deadline: MonoTime,
+    /// The last all-off before the deadline was made.
+    pub last_off_made: bool,
 }
 
 /// What a bus fault does: the power is cut, restored after a while to try the
@@ -636,7 +642,7 @@ pub(crate) struct JamInfo {
     /// How long the hot output(s) would have stayed on anyway: the remaining
     /// TTL (capped); zero if the hardware state is unknown or the TTL has
     /// already run out (a pending safe-off write). `None` if the slot was
-    /// already known to be hot (keep the existing schedule).
+    /// already in [`State::unconfirmed_off`] (keep its deadline).
     pub grace: Option<Duration>,
 }
 
@@ -651,11 +657,10 @@ impl State {
             bus_fault: None,
             watchdog_stopped: false,
             paused: false,
-            powercycle_at: None,
             powercycle_until: None,
             last_toggle: None,
             wd_stopped_at: None,
-            unconfirmed_off: BTreeSet::new(),
+            unconfirmed_off: BTreeMap::new(),
             shutting_down: false,
         }
     }
@@ -679,32 +684,27 @@ impl State {
     }
 
     /// Records that hazardous outputs may still be on in `slot` without a
-    /// confirmed off, and schedules a controlled power cycle `grace` from now
-    /// (`None`: keep an existing schedule, else now) unless the off is
+    /// confirmed off: a controlled power cycle follows `grace` from now (or
+    /// at the slot's deadline, if it has an earlier one) unless the off is
     /// confirmed first ([`confirm_off`](Self::confirm_off)).
-    pub fn mark_unconfirmed(&mut self, slot: Slot, now: MonoTime, grace: Option<Duration>, why: &str) {
-        let at = match grace {
-            Some(g) => self.powercycle_at.map_or(now + g, |t| t.min(now + g)),
-            None => self.powercycle_at.unwrap_or(now),
-        };
-        self.powercycle_at = Some(at);
-        if self.unconfirmed_off.insert(slot) {
-            tracing::error!(%slot, why, in_s = (at - now).as_secs_f64(),
-                "HEAT/UV/pump may be on without a confirmed off: controlled power cycle scheduled unless an off succeeds");
-        }
-    }
-
-    /// A re-probe replaces a quarantined slot that may still be heating
-    /// (`Jammed { hot: true }`): keep it covered by the pending power cycle.
-    pub fn keep_hot_unconfirmed(&mut self, slot: Slot, now: MonoTime) {
-        if matches!(self.slots.get(&slot), Some(SlotKind::Jammed { hot: true, .. })) {
-            self.mark_unconfirmed(slot, now, None, "jammed slot that may be heating re-probed");
+    pub fn mark_unconfirmed(&mut self, slot: Slot, now: MonoTime, grace: Duration, why: &str) {
+        let deadline = now + grace;
+        match self.unconfirmed_off.entry(slot) {
+            Entry::Occupied(mut e) => {
+                let e = e.get_mut();
+                e.deadline = e.deadline.min(deadline);
+            }
+            Entry::Vacant(e) => {
+                e.insert(Unconfirmed { deadline, last_off_made: false });
+                tracing::error!(%slot, why, in_s = grace.as_secs_f64(),
+                    "HEAT/UV/pump may be on without a confirmed off: controlled power cycle scheduled unless an off succeeds");
+            }
         }
     }
 
     /// An all-off or init of `slot` succeeded: its outputs are known off.
     pub fn confirm_off(&mut self, slot: Slot) {
-        if self.unconfirmed_off.remove(&slot) {
+        if self.unconfirmed_off.remove(&slot).is_some() {
             tracing::info!(%slot, "off confirmed");
         }
     }
@@ -726,16 +726,14 @@ impl State {
         backoff: &[Duration],
         cfg: &chibio_api::safety::SafetyConfig,
     ) -> JamInfo {
-        let (device, attempts, mut hot) = match self.slots.get(&slot) {
+        let (device, attempts) = match self.slots.get(&slot) {
             Some(SlotKind::Jammed {
-                device,
-                attempts,
-                hot,
-                ..
-            }) => (device.clone(), attempts + 1, *hot),
-            Some(k) => (k.device().cloned(), 0, false),
-            None => (None, 0, false),
+                device, attempts, ..
+            }) => (device.clone(), attempts + 1),
+            Some(k) => (k.device().cloned(), 0),
+            None => (None, 0),
         };
+        let mut hot = self.unconfirmed_off.contains_key(&slot);
         let mut grace: Option<Duration> = None;
         let mut pumps = None;
         if let Some(d) = device.as_ref().and_then(|id| self.devices.get(id)) {
@@ -753,7 +751,7 @@ impl State {
             }
         }
         if let Some(g) = pumps {
-            self.mark_unconfirmed(slot, now, Some(g), "bus jam with a pump running");
+            self.mark_unconfirmed(slot, now, g, "bus jam with a pump running");
         }
         let delay = backoff
             .get(attempts as usize)
@@ -771,7 +769,8 @@ impl State {
                         }
                     ) {
                         // Handled by the jam path: `hot` / `pumps` above,
-                        // the emergency off and the power cycle.
+                        // then the emergency off and, if that fails,
+                        // `mark_unconfirmed`.
                         d.fault(
                             FaultReason::BusJam {
                                 detail: detail.to_string(),
@@ -790,7 +789,6 @@ impl State {
                 device,
                 next_probe: now + delay,
                 attempts,
-                hot,
             },
         );
         JamInfo { hot, grace }
@@ -801,12 +799,6 @@ impl State {
     /// cycle. Every output is off, nothing is left to cover.
     pub fn power_was_cycled(&mut self) {
         self.unconfirmed_off.clear();
-        self.powercycle_at = None;
-        for k in self.slots.values_mut() {
-            if let SlotKind::Jammed { hot, .. } = k {
-                *hot = false;
-            }
-        }
     }
 
     /// Enters the pause (the watchdog stopped: the reactors lose power).
@@ -832,7 +824,7 @@ impl State {
                 d.pass_pending = false;
             }
             for (s, g) in hazards {
-                self.mark_unconfirmed(s, now, Some(g), "watchdog pause");
+                self.mark_unconfirmed(s, now, g, "watchdog pause");
             }
         }
     }

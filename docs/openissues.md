@@ -265,7 +265,7 @@ effect. Fix: a per-lease sequence number, stale requests rejected.
 old (`crates/chibio-hal-core/src/scan.rs:150-235`). A slot that was
 quarantined in that window is overwritten (`Probe::Empty` -> `Empty`,
 `Probe::Id` -> `Device` with an `init` queued on a quarantined slot). "May
-be hot" survives through `keep_hot_unconfirmed`, so this costs bus time and
+be hot" survives in the list of unconfirmed slots, so this costs bus time and
 a wrong slot state until the next scan, not a hazard. Fix: drop the results
 of slots that became `Jammed` since they were probed.
 (Timing fix review N1, 2026-12-09.)
