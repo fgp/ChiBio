@@ -131,6 +131,7 @@ Heating tests: see the `deploy-and-run-on-device` skill.
 
 ```sh
 deploy/fault-campaign.sh --set device-sim                    # lock-ups on the simulator, on the device
+deploy/fault-campaign.sh --set device-sim --only sim-experiment    # only the experiment on 8 simulated reactors, with faults
 deploy/fault-campaign.sh --set device-h0 --slots M0,M3,M4 [--only a,b,...]    # heater off: strace I2C faults, signals
 deploy/fault-campaign.sh --set device-h0 --slots M0,M3,M4 --dry-run           # print what would run
 chibio-fault-campaign --list --set device-h0                 # the scenarios

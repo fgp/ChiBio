@@ -302,7 +302,9 @@ scenarios! {
     // is faulted and re-admitted at each rescan; the thermostat survives
     // because the pauses reset its failure count).
     b3_flaky_cable_bursts => recovers(
-        outage_noise(blind_recovery(faulty("b3-bursts", Fault::fail_op(Fk::Bus, None).with_burst(secs(5.0), secs(25.0)), 6.0), 6.0).waive(Inv::V2)),
+        outage_noise(blind_recovery(faulty("b3-bursts", Fault::fail_op(Fk::Bus, None).with_burst(secs(5.0), secs(25.0)), 6.0), 6.0).waive(Inv::V2)
+            // (As in chaos.rs: a pump may stop 1-2 s late while the device fails.)
+            .waive(Inv::V3)),
         6.0);
 
     // B4: the multiplexer is unusable for 5 s and 30 s (the watchdog-stop

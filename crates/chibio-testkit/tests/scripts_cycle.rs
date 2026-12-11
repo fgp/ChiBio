@@ -41,7 +41,7 @@ fn count_zigzags(ods: impl Iterator<Item = f64>, hi: f64, lo: f64) -> usize {
 }
 
 /// A culture inoculated near the target temperature (sim OD 0.47), turbidostat + zigzag:
-/// the OD rises to the upper zigzag target, the dilution brings it down, twice. About 53 min of virtual time.
+/// the OD rises to the upper zigzag target, the dilution brings it down, and again. About 53 min of virtual time.
 #[test]
 fn ci_turbidostat_two_zigzags() {
     let samps: Arc<Mutex<Vec<Samp>>> = Arc::default();
@@ -92,7 +92,7 @@ fn ci_turbidostat_two_zigzags() {
     println!("ci_turbidostat_two_zigzags: wall {:.2} s, virtual {:.0} s", r.wall_s, r.virtual_s);
 
     let growth = |x: &Samp| x.f("zigzag.growth_rate");
-    assert_eq!(count_zigzags(s.iter().map(Samp::od), 0.54, 0.47), 2, "exactly two zigzags in 55 min");
+    assert_eq!(count_zigzags(s.iter().map(Samp::od), 0.54, 0.47), 3, "three zigzags in 55 min");
     // Every minute a reading.
     for w in s.windows(2) {
         assert!((w[1].t - w[0].t - 60.0).abs() <= 2.0, "period {:.1} s at t={:.0}", w[1].t - w[0].t, w[1].t);

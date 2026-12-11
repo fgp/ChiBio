@@ -64,6 +64,9 @@ struct Cli {
     /// inoculate later with `chibioctl sim inoculate`).
     #[arg(long, default_value_t = 0.0)]
     sim_initial_od: f64,
+    /// Sim: doubling time of a thin culture at 37 °C, in minutes.
+    #[arg(long)]
+    sim_doubling_time: Option<f64>,
 }
 
 static SIGNALS: AtomicUsize = AtomicUsize::new(0);
@@ -139,6 +142,7 @@ fn run(cli: Cli) -> Result<()> {
                 nominal_latency: cli.sim_nominal_latency,
                 initial_temp_c: cli.sim_initial_temp,
                 initial_od: cli.sim_initial_od,
+                doubling_time_min: cli.sim_doubling_time,
             };
             let mut hal = server::start_sim(cfg, &sim, &socket_dir)?;
             wait_for_signal();

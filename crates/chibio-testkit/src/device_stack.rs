@@ -34,6 +34,7 @@ use chibio_api::ids::{DeviceId, Led, Output, Resource};
 use chibio_api::safety::{SafetyConfig};
 use chibio_api::vars::Value;
 
+use crate::experiment::{self, What};
 use crate::device::{DeviceRig, DeviceScenario, HeaterObs, HookOutcome};
 use crate::invariants::{Ctx, FaultLog, FaultLogEntry, Inv, Invariant, Violation, standard_set};
 use crate::observe::{ObsRecord, Observation};
@@ -358,6 +359,8 @@ pub struct StackDeviceRig {
     /// Why all heating ended (for the rest of the campaign).
     tripped: Option<String>,
     h2: Option<H2>,
+    /// The cultures of `sim-experiment`, one series per reactor.
+    cultures: Vec<Vec<experiment::Sample>>,
     logs: Vec<(String, String)>,
 }
 
@@ -388,6 +391,7 @@ impl StackDeviceRig {
             warm_since: BTreeMap::new(),
             tripped: None,
             h2: None,
+            cultures: Vec::new(),
             logs: Vec::new(),
         }
     }
@@ -502,6 +506,124 @@ impl StackDeviceRig {
             s.stack.as_ref().is_some_and(|st| (0..n).all(|r| st.event_times(r, "od.measured").iter().any(|t| *t >= since)))
         })?;
         Ok(())
+    }
+
+    /// `sim-experiment`: eight calibrated and inoculated reactors at 37 °C, all with
+    /// the turbidostat, the first four also with the zigzag, with the default settings.
+    fn start_sim_experiment(&mut self) -> Result<(), String> {
+        let mut scripts = crate::inproc::std_scripts();
+        scripts.push(("zigzag".into(), include_str!("../../../scripts/std/zigzag.rhai").into()));
+        let opts = StackOptions {
+            reactors: experiment::REACTORS,
+            scripts: Some(scripts),
+            initial_temp_c: Some(37.0),
+            web: true,
+            nominal_latency: true,
+            extra_args: vec!["--sim-doubling-time".into(), experiment::THIN_DOUBLING_MIN.to_string()],
+            ..StackOptions::default()
+        };
+        // The killed reactor process loses its last records, and the memory baseline. And as
+        // in chaos.rs: while a reactor does not answer, outputs and pumps stay on for longer,
+        // and a power cycle affects all reactors. Failures are logged as errors.
+        self.start_stack(opts, &[Inv::V9, Inv::V11, Inv::V2, Inv::V3, Inv::V13, Inv::V7])?;
+        for r in 0..experiment::REACTORS {
+            for a in [
+                crate::scenario::set("od.window", 3i64),
+                crate::scenario::set("od.max_drift", 0.005),
+                crate::scenario::activate("thermostat"),
+                crate::scenario::activate("chemostat"),
+                crate::scenario::activate("od"),
+                crate::scenario::set("od.calibrate", true),
+            ] {
+                self.apply(&a.on(r))?;
+            }
+        }
+        // The thermostat takes some 20 minutes to settle.
+        self.wait_for("OD calibration on every reactor", Duration::from_secs(2400), |s| {
+            s.last_obs().is_some_and(|o| o.reactors.iter().all(|r| r.vars.get("od.calibrated") == Some(&Value::Bool(true))))
+        })?;
+        for r in 0..experiment::REACTORS {
+            // Different ODs, so that the reactors are not in step.
+            self.apply(&Action::SimOd { reactor: r, od: 0.30 + 0.02 * r as f64 })?;
+            self.apply(&crate::scenario::activate("turbidostat").on(r))?;
+            if experiment::zigzags(r) {
+                self.apply(&crate::scenario::activate("zigzag").on(r))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Lets the cultures grow, while the faults of [`experiment::faults`] happen.
+    fn experiment(&mut self) -> Result<(), String> {
+        self.cultures = vec![Vec::new(); experiment::REACTORS];
+        let t0 = Instant::now();
+        let mut todo: std::collections::VecDeque<_> = experiment::faults().into();
+        let mut active: Vec<(f64, Option<usize>, &'static str, crate::fault::Fault)> = Vec::new();
+        let mut reported = 0.0;
+        loop {
+            let t = t0.elapsed().as_secs_f64();
+            if t >= experiment::DURATION_S {
+                return Ok(());
+            }
+            while let Some(i) = active.iter().position(|a| a.0 <= t) {
+                let (_, r, name, fault) = active.remove(i);
+                self.apply(&Action::Clear { reactor: r.unwrap_or(0), fault })?;
+                self.book_fault(name, r, false);
+            }
+            while todo.front().is_some_and(|e| e.at_s <= t) {
+                let e = todo.pop_front().expect("there is one");
+                self.say(format!("{:.0} s: {}{}", t, e.name, e.reactor.map(|r| format!(" (reactor {r})")).unwrap_or_default()));
+                match e.what {
+                    What::Fault(fault, secs) => {
+                        self.apply(&Action::Inject { reactor: e.reactor.unwrap_or(0), fault: fault.clone(), duration: None })?;
+                        self.book_fault(e.name, e.reactor, true);
+                        active.push((t + secs, e.reactor, e.name, fault));
+                    }
+                    What::Stop(p, secs) => {
+                        DeviceRig::signal(self, p, Sig::Stop)?;
+                        self.wait(Duration::from_secs_f64(secs));
+                        DeviceRig::signal(self, p, Sig::Cont)?;
+                    }
+                    What::Kill(p) => DeviceRig::signal(self, p, Sig::Kill)?,
+                }
+            }
+            self.observe();
+            let t = t0.elapsed().as_secs_f64();
+            let obs = self.checker.as_ref().and_then(|c| c.last.as_ref()).ok_or("no observation")?;
+            for r in &obs.reactors {
+                if let (Some(tr), Some(s)) = (&r.truth, self.cultures.get_mut(r.index)) {
+                    let f = |n: &str| r.vars.get(n).and_then(|v| v.as_f64()).unwrap_or(f64::NAN);
+                    s.push(experiment::Sample { t, od: tr.od, temp_c: tr.temp_c, measured: f("od.value"), growth: f("zigzag.growth_rate") });
+                }
+            }
+            if t - reported >= 60.0 {
+                reported = t;
+                let ods: Vec<String> = self.cultures.iter().map(|s| s.last().map(|x| format!("{:.2}", x.od)).unwrap_or_default()).collect();
+                self.say(format!("{t:.0} s: OD {}", ods.join(" ")));
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    /// Books a fault of the simulator for the invariants.
+    fn book_fault(&mut self, name: &str, reactor: Option<usize>, active: bool) {
+        let t = self.now();
+        if let Some(c) = &mut self.checker {
+            c.fault(t, name, reactor.map(|r| vec![r]), active);
+        }
+    }
+
+    fn check_cultures(&mut self) -> Result<(), String> {
+        let mut bad = Vec::new();
+        for (r, s) in self.cultures.iter().enumerate() {
+            let (text, problems) = experiment::judge(r, s, experiment::DURATION_S);
+            self.say(text);
+            bad.extend(problems);
+        }
+        if self.cultures.len() != experiment::REACTORS {
+            bad.push("the experiment did not run".into());
+        }
+        if bad.is_empty() { Ok(()) } else { Err(bad.join("; ")) }
     }
 
     /// device-h0: the real stack, the hold script on every reactor.
@@ -818,6 +940,7 @@ impl StackDeviceRig {
                 let since = self.resume_t();
                 ok_or_fail(self.recovered(name, since))
             }
+            "cultures-controlled" => ok_or_fail(self.check_cultures()),
             "power-lost-boot-epoch-plus-1" => ok_or_fail(self.check_power_lost()),
             "gpio45-static-during-stop" => ok_or_fail(self.check_gpio_static()),
             "no-fault-escalation" => ok_or_fail(self.check_no_escalation()),
@@ -1000,6 +1123,13 @@ impl StackDeviceRig {
                 }
                 ok_or_fail(self.start_sim(sc))
             }
+            "start-stack-sim-8" => {
+                if self.cfg.real {
+                    return HookOutcome::Failed(format!("{name} on a rig for the real backend"));
+                }
+                ok_or_fail(self.start_sim_experiment())
+            }
+            "experiment-with-faults" => ok_or_fail(self.experiment()),
             "start-stack-stir-led" => {
                 if !self.cfg.real {
                     return HookOutcome::Failed("start-stack-stir-led on a rig for the simulator".into());
@@ -1173,6 +1303,7 @@ impl DeviceRig for StackDeviceRig {
         self.heating = false;
         self.warm_since.clear();
         self.h2 = None;
+        self.cultures.clear();
         self.logs.clear();
     }
 

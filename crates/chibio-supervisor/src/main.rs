@@ -105,6 +105,9 @@ struct Args {
     /// Sim: initial culture density (`chibio-hal --sim-initial-od`).
     #[arg(long)]
     sim_initial_od: Option<f64>,
+    /// Sim: doubling time in minutes (`chibio-hal --sim-doubling-time`).
+    #[arg(long)]
+    sim_doubling_time: Option<f64>,
     /// Sim: real-hardware operation durations.
     #[arg(long)]
     sim_nominal_latency: bool,
@@ -144,6 +147,9 @@ fn main() -> anyhow::Result<()> {
     }
     if let Some(o) = args.sim_initial_od {
         hal_args.extend(["--sim-initial-od".to_string(), o.to_string()]);
+    }
+    if let Some(t) = args.sim_doubling_time {
+        hal_args.extend(["--sim-doubling-time".to_string(), t.to_string()]);
     }
     if args.sim_nominal_latency {
         hal_args.push("--sim-nominal-latency".into());

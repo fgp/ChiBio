@@ -48,7 +48,7 @@ pub struct PhysicsParams {
     /// Level (ml) below which a forward-driven outflow pump only draws air
     /// (the waste tube sits at the surface), so it cannot empty the vessel.
     pub outflow_floor_ml: f64,
-    /// Per-pump flow at full drive (ml/s), indexed P1..P4.
+    /// Per-pump flow at full drive (ml/s), indexed P1..P4 (4: as legacy assumes).
     pub pump_flow_ml_s: [f64; 4],
     /// Per-pump role, indexed P1..P4 (legacy: P1 medium in, P2 waste out).
     pub pump_roles: [PumpRole; 4],
@@ -104,7 +104,7 @@ impl Default for PhysicsParams {
             volume_ml: 20.0,
             max_volume_ml: 20.0,
             outflow_floor_ml: 19.0,
-            pump_flow_ml_s: [0.5, 1.0, 0.5, 0.5],
+            pump_flow_ml_s: [4.0; 4],
             pump_roles: [PumpRole::Inflow, PumpRole::Outflow, PumpRole::Inflow, PumpRole::Inflow],
             ambient_c: 25.0,
             thermal_tau_s: 300.0,
@@ -443,9 +443,9 @@ mod tests {
         let p = PhysicsParams::default();
         let mut s = ReactorState::new(&p, 1.0, None, t(0));
         s.od = 1.0;
-        // Both pumps for 10 s: 5 ml in (overflow), culture replaced partially.
+        // Both pumps for 1 s: 4 ml in, culture replaced partially.
         s.pumps = [PumpDrive::Forward, PumpDrive::Forward, PumpDrive::Off, PumpDrive::Off];
-        s.advance(&p, t(10));
+        s.advance(&p, t(1));
         assert!(s.od < 1.0 && s.od > 0.5, "{}", s.od);
         assert!(s.volume_ml <= 20.0 + 1e-9);
     }

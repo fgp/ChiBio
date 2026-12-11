@@ -21,7 +21,7 @@ use chibio_control::coordinator::trust::FixedTrust;
 use chibio_control::coordinator::{Coordinator, CoordinatorConfig};
 use chibio_control::storage::{ExperimentStore, Io, Layout};
 use chibio_hal_core::{HalCore, HalCoreOptions};
-use chibio_sim::{ReactorKey, SimBackend, SimBuilder};
+use chibio_sim::{ReactorConfig, ReactorKey, SimBackend, SimBuilder};
 
 use crate::fault::Fault;
 use crate::observe::{ObsRecord, Observation, ReactorObs, ShotTrace, Truth};
@@ -115,7 +115,7 @@ impl InProcRig {
             Scripts::Inline(v) => v.clone(),
             Scripts::None => Vec::new(),
         };
-        let mut rig = InProcRig::new_with(sc.seed, sc.reactors, sc.poll, sc.watchdog_power_model);
+        let mut rig = InProcRig::new_with(sc.seed, sc.reactors, sc.poll, sc.watchdog_power_model, sc.doubling_time_min);
         if let Some(t) = sc.initial_temp_c {
             for u in &rig.units {
                 rig.sim.set_temp(u.slot, t);
@@ -129,14 +129,14 @@ impl InProcRig {
 
     /// `n` reactors, nothing joined yet.
     pub fn new(seed: u64, n: usize, poll: Duration) -> InProcRig {
-        InProcRig::new_with(seed, n, poll, false)
+        InProcRig::new_with(seed, n, poll, false, None)
     }
 
     /// As [`InProcRig::new`]; with `watchdog_power_model` the HAL toggles the
     /// watchdog pin and the simulator cuts the reactors' power when the HAL
     /// stops toggling (as the hardware does: the "controlled power cycle" of
     /// docs/hal.md needs it). Slower: 5 pin edges per virtual second.
-    pub fn new_with(seed: u64, n: usize, poll: Duration, watchdog_power_model: bool) -> InProcRig {
+    pub fn new_with(seed: u64, n: usize, poll: Duration, watchdog_power_model: bool, doubling_time_min: Option<f64>) -> InProcRig {
         assert!((1..=8).contains(&n), "1..=8 reactors");
         let clock = VirtualClock::new(T0);
         // A participant that does not block (a bug: see the VirtualClock
@@ -144,7 +144,14 @@ impl InProcRig {
         clock.set_quiesce_timeout(Duration::from_secs(60));
         let c: Arc<dyn Clock> = clock.clone();
         init_test_log(&clock);
-        let mut builder = SimBuilder::new(c.clone()).seed(seed).first_n(n);
+        let mut builder = SimBuilder::new(c.clone()).seed(seed);
+        for slot in Slot::ALL.into_iter().take(n) {
+            let mut rc = ReactorConfig::default();
+            if let Some(t) = doubling_time_min {
+                rc.physics.mu_max_per_h = 60.0 * std::f64::consts::LN_2 / t;
+            }
+            builder = builder.reactor(slot, rc);
+        }
         if watchdog_power_model {
             builder = builder.watchdog_powers_reactors(Duration::from_millis(1700));
         }

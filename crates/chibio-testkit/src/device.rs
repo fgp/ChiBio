@@ -404,6 +404,10 @@ fn sim_scenarios() -> Vec<DeviceScenario> {
         }
         v.push(sc(&format!("sim-kill-{name}"), set, &[], vec![hook("start-stack-sim"), signal(p, Sig::Kill, secs(45)), check("recovered-v10")]));
     }
+    // Eight growing cultures, with all kinds of faults.
+    let mut s = sc("sim-experiment", set, &[], vec![hook("start-stack-sim-8"), hook("experiment-with-faults"), check("cultures-controlled")]);
+    s.limit = secs(2 * 3600);
+    v.push(s);
     v
 }
 

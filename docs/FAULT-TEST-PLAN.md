@@ -62,7 +62,8 @@ listed for completeness of the matrix. The tests of the rows are in
 The rows of `od_calibration`, `cycle`, `light` and the custom programs went
 with these scripts (2026-12-11). The chemostat, the OD calibration and the
 turbidostat are tested in `crates/chibio-control/src/coordinator/tests/nextgen.rs`,
-the turbidostat with the zigzag in `crates/chibio-testkit/tests/scripts_cycle.rs`;
+the turbidostat with the zigzag in `crates/chibio-testkit/tests/scripts_cycle.rs`,
+and on 8 reactors with a fast-growing culture in `tests/experiment.rs` there;
 where the sections below speak of the cycle, its tests use these three.
 
 ### 2.6 Interactions and run-level cases (all scripts)
@@ -567,7 +568,7 @@ which resumes; `signal` is skipped there (`Applied::Skipped`).
 | `chaos` | seeded random schedules over 24–48 h virtual: fault rates B2, bursts B3/B6/B7, sensor faults, input changes, restarts (IN1); 200 seeds nightly (`CHIBIO_CHAOS_SEEDS=200`, `CHIBIO_CHAOS_HOURS=24`), 10 seeds of 3 h virtual in the default run; a failing seed is printed for replay (`CHIBIO_CHAOS_REPLAY=<seed>`, test `chaos_replay`) | T1 | 10 seeds ≈ 5 min; 200 ≈ 1.5 h |
 | `lockups` | §3.5 × durations × cycle phases × targets (≈ 60, 1–4 min each, 4 stacks in parallel on separate socket dirs) | T2 | ≈ 45 min |
 | `stack-faults` | a 20-scenario subset of `faults` over RPC + storage/clock (§3.6) | T2 | ≈ 30 min |
-| `device-sim` | `lockups` subset on the BeagleBone with `--backend sim` (1 core: real timing margins, no hardware) | T2 on device | ≈ 40 min |
+| `device-sim` | `lockups` subset on the BeagleBone with `--backend sim` (1 core: real timing margins, no hardware); and `sim-experiment`: a whole experiment on 8 reactors (turbidostat, on half of them with the zigzag; doubling time 15 min) while faults happen, somewhat more often than on real hardware | T2 on device | ≈ 1 h 45 min, plus 1 h |
 | `device-h0` | `strace` install check and HW-S0 (overhead); HW-0, HW-0b, the stop-length sweep and "stutter" of §5.3; `strace`: isolated failures at S = 2, 5, 20, 100 on one and on all executors (B1, B2), slot outage 1/5/30/60 s with `EREMOTEIO` (B3, R1 emulated → `Faulted` → recovery) and with `ETIMEDOUT` (B6: jam quarantine and re-probe), all executors 3 s and 15 s (B4 → `BusFault` → power cycled → re-init), `delay_enter` 50 ms / 500 ms / 2 s (B7; pump stop precision with a 2 s pump run *before* the injection only); all signals × {0.5, 3, 15, 45 s} | T3 | ≈ 90 min |
 | `device-h1` | thermostat at 37 °C + stirrer and one LED (no cycle, hence no OD and no pumping: its calibration would take too long in every scenario), every `strace` pattern of `device-h0` repeated with the heater regulating: isolated failures S = 2 … 100; slot outages 1/5/30/60 s with `EREMOTEIO` and `ETIMEDOUT` (blocked heater-off → controlled power cycle; blind runs TH3); whole bus 3 s and 15 s; `delay_enter` up to 2 s; reactor/supervisor/web signals; HAL STOP 3 s and 15 s and KILL; 2 h soak with S = 200 and a random 5 s burst every 10 min | T3 | ≈ 4 h |
 | `device-h2` | (approved) emulated jam with the heater on per class H2, on each reactor in turn, up to 3× each; runs after `device-h0` passed (HW-0, HW-0b, H0 jam scenarios), before `device-h1`. Asserts, after `strace` ends: reactor Ready, heater off, the other reactors neither faulted nor re-initialised, IR rise < 1 °C. (Every select of the slot fails but the other slots work, which to the HAL is no jam: no emergency off or power cycle) | T3 | ≈ 15 min |
