@@ -1,6 +1,6 @@
 // std/fluorescence.rhai: measures the fluorescence.
 
-describe(#{ title: "Fluorescence", description: "Measures the fluorescence whenever the culture has settled." });
+describe(#{ title: "Fluorescence", standard: true, description: "Measures the fluorescence whenever the culture has settled." });
 needs(["chemostat"]);
 export("base",     #{ default: 0.0, record: true, label: "Base", group: "Fluorescence" });
 export("emission", #{ default: 0.0, record: true, label: "Emission / base", plot: "Fluorescence", group: "Fluorescence" });

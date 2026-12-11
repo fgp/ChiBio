@@ -5,7 +5,7 @@
 // culture grows, its growth rate is estimated. Port of legacy `Zigzag`
 // (app.py:2064-2097); the deviations are in docs/controlscripts.md.
 
-describe(#{ title: "Zigzag",
+describe(#{ title: "Zigzag", standard: true,
             description: "Lets the OD rise and fall around the target, to estimate the growth rate. It sets the turbidostat's OD target; set that again after switching this off." });
 needs(["od", "turbidostat"]);
 export("target", #{ direction: "input", default: 0.5, min: 0.01, max: 5.0, unit: "OD", label: "OD target", group: "Zigzag", step: 0.05, precision: 3 });

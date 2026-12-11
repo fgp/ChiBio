@@ -35,12 +35,12 @@ fn the_library_lists_every_script_with_its_declarations() {
     let names: Vec<&str> = lib.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(
         names,
-        ["thermostat", "chemostat", "od", "turbidostat", "fluorescence", "legacy_control", "zigzag"],
+        ["thermostat", "chemostat", "od", "turbidostat", "zigzag", "fluorescence", "legacy_control"],
         "standard set first, then by path"
     );
     assert!(lib.iter().all(|s| s.error.is_none()), "{lib:#?}");
     let std: Vec<&str> = lib.iter().filter(|s| s.standard).map(|s| s.name.as_str()).collect();
-    assert_eq!(std, ["thermostat", "chemostat", "od", "turbidostat"]);
+    assert_eq!(std, ["thermostat", "chemostat", "od", "turbidostat", "zigzag", "fluorescence"]);
     let get = |n: &str| lib.iter().find(|s| s.name == n).unwrap();
     assert_eq!(get("od").path, "std/od.rhai");
     assert_eq!(get("od").needs, ["chemostat", "thermostat"]);

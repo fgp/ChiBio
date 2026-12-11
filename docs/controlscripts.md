@@ -1306,10 +1306,9 @@ of the hardware or the biology that is not written down anywhere.
 
 ## 10. The standard scripts
 
-The library is [`scripts/std/`](../scripts/std/). Four scripts are marked
+The library is [`scripts/std/`](../scripts/std/). Six scripts are marked
 `standard` and are preselected for a new reactor: `thermostat`,
-`chemostat`, `od` and `turbidostat`. `zigzag` and `fluorescence`
-are optional additions.
+`chemostat`, `od`, `turbidostat`, `zigzag` and `fluorescence`.
 `legacy_control` is an alternative to all of them.
 
 Each script's header is its detailed documentation.

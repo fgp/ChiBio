@@ -65,7 +65,10 @@ web interface. The standard ones are:
   calibration.
 * *Turbidostat*: keeps the OD at a target by setting the chemostat's pump
   rates.
-* *Zigzag*, *Fluorescence* and *Legacy control*: optional (section 4).
+* *Zigzag*: estimates the growth rate by moving the turbidostat's target.
+* *Fluorescence*: measures the fluorescence.
+
+*Legacy control* is an alternative to all of them (section 4).
 
 All controllers of a reactor are *switched off* when the reactor joins. You
 switch each on or off as needed. A controller that is on *owns* the outputs
@@ -215,8 +218,8 @@ Open the reactor on the Reactors page, then **Setup**.
 
 * Without a current experiment the tab sends you to the Experiments page.
 * Otherwise it lists the available controllers as check boxes: a *Standard set*
-  (Thermostat, Chemostat, OD, Turbidostat; preselected) and *More controllers*
-  (Zigzag, Fluorescence, Legacy control, and any script you added, section
+  (Thermostat, Chemostat, OD, Turbidostat, Zigzag, Fluorescence) and *More
+  controllers* (Legacy control, and any script you added, section
   4). A controller whose script does not load shows its error and cannot be selected.
 * The backend checks the selection as you tick: errors (for example a
   script that needs another script that is not selected) block the button;
@@ -471,7 +474,7 @@ Values are parsed as `true`/`false`, integer, number or text.
 |---|---|---|
 | `status` | Run state, whether joined, experiment time, last checkpoint, heater lock, scripts with state and last error, alerts | `chibioctl reactor M0 status` |
 | `vars [--all] [--prefix P]` | Variables with value, unit, kind and owner | `chibioctl reactor M0 vars --prefix od` |
-| `join [--std] [--script NAME=lib:PATH] [--script NAME=FILE] [--config FILE]` | Add the reactor to the experiment. Without options: the standard set (thermostat, chemostat, od, turbidostat). `lib:PATH` takes a script from the library, `FILE` a file | `chibioctl reactor M0 join --std` |
+| `join [--std] [--script NAME=lib:PATH] [--script NAME=FILE] [--config FILE]` | Add the reactor to the experiment. Without options: the standard set (thermostat, chemostat, od, turbidostat, zigzag, fluorescence). `lib:PATH` takes a script from the library, `FILE` a file | `chibioctl reactor M0 join --std` |
 | `set NAME VALUE` | Change one of a controller's options; the value `true` presses one of its buttons (`set od.calibrate true`) | `chibioctl reactor M0 set turbidostat.target 0.6` |
 | `activate SCRIPT` / `deactivate SCRIPT` | Switch a controller on or off | `chibioctl reactor M0 activate thermostat` |
 | `all-off` | Switch every controller off | `chibioctl reactor M0 all-off` |
@@ -584,8 +587,8 @@ with the software:
 | `std/chemostat.rhai` | Chemostat (standard set) |
 | `std/od.rhai` | OD (standard set) |
 | `std/turbidostat.rhai` | Turbidostat (standard set) |
-| `std/zigzag.rhai` | Zigzag |
-| `std/fluorescence.rhai` | Fluorescence |
+| `std/zigzag.rhai` | Zigzag (standard set) |
+| `std/fluorescence.rhai` | Fluorescence (standard set) |
 | `std/legacy_control.rhai` | Legacy control |
 
 To add a script of your own, copy a `.rhai` file anywhere under that

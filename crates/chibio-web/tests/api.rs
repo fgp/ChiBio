@@ -136,7 +136,7 @@ async fn release_scripts_join_and_controllers() {
     let (st, _) = s.post(&r("join"), None).await;
     assert_eq!(st, StatusCode::OK);
     let cfg = s.a.configured().unwrap();
-    assert_eq!(cfg.scripts.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["thermostat", "chemostat", "od", "turbidostat"]);
+    assert_eq!(cfg.scripts.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["thermostat", "chemostat", "od", "turbidostat", "zigzag", "fluorescence"]);
     let (_, one) = s.get(&format!("/api/v2/reactors/{A}")).await;
     assert_eq!(one["status"]["run_state"]["state"], "joined");
     assert_eq!(one["status"]["joined"], true);

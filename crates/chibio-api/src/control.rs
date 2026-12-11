@@ -229,13 +229,13 @@ pub struct RunConfig {
 }
 
 impl RunConfig {
-    /// The standard set (docs/controlscripts.md, "The standard scripts"): thermostat, chemostat, OD, turbidostat.
+    /// The standard set (docs/controlscripts.md, "The standard scripts").
     pub fn standard() -> Self {
         let lib = |name: &str| ScriptSpec {
             name: name.to_string(),
             source: ScriptSource::Library { path: format!("std/{name}.rhai") },
         };
-        RunConfig { scripts: ["thermostat", "chemostat", "od", "turbidostat"].map(lib).into() }
+        RunConfig { scripts: ["thermostat", "chemostat", "od", "turbidostat", "zigzag", "fluorescence"].map(lib).into() }
     }
 }
 
