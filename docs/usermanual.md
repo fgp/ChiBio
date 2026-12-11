@@ -897,6 +897,7 @@ updated only between experiments.
 | "Not in the experiment" | The reactor has not been added: Setup tab. |
 | Cannot add a reactor / validation error | Read the red messages on the Setup tab: a script that does not load, or a missing dependency (for example OD needs the chemostat). |
 | No OD, or the turbidostat does not pump | See the *OD status* of the OD controller: it is off, not calibrated, or still calibrating (section 2.6). |
+| OD status "measurement failed" | The OD cannot be measured: check the reactor's connection. Nothing is pumped meanwhile; it tries again every minute. |
 | OD status "waiting for the temperature" | The thermostat is off, or the temperature has not settled. Switch the thermostat on. |
 | A controller shows "the last run failed" | Read the message in the banner (and the alerts). The controller keeps running and tries again at its next event; fix the cause, or switch it off. |
 | Manual control greyed out | The output belongs to a controller: switch it off on the Controllers tab. Or the live connection is down. |

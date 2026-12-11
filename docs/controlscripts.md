@@ -1418,7 +1418,8 @@ script is off.
 
 Measures the OD whenever the culture has settled (4 readings, as legacy),
 and sets `od.value` to the mean of their ODs. Other scripts subscribe to its
-updates. A failed measurement is logged, and `od.value` is not updated.
+updates. When a measurement fails, `od.status` says so until one succeeds,
+`od.value` is not updated, and the first failure is logged.
 
 It must be **calibrated first**, with a known OD in the vial: usually the
 medium, before the inoculation. The user sets `true_od` and triggers

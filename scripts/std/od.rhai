@@ -32,6 +32,7 @@ export("drifting",   #{ default: false, persist: false, label: "Drifting", group
 const CAL_A = 0.226;                    // legacy LASERa
 const CAL_B = 1.833;                    // legacy LASERb
 const DRIFT_P = 0.01;                   // significance level for `drifting`
+const FAILED = "measurement failed";
 const ZERO_MAX = 100000.0;              // as in legacy
 const PI = 3.141592653589793;
 const LN10 = 2.302585092994046;
@@ -71,7 +72,8 @@ fn handle_settled(info) {
 fn handle_readings(info, result) {
     release("chemostat.settled");
     if result.od == () {
-        log_error(`OD measurement failed: ${info.error}`);
+        if od.status != FAILED { log_error(`OD measurement failed: ${info.error}`); }   // only the first time
+        od.status = FAILED;
         return;
     }
     record(#{ raw: mean(result.od) });

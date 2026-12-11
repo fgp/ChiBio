@@ -480,3 +480,22 @@ fn nextgen_chemostat_after_a_pause() {
         r.rig.stop(&r.c);
     }
 }
+
+/// Failing OD measurements: the status says so, and only the first one is logged.
+#[test]
+fn nextgen_od_shows_failed_measurements() {
+    let r = Run::new(CHEMOSTAT, 0.6, 0.5);
+    let status = || r.c.store().get("od.status").unwrap().to_string();
+    r.rig.run_for(130.0);
+    assert!(status().contains("measuring"), "{}", status());
+    r.rig.sim.fail_next(Slot::M0, 100_000, chibio_sim::FailKind::Bus, Some(chibio_sim::OpKind::ReadSpectrum));
+    r.rig.run_for(240.0);
+    assert!(status().contains("measurement failed"), "{}", status());
+    r.rig.sim.fail_next(Slot::M0, 0, chibio_sim::FailKind::Bus, None);
+    r.rig.run_for(120.0);
+    assert!(status().contains("measuring"), "{}", status());
+    r.rig.stop(&r.c);
+    let recs = all_records(&r.c);
+    let logged = events(&recs, "script_log").into_iter().filter(|r| event_data(r)["message"].as_str().unwrap_or("").contains("OD measurement failed")).count();
+    assert_eq!(logged, 1);
+}
