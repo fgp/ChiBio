@@ -280,6 +280,8 @@ fn a_restart_without_a_reboot_continues_the_segment() {
 fn restarts_after_an_unconfirmed_reboot_stay_resolvable() {
     let rig = Rig::new();
     rig.boot.store(1, Ordering::SeqCst);
+    // Not T0: virtual time runs freely while the rig's HAL starts.
+    let start = rig.clock.wall();
     run_then_crash(&rig, 130.0);
     rig.boot.store(2, Ordering::SeqCst);
     rig.trust.set(ClockTrust::Unconfirmed);
@@ -323,7 +325,7 @@ fn restarts_after_an_unconfirmed_reboot_stay_resolvable() {
     // t_exp and wall time agree throughout.
     for r in samples(&recs, "probe") {
         let t = corr.apply(r);
-        assert!((t.t_wall.seconds_since(T0) - t.t_exp).abs() < 5.0, "{r:?}");
+        assert!((t.t_wall.seconds_since(start) - t.t_exp).abs() < 5.0, "{r:?}");
     }
 }
 
