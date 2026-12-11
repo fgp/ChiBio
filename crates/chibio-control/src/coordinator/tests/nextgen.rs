@@ -478,6 +478,52 @@ fn nextgen_chemostat_turbidostat_with_a_longer_cycle() {
     r.finish();
 }
 
+/// The turbidostat owns the chemostat's pump rates, zigzag the turbidostat's target:
+/// they are read-only, and afterwards what they were before, also when the
+/// process is restarted in between.
+#[test]
+fn nextgen_owned_variables_go_back() {
+    use crate::store::Writer;
+    const SCRIPTS: Set = &[
+        ("thermostat", THERMOSTAT),
+        ("chemostat", include_str!("../../../../../scripts/std/chemostat.rhai")),
+        ("od", include_str!("../../../../../scripts/std/od.rhai")),
+        ("turbidostat", include_str!("../../../../../scripts/std/turbidostat.rhai")),
+        ("zigzag", include_str!("../../../../../scripts/std/zigzag.rhai")),
+    ];
+    let Run { rig, c } = Run::new(SCRIPTS, 0.6, 0.5);
+    let f = |c: &Coordinator, n: &str| c.store().get_f64(n).unwrap();
+    for s in ["zigzag", "turbidostat"] {
+        c.deactivate_script(s).unwrap();
+    }
+    for (n, v) in [("turbidostat.target", 0.45), ("chemostat.pump1_rate", 1.0)] {
+        c.store().write(n, Value::Float(v), Writer::Api).unwrap();
+    }
+    c.activate_script("turbidostat").unwrap();
+    c.activate_script("zigzag").unwrap();
+    rig.run_for(240.0);
+    let target = f(&c, "turbidostat.target");
+    assert!(target != 0.45, "{target}");
+    for n in ["turbidostat.target", "chemostat.pump1_rate", "chemostat.pump2_rate"] {
+        let name = chibio_api::vars::VarName::new(n).unwrap();
+        let e = c.set_variable(&name, Value::Float(0.3));
+        assert!(matches!(e, Err(chibio_api::control::ControlError::ResourceBusy { .. })), "{n}: {e:?}");
+    }
+
+    rig.shutdown(c);
+    let c = rig.coordinator();
+    rig.run_for(30.0);
+    assert_eq!(c.store().script_owner_of("turbidostat.target").as_deref(), Some("zigzag"));
+    assert!(f(&c, "turbidostat.target") != 0.45);
+    c.deactivate_script("zigzag").unwrap();
+    assert_eq!(f(&c, "turbidostat.target"), 0.45);
+    c.deactivate_script("turbidostat").unwrap();
+    assert_eq!(f(&c, "chemostat.pump1_rate"), 1.0);
+    rig.run_for(120.0);
+    assert_eq!(f(&c, "turbidostat.target"), 0.45);
+    rig.stop(&c);
+}
+
 /// A rise of the OD by 0.06 a minute is noise at OD 0.5, and growth at OD 2.
 #[test]
 fn nextgen_chemostat_turbidostat_tells_growth_from_noise() {

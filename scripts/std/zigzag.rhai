@@ -6,8 +6,9 @@
 // (app.py:2064-2097); the deviations are in docs/controlscripts.md.
 
 describe(#{ title: "Zigzag", standard: true,
-            description: "Lets the OD rise and fall around the target, to estimate the growth rate. It sets the turbidostat's OD target; set that again after switching this off." });
+            description: "Lets the OD rise and fall around the target, to estimate the growth rate. It sets the turbidostat's OD target while it is on." });
 needs(["od", "turbidostat"]);
+own(["turbidostat.target"]);
 export("target", #{ direction: "input", default: 0.5, min: 0.01, max: 5.0, unit: "OD", label: "OD target", group: "Zigzag", step: 0.05, precision: 3 });
 export("width",  #{ direction: "input", default: 0.04, min: 0.0, max: 1.0, unit: "OD", label: "Width", group: "Zigzag", step: 0.01, precision: 3, description: "how far the OD goes above and below the target" });
 export("growth_rate", #{ default: 2.0, unit: "1/h", record: true, label: "Growth rate", group: "Growth", plot: "Growth rate", precision: 3 });   // 2: as in legacy
@@ -48,8 +49,7 @@ fn handle_od(info, value) {
     on(after(5.0), "set_target");
 }
 
-// While growing, a target above all ODs: no pumping. (Legacy's 5.0 would remain
-// set if the script were switched off.) The turbidostat stops its slow
+// While growing, a target above all ODs: no pumping. The turbidostat stops its slow
 // integral when the OD is more than 0.1 off.
 fn set_target(info) {
     if state.growing {

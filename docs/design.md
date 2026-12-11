@@ -757,6 +757,7 @@ script threads, API threads, the adapters and the recorder.
 | `record` | included in the sample written after each handler run |
 | `persist` | saved in checkpoints and restored on resume |
 | `role` | `temperature_setpoint` triggers the set-point cap |
+| `controlled_by` | the script that owns this variable of another script, if any ([controlscripts.md](controlscripts.md), "Ownership") |
 | `owner` | who may write it now: `runtime`, `none`, `script:<name>`, `manual:<session>` |
 | `unit`, `label`, `group`, `description`, `advanced`, `step`, `precision`, `plot`, `overview` | presentation: the UI generates its controls, charts and overview from these |
 

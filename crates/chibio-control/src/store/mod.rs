@@ -22,6 +22,9 @@
 //!   write to an unowned raw variable makes the session take the namespace. Changing the owner of a namespace resets its
 //!   `Raw` variables to their defaults (so hardware goes safe and a script
 //!   starts from 0) and keeps `RawConfig` values.
+//!   A script can also claim single bidirectional variables of other scripts
+//!   ([`VarMeta::controlled_by`]): then only it and the declaring script may
+//!   write them, and the release puts back the value from before the claim.
 //! * **Setpoint cap**: every variable with
 //!   `role = temperature_setpoint` has its *effective* `min`/`max` clamped into
 //!   `[safety.min_setpoint_c, safety.max_setpoint_c]`, whatever the declaring
@@ -95,6 +98,12 @@ struct Slot {
     meta: VarMeta,
     value: Value,
     updated: Option<EpochMs>,
+    /// The value from before the claim, while `meta.controlled_by` is set.
+    saved: Option<Value>,
+    /// The scripts that have claimed the variable so far. They may write it
+    /// only while they own it: a handler may still be ending after its
+    /// script was switched off.
+    claimed: Vec<String>,
     /// The range as declared (before setpoint clamping).
     decl_min: Option<f64>,
     decl_max: Option<f64>,
@@ -339,6 +348,8 @@ impl Store {
                 decl_max: meta.max,
                 value: meta.default.clone(),
                 updated: None,
+                saved: None,
+                claimed: Vec::new(),
                 meta,
             };
             slot.recompute_range(cap);
@@ -463,6 +474,17 @@ impl Store {
         owner_in(&self.read(), ns)
     }
 
+    /// The script that owns `what`: a raw namespace, or a script's variable.
+    pub fn script_owner_of(&self, what: &str) -> Option<String> {
+        if what.contains('.') {
+            return self.meta(what).ok()?.controlled_by;
+        }
+        match self.owner_of(what) {
+            Some(Owner::Script(s)) => Some(s),
+            _ => None,
+        }
+    }
+
     /// A consistent snapshot of everything (one short read lock).
     pub fn snapshot(&self) -> VarSnapshot {
         let g = self.read();
@@ -577,6 +599,15 @@ impl Store {
                             meta.owner
                         )));
                     }
+                    if open && meta.owner != Owner::Script(s.to_string()) {
+                        match &meta.controlled_by {
+                            Some(o) if o != s => return Err(ro(format!("owned by script:{o}"))),
+                            None if slot.claimed.iter().any(|c| c == s) => {
+                                return Err(ro("not owned by this script (any more)".into()));
+                            }
+                            _ => {}
+                        }
+                    }
                 }
                 VarKind::Input => {
                     return Err(ro("an input and read-only for scripts".into()));
@@ -625,7 +656,14 @@ impl Store {
                     ));
                 }
                 VarKind::Output => return Err(ro("an output of its script".into())),
-                VarKind::Input | VarKind::Bidirectional => {}
+                VarKind::Input | VarKind::Bidirectional => {
+                    if let Some(o) = &meta.controlled_by {
+                        return Err(ControlError::ResourceBusy {
+                            resource: name.to_string(),
+                            owner: format!("script:{o}"),
+                        });
+                    }
+                }
             },
         }
         Ok((validate(meta, value)?, claim_ns))
@@ -634,7 +672,8 @@ impl Store {
     // ---- ownership ----------------------------------------------------------------
 
     /// Takes ownership of raw namespaces for `owner` (a script, or a manual
-    /// session), all or nothing.
+    /// session), all or nothing. A script may also take variables of others
+    /// (`chemostat.pump1_rate`).
     ///
     /// * Unowned or manually owned namespaces can be taken by a script (manual
     ///   yields); another script's namespaces cannot (`Script` error naming the
@@ -675,7 +714,22 @@ impl Store {
             _ => ControlError::InvalidArgument { message: m },
         };
         let mut set: Vec<String> = Vec::new();
+        let mut vars: Vec<VarName> = Vec::new();
         for ns in namespaces {
+            if let (Owner::Script(s), true) = (owner, ns.contains('.')) {
+                let n = Self::parse(ns)?;
+                let slot = g.vars.get(&n).ok_or_else(|| Self::unknown(ns))?;
+                if slot.meta.kind != VarKind::Bidirectional {
+                    return Err(err(format!("'{ns}' is not a bidirectional variable")));
+                }
+                if let Some(o) = slot.meta.controlled_by.as_ref().filter(|o| *o != s) {
+                    return Err(err(format!("'{ns}' is already owned by script:{o}")));
+                }
+                if !vars.contains(&n) {
+                    vars.push(n);
+                }
+                continue;
+            }
             if !raw_namespace(ns) {
                 return Err(err(format!("'{ns}' is not a raw resource namespace")));
             }
@@ -721,6 +775,21 @@ impl Store {
         for ns in set {
             if owner_in(g, &ns).as_ref() != Some(owner) {
                 self.set_owner_locked(g, &ns, owner.clone(), now, events);
+            }
+        }
+        if let Owner::Script(s) = owner {
+            for n in vars {
+                let slot = g.vars.get_mut(&n).expect("checked above");
+                if slot.meta.controlled_by.is_some() {
+                    continue; // by this script
+                }
+                slot.meta.controlled_by = Some(s.clone());
+                slot.saved = Some(slot.value.clone());
+                if !slot.claimed.contains(s) {
+                    slot.claimed.push(s.clone());
+                }
+                g.version += 1;
+                events.push(StoreEvent::Owner { namespace: n.to_string(), owner: owner.clone() });
             }
         }
         Ok(())
@@ -774,10 +843,10 @@ impl Store {
         done
     }
 
-    /// Releases every namespace owned by `owner` (end or failure of a script).
-    /// Returns the namespaces released.
+    /// Releases everything owned by `owner` (end or failure of a script).
+    /// Returns the namespaces and variables released.
     pub fn release_all(&self, owner: &Owner) -> Vec<String> {
-        let owned: Vec<String> = RAW_RESOURCES
+        let mut owned: Vec<String> = RAW_RESOURCES
             .iter()
             .map(|(n, _)| n.to_string())
             .filter(|n| self.owner_of(n).as_ref() == Some(owner))
@@ -785,19 +854,70 @@ impl Store {
         for ns in &owned {
             self.release(ns, owner);
         }
+        if let Owner::Script(s) = owner {
+            owned.extend(self.release_vars(s));
+        }
         owned
+    }
+
+    /// Releases the variables of other scripts that `script` owns: they go
+    /// back to the values from before.
+    fn release_vars(&self, script: &str) -> Vec<String> {
+        let mut events = Vec::new();
+        let mut released = Vec::new();
+        {
+            let mut g = self.lock();
+            let now = self.clock.wall();
+            for slot in g.vars.values_mut() {
+                if slot.meta.controlled_by.as_deref() != Some(script) {
+                    continue;
+                }
+                slot.meta.controlled_by = None;
+                let saved = slot.saved.take().and_then(|v| validate(&slot.meta, v).ok());
+                if let Some(v) = saved.filter(|v| *v != slot.value) {
+                    let old = std::mem::replace(&mut slot.value, v.clone());
+                    slot.updated = Some(now);
+                    events.push(StoreEvent::Value { name: slot.meta.name.clone(), old, new: v });
+                }
+                let namespace = slot.meta.name.to_string();
+                released.push(namespace.clone());
+                events.push(StoreEvent::Owner { namespace, owner: Owner::None });
+            }
+            if !released.is_empty() {
+                g.version += 1;
+            }
+        }
+        self.emit(events);
+        released
     }
 
     // ---- persistence helpers -----------------------------------------------------
 
-    /// Values of all `persist` variables.
-    pub fn persisted_values(&self) -> BTreeMap<VarName, Value> {
-        self.read()
-            .vars
-            .values()
-            .filter(|s| s.meta.persist)
-            .map(|s| (s.meta.name.clone(), s.value.clone()))
-            .collect()
+    /// Values of all `persist` variables, and what the variables that a
+    /// script owns go back to (one read lock).
+    pub fn persisted_values(&self) -> (BTreeMap<VarName, Value>, BTreeMap<VarName, Value>) {
+        let g = self.read();
+        let values = g.vars.values().filter(|s| s.meta.persist);
+        let saved = g.vars.values().filter_map(|s| Some((s.meta.name.clone(), s.saved.clone()?)));
+        (values.map(|s| (s.meta.name.clone(), s.value.clone())).collect(), saved.collect())
+    }
+
+    /// After [`restore`](Self::restore): `saved` is what the variables that a
+    /// script owns go back to (the restored value, if not listed). Those that
+    /// no script owns any more go back at once.
+    pub fn restore_saved(&self, saved: &BTreeMap<VarName, Value>) {
+        let mut g = self.lock();
+        for slot in g.vars.values_mut().filter(|s| s.meta.controlled_by.is_some()) {
+            slot.saved = Some(saved.get(&slot.meta.name).unwrap_or(&slot.value).clone());
+        }
+        let free: Vec<_> = saved
+            .iter()
+            .filter(|(n, _)| g.vars.get(*n).is_some_and(|s| s.meta.controlled_by.is_none()))
+            .collect();
+        drop(g);
+        for (n, v) in free {
+            let _ = self.write(n.as_str(), v.clone(), Writer::Runtime);
+        }
     }
 
     /// The values of all other variables (a checkpoint saves them too, but

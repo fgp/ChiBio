@@ -8,7 +8,7 @@
 
 import { html, useState } from '../lib.js';
 import { post, put, describe } from '../api.js';
-import { Action, Banner, KV, toast } from '../ui.js';
+import { Action, Badge, Banner, KV, toast } from '../ui.js';
 import { val } from '../store.js';
 import { isActive, ScriptBadge } from '../states.js';
 import { href } from '../main.js';
@@ -34,12 +34,14 @@ function Field({ r, name }) {
   };
   const unit = m.unit ? html`<span class="muted ct-unit">${m.unit}</span>` : null;
   const range = m.min != null && m.max != null ? `range ${m.min} … ${m.max}` : '';
+  // Set by another script while that is on: read-only.
+  const by = m.controlled_by;
   let input;
   if (m.type === 'bool') {
-    input = html`<input type="checkbox" checked=${!!v} onChange=${(e) => write(e.target.checked)} />`;
+    input = html`<input type="checkbox" disabled=${!!by} checked=${!!v} onChange=${(e) => write(e.target.checked)} />`;
   } else if (m.choices?.length) {
     // Choices may be strings or ints: send the choice itself, not the option text.
-    input = html`<select value=${String(v)} onChange=${(e) => write(m.choices.find((c) => String(c) === e.target.value) ?? e.target.value)}>
+    input = html`<select disabled=${!!by} value=${String(v)} onChange=${(e) => write(m.choices.find((c) => String(c) === e.target.value) ?? e.target.value)}>
       ${(m.choices.includes(v) ? m.choices : [v, ...m.choices]).map((c) => html`<option value=${c}>${c}</option>`)}</select>`;
   } else if (m.type === 'int' || m.type === 'float') {
     const commit = (e) => {
@@ -48,17 +50,17 @@ function Field({ r, name }) {
       if (raw === '' || !Number.isFinite(x)) { setDraft(null); return; }
       if (x !== v) write(x); else setDraft(null);
     };
-    input = html`<input type="number" class="ct-num" value=${draft ?? v ?? ''} min=${m.min} max=${m.max}
+    input = html`<input type="number" disabled=${!!by} class="ct-num" value=${draft ?? v ?? ''} min=${m.min} max=${m.max}
       step=${m.step ?? (m.type === 'int' ? 1 : 'any')} onInput=${(e) => setDraft(e.target.value)} onChange=${commit}
       onKeyDown=${(e) => e.key === 'Enter' && e.target.blur()} />`;
   } else {
-    input = html`<input type="text" value=${draft ?? v ?? ''} onInput=${(e) => setDraft(e.target.value)}
+    input = html`<input type="text" disabled=${!!by} value=${draft ?? v ?? ''} onInput=${(e) => setDraft(e.target.value)}
       onBlur=${() => draft != null && (draft !== v ? write(draft) : setDraft(null))}
       onKeyDown=${(e) => e.key === 'Enter' && e.target.blur()} />`;
   }
   return html`<label class="ct-field" title=${m.description || ''}>
     <span class="ct-label">${lab}</span>
-    <span class="ct-input">${input}${unit}</span>
+    <span class="ct-input">${input}${unit}${by && html` <${Badge} tone="info">controlled by ${by}<//>`}</span>
     <span class="ct-help muted">${[range, m.description].filter(Boolean).join(' · ')}</span>
   </label>`;
 }

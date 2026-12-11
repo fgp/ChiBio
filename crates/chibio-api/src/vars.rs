@@ -312,6 +312,10 @@ pub struct VarMeta {
     pub role: Option<VarRole>,
     /// Current owner.
     pub owner: Owner,
+    /// The script that owns this variable of another script (`own([...])`):
+    /// until it is switched off, only it and the declaring script may write it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controlled_by: Option<String>,
     /// Human-readable description.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,

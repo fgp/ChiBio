@@ -630,7 +630,7 @@ being measured or stirred. How this is ensured is in
 | Setting | Meaning |
 |---|---|
 | Stirring level | Default 0.5. |
-| Medium pump rate, waste pump rate | How much pumps 1 and 2 pump, in ml/min. Set them yourself for a chemostat; the turbidostat sets them otherwise. They keep their value until changed. If the waste pump rate is too low for the medium pump rate, the chemostat raises it (to 4 × the medium pump rate + 4.2 s of pumping per cycle), so that the waste pump keeps up. The rates are not limited. |
+| Medium pump rate, waste pump rate | How much pumps 1 and 2 pump, in ml/min. Set them yourself for a chemostat; while the turbidostat is on, it sets them. If the waste pump rate is too low for the medium pump rate, the chemostat raises it (to 4 × the medium pump rate + 4.2 s of pumping per cycle), so that the waste pump keeps up. The rates are not limited. |
 | Cycle time | How often to measure and pump, in whole minutes (default 1). With a longer cycle the pumps run less often, and for longer. |
 | Flow rate when pumping | What a pump delivers while it runs (default 4 ml/s). To measure it, run a pump from the Manual tab for a known time into a measuring cylinder. |
 
@@ -648,8 +648,9 @@ whole experiment, including restarts.
 Holds the OD at the *OD target* (default 0.5) by setting the chemostat's pump
 rates after every OD measurement. Needs the chemostat and the OD. *Culture
 volume* sizes the pump rate, which is limited to
-5 ml of medium per cycle in case the OD is wrong. When you switch it off, the
-chemostat goes on with the last rates; set them to 0 to stop pumping.
+5 ml of medium per cycle in case the OD is wrong. While it is on, you
+cannot change the chemostat's pump rates; when you switch it off, they go back
+to what they were before (normally 0, i.e. no pumping).
 
 ### 4.6 Zigzag and Fluorescence
 
@@ -657,8 +658,8 @@ chemostat goes on with the last rates; set them to 0 to stop pumping.
   so that the OD rises and falls around its own *OD target*: the culture
   grows undisturbed to just above it (by the *Width*), then it is diluted to
   just below. The estimate (*Growth rate*, per hour) starts at 2 and follows
-  the culture only slowly, so it needs a few hours. After you switch Zigzag
-  off, set the turbidostat's OD target again.
+  the culture only slowly, so it needs a few hours. While it is on,
+  you cannot change the turbidostat's OD target; afterwards that is what it was before.
 * **Fluorescence** measures one fluorescence channel every minute. The
   settings are in the script; copy and edit it for another channel.
 

@@ -47,6 +47,7 @@ fn export(name: &str, ty: VarType, default: Value, owner: &str) -> VarMeta {
         persist: false,
         role: None,
         owner: script(owner),
+        controlled_by: None,
         description: None,
         label: None,
         group: None,
@@ -530,13 +531,41 @@ fn change_hooks() {
 }
 
 #[test]
+fn a_script_can_own_a_variable_of_another_one() {
+    let s = std_store();
+    s.declare(export("chemostat.rate", VarType::Float, Value::Float(0.0), "chemostat")).unwrap();
+    let write = |x: f64, w: Writer<'_>| s.write("chemostat.rate", Value::Float(x), w);
+    write(1.0, Writer::Api).unwrap();
+    write(2.0, Writer::Script("turbidostat")).unwrap(); // free: anybody may write it
+    s.claim(&["chemostat.rate"], &script("turbidostat")).unwrap();
+    assert_eq!(s.get("chemostat.rate").unwrap(), Value::Float(2.0)); // the claim changes nothing
+    assert_eq!(s.script_owner_of("chemostat.rate").as_deref(), Some("turbidostat"));
+    assert!(s.claim(&["stir", "chemostat.rate"], &script("other")).is_err());
+    assert_eq!(s.owner_of("stir"), Some(Owner::None)); // all or nothing
+
+    // Its owner and the script that declares it.
+    write(3.0, Writer::Script("turbidostat")).unwrap();
+    write(4.0, Writer::Script("chemostat")).unwrap();
+    assert!(matches!(write(5.0, Writer::Script("other")), Err(ControlError::ReadOnly { .. })));
+    assert!(matches!(write(5.0, Writer::Api), Err(ControlError::ResourceBusy { owner, .. }) if owner == "script:turbidostat"));
+
+    assert_eq!(s.release_all(&script("turbidostat")), ["chemostat.rate"]);
+    assert_eq!(s.get("chemostat.rate").unwrap(), Value::Float(2.0)); // from before the claim
+    assert_eq!(s.script_owner_of("chemostat.rate"), None);
+    // A handler that is still ending does not write it.
+    assert!(write(6.0, Writer::Script("turbidostat")).is_err());
+    write(7.0, Writer::Api).unwrap();
+    write(8.0, Writer::Script("other")).unwrap();
+}
+
+#[test]
 fn persist_and_restore() {
     let s = std_store();
     s.write("hw.led_v.scale", Value::Float(0.7), Writer::Manual(&sess()))
         .unwrap();
     s.write("hw.stir.level", Value::Float(0.5), Writer::Manual(&sess()))
         .unwrap();
-    let p = s.persisted_values();
+    let (p, _) = s.persisted_values();
     assert_eq!(p[&VarName::new("hw.led_v.scale").unwrap()], Value::Float(0.7));
     assert!(!p.contains_key(&VarName::new("hw.temp.ir").unwrap()));
     let t = std_store();

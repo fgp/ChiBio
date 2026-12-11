@@ -476,7 +476,8 @@ impl Invariant for V6 {
                 let owns = last
                     .and_then(|o| o.reactors.get(*reactor))
                     .and_then(|r| r.status.scripts.iter().find(|s| &s.name == script))
-                    .map(|s| s.owns.clone())
+                    // (Not the variables of other scripts.)
+                    .map(|s| s.owns.iter().filter(|n| !n.contains('.')).cloned().collect())
                     .unwrap_or_default();
                 self.pending.push(Obligation { reactor: *reactor, due: t, names: owns, why: format!("deactivating {script}") });
             }

@@ -41,6 +41,7 @@ fn meta(name: &str, kind: VarKind, ty: VarType, default: Value) -> VarMeta {
         } else {
             Owner::Runtime
         },
+        controlled_by: None,
         description: None,
         label: None,
         group: None,

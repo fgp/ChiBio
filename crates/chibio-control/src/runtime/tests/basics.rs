@@ -244,6 +244,32 @@ fn ownership_conflicts_are_rejected_at_activation() {
 }
 
 #[test]
+fn a_variable_has_one_owner() {
+    let h = harness();
+    let a = "export(\"x\", #{ default: 0.0, direction: \"bidirectional\" }); export(\"y\", #{ default: 0.0 });";
+    let own = |v: &str| format!("own([\"{v}\"]);");
+    for (v, want) in [
+        ("a.y", "not bidirectional"),
+        ("a.z", "unknown variable"),
+        ("c.x", "unknown variable"),
+        ("b.x", "another script"),
+        ("hw.stir.level", "another script"),
+    ] {
+        let e = h.load(&[("a", a), ("b", &own(v))]).unwrap_err().to_string();
+        assert!(e.contains(want), "{v}: want {want:?}, got {e:?}");
+    }
+    h.load(&[("a", a), ("b", &own("a.x")), ("c", &own("a.x"))]).unwrap();
+    h.host.start(StartOptions::default()).unwrap();
+    h.activate("b");
+    assert_eq!(
+        h.host.activate("c").unwrap_err(),
+        chibio_api::control::ControlError::ResourceBusy { resource: "a.x".into(), owner: "script:b".into() }
+    );
+    h.host.deactivate("b", "user").unwrap();
+    h.activate("c");
+}
+
+#[test]
 fn manual_yields_at_start() {
     let h = harness();
     h.set_api("hw.heater.duty", 0.3);

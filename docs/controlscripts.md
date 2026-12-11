@@ -74,7 +74,7 @@ process.
 |---|---|
 | `describe(#{ title, description, standard })` | what the script is, for the script library (2.2) |
 | `needs(["name", ...])` | scripts that must be attached together with this one (2.2) |
-| `own(["ns", ...])` | the raw resource namespaces the script controls while it is active (section 4) |
+| `own(["ns", ...])` | the raw resource namespaces, and the variables of other scripts, that the script controls while it is active (section 4.3) |
 | `export("name", meta)` | declares the variable or event `<script>.<name>` (2.1) |
 | `condition("name")` | an event of this script that other scripts can hold (section 3.6) |
 | `on(event, "handler")` | registers a handler for a timer or an event (section 3) |
@@ -570,6 +570,20 @@ listed in [looseends.md](looseends.md), "Control deviations from legacy".
   only while the script is healthy (section 7). The outputs of a script
   that hangs, or whose process dies, therefore go off by themselves
   ([hal.md](hal.md), "Leases and TTLs").
+
+**Variables of other scripts.** A script that sets variables of another one
+names them in `own` too, e.g. the turbidostat
+`own(["chemostat.pump1_rate", "chemostat.pump2_rate"])`. They must be
+`bidirectional`, and the other script must be in the set (`needs`).
+
+* Here too there is one owner at a time; the activation of a second one is refused.
+* While the script is active, only it and the script that declares the
+  variable may write it. A write of another script is an error, one through
+  the API is refused, and the UI shows the value as read-only.
+* When the script is switched off, the variable goes back to the value that
+  it had when it was switched on, also after a restart of the reactor
+  process in between. (The variable keeps its value when the script is switched on.)
+* Bidirectional variables that nobody owns may be written by everybody.
 
 ### 4.4 Sensors, calibration, device information
 
@@ -1478,9 +1492,8 @@ measurement: legacy's PI controller (`RegulateOD`, app.py:1949-2062), with a
 maximum of 5 ml of medium per cycle (legacy: 4.8 ml, i.e. 1.2 s at 4 ml/s), and for
 pump 2 4 times what pump 1 pumps plus 4.2 s, while pump 1 runs. The maximum protects against overflows when the
 OD is wrong, e.g. because of a biofilm. It uses the chemostat's `flow`. The rates are set to 0 when the culture has settled, so that
-without an OD no medium is pumped. When the script is switched off, the
-chemostat's rates stay as they are then: the chemostat goes on pumping at
-them until they are set to 0.
+without an OD no medium is pumped. The script owns the rates (section 4.3): when it
+is switched off, they go back to what they were before.
 
 | Variable | Kind | Default | Meaning |
 |---|---|---|---|
@@ -1511,13 +1524,13 @@ reading moves `growth_rate` by 5 % towards the growth since the one before.
 | `width` | input | 0.04 OD | how far |
 | `growth_rate` | output, recorded | 2 per hour | the estimate |
 
-When the script is switched off, the turbidostat keeps the target that it
-has then.
+The script owns the turbidostat's `target` (section 4.3): when it is switched off,
+that goes back to what it was before.
 
 | Deviation from legacy | Reason |
 |---|---|
 | A new target is for the next reading, a minute later | a script of its own; the turbidostat handles the reading at the same time |
-| The target is `target + width + 0.15` while the culture grows (legacy: 5), which makes no difference to the pumps | it may remain set when the script is switched off |
+| The target is `target + width + 0.15` while the culture grows (legacy: 5), which makes no difference to the pumps | from when the target remained set when the script was switched off |
 | The growth rate uses the actual time between two readings | legacy assumes a minute |
 
 ### 10.7 `fluorescence`

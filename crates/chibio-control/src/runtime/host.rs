@@ -75,6 +75,8 @@ pub struct RestoreData {
     /// outputs), written after ownership is taken. Unknown / invalid ones are
     /// skipped with a warning.
     pub values: BTreeMap<VarName, Value>,
+    /// What the variables that a script owns go back to when it is switched off.
+    pub saved: BTreeMap<VarName, Value>,
 }
 
 /// Options of [`ScriptHost::start`].
@@ -293,6 +295,21 @@ impl ScriptHost {
                 }
             }
         }
+        // So must the variables of other scripts that a script owns.
+        for (info, _) in &out {
+            for var in info.decl.owns.iter().filter(|o| o.contains('.')) {
+                let mut vars = out.iter().flat_map(|(i, _)| &i.decl.vars);
+                match vars.find(|v| v.name.as_str() == var) {
+                    Some(v) if v.kind == VarKind::Bidirectional => {}
+                    Some(_) => {
+                        return Err(script_err(&info.name, format!("own(): '{var}' is not bidirectional")));
+                    }
+                    // (A script that it needs is missing: the join reports that.)
+                    None if info.decl.needs.iter().any(|n| var.starts_with(&format!("{n}.")) && !names.contains(n)) => {}
+                    None => return Err(script_err(&info.name, format!("own(): unknown variable '{var}'"))),
+                }
+            }
+        }
         Ok(out)
     }
 
@@ -505,6 +522,7 @@ impl ScriptHost {
         for n in store.restore(&restore.values) {
             tracing::warn!(variable = %n, "restored value skipped (unknown or invalid)");
         }
+        store.restore_saved(&restore.saved);
         for slot in &claimed {
             let t = self.make_timers(
                 slot,
@@ -528,7 +546,7 @@ impl ScriptHost {
         let name = &slot.info.name;
         let owner = Owner::Script(name.clone());
         for ns in &slot.info.decl.owns {
-            if let Some(Owner::Script(o)) = store.owner_of(ns) {
+            if let Some(o) = store.script_owner_of(ns) {
                 if &o != name {
                     return Err(ControlError::ResourceBusy {
                         resource: ns.clone(),
@@ -941,8 +959,10 @@ impl ScriptHost {
     /// Empty before the first start.
     pub fn snapshot(&self) -> RestoreData {
         let g = lock(&self.inner);
+        let (values, saved) = self.env.store.persisted_values();
         let mut r = RestoreData {
-            values: self.env.store.persisted_values(),
+            values,
+            saved,
             ..Default::default()
         };
         for s in g.slots.iter() {

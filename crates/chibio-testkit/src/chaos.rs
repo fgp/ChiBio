@@ -395,10 +395,10 @@ fn generate(cfg: &ChaosConfig) -> Vec<(f64, usize, Action, String)> {
                         )
                     }
                     2 => {
-                        let v = (rng.range(0.0, 4.8) * 10.0).round() / 10.0;
+                        let v = (rng.range(0.2, 0.8) * 10.0).round() / 10.0;
                         (
-                            format!("chemostat.pump1_rate = {v}"),
-                            set("chemostat.pump1_rate", v).on(r),
+                            format!("chemostat.stir_level = {v}"),
+                            set("chemostat.stir_level", v).on(r),
                         )
                     }
                     _ => {

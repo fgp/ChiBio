@@ -97,6 +97,7 @@ mod tests {
                 persist: false,
                 role,
                 owner: Owner::None,
+                controlled_by: None,
                 description: None,
                 label: None,
                 group: None,

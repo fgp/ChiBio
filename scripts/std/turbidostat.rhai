@@ -3,6 +3,7 @@
 describe(#{ title: "Turbidostat", standard: true,
             description: "Keeps the OD at the target by setting the chemostat's pump rates." });
 needs(["chemostat", "od"]);
+own(["chemostat.pump1_rate", "chemostat.pump2_rate"]);
 export("target", #{ direction: "bidirectional", default: 0.5, min: 0.01, max: 10.0, unit: "OD", record: true, label: "OD target", plot: "OD", overview: true, group: "Regulation", step: 0.05, precision: 3 });
 export("volume", #{ direction: "input", default: 20.0, min: 1.0, max: 50.0, unit: "ml", label: "Culture volume", group: "Regulation" });
 

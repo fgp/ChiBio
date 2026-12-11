@@ -220,6 +220,9 @@ pub struct VarsFile {
     pub schema: u32,
     /// The `persist`-flagged variables: what a resume restores.
     pub values: BTreeMap<VarName, Value>,
+    /// What the variables that a script owns go back to when it is switched off.
+    #[serde(default)]
+    pub saved: BTreeMap<VarName, Value>,
     /// All others, for looking at the experiment later; never restored.
     #[serde(default)]
     pub other: BTreeMap<VarName, Value>,

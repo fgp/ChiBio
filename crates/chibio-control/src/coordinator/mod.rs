@@ -1341,6 +1341,7 @@ impl Inner {
             active: cp.data.run.active.clone(),
             last_runs: cp.data.run.last_runs.clone(),
             values: cp.data.vars.values.clone(),
+            saved: cp.data.vars.saved.clone(),
         }
     }
 
@@ -1747,8 +1748,8 @@ impl Inner {
         match self.sink.now() {
             Some((t_wall, t_exp, tentative, segment)) if host_started => {
                 let snap = self.host.snapshot();
-                let (values, other) =
-                    over_values.unwrap_or_else(|| (snap.values.clone(), self.store.other_values()));
+                let ((values, saved), other) = over_values
+                    .unwrap_or_else(|| ((snap.values.clone(), snap.saved.clone()), self.store.other_values()));
                 Some(CheckpointData {
                     run: RunCheckpoint {
                         schema: SCHEMA_VERSION,
@@ -1767,6 +1768,7 @@ impl Inner {
                     vars: VarsFile {
                         schema: SCHEMA_VERSION,
                         values,
+                        saved,
                         other,
                     },
                     script_state: state_files(&snap.states),
@@ -1778,7 +1780,7 @@ impl Inner {
                 let cp = run.loaded.as_ref()?;
                 let mut values = cp.data.vars.values.clone();
                 let other = cp.data.vars.other.clone();
-                for (n, v) in self.store.persisted_values() {
+                for (n, v) in self.store.persisted_values().0 {
                     if let Ok(m) = self.store.meta(n.as_str())
                         && m.kind == VarKind::RawConfig
                     {
@@ -1793,6 +1795,7 @@ impl Inner {
                     vars: VarsFile {
                         schema: SCHEMA_VERSION,
                         values,
+                        saved: cp.data.vars.saved.clone(),
                         other,
                     },
                     script_state: cp.data.script_state.clone(),
@@ -1803,7 +1806,7 @@ impl Inner {
 }
 
 /// The persisted variables and the others, as a checkpoint saves them.
-type SavedValues = (BTreeMap<VarName, Value>, BTreeMap<VarName, Value>);
+type SavedValues = ((BTreeMap<VarName, Value>, BTreeMap<VarName, Value>), BTreeMap<VarName, Value>);
 
 fn lock_try<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
     match m.try_lock() {

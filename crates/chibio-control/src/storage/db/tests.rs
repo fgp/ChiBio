@@ -70,7 +70,7 @@ pub(crate) fn ckpt(last_commit_wall: i64, marker: i64) -> CheckpointData {
             last_flushed_seq: 0,
             timers: BTreeMap::new(),
         },
-        vars: VarsFile { schema: SCHEMA_VERSION, values: BTreeMap::new(), other: BTreeMap::new() },
+        vars: VarsFile { schema: SCHEMA_VERSION, values: BTreeMap::new(), saved: BTreeMap::new(), other: BTreeMap::new() },
         script_state: [(
             "cycle".to_string(),
             ScriptStateFile {

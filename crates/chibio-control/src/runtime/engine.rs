@@ -720,6 +720,7 @@ fn meta_from_map(script: &str, name: &str, m: &Map) -> Result<VarMeta, String> {
         persist: get_bool("persist", !event)?,
         role,
         owner: Owner::Script(script.to_string()),
+        controlled_by: None,
         description: get_str("description")?,
         label: get_str("label")?,
         group: get_str("group")?,
@@ -883,8 +884,14 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
         for x in list {
             let ns = x
                 .into_string()
-                .map_err(|t| rt(format!("own([...]) takes namespace names, not {t}")))?;
-            if !RAW_RESOURCES.iter().any(|(n, _)| *n == ns) {
+                .map_err(|t| rt(format!("own([...]) takes names, not {t}")))?;
+            if let Some((script, _)) = ns.split_once('.') {
+                // A variable of another script (that it can be owned is
+                // checked once all scripts are loaded).
+                if script == DEVICE_NAMESPACE || script == c.name || VarName::new(&ns).is_err() {
+                    return Err(rt(format!("own(): '{ns}' is not a variable of another script")));
+                }
+            } else if !RAW_RESOURCES.iter().any(|(n, _)| *n == ns) {
                 return Err(rt(format!("own(): '{ns}' is not a raw resource namespace")));
             }
             if !d.owns.contains(&ns) {
