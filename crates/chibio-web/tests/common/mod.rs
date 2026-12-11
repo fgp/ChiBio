@@ -714,6 +714,15 @@ impl ControlService for FakeSupervisor {
         v.extend(st.ended.iter().cloned());
         Ok(v)
     }
+    fn delete_experiment(&self, experiment: String) -> ControlResult<()> {
+        let mut st = self.st.lock().unwrap();
+        if st.experiment.as_ref().is_some_and(|e| e.file.folder == experiment) {
+            return Err(ControlError::InvalidState { message: "current".into() });
+        }
+        let n = st.ended.len();
+        st.ended.retain(|e| e.file.folder != experiment);
+        if st.ended.len() == n { Err(ControlError::NotFound { what: experiment }) } else { Ok(()) }
+    }
     fn experiment_state(&self, experiment: Option<String>) -> ControlResult<ExperimentState> {
         let st = self.st.lock().unwrap();
         let experiment = match &experiment {

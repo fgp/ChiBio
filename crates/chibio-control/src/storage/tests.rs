@@ -310,6 +310,32 @@ fn csv_export() {
 }
 
 #[test]
+fn an_experiment_is_deleted_with_its_data() {
+    let t = tempfile::tempdir().unwrap();
+    let clock = vclock();
+    let s = estore(t.path(), &clock);
+    let mut folders = Vec::new();
+    for name in ["keep", "drop"] {
+        let e = s.create_experiment(name, T0, ClockTrust::Synced, BTreeMap::new()).unwrap();
+        write_dev(&s, &e.folder, &dev("D1"), vec![sample_at(0, false, 1.0, T0.0, 0.5)]);
+        export_csv(&s, &ExportRequest { experiment: Some(e.folder.clone()), devices: None }).unwrap();
+        folders.push(e.folder);
+    }
+    s.set_notes(&folders[1], "open connection").unwrap();
+    s.delete_experiment(&folders[1]).unwrap();
+    assert!(!t.path().join("experiments").join(&folders[1]).exists());
+    let left: Vec<String> = s.list_experiments().into_iter().map(|e| e.folder).collect();
+    assert_eq!(left, [folders[0].clone()]);
+    assert!(s.read_experiment(&folders[0]).is_ok());
+    // Not twice, and nothing outside the experiments.
+    assert!(matches!(s.delete_experiment(&folders[1]), Err(StorageError::NotFound(_))));
+    for f in ["", ".", "..", "../state", "a/b"] {
+        assert!(matches!(s.delete_experiment(f), Err(StorageError::Invalid(_))), "{f:?}");
+    }
+    assert!(s.read_experiment(&folders[0]).is_ok());
+}
+
+#[test]
 fn notes_are_set_for_the_current_and_for_ended_experiments_and_exported() {
     let t = tempfile::tempdir().unwrap();
     let clock = vclock();

@@ -111,6 +111,23 @@ impl ExperimentStore {
         Ok(self.db_path(folder))
     }
 
+    /// Deletes an experiment with all its data. The caller makes sure that it
+    /// is not the current one.
+    pub fn delete_experiment(&self, folder: &str) -> Result<()> {
+        let db = self.checked_db_path(folder)?;
+        if !db.exists() {
+            return Err(StorageError::NotFound(db));
+        }
+        let mut sup = self.sup.lock().unwrap_or_else(|e| e.into_inner());
+        if sup.as_ref().is_some_and(|(f, _)| f == folder) {
+            *sup = None;
+        }
+        // The database first: without it the folder is no experiment, also
+        // if the rest is interrupted.
+        self.io.remove_file(&db)?;
+        self.io.remove_tree(&self.layout.experiment_dir(folder))
+    }
+
     /// Supervisor start-up: deletes leftover `*.tmp` in `state/` and in every
     /// experiment folder (an interrupted `create_experiment`).
     pub fn cleanup_stale_tmp(&self) -> Result<()> {

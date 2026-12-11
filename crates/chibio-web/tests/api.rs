@@ -382,6 +382,20 @@ async fn stop_does_not_queue_behind_slow_requests() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn only_past_experiments_are_deleted() {
+    let s = Stack::new();
+    let (_, e) = s.post("/api/v2/experiments", Some(json!({"name": "d"}))).await;
+    let uri = format!("/api/v2/experiments/{}", urlencode(e["folder"].as_str().unwrap()));
+    let (st, _) = s.call("DELETE", &uri, None).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    s.post("/api/v2/experiments/current/end", None).await;
+    let (st, _) = s.call("DELETE", &uri, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = s.call("DELETE", &uri, None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn experiment_notes() {
     let s = Stack::new();
     let (st, e) = s.put("/api/v2/experiments/current/notes", json!({"notes": "x"})).await;

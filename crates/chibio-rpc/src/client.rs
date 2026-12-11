@@ -354,6 +354,7 @@ async_client! {
     list_experiments() -> Vec<ExperimentInfo> = DEFAULT;
     end_experiment() -> ExperimentInfo = LONG;
     set_experiment_notes(experiment: Option<String>, notes: String) -> ExperimentInfo = DEFAULT;
+    delete_experiment(experiment: String) -> () = DEFAULT;
     experiment_state(experiment: Option<String>) -> ExperimentState = DEFAULT;
     export_csv(request: ExportRequest) -> ExportResult = LONG;
     experiment_history(experiment: Option<String>, device: DeviceId, query: HistoryQuery) -> HistoryRange = DEFAULT;
@@ -736,6 +737,9 @@ impl ControlService for SupervisorClient {
     }
     fn set_experiment_notes(&self, experiment: Option<String>, notes: String) -> ControlResult<ExperimentInfo> {
         self.run(|c| async move { c.set_experiment_notes(experiment, notes).await })
+    }
+    fn delete_experiment(&self, experiment: String) -> ControlResult<()> {
+        self.run(|c| async move { c.delete_experiment(experiment).await })
     }
     fn experiment_state(&self, experiment: Option<String>) -> ControlResult<ExperimentState> {
         self.run(|c| async move { c.experiment_state(experiment).await })

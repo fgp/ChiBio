@@ -30,6 +30,7 @@
 //! | `POST /experiments` (`CreateExperiment`) | `create_experiment` |
 //! | `POST /experiments/current/end` | `end_experiment` |
 //! | `POST /experiments/export` (`ExportRequest`) | `export_csv` |
+//! | `DELETE /experiments/{folder}` | `delete_experiment` (past experiments only) |
 //! | `PUT  /experiments/{folder}/notes` `{"notes": s}` | `set_experiment_notes` (also after the end; ≤ 64 KiB) |
 //! | `GET  /experiments/{folder}/history?device=&names=a,b&from=&to=&points=` | `experiment_history` (`current` or a folder; everything up to now, committed or not; `last_seq` joins the stream's `updates`) |
 //! | `GET  /experiments/{folder}/state` | `experiment_state` (`current` or a folder) |
@@ -47,7 +48,7 @@ use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use chibio_api::EpochMs;
 use chibio_api::control::*;
 use chibio_api::ids::{DeviceId, ManualSession};
@@ -94,6 +95,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/experiments/current", get(current_experiment))
         .route("/experiments/current/end", post(end_experiment))
         .route("/experiments/export", post(export))
+        .route("/experiments/{folder}", delete(delete_experiment))
         .route("/experiments/{folder}/notes", put(set_notes))
         .route("/experiments/{folder}/history", get(history_range))
         .route("/experiments/{folder}/state", get(experiment_state))
@@ -203,6 +205,11 @@ async fn create_experiment(State(s): S, Json(b): Json<CreateExperiment>) -> ApiR
 
 async fn end_experiment(State(s): S) -> ApiResult<Json<ExperimentInfo>> {
     Ok(Json(s.backend.sup().await?.end_experiment().await?))
+}
+
+async fn delete_experiment(State(s): S, Path(folder): Path<String>) -> ApiResult<Json<Json_>> {
+    s.backend.sup().await?.delete_experiment(folder).await?;
+    Ok(ok())
 }
 
 async fn export(State(s): S, Json(b): Json<ExportRequest>) -> ApiResult<Json<ExportResult>> {

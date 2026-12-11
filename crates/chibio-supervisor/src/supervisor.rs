@@ -1430,6 +1430,19 @@ impl ControlService for Served {
         Ok(s.info(file, is_current))
     }
 
+    fn delete_experiment(&self, experiment: String) -> ControlResult<()> {
+        let s = &self.0;
+        let _w = s.exp_op.write().unwrap_or_else(|e| e.into_inner());
+        // Also guards the metadata writes.
+        let cur = lock(&s.current);
+        if cur.as_ref().is_some_and(|c| c.folder == experiment) {
+            return Err(ControlError::InvalidState { message: "the current experiment cannot be deleted: end it first".into() });
+        }
+        s.store.delete_experiment(&experiment).map_err(io_err)?;
+        tracing::info!(folder = %experiment, "experiment deleted");
+        Ok(())
+    }
+
     fn experiment_state(&self, experiment: Option<String>) -> ControlResult<chibio_api::control::ExperimentState> {
         let s = &self.0;
         let current = lock(&s.current).as_ref().map(|c| c.folder.clone());

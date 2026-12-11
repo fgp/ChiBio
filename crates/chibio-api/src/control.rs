@@ -915,6 +915,10 @@ pub trait ControlService: Send + Sync {
     /// current and after it ended. Returns the updated experiment.
     fn set_experiment_notes(&self, experiment: Option<String>, notes: String) -> ControlResult<ExperimentInfo>;
 
+    /// Deletes a past experiment with all its data, for good. The current
+    /// experiment is refused (`InvalidState`).
+    fn delete_experiment(&self, experiment: String) -> ControlResult<()>;
+
     /// Writes CSV exports into `<experiment>/export/` and returns the paths
     /// (the web service streams the file; nothing large crosses the RPC).
     fn export_csv(&self, request: ExportRequest) -> ControlResult<ExportResult>;

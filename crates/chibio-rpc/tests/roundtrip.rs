@@ -242,6 +242,7 @@ fn supervisor_every_method() {
     let er2 = ExportRequest { experiment: None, devices: None };
     client.export_csv(er2.clone()).unwrap();
     assert_eq!(client.experiment_history(Some("exp".into()), &id, HistoryQuery::default()).unwrap(), history());
+    client.delete_experiment("old".into()).unwrap();
     assert_eq!(client.experiment_state(Some("exp".into())).unwrap(), experiment_state());
     client.reset_fault(&id).unwrap();
     client.reset_heater_lock(&id).unwrap();
@@ -254,7 +255,7 @@ fn supervisor_every_method() {
     assert!(calls.contains(&format!("export_csv {er:?}")));
     assert!(calls.contains(&format!("export_csv {er2:?}")));
     assert!(calls.contains(&"set_experiment_notes None \"a note\"".to_string()));
-    assert_eq!(calls.len(), 20);
+    assert_eq!(calls.len(), 21);
 }
 
 #[test]

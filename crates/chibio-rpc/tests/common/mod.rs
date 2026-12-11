@@ -863,6 +863,9 @@ impl ControlService for FakeSupervisor {
         e.file.notes = notes;
         Ok(e)
     }
+    fn delete_experiment(&self, experiment: String) -> ControlResult<()> {
+        self.beh.enter(format!("delete_experiment {experiment}"))
+    }
     fn experiment_state(&self, experiment: Option<String>) -> ControlResult<ExperimentState> {
         self.beh.enter(format!("experiment_state {experiment:?}"))?;
         Ok(experiment_state())

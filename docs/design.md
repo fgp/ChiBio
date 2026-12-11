@@ -493,6 +493,9 @@ experiment.
   reactor processes that started late, were unreachable during create or
   end, or read the pointer just before it changed. Create and end exclude
   reconciliation while they run.
+* **`delete_experiment`** deletes a past experiment's folder for good; it
+  refuses the current one. The web UI asks the user to type a sentence first
+  (also before `end_experiment`).
 * `set_reactor_name`, `set_experiment_notes` (at most 64 KiB; also for
   ended experiments), `export_csv` and `experiment_history` complete the
   experiment part of the service. `experiment_history` forwards to the
@@ -1775,6 +1778,7 @@ JSON.
 | `GET /time`, `POST /time/confirm` | `time_status`, `confirm_time` |
 | `GET /experiments`, `GET /experiments/current` | `list_experiments`, `current_experiment` |
 | `POST /experiments`, `POST /experiments/current/end` | `create_experiment`, `end_experiment` |
+| `DELETE /experiments/{folder}` | `delete_experiment` |
 | `PUT /experiments/{folder}/notes` | `set_experiment_notes` |
 | `GET /experiments/{folder}/history?device=&names=&from=&to=&points=` | `experiment_history` |
 | `GET /experiments/{folder}/state` | `experiment_state` |

@@ -593,6 +593,13 @@ fn kill_tests() {
     let live_n: u32 = live.series[0].points.iter().map(|p| p.n).sum();
     assert!(live_n > 0, "{live:?}");
 
+    // The running experiment cannot be deleted.
+    let running_folder = sup.current_experiment().unwrap().unwrap().file.folder;
+    assert!(matches!(
+        sup.delete_experiment(running_folder),
+        Err(chibio_api::control::ControlError::InvalidState { .. })
+    ));
+
     // --- end the experiment ---
     let ended = sup.end_experiment().unwrap();
     // No reactor attached any more: the same call, answered from the database.
@@ -682,6 +689,11 @@ fn kill_tests() {
         .unwrap();
     assert!(csv.starts_with("reactor,device_id,seq,"));
     assert!(csv.contains("probe.n") && csv.contains("thermostat.target"));
+
+    // --- delete it ---
+    sup.delete_experiment(ended.file.folder.clone()).unwrap();
+    assert!(!dir.exists());
+    assert!(sup.list_experiments().unwrap().iter().all(|e| e.file.folder != ended.file.folder));
 
     // --- clean stop leaves nothing running ---
     let l = st.reactors_up();
