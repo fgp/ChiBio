@@ -599,8 +599,9 @@ over at most 25 minutes rather than staying on.
 ### 4.3 Chemostat
 
 Every 60 seconds: the stirrer stops, 5 seconds later other controllers measure,
-pump 2 (waste) pumps the excess out, stirring resumes, and pump 1 (medium)
-runs. The stirrer is off until pump 2 has finished.
+then pump 1 (medium) and pump 2 (waste) start together. Stirring resumes when pump 2
+has finished. Pump 2 keeps running for a few seconds every minute until 10 minutes after the last medium,
+and every fifth minute for 15 seconds, to keep its tubes clear.
 
 | Setting | Meaning |
 |---|---|

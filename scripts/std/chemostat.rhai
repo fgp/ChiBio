@@ -18,6 +18,10 @@ export("pump2_rate", #{ default: 0.0, min: 0.0, max: 1.0, direction: "bidirectio
 condition("settled");                    // still: measure now
 
 const PERIOD = 60.0;
+const FLUSH = 0.25;                      // as in legacy
+
+state.minute = 0;
+state.idle = 1000;                       // minutes since medium was last pumped
 
 // What is left of the previous minute (after a pause) is dropped.
 on(every(PERIOD), "handle_tick", #{ clear_events: true });
@@ -31,19 +35,27 @@ fn handle_tick(info) {
 }
 fn handle_settled(info) { emit("settled"); }
 
+// Both pumps start together, and the stirrer once the waste pump is done. As in legacy,
+// the waste pump also runs in the 10 minutes after the last medium, and every fifth
+// minute for longer, to keep its tubes clear.
 fn handle_measured(info) {
-    let least = if chemostat.pump1_rate > 0.0 { 4.0 * chemostat.pump1_rate + 0.07 } else { 0.0 };   // as in legacy
-    if chemostat.pump2_rate < least - 0.001 {
-        log_warn(`the waste pump rate ${chemostat.pump2_rate} is too low for the medium pump rate ${chemostat.pump1_rate}: raised to ${least}`);
+    let medium = chemostat.pump1_rate;
+    let least = 4.0 * medium + 0.07;                        // as in legacy
+    if medium > 0.0 && chemostat.pump2_rate < least - 0.001 {
+        log_warn(`the waste pump rate ${chemostat.pump2_rate} is too low for the medium pump rate ${medium}: raised to ${least}`);
         chemostat.pump2_rate = least;
     }
-    let secs = chemostat.pump2_rate * PERIOD;
-    if secs > 0.0 { pump_run("pump2", secs, #{ done: "pumped_out" }); } else { refill(); }
-}
-fn handle_pumped_out(info) { refill(); }
 
-fn refill() {
-    hw.stir.level = chemostat.stir_level;
-    let secs = chemostat.pump1_rate * PERIOD;
-    if secs > 0.0 { pump_run("pump1", secs); }
+    state.minute += 1;
+    state.idle = if medium > 0.0 { 0 } else { state.idle + 1 };
+    let waste = chemostat.pump2_rate;
+    if state.idle <= 10 {
+        waste = max(waste, if state.minute % 5 == 1 { FLUSH } else { least });
+    }
+
+    if waste > 0.0 { pump_run("pump2", waste * PERIOD, #{ done: "pumped_out" }); } else { stir(); }
+    if medium > 0.0 { pump_run("pump1", medium * PERIOD); }
 }
+fn handle_pumped_out(info) { stir(); }
+
+fn stir() { hw.stir.level = chemostat.stir_level; }

@@ -230,8 +230,12 @@ fn stirring_pauses_for_measuring_and_draining(scripts: Set) {
         let laser = sim.output_level(Slot::M0, Output::Laser650).unwrap() > 0.0;
         assert!(!(drain && stirred), "drained while stirring");
         assert!(!(laser && (stirred || drain || feed)), "measured while stirring or pumping");
-        assert!(!(drain && feed), "both pumps at once");
-        assert!(!feed || drained > 0.0 || stirred, "fed before draining");
+        if scripts[1].0 == "chemostat" {
+            assert!(!feed || drain, "fed without draining");
+        } else {
+            assert!(!(drain && feed), "both pumps at once");
+            assert!(!feed || drained > 0.0 || stirred, "fed before draining");
+        }
         if feed { fed += DT; }
         if !stirred {
             pause += DT;
@@ -243,8 +247,11 @@ fn stirring_pauses_for_measuring_and_draining(scripts: Set) {
     }
     eprintln!("{}: pauses (drained, length): {pauses:.1?}; fed {fed:.1} s", scripts[1].0);
     assert_eq!(pauses.len(), 5);
+    // One pause in five flushes the tubes of pump 2, for 15 s.
+    let flushes = pauses.iter().filter(|(drained, _)| (14.0..16.0).contains(drained)).count();
+    assert_eq!(flushes, (scripts[1].0 == "chemostat") as usize);
     for (drained, pause) in &pauses {
-        assert!((8.0..10.0).contains(drained), "drained for {drained} s");
+        assert!((8.0..16.0).contains(drained), "drained for {drained} s");
         // 5 s to settle, the measurements, the drain, and little else.
         assert!((drained + 5.5..drained + 15.0).contains(pause), "a pause of {pause} s");
     }
@@ -287,8 +294,12 @@ fn nextgen_chemostat_no_medium_without_a_reading() {
     r.c.deactivate_script("od").unwrap();
     r.rig.run_for(90.0);
     let before = on();
+    // Pump 2 stops 10 minutes after the last medium.
     r.rig.run_for(600.0);
-    assert_eq!(before, on());
+    let after = on();
+    assert!(after.0 == before.0 && after.1 > before.1 + 30.0, "{before:?} {after:?}");
+    r.rig.run_for(600.0);
+    assert_eq!(after, on());
     r.rig.stop(&r.c); // (not `finish`: the turbidostat warns that no OD comes)
 }
 
@@ -410,7 +421,7 @@ fn nextgen_chemostat_alone_pumps_at_the_set_rates() {
     r.rig.run_for(20.0 * 60.0);
     let (p1, p2) = (on(PumpId::P1), on(PumpId::P2));
     eprintln!("chemostat alone, 20 min: pump 1 {p1:.1} s, pump 2 {p2:.1} s");
-    assert!((p1 - 24.0).abs() < 2.0 && (p2 - 180.0).abs() < 12.0, "{p1} s, {p2} s");
+    assert!((p1 - 24.0).abs() < 2.0 && (p2 - 204.0).abs() < 14.0, "{p1} s, {p2} s");
     r.finish();
 }
 

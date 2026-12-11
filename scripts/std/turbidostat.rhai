@@ -18,7 +18,7 @@ on(event("chemostat.settled"), "handle_settled");
 on(updated("od.value"),   "handle_od");
 
 fn handle_settled(info) {
-    chemostat.pump1_rate = 0.0;          // no OD, no pumping
+    chemostat.pump1_rate = 0.0;          // no OD, no medium
     chemostat.pump2_rate = 0.0;
     if od.calibrated { hold("chemostat.settled", 10.0); }   // pump only once the rates are set
 }

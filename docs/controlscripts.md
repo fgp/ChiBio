@@ -1133,17 +1133,11 @@ fn handle_tick(info) {
 }
 fn handle_settled(info) { emit("settled"); }
 
-fn handle_measured(info) {
-    let secs = chemostat.pump2_rate * PERIOD;
-    if secs > 0.0 { pump_run("pump2", secs, #{ done: "pumped_out" }); } else { refill(); }
+fn handle_measured(info) {                               // (simplified)
+    pump_run("pump2", chemostat.pump2_rate * PERIOD, #{ done: "pumped_out" });
+    pump_run("pump1", chemostat.pump1_rate * PERIOD);
 }
-fn handle_pumped_out(info) { refill(); }
-
-fn refill() {
-    hw.stir.level = chemostat.stir_level;
-    let secs = chemostat.pump1_rate * PERIOD;
-    if secs > 0.0 { pump_run("pump1", secs); }
-}
+fn handle_pumped_out(info) { hw.stir.level = chemostat.stir_level; }
 ```
 
 ```mermaid
@@ -1162,9 +1156,9 @@ sequenceDiagram
     O-->>T: od.value is updated
     Note over T: regulation, sets the pump rates; turbidostat releases
     Note over C: handle_measured: nobody holds the condition
-    C->>H: pump_run pump2, timed by the HAL
-    H-->>C: chemostat.pumped_out
-    C->>H: stirrer on, pump_run pump1
+    C->>H: pump_run pump2 and pump1, timed by the HAL
+    H-->>C: chemostat.pumped_out (pump 2 is done)
+    C->>H: stirrer on
 ```
 
 What the example shows:
@@ -1389,9 +1383,9 @@ and `thermalized` after about 15 to 19 minutes
 ### 10.3 `chemostat`
 
 Moves the liquid. Every minute the stirrer stops; 5 s later the script emits
-the condition `chemostat.settled`. When no script holds it any more, pump 2
-runs for `pump2_rate` × 60 s; then the stirrer starts and pump 1 runs for
-`pump1_rate` × 60 s. What is left of the previous minute, after a pause, is
+the condition `chemostat.settled`. When no script holds it any more, both
+pumps start: pump 1 (medium) runs for `pump1_rate` × 60 s, pump 2 (waste) for
+`pump2_rate` × 60 s. When pump 2 is done, the stirrer starts. What is left of the previous minute, after a pause, is
 dropped (`clear_events`, section 3.7). While a script still holds the
 condition when the next minute begins, that minute is skipped.
 
@@ -1401,7 +1395,12 @@ condition when the next minute begins, that minute is skipped.
 | `pump1_rate` | bidirectional, recorded | 0 | the share of the time that pump 1 runs, 0 to 0.15 |
 | `pump2_rate` | bidirectional, recorded | 0 | likewise for pump 2, 0 to 1 |
 
-While pump 1 runs, pump 2 must remove more than it adds: if `pump2_rate` is
+As in legacy, pump 2 does more than `pump2_rate` says until 10 minutes after
+pump 1 last ran: every minute it runs for at least (4 × `pump1_rate` + 0.07) ×
+60 s, also without medium, and every fifth minute for at least 15 s, to keep
+its tubes clear. `pump2_rate` does not show these runs.
+
+Pump 2 must remove more than pump 1 adds: if `pump2_rate` is
 below 4 × `pump1_rate` + 0.07 (legacy's formula) when it is time to pump, the script
 raises it to that and logs a warning. `pump1_rate` is limited so that
 pump 2 finishes within the minute.
@@ -1411,9 +1410,8 @@ script is off.
 
 | Deviation from legacy | Reason |
 |---|---|
-| Both pumps run once per minute, pump 1 after pump 2 and while stirring | simpler; legacy restarts pump 1's slow PWM once per cycle, at the same time as pump 2 |
-| The medium is added after the pump-out | none of it is pumped out again |
-| No flush of pump 2 every fifth cycle | simpler |
+| Pump 2 does not run at the start until there has been medium (legacy: always in the first 15 cycles) | not needed |
+| After the last medium pump 2 runs in all of the next 10 cycles (legacy: may skip the first one) | simpler |
 | A pump runs for its rate × 60 s per minute (legacy: rate × 63 s, `cycleTime` × 1.05) | the period is the minute |
 
 ### 10.4 `od`
@@ -1466,7 +1464,7 @@ Keeps the OD at `target` by setting the chemostat's pump rates after each OD
 measurement: legacy's PI controller (`RegulateOD`, app.py:1949-2062), with a
 maximum rate of 0.02 for pump 1, and 4 × that + 0.07 for pump 2 while pump 1
 runs. The rates are set to 0 when the culture has settled, so that
-without an OD there is no pumping. When the script is switched off, the
+without an OD no medium is pumped. When the script is switched off, the
 chemostat's rates stay as they are then: the chemostat goes on pumping at
 them until they are set to 0.
 
@@ -1478,7 +1476,7 @@ them until they are set to 0.
 
 | Deviation from legacy | Reason |
 |---|---|
-| No pumping only after the first reading (legacy: the first two cycles); no flush cycles; no `pastpumping` rule after cycle 15 | simpler |
+| No pumping only after the first reading (legacy: the first two cycles); the flush cycles and the `pastpumping` rule are in `chemostat` | simpler |
 | The proportional term uses the time since the previous reading (legacy: the time between the previous two cycle starts) | a missed reading is taken into account |
 | The integrals start at 0 at every activation (legacy keeps them when OD regulation is switched off and on) | `state` |
 | No zigzag | a script of its own (10.6) |
