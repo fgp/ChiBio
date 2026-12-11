@@ -79,7 +79,7 @@ fn ci_turbidostat_two_zigzags() {
         .at(secs(0.0), expect_within(mins(55.0), two_zigzags))
         .at(secs(0.0), always(truth_od_between(0.40, 0.62)))
         .at(secs(30.0), always(truth_temp_between(29.0, 31.0)))
-        .bound("chemostat.pump1_rate", 0.0, 0.02)
+        .bound("chemostat.pump1_rate", 0.0, 4.8)
         .bound("turbidostat.target", 0.44 - 1e-9, 0.69 + 1e-9)
         .check_interval(secs(2.0))
         .run_for(mins(55.0))
@@ -101,7 +101,7 @@ fn ci_turbidostat_two_zigzags() {
     let first_peak = s.iter().position(|x| x.od() >= 0.54).expect("a first peak");
     assert!(s[..first_peak].iter().all(|x| x.p1() == 0.0), "pump 1 stays off while growing to the upper target");
     // The dilution pumps at the maximum rate.
-    assert!(s.iter().any(|x| (x.p1() - 0.02).abs() < 1e-9));
+    assert!(s.iter().any(|x| (x.p1() - 4.8).abs() < 1e-9));
     // The estimate starts at 2.0, and stays there for the first 6 readings and while diluting.
     assert!(s[..6].iter().all(|x| growth(x) == 2.0));
     let g_end = growth(s.last().unwrap());

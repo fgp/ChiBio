@@ -303,10 +303,10 @@ fn random_option_change(rng: &mut Rng) -> Action {
     match rng.below(8) {
         0 => set("turbidostat.target", rng.range(0.2, 0.8)),
         1 => set("turbidostat.volume", rng.range(5.0, 40.0)),
-        2 => set("turbidostat.flow", rng.range(2.0, 8.0)),
+        2 => set("chemostat.flow", rng.range(2.0, 8.0)),
         3 => set("chemostat.stir_level", rng.range(0.2, 1.0)),
-        4 => set("chemostat.pump1_rate", rng.range(0.0, 0.02)),
-        5 => set("chemostat.pump2_rate", rng.range(0.0, 0.15)),
+        4 => set("chemostat.pump1_rate", rng.range(0.0, 4.8)),
+        5 => set("chemostat.pump2_rate", rng.range(0.0, 36.0)),
         6 => set("lamp.level", rng.range(0.0, 1.0)),
         _ => set("thermostat.target", rng.range(28.0, 34.0)),
     }

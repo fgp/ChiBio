@@ -1139,8 +1139,8 @@ fn handle_tick(info) {
 fn handle_settled(info) { emit("settled"); }
 
 fn handle_measured(info) {                               // (simplified)
-    pump_run("pump2", chemostat.pump2_rate * PERIOD, #{ done: "pumped_out" });
-    pump_run("pump1", chemostat.pump1_rate * PERIOD);
+    pump_run("pump2", run_time(chemostat.pump2_rate), #{ done: "pumped_out" });
+    pump_run("pump1", run_time(chemostat.pump1_rate));
 }
 fn handle_pumped_out(info) { hw.stir.level = chemostat.stir_level; }
 ```
@@ -1391,26 +1391,28 @@ and `thermalized` after about 15 to 19 minutes
 
 Moves the liquid. Every minute the stirrer stops; 5 s later the script emits
 the condition `chemostat.settled`. When no script holds it any more, both
-pumps start: pump 1 (medium) runs for `pump1_rate` × 60 s, pump 2 (waste) for
-`pump2_rate` × 60 s. When pump 2 is done, the stirrer starts. What is left of the previous minute, after a pause, is
+pumps start: pump 1 (medium) runs for `pump1_rate` / `flow` seconds, pump 2 (waste)
+for `pump2_rate` / `flow` seconds, each for at most 60 s. When pump 2 is done, the stirrer starts. What is left of the previous minute, after a pause, is
 dropped (`clear_events`, section 3.7). While a script still holds the
 condition when the next minute begins, that minute is skipped.
 
 | Variable | Kind | Default | Meaning |
 |---|---|---|---|
 | `stir_level` | input | 0.5 | the stirrer's level |
-| `pump1_rate` | bidirectional, recorded | 0 | the share of the time that pump 1 runs, 0 to 0.15 |
-| `pump2_rate` | bidirectional, recorded | 0 | likewise for pump 2, 0 to 1 |
+| `pump1_rate` | bidirectional, recorded | 0 ml/min | how much pump 1 pumps |
+| `pump2_rate` | bidirectional, recorded | 0 ml/min | how much pump 2 pumps; it removes less, since it draws air once the liquid is down to its tube |
+| `flow` | input | 4 ml/s | the flow of a running pump, taken to be the same for both; 4 as legacy assumes it |
 
 As in legacy, pump 2 does more than `pump2_rate` says until 10 minutes after
-pump 1 last ran: every minute it runs for at least (4 × `pump1_rate` + 0.07) ×
-60 s, also without medium, and every fifth minute for at least 15 s, to keep
+pump 1 last ran: every minute it runs for at least 4 times as long as pump 1
+plus 4.2 s, also without medium, and every fifth minute for at least 15 s, to keep
 its tubes clear. `pump2_rate` does not show these runs.
 
 Pump 2 must remove more than pump 1 adds: if `pump2_rate` is
-below 4 × `pump1_rate` + 0.07 (legacy's formula) when it is time to pump, the script
-raises it to that and logs a warning. `pump1_rate` is limited so that
-pump 2 finishes within the minute.
+below that (4 × `pump1_rate` + 4.2 s × `flow`; legacy's formula) when it is time to pump, the script
+raises it to that and logs a warning. The rates are not limited: with high
+ones pump 2 still runs at the next minute's measurement. Only the
+turbidostat limits its own.
 
 The rates keep their values until somebody changes them, also while the
 script is off.
@@ -1419,7 +1421,8 @@ script is off.
 |---|---|
 | Pump 2 does not run at the start until there has been medium (legacy: always in the first 15 cycles) | not needed |
 | After the last medium pump 2 runs in all of the next 10 cycles (legacy: may skip the first one) | simpler |
-| A pump runs for its rate × 60 s per minute (legacy: rate × 63 s, `cycleTime` × 1.05) | the period is the minute |
+| The rates are in ml/min (legacy: the share of the time) | clearer |
+| A pump runs for its share of 60 s per minute (legacy: of 63 s, `cycleTime` × 1.05) | the period is the minute |
 
 ### 10.4 `od`
 
@@ -1471,8 +1474,9 @@ the calibration one with `od.zero` and `od.true_od`.
 
 Keeps the OD at `target` by setting the chemostat's pump rates after each OD
 measurement: legacy's PI controller (`RegulateOD`, app.py:1949-2062), with a
-maximum rate of 0.02 for pump 1, and 4 × that + 0.07 for pump 2 while pump 1
-runs. The rates are set to 0 when the culture has settled, so that
+maximum of 1.2 s per minute (4.8 ml/min) for pump 1, and 4 times that plus 4.2 s
+for pump 2 while pump 1 runs. The maximum protects against overflows when the
+OD is wrong, e.g. because of a biofilm. It uses the chemostat's `flow`. The rates are set to 0 when the culture has settled, so that
 without an OD no medium is pumped. When the script is switched off, the
 chemostat's rates stay as they are then: the chemostat goes on pumping at
 them until they are set to 0.
@@ -1481,7 +1485,6 @@ them until they are set to 0.
 |---|---|---|---|
 | `target` | bidirectional, recorded | 0.5 | the OD set-point |
 | `volume` | input | 20 ml | the culture volume |
-| `flow` | input | 4 ml/s | the flow of pump 1, as legacy assumes it |
 
 | Deviation from legacy | Reason |
 |---|---|

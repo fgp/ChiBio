@@ -51,7 +51,8 @@ impl Run {
         let c = rig.coordinator();
         c.join(inline(scripts)).unwrap();
         if scripts.iter().any(|(n, _)| *n == "turbidostat") {
-            c.store().write("turbidostat.flow", Value::Float(flow), crate::store::Writer::Api).unwrap();
+            let owner = if scripts.iter().any(|(n, _)| *n == "chemostat") { "chemostat" } else { "turbidostat" };
+            c.store().write(&format!("{owner}.flow"), Value::Float(flow), crate::store::Writer::Api).unwrap();
         }
         rig.start(&c, scripts);
         Run { rig, c }
@@ -187,10 +188,11 @@ fn nextgen_chemostat_turbidostat_uses_the_time_between_runs() {
     };
     assert_eq!(reading(10.0), 0.0, "the first reading");
     // Integral 2 adds 0.01 x 0.02 per reading.
+    // The share of the time; 240 ml/min is all the time.
     let p = |dt: f64| 0.7 * (0.52f64 / 0.5).ln() * 20.0 / (4.0 * dt);
     for (k, dt) in [60.0, 120.0, 60.0].into_iter().enumerate() {
-        let (rate, want) = (reading(dt - 0.5), p(dt) + 0.0002 * (k + 1) as f64);
-        assert!((rate - want).abs() < 2e-5, "after {dt} s: {rate}, not {want}");
+        let (rate, want) = (reading(dt - 0.5), 240.0 * (p(dt) + 0.0002 * (k + 1) as f64));
+        assert!((rate - want).abs() < 5e-3, "after {dt} s: {rate}, not {want}");
     }
     r.rig.stop(&r.c); // (not `finish`: late readings let a hold expire, which is a warning)
 }
@@ -415,7 +417,7 @@ fn nextgen_chemostat_alone_pumps_at_the_set_rates() {
     let on = |p| r.rig.sim.pump_on_total_s(Slot::M0, p).unwrap();
     r.rig.run_for(120.0);
     assert_eq!((on(PumpId::P1), on(PumpId::P2)), (0.0, 0.0));
-    for (name, v) in [("chemostat.pump1_rate", 0.02), ("chemostat.pump2_rate", 0.15)] {
+    for (name, v) in [("chemostat.pump1_rate", 4.8), ("chemostat.pump2_rate", 36.0)] {
         r.c.store().write(name, Value::Float(v), crate::store::Writer::Api).unwrap();
     }
     r.rig.run_for(20.0 * 60.0);
@@ -431,13 +433,13 @@ fn nextgen_chemostat_raises_a_low_waste_rate() {
     let r = Run::new(CHEMOSTAT.split_at(2).0, 0.5, 0.0);
     let on = |p| r.rig.sim.pump_on_total_s(Slot::M0, p).unwrap();
     let set = |name: &str, v| r.c.store().write(name, Value::Float(v), crate::store::Writer::Api).unwrap();
-    set("chemostat.pump1_rate", 0.05);
+    set("chemostat.pump1_rate", 12.0);
     r.rig.run_for(10.0 * 60.0);
-    assert!((r.var("chemostat.pump2_rate") - 0.27).abs() < 1e-9);
+    assert!((r.var("chemostat.pump2_rate") - 64.8).abs() < 1e-9);
     let (p1, p2) = (on(PumpId::P1), on(PumpId::P2));
     assert!((p1 - 30.0).abs() < 4.0 && (p2 - 162.0).abs() < 18.0, "{p1} s, {p2} s");
     // The waste pump may run longer, or alone.
-    for (p1, p2) in [(0.05, 0.4), (0.0, 0.1)] {
+    for (p1, p2) in [(12.0, 96.0), (0.0, 24.0)] {
         set("chemostat.pump1_rate", p1);
         set("chemostat.pump2_rate", p2);
         r.rig.run_for(180.0);
@@ -447,6 +449,21 @@ fn nextgen_chemostat_raises_a_low_waste_rate() {
     let recs = all_records(&r.c);
     assert!(events(&recs, "script_error").is_empty());
     assert_eq!(events(&recs, "script_log").len(), 1);
+}
+
+/// A rate beyond what the pumps can deliver: they run nearly all the time.
+#[test]
+fn nextgen_chemostat_runs_the_pumps_at_most_all_the_time() {
+    let r = Run::new(CHEMOSTAT.split_at(2).0, 0.5, 0.0);
+    let on = |p| r.rig.sim.pump_on_total_s(Slot::M0, p).unwrap();
+    for name in ["chemostat.pump1_rate", "chemostat.pump2_rate"] {
+        r.c.store().write(name, Value::Float(1e6), crate::store::Writer::Api).unwrap();
+    }
+    r.rig.run_for(600.0);
+    let (p1, p2) = (on(PumpId::P1), on(PumpId::P2));
+    assert!(p1 > 500.0 && p2 >= p1 - 2.0, "{p1} s, {p2} s");
+    r.rig.stop(&r.c);
+    assert!(events(&all_records(&r.c), "script_error").is_empty());
 }
 
 /// A pause that begins while the chemostat settles: afterwards the next minute starts,

@@ -630,7 +630,8 @@ being measured or stirred. How this is ensured is in
 | Setting | Meaning |
 |---|---|
 | Stirring level | Default 0.5. |
-| Medium pump rate, waste pump rate | The share of the time that pumps 1 and 2 run (up to 0.15 and 1). Set them yourself for a chemostat; the turbidostat sets them otherwise. They keep their value until changed. If the waste pump rate is below 4 × the medium pump rate + 0.07, the chemostat raises it, so that the waste pump keeps up. Keep the waste pump rate below 0.75: above that the pump does not finish within the minute, the culture is no longer stirred, and the OD is measured while it pumps. |
+| Medium pump rate, waste pump rate | How much pumps 1 and 2 pump, in ml/min. Set them yourself for a chemostat; the turbidostat sets them otherwise. They keep their value until changed. If the waste pump rate is too low for the medium pump rate, the chemostat raises it (to 4 × the medium pump rate + 4.2 s of pumping, 16.8 ml/min with the default flow rate), so that the waste pump keeps up. The rates are not limited. |
+| Flow rate when pumping | What a pump delivers while it runs (default 4 ml/s). To measure it, run a pump from the Manual tab for a known time into a measuring cylinder. |
 
 ### 4.4 OD
 
@@ -645,7 +646,8 @@ whole experiment, including restarts.
 
 Holds the OD at the *OD target* (default 0.5) by setting the chemostat's pump
 rates after every OD measurement. Needs the chemostat and the OD. *Culture
-volume* and *Flow rate when pumping* size the pump rate. When you switch it off, the
+volume* sizes the pump rate, which is limited to 1.2 s of pumping per minute
+(4.8 ml/min with the default flow rate), in case the OD is wrong. When you switch it off, the
 chemostat goes on with the last rates; set them to 0 to stop pumping.
 
 ### 4.6 Zigzag and Fluorescence

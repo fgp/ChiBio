@@ -68,8 +68,8 @@ The standard scripts don't have: light programs (`LightActuation`), the custom
 programs C1 to C6, and fluorescence with settings. `legacy_control` has all but C1 to C6. (2026-12-11.)
 
 ### Chemostat: a limit for `pump2_rate`
-With a rate near 1 pump 2 would still run at the next minute's measurement;
-nothing refuses that (`scripts/std/chemostat.rhai`). (2026-12-11.)
+With a rate so high that it runs nearly all the time, pump 2 would still run at
+the next minute's measurement; nothing refuses that (`scripts/std/chemostat.rhai`). (2026-12-11.)
 
 ### No cancelling of one-shots
 `scripts/std/legacy_control.rhai` recognises a superseded chain by a number

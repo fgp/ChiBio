@@ -5,9 +5,8 @@ describe(#{ title: "Turbidostat", standard: true,
 needs(["chemostat", "od"]);
 export("target", #{ direction: "bidirectional", default: 0.5, min: 0.01, max: 10.0, unit: "OD", record: true, label: "OD target", plot: "OD", overview: true, group: "Regulation", step: 0.05, precision: 3 });
 export("volume", #{ direction: "input", default: 20.0, min: 1.0, max: 50.0, unit: "ml", label: "Culture volume", group: "Regulation" });
-export("flow",   #{ direction: "input", default: 4.0, min: 0.01, max: 10.0, unit: "ml/s", label: "Flow rate when pumping", group: "Regulation" });   // 4: as in legacy
 
-const MAX_RATE = 0.02;                   // as in legacy
+const MAX_RATE = 0.02;                   // share of the time that pump 1 runs; as in legacy. Against overflows when the OD is wrong.
 
 state.last_od = 0.0;
 state.last_time = -1.0;                  // none yet
@@ -32,11 +31,12 @@ fn handle_od(info, value) {
     }
     state.last_od = value;
     state.last_time = now();
-    chemostat.pump1_rate = rate;
-    chemostat.pump2_rate = if rate > 0.0 { 4.0 * rate + 0.07 } else { 0.0 };   // 4 x + 0.07: as in legacy
+    let full = 60.0 * chemostat.flow;    // ml/min when a pump runs all the time
+    chemostat.pump1_rate = rate * full;
+    chemostat.pump2_rate = if rate > 0.0 { (4.0 * rate + 0.07) * full } else { 0.0 };   // 4 x + 0.07: as in legacy
 }
 
-// The rate of pump 1 for this OD, which has changed by `change` since the last
+// The share of the time that pump 1 should run for this OD, which has changed by `change` since the last
 // time, `dt` seconds ago: legacy's PI controller (RegulateOD). As there, only
 // the proportional term uses dt; the integrals count runs.
 fn regulate(value, change, dt) {
@@ -44,7 +44,7 @@ fn regulate(value, change, dt) {
 
     // Proportional: dilutes to the target within the time between two runs.
     let rate = 0.0;
-    if value > 0.0 { rate = (value / turbidostat.target).ln() * turbidostat.volume / (turbidostat.flow * dt); }
+    if value > 0.0 { rate = (value / turbidostat.target).ln() * turbidostat.volume / (chemostat.flow * dt); }
 
     // Integral 1, fast: while above the target, e.g. when pump 1 delivers too little.
     if error < 0.01 {
