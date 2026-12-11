@@ -12,9 +12,7 @@
 .notes-count { margin-left: auto; font-size: .8rem; color: var(--muted); }
 .notes-count.near { color: var(--warn, #b26a00); }
 .notes-count.over { color: var(--bad, #b00020); font-weight: 600; }
-.notes-cell { min-width: 14rem; max-width: 28rem; }
 .notes-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7.5rem; overflow-y: auto; margin-bottom: 4px; }
-.dialog .notes-editor textarea { min-width: min(36rem, 80vw); }
 
 .exp-script { border-top: 1px solid var(--line); padding: 4px 0 12px; }
 .exp-script .runs { margin: 4px 0 8px; padding-left: 1.2rem; }

@@ -75,15 +75,14 @@ function NotesEditor({ saved, onSave, rows = 5, extra, label }) {
   </div>`;
 }
 
-function EditNotesDialog({ exp, close, reload }) {
-  return html`<p class="muted">${exp.name}</p>
-    <${NotesEditor} saved=${exp.notes || ''} rows=${10}
+function NotesDialog({ exp, close, reload }) {
+  return html`<${NotesEditor} saved=${exp.notes || ''} rows=${10}
       onSave=${async (text) => { await put(notesPath(exp.folder), { notes: text }); await reload?.(); close(true); }}
-      extra=${html`<button class="btn small" onClick=${() => close()}>Cancel</button>`} />`;
+      extra=${html`<button class="btn small" onClick=${() => close()}>Close</button>`} />`;
 }
 
-function editNotes(exp, reload) {
-  return openDialog(`Notes: ${exp.name}`, (close) => html`<${EditNotesDialog} exp=${exp} close=${close} reload=${reload} />`);
+function viewNotes(exp, reload) {
+  return openDialog(`Notes: ${exp.name}`, (close) => html`<${NotesDialog} exp=${exp} close=${close} reload=${reload} />`, { wide: true });
 }
 
 // --- create ------------------------------------------------------------------
@@ -269,9 +268,8 @@ export function Experiments() {
           <td>${e.ended ? duration((e.ended - e.created) / 1000) : '–'}</td>
           <td>${e.devices.length}</td>
           <td>${e.devices.length ? html`<${DownloadData} exp=${e} />` : '–'}</td>
-          <td class="notes-cell">
-            ${e.notes ? html`<div class="notes-text">${e.notes}</div>` : html`<span class="muted">none</span>`}
-            <button class="btn small" onClick=${() => editNotes(e, reload)}>Edit</button>
+          <td>
+            <button class="btn small" onClick=${() => viewNotes(e, reload)}>View</button>
           </td>
           <td><button class="btn small danger" onClick=${async () => { if (await deleteExperiment(e)) reload(); }}>Delete</button></td>
         </tr>`)}</tbody></table></div>`}

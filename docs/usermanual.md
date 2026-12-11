@@ -359,7 +359,7 @@ Ctrl+Enter; up to 64 KiB), **Download data**, and a table of its reactors
 with the name in this experiment (**Save**).
 
 *Past experiments*: name, created, ended, duration, number of reactors,
-**Download data**, and notes with an **Edit** button. Notes of past
+**Download data**, and **View** to read and edit the notes. Notes of past
 experiments can still be edited.
 **Delete** deletes a past experiment with all its data, for good; to confirm,
 type "yes, delete the experiment". Download the data first.
