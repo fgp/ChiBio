@@ -2,6 +2,7 @@
 //! and an unconfirmed clock, slot moves, fallbacks, device-ID mismatch.
 
 use super::*;
+use std::sync::atomic::Ordering;
 use chibio_api::control::{ControlError, ExportRequest};
 use chibio_api::time::TimeSource;
 
@@ -49,7 +50,7 @@ fn resume_after_crash_with_trusted_clock() {
     assert!(d["checkpoint_seq"].as_u64().unwrap() >= 1); // its last_record_seq
     // The first run after the resume sees the downtime.
     let s = samples(&recs, "probe");
-    let first = s.iter().find(|r| r.segment == 1).unwrap();
+    let first = s.iter().find(|r| r.seq > resume[0].seq).unwrap();
     assert!(f(first, "probe.dt") > 3600.0, "{first:?}");
     assert!(f(first, "probe.missed") >= 59.0);
     assert!(bool_of(first, "probe.reliable"));
@@ -235,6 +236,121 @@ fn several_unconfirmed_resumes_leave_unresolved_segments() {
     assert_eq!(conf[0].source, "user");
 }
 
+fn unresolved(recs: &[Record]) -> Vec<u32> {
+    recs.iter().filter(|r| matches!(r.body, RecordBody::ClockUnresolved {})).map(|r| r.segment).collect()
+}
+
+fn confirmed(recs: &[Record]) -> Vec<(u32, f64)> {
+    recs.iter()
+        .filter_map(|r| match r.body {
+            RecordBody::ClockConfirmed { gap_s, .. } => Some((r.segment, gap_s)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A process restart without a reboot: the gap is measured with the time
+/// since boot, whatever the wall clock's state, and the segment goes on.
+#[test]
+fn a_restart_without_a_reboot_continues_the_segment() {
+    let rig = Rig::new();
+    rig.boot.store(1, Ordering::SeqCst);
+    run_then_crash(&rig, 330.0);
+    downtime(&rig, 600.0);
+    rig.trust.set(ClockTrust::Unconfirmed);
+    let c = rig.coordinator();
+    assert!(running(&c));
+    let st = c.status().unwrap();
+    assert_eq!((st.segment, st.t_tentative), (Some(0), false));
+    assert!((st.t_exp.unwrap() - 930.0).abs() < 5.0, "t_exp {:?}", st.t_exp);
+    rig.run_for(120.0);
+    let recs = all_records(&c);
+    assert_contiguous(&recs);
+    let gap = event_data(events(&recs, "resume")[0])["gap_s"].as_f64().unwrap();
+    assert!((600.0..661.0).contains(&gap), "gap {gap}");
+    let resume_seq = events(&recs, "resume")[0].seq;
+    let first = samples(&recs, "probe").into_iter().find(|r| r.seq > resume_seq).unwrap();
+    assert!(bool_of(first, "probe.reliable"));
+    assert!(f(first, "probe.dt") > 600.0);
+    assert!(unresolved(&recs).is_empty() && confirmed(&recs).is_empty());
+}
+
+/// A reboot without a confirmed clock, then process restarts: they share one
+/// unknown offset, which the confirmation resolves for all the data.
+#[test]
+fn restarts_after_an_unconfirmed_reboot_stay_resolvable() {
+    let rig = Rig::new();
+    rig.boot.store(1, Ordering::SeqCst);
+    run_then_crash(&rig, 130.0);
+    rig.boot.store(2, Ordering::SeqCst);
+    rig.trust.set(ClockTrust::Unconfirmed);
+    downtime(&rig, 600.0);
+    let mut crashes = Vec::new();
+    for _ in 0..2 {
+        let c = rig.coordinator();
+        let st = c.status().unwrap();
+        assert_eq!((st.segment, st.t_tentative), (Some(1), true));
+        rig.run_for(200.0);
+        crashes.push(rig.clock.wall());
+        rig.crash(c);
+        downtime(&rig, 900.0);
+    }
+    let c = rig.coordinator();
+    rig.run_for(130.0);
+    rig.trust.set(ClockTrust::Synced);
+    rig.run_for(70.0);
+    assert!(!c.status().unwrap().t_tentative);
+    let recs = all_records(&c);
+    assert_contiguous(&recs);
+    assert!(unresolved(&recs).is_empty());
+    let conf = confirmed(&recs);
+    assert_eq!(conf.len(), 1);
+    assert_eq!(conf[0].0, 1);
+    assert!((600.0..661.0).contains(&conf[0].1), "only the reboot's gap was unknown: {conf:?}");
+    // The corrected times are the true ones, in every process's data.
+    let corr = crate::storage::ClockCorrections::from_records(&recs);
+    let walls: Vec<EpochMs> = samples(&recs, "probe")
+        .iter()
+        .filter(|r| r.segment == 1)
+        .map(|r| corr.apply(r).t_wall)
+        .collect();
+    for crash in crashes {
+        let last = walls.iter().rfind(|w| **w <= crash).unwrap();
+        let before = crash.seconds_since(*last);
+        assert!(before < 130.0, "last sample {before} s before the crash");
+        // None in the 900 s that the process was down.
+        assert!(!walls.iter().any(|w| (1.0..890.0).contains(&w.seconds_since(crash))), "{walls:?}");
+    }
+    // t_exp and wall time agree throughout.
+    for r in samples(&recs, "probe") {
+        let t = corr.apply(r);
+        assert!((t.t_wall.seconds_since(T0) - t.t_exp).abs() < 5.0, "{r:?}");
+    }
+}
+
+/// A second reboot before the confirmation: the gaps cannot be told apart.
+#[test]
+fn a_second_unconfirmed_reboot_leaves_an_unresolved_segment() {
+    let rig = Rig::new();
+    rig.boot.store(1, Ordering::SeqCst);
+    run_then_crash(&rig, 130.0);
+    rig.trust.set(ClockTrust::Unconfirmed);
+    for boot in [2, 3] {
+        rig.boot.store(boot, Ordering::SeqCst);
+        downtime(&rig, 600.0);
+        let c = rig.coordinator();
+        rig.run_for(130.0);
+        rig.crash(c);
+    }
+    rig.trust.set(ClockTrust::Synced);
+    let c = rig.coordinator();
+    rig.run_for(10.0);
+    assert_eq!(c.status().unwrap().segment, Some(2));
+    let recs = all_records(&c);
+    assert_eq!(unresolved(&recs), [1]);
+    assert_eq!(confirmed(&recs).iter().map(|x| x.0).collect::<Vec<_>>(), [2]);
+}
+
 /// The device moved to another slot while the process was down: the run
 /// resumes (identity is the device ID) and the records show the new slot.
 #[test]
@@ -255,7 +371,8 @@ fn resume_after_the_device_moved_slots() {
     assert_eq!(c.status().unwrap().slot, Some(Slot::M5));
     rig.run_for(120.0);
     let recs = all_records(&c);
-    let after: Vec<&Record> = recs.iter().filter(|r| r.segment == 1).collect();
+    let resumed = events(&recs, "resume")[0].seq;
+    let after: Vec<&Record> = recs.iter().filter(|r| r.seq >= resumed).collect();
     assert!(!after.is_empty());
     assert!(after.iter().all(|r| r.slot == Some(Slot::M5)), "{after:?}");
 
@@ -304,7 +421,7 @@ fn db_checkpoints_raw_count(rig: &Rig) -> i64 {
 /// hook) and the run resumes from that checkpoint, losing nothing.
 #[test]
 fn a_wedged_script_makes_the_process_save_and_leave_and_the_run_resumes() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
     let rig = Rig::new();
     let c = rig.coordinator();
     rig.start(&c, &[("probe", PROBE)]);

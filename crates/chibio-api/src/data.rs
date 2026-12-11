@@ -78,10 +78,10 @@ pub enum RecordBody {
         /// Correction in seconds to add to `t_wall`/`t_exp` of every tentative
         /// record of that segment. May be negative.
         gap_s: f64,
-        /// The true wall time at the segment's resume.
+        /// The true wall time at the last resume in the segment.
         true_resume_wall: EpochMs,
     },
-    /// An earlier segment whose gap can never be computed (several restarts
+    /// An earlier segment whose gap can never be computed (several reboots
     /// before the clock was confirmed). Its timestamps stay tentative;
     /// exporters flag or drop it. `segment` is that segment.
     ClockUnresolved {},
@@ -166,6 +166,15 @@ pub struct TimerState {
     pub args: Vec<serde_json::Value>,
 }
 
+/// A time since the controller's boot. Two of them with the same `id` can be
+/// compared, whichever process took them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BootTime {
+    /// The kernel's boot ID (changes at every boot).
+    pub id: String,
+    pub uptime_ms: u64,
+}
+
 /// The `run` part of a checkpoint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunCheckpoint {
@@ -177,6 +186,9 @@ pub struct RunCheckpoint {
     pub elapsed_s: f64,
     /// Wall time of the commit (used for the gap and the clock sanity check).
     pub last_commit_wall: EpochMs,
+    /// The time since boot at `last_commit_wall`, if known: gives the exact
+    /// gap when the process restarts without a reboot.
+    pub boot: Option<BootTime>,
     /// Current segment and whether its timestamps are tentative.
     pub segment: u32,
     pub segment_tentative: bool,

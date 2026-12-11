@@ -16,13 +16,14 @@ mod standard;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use chibio_api::control::{
     ExperimentRef, ReactorControl, RecordQuery, RunConfig, RunState, ScriptSource as ApiSource,
     ScriptSpec,
 };
-use chibio_api::data::{Record, RecordBody};
+use chibio_api::data::{BootTime, Record, RecordBody};
 use chibio_api::hal::{Controller, HalConfig};
 use chibio_api::ids::{DeviceId, Slot};
 use chibio_api::time::ClockTrust;
@@ -32,7 +33,7 @@ use chibio_hal_core::{HalCore, HalCoreOptions};
 use chibio_sim::{SimBackend, SimBuilder};
 
 use super::trust::FixedTrust;
-use super::{Coordinator, CoordinatorConfig};
+use super::{BootClock, Coordinator, CoordinatorConfig};
 use crate::storage::{ExperimentStore, Io, Layout};
 
 /// 2026-12-08T15:30:00Z.
@@ -153,6 +154,9 @@ pub(super) struct Rig {
     pub exp: ExperimentRef,
     pub exps: ExperimentStore,
     pub poll: Duration,
+    /// The current boot of the machine; 0: not known (then every restart
+    /// counts as a reboot).
+    pub boot: Arc<AtomicU64>,
 }
 
 impl Rig {
@@ -206,12 +210,18 @@ impl Rig {
             exp,
             exps,
             poll,
+            boot: Arc::default(),
         }
     }
 
     pub fn config(&self) -> CoordinatorConfig {
         let mut cfg = CoordinatorConfig::new(self.id.clone(), self.dir.path());
         cfg.poll_interval = self.poll;
+        let (boot, clock) = (self.boot.clone(), self.clock.clone());
+        cfg.boot = BootClock::new(move || match boot.load(Ordering::SeqCst) {
+            0 => None,
+            n => Some(BootTime { id: n.to_string(), uptime_ms: clock.now().as_nanos() / 1_000_000 }),
+        });
         cfg
     }
 

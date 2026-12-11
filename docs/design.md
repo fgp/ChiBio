@@ -1235,7 +1235,7 @@ CONFLICT (dev) DO UPDATE`).
 
 | Part of `CheckpointData` | Content |
 |---|---|
-| `run` (`RunCheckpoint`) | `active` (names of the active scripts), `elapsed_s` and `last_commit_wall` (experiment time and wall time, taken at the same instant), `segment`, `segment_tentative`, `unresolved_segments`, `last_flushed_seq` (equal to `last_record_seq`), `timers` per script (due times in experiment time, including queued named events), `last_runs` per script and handler |
+| `run` (`RunCheckpoint`) | `active` (names of the active scripts), `elapsed_s`, `last_commit_wall` and `boot` (experiment time, wall time and time since boot, taken at the same instant), `segment`, `segment_tentative`, `unresolved_segments`, `last_flushed_seq` (equal to `last_record_seq`), `timers` per script (due times in experiment time, including queued named events), `last_runs` per script and handler |
 | `vars` (`VarsFile`) | every `persist`-flagged variable: desired raw outputs and their configuration, the scripts' variables |
 | `script_state` | the committed `state` map of each script |
 
@@ -1423,7 +1423,7 @@ supervisor, on a copy of the data for example.
    run configuration the device has not joined and stays idle.
 3. It waits in `WaitingForReactor {resume_pending}` until the HAL reports
    the device ready. It never waits for the clock.
-4. It opens a new segment (8.1), writes a `resume` record, restores the
+4. It sets the time base (8.1), writes a `resume` record, restores the
    persisted variables, script state and timers, and starts the scripts of
    the checkpoint's active set without running their activation checks.
    The restored variables include the desired outputs. Then it writes a
@@ -1543,29 +1543,37 @@ steps. Script timers and `info.dt` are kept in experiment time
 (docs/controlscripts.md, "Events and handlers"), and every record carries
 it.
 
-A **segment** is a stretch of the stream recorded by one process without a
-restart. The join opens segment 0 at `t_exp = 0`; every resume after a
-process restart opens the next one. Nothing else does: activating and
-deactivating scripts, a pause, and a restart of the HAL or of the device
-leave the segment as it is. Segments exist for the clock corrections only.
+A **segment** is the part of the stream recorded during one boot of the
+controller; within it, all times relative to each other are known. The join
+opens segment 0 at `t_exp = 0`; the first resume after a reboot opens the
+next one. Nothing else does: a restart of the reactor process alone,
+activating and deactivating scripts, a pause, and a restart of the HAL or of
+the device leave the segment as it is. (Where the boot ID is not available,
+as on the simulator's virtual clock, every restart of the process counts as
+a reboot.)
 
 The join requires a trusted clock (`ClockUnconfirmed` otherwise), as does
 creating an experiment: a user is present then and can confirm the time,
 and a first segment with a wrong wall time could not be corrected by the
 rules below.
 
-At a resume, the checkpoint gives `elapsed_s` and `last_commit_wall`:
+At a resume, the checkpoint gives `elapsed_s` and `last_commit_wall`, and
+`boot`: the kernel's boot ID and the time since boot at that instant. The
+first row that applies:
 
-| Condition | New segment |
+| Condition | Segment and time base |
 |---|---|
-| The clock is trusted, the checkpoint's segment was not tentative, and the wall clock is not before `last_commit_wall` | `gap = wall_now - last_commit_wall`; `base_exp = elapsed_s + gap`; times are final |
-| Otherwise | the gap is assumed to be 0: `base_exp = elapsed_s`; the segment is **tentative**, anchored at `last_commit_wall` |
+| The boot ID is the same (only the process restarted) | `gap` = difference of the times since boot, whatever the clock trust; `base_exp = elapsed_s + gap`; the segment continues. If it is tentative, it stays so, anchored at `last_commit_wall + gap`: all its data is off by the same unknown amount |
+| The clock is trusted, the checkpoint's segment was not tentative, and the wall clock is not before `last_commit_wall` | `gap = wall_now - last_commit_wall`; a new segment; `base_exp = elapsed_s + gap`; times are final |
+| Otherwise | a new segment; its gap is assumed to be 0: `base_exp = elapsed_s`; it is **tentative**, anchored at `last_commit_wall` |
 
 The `resume` record carries the gap (null if unknown). With a known gap,
 the downtime is part of experiment time, so the first run of a handler
 sees it in `info.dt`. With an assumed gap, scripts are started with
 `info.dt_reliable = false` and `info.missed = 0` for the first run of every
-handler, the only run whose interval spans the unknown gap.
+handler, the only run whose interval spans the unknown gap. A later restart
+within the tentative segment does the same, since a handler may not have run
+in between.
 
 ### 8.2 Pause, resume and `shift_exp_time`
 
@@ -1664,9 +1672,9 @@ Both are wrong by the same unknown amount, the length of the downtime.
   appends a `clock_confirmed {gap_s, true_resume_wall}` record for the
   segment, with `source` `ntp` or `user`. The gap may be negative. Records
   written afterwards are final.
-* **Unresolved segments.** If the process restarts again before the clock
+* **Unresolved segments.** If the controller reboots again before the clock
   is confirmed, the gap of the earlier tentative segment can never be
-  computed, because no trusted time existed while it ran. When the next
+  computed: the confirmation gives only the sum of the two gaps. When the next
   segment opens, the earlier one gets a `clock_unresolved` record (and is
   listed in the checkpoint's `unresolved_segments`).
 * **The `segments` table** is updated in the same transaction as these

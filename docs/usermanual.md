@@ -784,7 +784,7 @@ clock: a running experiment continues through a power cut and a reboot even
 while the clock is unconfirmed.
 
 **Provisional times and their correction.** *Experiment time* counts from
-the start of the experiment. After a restart with an untrusted clock the
+the start of the experiment. After a reboot with an untrusted clock the
 software cannot know how long it was down, so it assumes no gap and marks
 the new data *tentative* (`tentative = 1`, and the Dashboard banner). When
 the clock becomes trusted, it computes the real gap and stores a correction;
@@ -847,7 +847,7 @@ delays writes, section 8), and there is a gap in the data for the time the
 device was down. The clock is unconfirmed after a boot unless NTP is
 available (section 6). If a single process crashes, the supervisor restarts
 it with a growing delay (System page: "restarting (attempt n, in x s)") and
-it resumes the same way. If the supervisor itself crashes, systemd restarts
+it resumes the same way, in the same segment. If the supervisor itself crashes, systemd restarts
 it and it takes over the still-running HAL and reactor processes.
 
 **Unplugging and replugging a reactor.** A reactor that disappears is shown

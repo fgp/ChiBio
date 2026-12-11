@@ -56,14 +56,15 @@
 //! * The join opens segment 0 at `t_exp = 0`. It requires a trusted clock (`ClockUnconfirmed` otherwise): the zero-gap
 //!   rule cannot express "t_wall wrong but t_exp right", and a user is
 //!   present to confirm the time (same reasoning as `create_experiment`).
-//! * Every resume opens a new segment (and nothing else does: activating
-//!   and deactivating scripts within one process leaves `t_exp` running).
-//!   * From a checkpoint (process restart): if the clock is trusted, the
-//!     previous segment was not tentative and `wall ≥ last_commit_wall`, the
-//!     real gap is added; otherwise the gap is assumed 0 and the segment is
-//!     tentative, anchored at the checkpoint's `last_commit_wall`
-//!     (`info.dt_reliable = false` for the first run of each handler). A
-//!     previous tentative segment becomes `clock_unresolved`.
+//! * A resume after a restart of the process alone continues the segment: the
+//!   time since boot, kept in the checkpoint, gives the exact gap (trusted
+//!   clock or not).
+//! * A resume after a reboot opens a new segment (and nothing else does):
+//!   * If the clock is trusted, the previous segment was not tentative and
+//!     `wall ≥ last_commit_wall`, the real gap is added; otherwise the gap is
+//!     assumed 0 and the segment is tentative, anchored at the checkpoint's
+//!     `last_commit_wall` (`info.dt_reliable = false` for the first run of
+//!     each handler). A previous tentative segment becomes `clock_unresolved`.
 //! * While tentative, `t_wall = last_commit_wall + (mono − mono_resume)`.
 //!   When the clock becomes trusted, `G = (wall − (mono − mono_resume)) −
 //!   last_commit_wall`; experiment time (and the runtime) shift by `G` and a
@@ -116,6 +117,8 @@
 //! crash: threads stop, leases are released, nothing more is written
 //! (records not yet flushed are lost). Tests use that to simulate crashes.
 
+mod boot;
+pub use boot::BootClock;
 mod control;
 mod library;
 mod manual;
@@ -140,7 +143,7 @@ use chibio_api::control::{
     ScriptSource as ApiScriptSource, ScriptSpec,
 };
 use chibio_api::data::{
-    Record, RunCheckpoint, SCHEMA_VERSION, ScriptStateFile, VarsFile,
+    BootTime, Record, RunCheckpoint, SCHEMA_VERSION, ScriptStateFile, VarsFile,
     events,
 };
 use chibio_api::hal::{Controller, LedVersion, Reactor, ReactorInfo, ReactorState};
@@ -194,6 +197,8 @@ pub struct CoordinatorConfig {
     /// `<data_dir>/scripts`).
     pub script_dir: PathBuf,
     pub storage: StorageConfig,
+    /// Time since boot (default: none; the reactor process uses the kernel's).
+    pub boot: BootClock,
     pub limits: Limits,
     /// HAL `info` poll and clock-trust poll interval (default 2 s).
     pub poll_interval: Duration,
@@ -210,6 +215,7 @@ impl CoordinatorConfig {
             script_dir: data_dir.join("scripts"),
             data_dir,
             storage: StorageConfig::default(),
+            boot: BootClock::none(),
             limits: Limits::default(),
             poll_interval: Duration::from_secs(2),
             manual_session_ttl: Duration::from_secs(10),
@@ -222,6 +228,7 @@ impl CoordinatorConfig {
 struct Base {
     elapsed_s: f64,
     last_commit_wall: EpochMs,
+    boot: Option<BootTime>,
     segment: u32,
     tentative: bool,
 }
@@ -1118,6 +1125,7 @@ impl Inner {
         let base = Base {
             elapsed_s: cp.data.run.elapsed_s,
             last_commit_wall: cp.data.run.last_commit_wall,
+            boot: cp.data.run.boot.clone(),
             segment: cp.data.run.segment,
             tentative: cp.data.run.segment_tentative,
         };
@@ -1224,17 +1232,12 @@ impl Inner {
     // -----------------------------------------------------------------------
 
     /// Opens the stream for the join or a resume (see the module docs on time).
-    /// Returns `(gap_s, zero_gap_unconfirmed)`.
+    /// Returns `(gap_s, unconfirmed)`; unconfirmed: the interval since a
+    /// handler's last run may contain a reboot of unknown length.
     fn go_live(&self, run: &mut Run) -> (Option<f64>, bool) {
         let now = self.clock.now();
+        let boot = self.cfg.boot.now();
         if self.sink.stream().is_some() {
-            self.sink.with_stream(|s| {
-                s.segment += 1;
-                let seg = s.segment;
-                if let Some(a) = s.anchor.as_mut() {
-                    a.segments.push(seg);
-                }
-            });
             return (None, false);
         }
         let mut unresolved_now = None;
@@ -1253,16 +1256,44 @@ impl Inner {
                 )
             }
             Some(b) => {
-                let seg = b.segment.max(run.max_segment.unwrap_or(0)) + 1;
+                // Not rebooted since the checkpoint: the time since boot gives
+                // the exact gap, as if the process had kept running (if the
+                // segment is tentative, with the same unknown offset).
+                let same_boot_gap = match (&b.boot, &boot) {
+                    (Some(then), Some(now)) if then.id == now.id => {
+                        now.uptime_ms.checked_sub(then.uptime_ms).map(|ms| ms as f64 / 1000.0)
+                    }
+                    _ => None,
+                };
                 let trusted = self.trust_now().is_trusted();
                 let wall = self.clock.wall();
-                if trusted && !b.tentative && wall >= b.last_commit_wall {
+                let next_seg = b.segment.max(run.max_segment.unwrap_or(0)) + 1;
+                if let Some(gap) = same_boot_gap {
+                    // One boot is one segment.
+                    let anchor = b.tentative.then(|| Anchor {
+                        mono: now,
+                        wall_before: b.last_commit_wall.plus(Duration::from_secs_f64(gap)),
+                        segments: vec![b.segment],
+                    });
+                    (
+                        Stream {
+                            mono_base: now,
+                            base_exp: b.elapsed_s + gap,
+                            segment: b.segment,
+                            anchor,
+                        },
+                        Some(gap),
+                        // While tentative, a handler may not have run since
+                        // the unknown gap.
+                        b.tentative,
+                    )
+                } else if trusted && !b.tentative && wall >= b.last_commit_wall {
                     let gap = wall.seconds_since(b.last_commit_wall);
                     (
                         Stream {
                             mono_base: now,
                             base_exp: b.elapsed_s + gap,
-                            segment: seg,
+                            segment: next_seg,
                             anchor: None,
                         },
                         Some(gap),
@@ -1276,13 +1307,13 @@ impl Inner {
                     let anchor = Anchor {
                         mono: now,
                         wall_before: b.last_commit_wall,
-                        segments: vec![seg],
+                        segments: vec![next_seg],
                     };
                     (
                         Stream {
                             mono_base: now,
                             base_exp: b.elapsed_s,
-                            segment: seg,
+                            segment: next_seg,
                             anchor: Some(anchor),
                         },
                         None,
@@ -1712,6 +1743,7 @@ impl Inner {
                     })
                     .collect::<BTreeMap<_, _>>()
             };
+        let boot = self.cfg.boot.now();
         match self.sink.now() {
             Some((t_wall, t_exp, tentative, segment)) if host_started => {
                 let snap = self.host.snapshot();
@@ -1722,6 +1754,7 @@ impl Inner {
                         active: snap.active.clone(),
                         elapsed_s: t_exp,
                         last_commit_wall: t_wall,
+                        boot,
                         segment,
                         segment_tentative: tentative,
                         unresolved_segments: run.unresolved.clone(),

@@ -22,7 +22,7 @@ use chibio_api::hal::Controller;
 use chibio_api::ids::DeviceId;
 use chibio_clock::SystemClock;
 use chibio_control::coordinator::trust::{ClockTrustSource, SupervisorTrust, TimesyncFile};
-use chibio_control::coordinator::{Coordinator, CoordinatorConfig, Served};
+use chibio_control::coordinator::{BootClock, Coordinator, CoordinatorConfig, Served};
 use chibio_control::storage::DEFAULT_DATA_DIR;
 use chibio_rpc::client::{HalClient, SupervisorClient};
 use chibio_rpc::runtime::RpcRuntime;
@@ -146,6 +146,7 @@ fn main() -> anyhow::Result<()> {
         })
     };
     let mut cfg = CoordinatorConfig::new(device.clone(), &args.data_dir);
+    cfg.boot = BootClock::kernel();
     if let Some(s) = args.script_dir {
         cfg.script_dir = s;
     }
