@@ -65,7 +65,7 @@ web interface. The standard ones are:
   calibration.
 * *Turbidostat*: keeps the OD at a target by setting the chemostat's pump
   rates.
-* *Fluorescence* and *Legacy control*: optional (section 4).
+* *Zigzag*, *Fluorescence* and *Legacy control*: optional (section 4).
 
 All controllers of a reactor are *switched off* when the reactor joins. You
 switch each on or off as needed. A controller that is on *owns* the outputs
@@ -211,8 +211,8 @@ Open the reactor's tab, then **Setup**.
 
 * Without a current experiment the tab sends you to the Experiments page.
 * Otherwise it lists the available scripts as check boxes: a *Standard set*
-  (Thermostat, OD calibration, Cycle; preselected) and *More scripts*
-  (Light, the custom programs C1 to C6, and any scripts you added, section
+  (Thermostat, Chemostat, OD, Turbidostat; preselected) and *More scripts*
+  (Zigzag, Fluorescence, Legacy control, and any scripts you added, section
   4). A script that does not load shows its error and cannot be selected.
 * The backend checks the selection as you tick: errors (for example a
   script that needs another script that is not selected) block the button;
@@ -241,9 +241,10 @@ experiment. Do it with the vial and the medium you will use.
    switch Thermostat, Chemostat and OD on.
 3. If what is in the vial does not have the OD 0, enter its OD under *True OD
    in the vial* of the OD controller. Press **Calibrate**.
-4. Wait until the OD controller shows *Calibrated*. Its *Status* says what it
+4. Wait until the OD controller shows *Calibrated*. Its *OD status* says what it
    is waiting for: first the temperature (within 0.5 C of the target for 5
-   minutes), then 20 readings, one per minute, that agree within 0.01 OD.
+   minutes), then 20 readings, one per minute, that are precise enough and do
+   not drift.
    That takes at least 20 minutes after the temperature has settled.
 5. Inoculate the vial.
 
@@ -259,6 +260,8 @@ The Controllers tab has one panel per script. Each panel shows:
 * its *options* as input fields (numbers, tick boxes, drop-down lists), with
   unit, allowed range and a short description; changes are written when you
   leave the field or press Enter,
+* buttons for its actions (for example **Calibrate** of the OD controller);
+  they work only while the controller is on,
 * *measured values* as a read-only table (for example "At target" for the
   thermostat),
 * an **Advanced** section for rarely changed options.
@@ -313,9 +316,10 @@ measurement. It works whether or not the reactor is in an experiment.
   Stop).
 * **Pumps 3 and 4**, and **LEDs** (white (virtual), LED A to I) with
   sliders that write when released.
-* **Measurements**: *Temperatures*, *Measure OD*, *Measure spectrum* (gain
-  and steps), *Measure FP* (fluorescence: LED, up to three bands,
-  gain; the LED is on only briefly).
+* **Measurements**: *Temperatures*, *Measure OD* (shows the raw reading, not
+  an OD), *Measure spectrum* (gain and steps), *Measure FP* (fluorescence:
+  LED, up to three bands, gain; shows the counts of each band; the LED is on
+  only briefly).
 
 Rules you will notice:
 
@@ -451,7 +455,7 @@ Values are parsed as `true`/`false`, integer, number or text.
 | `status` | Run state, whether joined, experiment time, last checkpoint, heater lock, scripts with state and last error, alerts | `chibioctl reactor M0 status` |
 | `vars [--all] [--prefix P]` | Variables with value, unit, kind and owner | `chibioctl reactor M0 vars --prefix od` |
 | `join [--std] [--script NAME=lib:PATH] [--script NAME=FILE] [--config FILE]` | Add the reactor to the experiment. Without options: the standard set (thermostat, chemostat, od, turbidostat). `lib:PATH` takes a script from the library, `FILE` a file | `chibioctl reactor M0 join --std` |
-| `set NAME VALUE` | Change one of a controller's options | `chibioctl reactor M0 set turbidostat.target 0.6` |
+| `set NAME VALUE` | Change one of a controller's options; the value `true` presses one of its buttons (`set od.calibrate true`) | `chibioctl reactor M0 set turbidostat.target 0.6` |
 | `activate SCRIPT` / `deactivate SCRIPT` | Switch a controller on or off | `chibioctl reactor M0 activate thermostat` |
 | `all-off` | Switch every controller off | `chibioctl reactor M0 all-off` |
 | `measure temps` / `measure od [N]` | One measurement (N laser readings, 1 to 16) | `chibioctl reactor M0 measure od` |
@@ -594,21 +598,22 @@ over at most 25 minutes rather than staying on.
 
 ### 4.3 Chemostat
 
-Every 60 seconds: the stirrer stops for 5 seconds, other controllers measure,
+Every 60 seconds: the stirrer stops, 5 seconds later other controllers measure,
 pump 2 (waste) pumps the excess out, stirring resumes, and pump 1 (medium)
-runs.
+runs. The stirrer is off until pump 2 has finished.
 
 | Setting | Meaning |
 |---|---|
 | Stirring level | Default 0.5. |
-| Medium pump rate, waste pump rate | The share of the time that pumps 1 and 2 run (0 to 1). Set them yourself for a chemostat; the turbidostat sets them otherwise. They keep their value until changed. The waste pump must run longer than the medium pump. |
+| Medium pump rate, waste pump rate | The share of the time that pumps 1 and 2 run (up to 0.15 and 1). Set them yourself for a chemostat; the turbidostat sets them otherwise. They keep their value until changed. If the waste pump rate is below 4 × the medium pump rate + 0.07, the chemostat raises it, so that the waste pump keeps up. |
 
 ### 4.4 OD
 
 Measures the OD every minute (the mean of 4 laser readings), once it is
 calibrated (button *Calibrate*, section 2.6). Needs the chemostat and the
-thermostat. Options: *True OD in the vial* (default 0), and in *Advanced*: *Settling tolerance* (0.01) and
-*Readings that must agree* (20). The result of the calibration lives for the
+thermostat. Options: *True OD in the vial* (default 0), and in *Advanced*: *Maximal error* (0.01), *Maximal drift/min* (0.0005) and
+*Readings taken for calibration* (20). *Drifting* shows whether the readings
+change significantly (p < 0.01); calibration goes on while they do. The result of the calibration lives for the
 whole experiment, including restarts.
 
 ### 4.5 Turbidostat
@@ -660,9 +665,10 @@ committed about once a minute per reactor.
 ### 5.2 CSV export
 
 Export from the Experiments page (the **CSV** links) or with
-`chibioctl export`. Both write one file per reactor of the experiment,
+`chibioctl export`. Both write one file per reactor,
 `export/<name>.csv`, named after the reactor's name in the experiment (or
-its device ID), plus `export/notes.txt` with the experiment's notes. A new
+its device ID), plus `export/notes.txt` with the experiment's notes (a
+**CSV** link writes and downloads the file of its reactor only). A new
 export overwrites the old files. It is safe while the experiment runs.
 
 Each row is one *sample*: the values recorded together at one moment, for
@@ -719,8 +725,8 @@ sqlite3 -readonly experiment.sqlite \
   "SELECT * FROM samples WHERE variable = 'od.value' ORDER BY device_id, seq;"
 ```
 
-`samples` is a view with one row per recorded value; its times are as
-recorded (clock corrections are applied by the CSV export). Never write to
+`samples` is a view with one row per recorded value; like the CSV export it
+applies the clock corrections and leaves out unresolved rows. Never write to
 the file: the reactors rely on its contents. The saved controller state is
 compressed inside the database; `chibioctl checkpoint` prints it readable.
 
@@ -889,7 +895,7 @@ updated only between experiments.
 | Reactor `absent` / `paused` | It is unplugged or lost power. Reconnect; it resumes by itself. |
 | "Not in the experiment" | The reactor has not been added: Setup tab. |
 | Cannot add a reactor / validation error | Read the red messages on the Setup tab: a script that does not load, or a missing dependency (for example OD needs the chemostat). |
-| No OD, or the turbidostat does not pump | See the *Status* of the OD controller: it is off, not calibrated, or still calibrating (section 2.6). |
+| No OD, or the turbidostat does not pump | See the *OD status* of the OD controller: it is off, not calibrated, or still calibrating (section 2.6). |
 | OD status "waiting for the temperature" | The thermostat is off, or the temperature has not settled. Switch the thermostat on. |
 | A controller shows "the last run failed" | Read the message in the banner (and the alerts). The controller keeps running and tries again at its next event; fix the cause, or switch it off. |
 | Manual control greyed out | The output belongs to a controller: switch it off on the Controllers tab. Or the live connection is down. |

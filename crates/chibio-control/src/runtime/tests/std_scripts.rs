@@ -315,12 +315,16 @@ fn thermalized_on_a_blind_run() {
         r.step(Some(30.0));
     }
     assert!(r.thermalized());
-    // A blind run: false, the hold restarts, the filter is not touched.
+    // A blind run changes nothing, a glitch (the HAL's replacement value) neither.
+    assert!(r.step(None));
+    assert!(r.step_g(Some(30.0), true));
+    assert_eq!((r.mem("ir_smooth"), r.mem("in_since"), r.faults()), (30.0, 0.0, 2.0));
+    assert!(r.step(Some(30.0)));
+    // Without a reading for longer than the hold time (300 s): false.
+    for _ in 0..10 {
+        assert!(r.step(None));
+    }
     assert!(!r.step(None));
-    assert_eq!((r.mem("ir_smooth"), r.mem("in_since")), (30.0, -1.0));
-    // A glitch (the HAL's replacement value) is ignored the same way.
-    assert!(!r.step_g(Some(30.0), true));
-    assert_eq!((r.mem("ir_smooth"), r.faults()), (30.0, 2.0));
     // The hold restarts with the next usable reading.
     assert!(!r.step(Some(30.0)));
     for _ in 0..9 {

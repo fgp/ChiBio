@@ -481,6 +481,7 @@ impl StackDeviceRig {
             for a in [
                 crate::scenario::set("thermostat.target", 30.0),
                 crate::scenario::set("od.window", 3i64),
+                crate::scenario::set("od.max_drift", 0.005),
                 crate::scenario::activate("thermostat"),
                 crate::scenario::activate("chemostat"),
                 crate::scenario::activate("od"),

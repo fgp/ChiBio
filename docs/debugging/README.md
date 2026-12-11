@@ -47,7 +47,7 @@ Each line holds the thread (the HAL's slot executors are called
 | `cb_scl`, `cb_sda` | the line levels the recovery saw: 0 = something holds the line low |
 | `gpio_value: 45`, `47`, `27` | the HAL wrote the watchdog, multiplexer RESET or D-latch pin |
 | `console` | a kernel message |
-| `signal_generate` | a signal was sent to a chibio process: 19 stop, 18 continue, 9 kill |
+| `signal_generate` | a signal was sent to a chibio process: 19 stop, 18 continue, 15 terminate, 9 kill |
 | `tracing_mark_write: wall` | the UTC time at this point, to match the logs |
 
 Address `0x74` is the multiplexer; the others are in [hal.md](../hal.md),

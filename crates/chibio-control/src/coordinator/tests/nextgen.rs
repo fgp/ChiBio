@@ -311,16 +311,19 @@ fn nextgen_od_calibrates_first() {
         assert!(status().contains("waiting for the temperature"), "{}", status());
     }
     let warm = minutes;
-    // It starts over when the temperature changes.
+    // While the temperature is wrong it waits, and keeps the readings.
     r.rig.run_for(300.0);
     assert!(r.var("od.readings") >= 4.0, "{}", status());
     r.rig.sim.set_temp(Slot::M0, 30.0);
     r.rig.run_for(240.0);
-    assert!(!r.is("thermostat.thermalized") && r.var("od.readings") == 0.0, "{}", status());
+    assert!(!r.is("thermostat.thermalized") && status().contains("waiting for the temperature"), "{}", status());
+    let kept = r.var("od.readings");
+    assert!(kept >= 4.0);
     while !r.is("thermostat.thermalized") {
         r.rig.run_for(60.0);
         minutes += 1;
         assert!(minutes < 120, "not warm again");
+        assert!(r.var("od.readings") >= kept);
     }
     minutes = 0;
     while !r.is("od.calibrated") {
@@ -330,7 +333,7 @@ fn nextgen_od_calibrates_first() {
     }
     let zero = r.var("od.zero");
     eprintln!("warm after {warm} min, calibrated {minutes} min after it was warm again: zero {zero:.0}");
-    assert!(minutes >= 19 && (zero / 20_000.0 - 1.0).abs() < 0.005, "{minutes} min, zero {zero}");
+    assert!(minutes + kept as u32 >= 19 && (zero / 20_000.0 - 1.0).abs() < 0.005, "{minutes} min, zero {zero}");
     let on = |p| r.rig.sim.pump_on_total_s(Slot::M0, p).unwrap();
     assert_eq!((on(PumpId::P1), on(PumpId::P2)), (0.0, 0.0));
 
@@ -366,15 +369,21 @@ fn nextgen_od_calibration_waits_for_the_drift_to_end() {
     r.calibrate();
     let mut od = 0.2;
     let mut warm = 0;
-    for _ in 0..90 {
-        od -= 0.001; // per minute: 0.02 over 20 readings
+    for minute in 0..90 {
+        if minute == 60 {
+            // Within these limits; but the drift is significant.
+            r.set("od.max_drift", Value::Float(0.01));
+            r.set("od.max_error", Value::Float(0.1));
+        }
+        od -= 0.001; // per minute
         r.rig.sim.set_od(Slot::M0, od);
         r.rig.run_for(60.0);
         warm += r.is("thermostat.thermalized") as u32;
         assert!(!r.is("od.calibrated"), "calibrated while drifting");
     }
     assert!(warm > 40, "warm for {warm} min");
-    assert!(r.var("od.drift") > 0.01 || r.var("od.drift") < -0.01, "{}", r.var("od.drift"));
+    assert!((r.var("od.drift").abs() - 0.001).abs() < 0.0005, "{}", r.var("od.drift"));
+    assert!(r.is("od.drifting"));
     let mut minutes = 0;
     while !r.is("od.calibrated") {
         r.rig.sim.set_od(Slot::M0, 0.1);
@@ -403,4 +412,60 @@ fn nextgen_chemostat_alone_pumps_at_the_set_rates() {
     eprintln!("chemostat alone, 20 min: pump 1 {p1:.1} s, pump 2 {p2:.1} s");
     assert!((p1 - 24.0).abs() < 2.0 && (p2 - 180.0).abs() < 12.0, "{p1} s, {p2} s");
     r.finish();
+}
+
+/// A waste pump rate too low for the medium pump rate is raised, with one warning.
+#[test]
+fn nextgen_chemostat_raises_a_low_waste_rate() {
+    let r = Run::new(CHEMOSTAT.split_at(2).0, 0.5, 0.0);
+    let on = |p| r.rig.sim.pump_on_total_s(Slot::M0, p).unwrap();
+    let set = |name: &str, v| r.c.store().write(name, Value::Float(v), crate::store::Writer::Api).unwrap();
+    set("chemostat.pump1_rate", 0.05);
+    r.rig.run_for(10.0 * 60.0);
+    assert!((r.var("chemostat.pump2_rate") - 0.27).abs() < 1e-9);
+    let (p1, p2) = (on(PumpId::P1), on(PumpId::P2));
+    assert!((p1 - 30.0).abs() < 4.0 && (p2 - 162.0).abs() < 18.0, "{p1} s, {p2} s");
+    // The waste pump may run longer, or alone.
+    for (p1, p2) in [(0.05, 0.4), (0.0, 0.1)] {
+        set("chemostat.pump1_rate", p1);
+        set("chemostat.pump2_rate", p2);
+        r.rig.run_for(180.0);
+        assert_eq!(r.var("chemostat.pump2_rate"), p2);
+    }
+    r.rig.stop(&r.c);
+    let recs = all_records(&r.c);
+    assert!(events(&recs, "script_error").is_empty());
+    assert_eq!(events(&recs, "script_log").len(), 1);
+}
+
+/// A pause that begins while the chemostat settles: afterwards the next minute starts,
+/// and what was pending of the old one is dropped.
+#[test]
+fn nextgen_chemostat_after_a_pause() {
+    for len in [118.0, 125.0] {
+        let rig = Rig::with_poll(Duration::from_secs(1));
+        rig.sim.set_temp(Slot::M0, 34.0);
+        rig.sim.set_od(Slot::M0, 0.7);
+        let c = rig.coordinator();
+        c.join(inline(CHEMOSTAT)).unwrap();
+        rig.start(&c, CHEMOSTAT);
+        let r = Run { rig, c };
+        r.set("od.zero", Value::Float(20_000.0));
+        r.set("od.calibrated", Value::Bool(true));
+        r.rig.run_for(300.3);
+        let key = r.rig.sim.unplug(Slot::M0).unwrap();
+        r.rig.hal.scan().unwrap();
+        r.rig.run_for(len);
+        r.rig.sim.plug_existing(key, Slot::M0);
+        r.rig.hal.scan().unwrap();
+        r.rig.sim.set_slow(Slot::M0, Duration::from_millis(400), None); // (as slow as the device)
+        let pumped = r.rig.sim.pump_on_total_s(Slot::M0, PumpId::P2).unwrap();
+        r.rig.run_for(150.0);
+        let pumped = r.rig.sim.pump_on_total_s(Slot::M0, PumpId::P2).unwrap() - pumped;
+        assert!(pumped > 25.0, "{pumped} s"); // in each of the three minutes
+        let recs = all_records(&r.c);
+        let errors: Vec<_> = events(&recs, "script_error").into_iter().map(|r| (r.t_exp, event_data(r))).collect();
+        assert!(errors.is_empty(), "{errors:?}");
+        r.rig.stop(&r.c);
+    }
 }

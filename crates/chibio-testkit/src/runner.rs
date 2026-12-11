@@ -103,6 +103,7 @@ impl Runner<'_> {
         if self.sc.calibrate {
             for r in 0..n {
                 self.apply(&crate::scenario::set("od.window", 3i64).on(r))?;
+                self.apply(&crate::scenario::set("od.max_drift", 0.005).on(r))?;
                 for s in ["thermostat", "chemostat", "od"] {
                     self.apply(&crate::scenario::activate(s).on(r))?;
                 }

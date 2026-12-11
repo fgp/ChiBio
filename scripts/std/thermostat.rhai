@@ -83,6 +83,13 @@ fn control(ir, glitch) {
     let have_last = state.last_good_t >= 0.0;
     let age = now() - state.last_good_t;  // since the last usable reading
 
+    // The temperature is unknown for too long: the hold restarts. A few missed readings,
+    // a pause or a restart do not matter.
+    if age > THERMALIZED_HOLD_S {
+        thermostat.thermalized = false;
+        state.in_since = -1.0;
+    }
+
     // Blind run: no reading, or the HAL's glitch filter replaced it by the
     // previous value (legacy app.py:852 and MeasureTemp kept regulating on
     // that stale value; new in the rewrite). No usable reading: the duty is the integral alone,
@@ -103,8 +110,6 @@ fn control(ir, glitch) {
             log_warn("thermostat: still no usable IR reading, heater duty has decayed to 0");
         }
         hw.heater.duty = duty;
-        thermostat.thermalized = false;  // temperature unknown: the hold restarts
-        state.in_since = -1.0;
         return;
     }
     state.faults = 0;

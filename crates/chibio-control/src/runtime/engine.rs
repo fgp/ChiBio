@@ -62,7 +62,8 @@ type RResult<T> = Result<T, Box<EvalAltResult>>;
 /// A declared event (`every(p)` / `after(d)` / `event("src.name")`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum EventSpec {
-    Every(f64),
+    /// With the option `clear_events`: its runs first drop the script's older events.
+    Every { period: f64, clear_events: bool },
     After(f64),
     /// A named event of this reactor, by full name `<source>.<name>`
     /// (docs/controlscripts.md, "Event sources").
@@ -141,6 +142,8 @@ pub(crate) struct RunInfo {
     pub pending_measurements: Vec<Request>,
     /// The conditions (full names) that this run may hold.
     pub holdable: BTreeSet<String>,
+    /// This script's conditions (full names) that were not released yet when the run started.
+    pub held: BTreeSet<String>,
     /// `hold` (for so many seconds) and `release` (`None`) calls of this run.
     pub pending_holds: Vec<(String, Option<f64>)>,
     /// `deactivate()` was called: the script switches itself off when the
@@ -324,6 +327,7 @@ impl ScriptCtx {
         r.pending_actions.clear();
         r.pending_measurements.clear();
         r.holdable.clear();
+        r.held.clear();
         r.pending_holds.clear();
         r.deactivate = false;
     }
@@ -943,7 +947,7 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
         c.check_stop()?;
         let min = c.env.limits.min_period_s;
         match num(&p) {
-            Some(x) if x.is_finite() && x >= min => Ok(EventSpec::Every(x)),
+            Some(x) if x.is_finite() && x >= min => Ok(EventSpec::Every { period: x, clear_events: false }),
             _ => Err(rt(format!("every(p): p must be a number ≥ {min}, got {p}"))),
         }
     });
@@ -1023,6 +1027,14 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
         }
         r.pending_holds.push((full.to_string(), Some(s)));
         Ok(())
+    });
+    let c = ctx.clone();
+    engine.register_fn("is_held", move |name: &str| -> RResult<bool> {
+        c.runtime_call("is_held")?;
+        if !lock(&c.decl).conditions.iter().any(|n| n == name) {
+            return Err(rt(format!("is_held(\"{name}\"): there is no such condition(..) in this script")));
+        }
+        Ok(lock(&c.run).held.contains(&format!("{}.{name}", c.name)))
     });
     let c = ctx.clone();
     engine.register_fn("release", move |full: &str| -> RResult<()> {
@@ -1185,9 +1197,22 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
         action(&c, "pulse", ns, Some(l), s, Some(o))
     });
     register_variadic!(engine, ctx, "emit_after", emit_after, (secs: Dynamic, name: &str));
-    fn on(c: &ScriptCtx, ev: EventSpec, handler: &str, args: Vec<Dynamic>) -> RResult<()> {
+    fn on(c: &ScriptCtx, mut ev: EventSpec, handler: &str, mut args: Vec<Dynamic>) -> RResult<()> {
         c.check_stop()?;
         if c.is_loading() {
+            if let EventSpec::Every { clear_events, .. } = &mut ev {
+                if let Some(o) = args.pop() {
+                    let o = o.try_cast::<Map>().ok_or_else(|| rt("on(every(..)): the options must be a map"))?;
+                    for (k, v) in o {
+                        if k != "clear_events" {
+                            return Err(rt(format!("on(every(..)): unknown option '{k}'")));
+                        }
+                        *clear_events = v
+                            .as_bool()
+                            .map_err(|_| rt("on(every(..)): 'clear_events' must be a bool"))?;
+                    }
+                }
+            }
             if !args.is_empty() {
                 return Err(rt("on(..) with arguments is only allowed in a handler"));
             }
@@ -1203,7 +1228,7 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
         }
         match ev {
             EventSpec::Activate => Err(rt("on(activate, ..) is only allowed at the top level")),
-            EventSpec::Every(_) => Err(rt("on(every(..)) is only allowed at the top level")),
+            EventSpec::Every { .. } => Err(rt("on(every(..)) is only allowed at the top level")),
             EventSpec::Event(_) => Err(rt("on(event(..)) is only allowed at the top level")),
             EventSpec::After(d) => {
                 if !c.has_handler(handler) {

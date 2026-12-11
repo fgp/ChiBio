@@ -135,15 +135,17 @@ deploy/fault-campaign.sh --set device-h0 --slots M0,M3,M4 [--only a,b,...]    # 
 deploy/fault-campaign.sh --set device-h0 --slots M0,M3,M4 --dry-run           # print what would run
 chibio-fault-campaign --list --set device-h0                 # the scenarios
 ```
-The script builds, deploys to `/root/chibio/dev/<branch>/`, checks the
-device is free (legacy service stopped, no other stack, lock free) and that
-`strace` is there, runs `chibio-fault-campaign --execute` and fetches the
+The script builds, deploys to `/root/chibio/dev/<branch>/`, stops the legacy
+service if it runs, checks that the device is free (no other stack, lock
+free) and that `strace` is there (hardware sets), runs `chibio-fault-campaign --execute` and fetches the
 report (`fault-report.md`, `campaign.stderr`, per-scenario process logs in
 `logs/<scenario>/`). The runner starts a fresh stack for every scenario
 (`StackDeviceRig` over `StackRig`; sockets in `/tmp/cbtk*`, data under the
 report directory) and stops it with SIGTERM at the end of the scenario, so
-nothing else may use the bus meanwhile. H1/H2 (heater on) set-ups are not
-implemented: those scenarios end with an "unwired" error.
+nothing else may use the bus meanwhile. The sets `device-h2` and `device-h1`
+heat (H2: duty 0.3 with a TTL of 1 s through a direct HAL lease; H1: the std
+thermostat with its target limited to 30 °C): the heater rules of the skill
+and of docs/FAULT-TEST-PLAN.md §5 apply.
 
 ## Running the HAL server (`chibio-hal`)
 
@@ -222,6 +224,15 @@ Options: `--backend real|sim`, `--hal-config <hal.toml>`, `--socket-dir`, `--dat
 `chibio-hal` (`--sim-reactors`, `--sim-seed`, `--sim-initial-temp`,
 `--sim-initial-od`, `--sim-nominal-latency`, `--sim-watchdog-powers-reactors`).
 
+On a machine where systemd does not report the clock as NTP-synchronised
+(macOS, containers) the clock stays `Unconfirmed` and `experiment create` is
+refused. Pass `--ntp-flag <an existing file>` to treat the clock as
+synchronised (as `scripts/ci/sim-smoke.sh` does). `time confirm` and
+`experiment create --confirm-time` set the system clock, which needs root
+unless the supervisor runs with `--no-set-system-clock`; the reactors see a
+confirmation only at their next poll (2 s), so a `join` right after it can
+still be refused.
+
 **Simulated vials start blank** (OD 0, medium only; logistic growth from 0
 stays 0), as a real vial does when the zero is calibrated. The workflow on
 the simulator is the one of the device: run `thermostat`, `chemostat` and
@@ -293,7 +304,7 @@ chibioctl hal reset-fault <dev> | reset-heater-lock <dev>
 chibioctl sim inoculate <dev> <od> | sim snapshot <dev>                  # simulator HAL only
 chibioctl fault inject <bus|M0|device:ID> <kind...> [--start-after D] [--duration D] [--burst ON/OFF] [--probability P] [--count N]
 chibioctl fault inject --json-spec '<FaultSpec JSON>' | fault clear [id] | fault list   # simulator HAL only
-chibioctl script test <file.rhai> --sim 30m [--lib std/fluorescence.rhai] [--init VAR=VALUE] [--temp 25]
+chibioctl script test <file.rhai> --sim 30m [--with-std] [--lib std/fluorescence.rhai] [--init VAR=VALUE] [--temp 25]
 ```
 `experiment` can be abbreviated `exp`. The complete command reference is in
 [usermanual.md](usermanual.md), "chibioctl".
@@ -311,6 +322,19 @@ A complete example run (standard scripts, calibration, export) is in
 Tests: `cargo test -p chibio-supervisor --test full_stack` runs the real
 binaries on the simulator (kill -9 of a reactor, the HAL and the supervisor;
 clean restart; end and CSV export; clock trust and pointer repair).
+
+## Running the web service (`chibio-web`)
+
+The supervisor does not start it. With a stack running (see above):
+
+```sh
+target/debug/chibio-web --socket-dir /tmp/chibio     # then open http://localhost:5000
+target/debug/chibio-web --socket-dir /tmp/chibio --web-root web   # serve web/ from disk: edit and reload
+```
+Options: `--listen` (default `0.0.0.0:5000`; the systemd unit uses port 80),
+`--socket-dir` (else `$CHIBIO_SOCKET_DIR`, else `/tmp/chibio`), `--web-root`
+(serve the frontend from this directory instead of the copy embedded at
+build time); log filter in `RUST_LOG`.
 
 ## Inspecting experiment data
 

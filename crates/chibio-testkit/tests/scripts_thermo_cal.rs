@@ -303,7 +303,10 @@ fn check_blind(s: &[(f64, Map)], runs: u32) {
         let want = (i0 - 0.02 * k).max(0.0);
         assert!((num(m, "integral") - want).abs() < 1e-9, "t={t}: blind run {k}: integral {} (want {want})", num(m, "integral"));
         assert!((num(m, "v.hw.heater.duty") - want).abs() < 1e-9, "t={t}: blind run {k}: duty {} (want {want})", num(m, "v.hw.heater.duty"));
-        assert_eq!(num(m, "v.thermostat.thermalized"), 0.0, "t={t}: not thermalized while blind");
+        // Still thermalized, until there was no reading for 300 s.
+        if !(9.0..=12.0).contains(&k) {
+            assert_eq!(num(m, "v.thermostat.thermalized"), f64::from(k < 9.0), "t={t}: blind run {k}: thermalized");
+        }
     }
     // 0 within 50 runs whatever the integral (it is <= 1), and for good.
     if runs >= 50 {

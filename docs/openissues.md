@@ -10,6 +10,8 @@ The provenance in brackets names the review or session that found the
 issue (the review documents themselves are no longer in the tree; see the
 git history of `docs/`).
 
+Failure cases that we know and accept are in the last section.
+
 ## Control scripts
 
 ### External temperature reads about 40 °C
@@ -27,14 +29,14 @@ would switch the heater off while pumping; our thermostat has no such term
 
 ### Exports of a switched-off script keep their last value
 Only exports declared `persist: false` are reset at deactivation
-(`crates/chibio-control/src/runtime/host.rs:1112-1121`); `persist`
-defaults to true (`runtime/engine.rs:694`). So e.g. `od.value` keeps its last value after the script was
+(`crates/chibio-control/src/runtime/host.rs:1095-1104`); `persist`
+defaults to true (`runtime/engine.rs:716`). So e.g. `od.value` keeps its last value after the script was
 switched off. Such exports are often `record: true`, so every later sample row repeats the stale
 value. (UI backend spec review, minor 4, 2026-12-09.)
 
 ### Script warnings do not reach the UI
 `log_warn` / `log_error` write a `script_log` record only
-(`crates/chibio-control/src/runtime/engine.rs:453-466`); alerts are raised
+(`crates/chibio-control/src/runtime/engine.rs:425-438`); alerts are raised
 only for `script_error`
 (`crates/chibio-control/src/coordinator/sink.rs:578-593`), and the UI has
 no log view. The thermostat's "flying blind" and the OD script's failed
@@ -44,8 +46,8 @@ measurements therefore show nowhere in the UI. (Documentation clean-up, 2026-12-
 
 ### Script-liveness check has no confirmation step (process freeze restarts the process)
 The monitor treats as wedged (the process saves and restarts, `controlscripts.md` section 7) a script whose thread is `Busy` for 30 s or 30 s late for
-a timer (`STALL`, `crates/chibio-control/src/runtime/host.rs:153,
-1576-1603`) the moment the limit has passed. After the whole reactor
+a timer (`Limits::stall`, `crates/chibio-control/src/runtime/mod.rs:90`;
+`monitor_thread`, `runtime/host.rs:1579-1636`) the moment the limit has passed. After the whole reactor
 process was frozen for more than 30 s (SIGSTOP, swap storm) the monitor may
 run before the script threads and see every script with a timer due in
 the gap as wedged: an avoidable restart of the process, although the HAL had
@@ -54,25 +56,24 @@ stall limit has passed, wait 1-2 s and call a script wedged only if its
 phase is unchanged (a progress check, not a second timeout).
 (Timing review T26/K9, recommendation 8, 2026-12-09.)
 
-### A re-apply of the outputs doses rate-driven pumps again
-On every re-apply the adapter clears its pump state
-(`crates/chibio-control/src/adapters/mod.rs:787-790`), so `apply_pumps`
-issues a fresh `run_pump` at once instead of keeping each pump's `next_due`
-(`mod.rs:1090-1118`): one extra dose per re-apply for a pump driven through
-`rate`/`period`. Re-applies happen after a HAL restart, a power cycle and a
-boot-epoch change. Stale lower epoch reports are now ignored
-(`note_epoch`, `mod.rs:496-511`), but a lease grant that still carries the
-old epoch and is processed after another thread reported the new one counts
-as a restart (two more re-applies; narrow window), and after a HAL restart
-the adapter's re-acquire grant and the coordinator's `force_reapply` can
-each trigger one. Suggested: keep `next_due` across a re-apply and key the
-epoch on the HAL's `started_at`.
-(Concurrency review C8 and its fix review, 2026-12-09.)
+### One re-initialisation can cause several re-applies of the outputs
+Re-applies happen after a HAL restart, a power cycle and a boot-epoch
+change. Stale lower epoch reports are ignored (`note_epoch`,
+`crates/chibio-control/src/adapters/mod.rs:494-524`), but a lease grant
+that still carries the old epoch and is processed after another thread
+reported the new one counts as a restart (two more re-applies; narrow
+window), and after a HAL restart the adapter's re-acquire grant and the
+coordinator's `force_reapply` can each trigger one. Each re-apply sends
+every desired output again and restarts the run of a pump that is on
+(`hw.pumpN.dir`); nothing is dosed. Suggested: key the epoch on the HAL's
+`started_at`.
+(Concurrency review C8 and its fix review, 2026-12-09; re-checked
+2026-12-11.)
 
 ### A deactivation can lose the race against a handler that is finishing
 `run_handler` checks the stop flag and then applies the run's writes
-(`crates/chibio-control/src/runtime/host.rs:1403-1412`). If the whole
-`deactivate_slot`, including `reset_memory` (`host.rs:1081-1121`), runs
+(`crates/chibio-control/src/runtime/host.rs:1431-1459`). If the whole
+`deactivate_slot`, including `reset_memory` (`host.rs:1061-1104`), runs
 between the check and `write_many`, export-only writes land after the
 reset: a `persist: false` export (e.g. `od.status =
 "measuring"`) stays set on an inactive script. Runs that also write a raw
@@ -84,17 +85,17 @@ takes, or reset after the script thread has ended.
 ### Raw values of a manual session are checkpointed and restored unowned
 Raw variables are `persist: true`, so `Store::persisted_values`
 (`crates/chibio-control/src/store/mod.rs:791-798`), used by the periodic
-snapshot and at shutdown (`coordinator/mod.rs:1580`), includes e.g.
+snapshot and at shutdown (`coordinator/mod.rs:1620`), includes e.g.
 `hw.pump1.dir = 1` set by a manual session. After a resume
-`store.restore` (`runtime/host.rs:503`) writes that value back with no
+`store.restore` (`runtime/host.rs:505`) writes that value back with no
 owner. Not unsafe: the adapters drive owned resources only, and the next
 claim resets the value. But the UI shows an output as on that is off.
 (UI backend review, minor 8, 2026-12-10; re-checked 2026-12-10.)
 
 ### A checkpoint is not atomic with a commit that emits events
 A handler's commit that emits locks every script's timers
-(`crates/chibio-control/src/runtime/host.rs:1424-1451`); `snapshot` locks
-one script at a time (`host.rs:956-984`). A checkpoint taken across such a
+(`crates/chibio-control/src/runtime/host.rs:1460-1505`); `snapshot` locks
+one script at a time (`host.rs:942-967`). A checkpoint taken across such a
 commit can hold the emitter's new state without the event queued for a
 subscriber that was read before (lost on resume), or the reverse. The
 store's values are read before the states, so variables and `state` can be
@@ -105,7 +106,7 @@ that checkpoint. Fix: take all timers locks in `snapshot`, as
 
 ### An interrupted handler run consumes its one-shot or event
 `Timers::fire` removes a one-shot or a queued event when the handler
-starts (`crates/chibio-control/src/runtime/timers.rs:113-137`). A run that
+starts (`crates/chibio-control/src/runtime/timers.rs:185-215`). A run that
 is interrupted by shutdown has no effects, and the final checkpoint then
 holds neither the timer nor the effects; the same holds for a periodic
 checkpoint taken while the handler runs, if the process dies before the
@@ -123,7 +124,7 @@ Three small gaps in the completion path, all bounded by a few seconds:
   tags. Only timing (the first poll returns before the first action is
   registered) prevents a false `done`. Fix: start at a random 64-bit value.
 * After a HAL restart every pending action is ended as `hal_restart`
-  (`runtime/host.rs:1332-1339`), including one issued on the new HAL
+  (`runtime/host.rs:1365-1372`), including one issued on the new HAL
   instance before the poller noticed; its real completion is then ignored.
 * `wait_events` with `after_seq` above the HAL's last seq (the case right
   after a HAL restart) blocks for the full `max_wait`
@@ -142,9 +143,9 @@ device faulted is reported as `completed`, not `fault`.
 `Coordinator::status()` no longer holds the status lock across other locks,
 but it calls `host.status()` first (`crates/chibio-control/src/coordinator/
 control.rs:46`), which takes `ScriptHost.inner`
-(`runtime/host.rs:897-898`). `start` holds that lock across the Rhai
+(`runtime/host.rs:887-888`). `start` holds that lock across the Rhai
 compilation and `activate` across the activation check
-(`host.rs:358-360, 673-697`), so `status()` (and the UI) stalls for that
+(`host.rs:362-375, 674-703`), so `status()` (and the UI) stalls for that
 long. Liveness is decided by `ping`, so nothing is killed.
 (Concurrency fix review, C1 row, 2026-12-09.)
 
@@ -194,7 +195,7 @@ that keep failing) `history` and `records` silently miss the older
 unflushed ones; only `variable_updates` reports it (`truncated`). While
 commits fail, `pending` grows until the process runs out of memory. There
 is also no limit on `record()` calls in one handler run
-(`crates/chibio-control/src/runtime/engine.rs:1294`), so a looping script
+(`crates/chibio-control/src/runtime/engine.rs:1315-1335`), so a looping script
 can queue a very large batch before its deadline. (UI backend review,
 minor 2, 2026-12-10; independent review B15, 2026-12-09.)
 
@@ -331,7 +332,7 @@ state. The HAL's only IR glitch rule is the legacy one, a raw value above
 100 °C (`crates/chibio-hal-core/src/interlock.rs:56-63`), so these are
 passed on as good readings by design. `thermostat.thermalized` is now
 judged on an IIR-smoothed temperature (τ = 120 s,
-`scripts/std/thermostat.rhai:47, 129-136`); the control loop itself still
+`scripts/std/thermostat.rhai:46, 143-152`); the control loop itself still
 uses the single reading (duty jitter ≈ 0.04). Open: is it the sensor
 hardware of that reactor, and should the regulation use the smoothed value too (a
 change against legacy).
@@ -394,8 +395,9 @@ mutex across the database write. Found by reading. (Documentation clean-up,
 epoch changes; the charts stay empty. (Post-merge review, 2026-12-10.)
 
 ### Web UI: overview shows defaults as measurements
-`web/app/pages/overview.js:35-49`: exports are never null, so "No
-measurements yet" cannot appear, and the default of the OD (0.000) shows before the first measurement. Use
+`web/app/pages/overview.js:44`, `web/app/reactor/dashboard.js` (the metric
+row): exports are never null, so the default of an `overview` variable
+(the OD: 0.000) shows before the first measurement. Use
 `vars[name].updated == null`. (Post-merge review, 2026-12-10.)
 
 ### Web UI: one setting cannot be set anywhere
@@ -441,7 +443,7 @@ during a failed status poll is missed"; fixed by the stream id
 ## chibioctl
 
 ### chibioctl: `--json reactor <dev> vars --prefix` ignores the prefix
-`crates/chibioctl/src/main.rs:935-957`: the JSON output prints the whole
+`crates/chibioctl/src/main.rs:989-1010`: the JSON output prints the whole
 snapshot (`ctx.print(&snap, ..)`); `--prefix` and `--all` are applied only
 in the text branch.
 (Existing entry; re-checked 2026-12-10.)
@@ -482,8 +484,8 @@ its bus stays `Degraded` for 5 s where the real backend uses 60 s
   (`crates/chibio-control/src/coordinator/sink.rs:496`,
   `coordinator/control.rs:170`): a panic in debug builds, a wrap in release.
 * `emit` checks only the number of emits against the limit of 100,
-  `pump_run` / `pulse` check emits + actions
-  (`crates/chibio-control/src/runtime/engine.rs:925, 1016`).
+  `pump_run` / `pulse` check emits + actions, `measure` all three
+  (`crates/chibio-control/src/runtime/engine.rs:1050, 1161, 1303`).
 (Independent review, nits, and events review, minor 7, 2026-12-09;
 re-checked 2026-12-10.)
 
@@ -492,7 +494,18 @@ re-checked 2026-12-10.)
 ### The OD calibration may not settle with its defaults on the device
 While stirring between readings the raw readings varied by ± 4 % on the
 device (noise of ± 3 % between measurements). The `od` script wants 20
-readings, a minute apart and 5 s after the stirrer stopped, that agree within
-0.01 OD. Not tried on the device yet
+readings, a minute apart and 5 s after the stirrer stopped, with an error of
+at most 0.01 OD and a drift of at most 0.0005 OD/min. Not tried on the device yet
 (docs/measurements/device-test-2026-12-10.md problem 2).
 
+## Accepted failure cases
+
+These are known and will not be fixed.
+
+### The chemostat goes on at the last rates when the turbidostat is switched off
+Pumping then continues at those rates, or resumes when only the chemostat is
+switched on again. This can wash out the culture. Only an explicit user
+action switches the turbidostat off and leaves the chemostat on; no failure
+does. The user manual says to set the rates to 0.
+(Script review, reproduced on the simulator; accepted by the user,
+2026-12-11.)

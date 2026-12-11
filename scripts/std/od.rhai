@@ -2,8 +2,9 @@
 //
 // It must be calibrated first: with a known OD in the vial, usually the medium
 // before the inoculation, enter that OD and press Calibrate. Once the temperature
-// is right, it collects raw readings until they have settled. Switching the script
-// off cancels a calibration; the last one then stays.
+// is right, it collects raw readings until they have settled; while it is not, it
+// waits, and keeps those it has. Switching the script off cancels a calibration;
+// the last one then stays.
 
 describe(#{ title: "OD", standard: true,
             description: "Measures the OD whenever the culture has settled. Calibrate it first." });
@@ -12,20 +13,27 @@ export("true_od",   #{ direction: "input", default: 0.0, min: 0.0, max: 10.0, un
                        description: "used by the calibration only" });
 export("calibrate",  #{ type: "event", label: "Calibrate", group: "Calibration",
                         description: "takes 20 minutes or more; set the true OD first" });
-export("tolerance", #{ direction: "input", default: 0.01, min: 0.0001, max: 1.0, unit: "OD", label: "Settling tolerance", group: "Calibration", precision: 4, advanced: true });
-export("window",    #{ direction: "input", default: 20, min: 3, max: 200, label: "Readings that must agree", group: "Calibration", advanced: true });
+export("max_error", #{ direction: "input", default: 0.01, min: 0.0001, max: 1.0, unit: "OD", label: "Maximal error", group: "Calibration", precision: 4, advanced: true,
+                       description: "the standard error of the mean of the readings must not exceed this" });
+export("max_drift", #{ direction: "input", default: 0.0005, min: 0.00001, max: 1.0, unit: "OD/min", label: "Maximal drift/min", group: "Calibration", precision: 5, advanced: true,
+                       description: "the readings must not drift faster than this, up or down" });
+export("window",    #{ direction: "input", default: 20, min: 3, max: 200, label: "Readings taken for calibration", group: "Calibration", advanced: true });
 export("value",      #{ default: 0.0, unit: "OD", record: true, label: "OD", group: "OD", plot: "OD", overview: true, precision: 3 });
 export("calibrated", #{ default: false, label: "Calibrated", group: "Calibration" });
 export("zero",       #{ default: 0.0, label: "Zero (raw reading at OD 0)", group: "Calibration", precision: 0 });
 export("status",     #{ default: "", persist: false, label: "OD status", group: "OD", overview: true });
 export("readings",   #{ default: 0, persist: false, label: "Readings", group: "Calibration" });
 export("error",      #{ default: 0.0, persist: false, unit: "OD", label: "Error", group: "Calibration", precision: 4 });
-export("drift",      #{ default: 0.0, persist: false, unit: "OD", label: "Drift", group: "Calibration", precision: 4 });
+export("drift",      #{ default: 0.0, persist: false, unit: "OD/min", label: "Drift/min", group: "Calibration", precision: 5 });
+export("drifting",   #{ default: false, persist: false, label: "Drifting", group: "Calibration",
+                        description: "the drift differs significantly from zero (p < 0.01)" });
 
 // The OD curve: OD = CAL_B r + CAL_A r^2, r = log10(zero / raw).
 const CAL_A = 0.226;                    // legacy LASERa
 const CAL_B = 1.833;                    // legacy LASERb
+const DRIFT_P = 0.01;                   // significance level for `drifting`
 const ZERO_MAX = 100000.0;              // as in legacy
+const PI = 3.141592653589793;
 const LN10 = 2.302585092994046;
 
 on(event("od.calibrate"), "handle_calibrate");
@@ -37,15 +45,12 @@ state.times = [];
 
 fn handle_calibrate(info) {
     state.calibrating = true;
-    od.calibrated = false;
-    restart();
-    od.status = "calibration: starting";
-}
-
-fn restart() {
     state.raws = [];
     state.times = [];
+    od.calibrated = false;
     od.readings = 0;
+    od.drifting = false;
+    od.status = "calibration: starting";
 }
 
 fn handle_settled(info) {
@@ -56,7 +61,6 @@ fn handle_settled(info) {
             return;
         }
     } else if !thermostat.thermalized {
-        restart();
         od.status = "calibration: waiting for the temperature (is the thermostat on?)";
         return;
     }
@@ -95,16 +99,17 @@ fn calibrate(readings) {
         return;
     }
 
-    // The error of the mean, and the drift over the window, as ODs.
+    // The error of the mean, and the drift, as ODs.
     let zero = zero_of(raw, od.true_od);
     let values = [];
     for x in state.raws { values.push(od_of([x], zero)); }
     let fit = fit_line(state.times, values);
     od.error = fit.error;
     od.drift = fit.drift;
-    if fit.error > od.tolerance {
+    od.drifting = fit.p < DRIFT_P;
+    if fit.error > od.max_error {
         od.status = "calibration: the readings are too noisy";
-    } else if fit.drift.abs() > od.tolerance {
+    } else if od.drifting || fit.drift.abs() > od.max_drift {
         od.status = "calibration: the readings are still drifting";
     } else if zero > ZERO_MAX {
         od.status = "calibration: too much light; check the medium and its OD";
@@ -141,8 +146,8 @@ fn mean(xs) {
     sum / xs.len()
 }
 
-// The standard error of the mean of `xs`, and their drift over the times `ts`:
-// the slope of the fitted line times the time span.
+// The standard error of the mean of `xs`, their drift per minute over the times
+// `ts` (the slope of the fitted line), and the drift's p-value.
 fn fit_line(ts, xs) {
     let n = xs.len();
     let x0 = mean(xs);
@@ -157,5 +162,23 @@ fn fit_line(ts, xs) {
         stt += t * t;
         stx += t * x;
     }
-    #{ error: (sxx / (n - 1) / n).sqrt(), drift: stx / stt * (ts[n - 1] - ts[0]) }
+    let r = 0.0;
+    if sxx > 0.0 { r = stx / (stt * sxx).sqrt(); }
+    #{ error: (sxx / (n - 1) / n).sqrt(), drift: 60.0 * stx / stt, p: p_value(r, n - 2) }
+}
+
+// The two-sided p-value of the correlation `r` with `df` degrees of freedom: that of
+// Student's t test of the slope, by the finite series for an integer `df`.
+fn p_value(r, df) {
+    let s = min(r.abs(), 1.0);
+    let c = (1.0 - s * s).sqrt();
+    let j = df % 2;
+    let term = if j == 0 { 1.0 } else { c };
+    let sum = 0.0;
+    while j <= df - 2 {
+        sum += term;
+        j += 2;
+        term *= c * c * (j - 1) / j;
+    }
+    if df % 2 == 0 { 1.0 - s * sum } else { 1.0 - (s.asin() + s * sum) * 2.0 / PI }
 }

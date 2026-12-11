@@ -988,29 +988,29 @@ fn build_timers(
         None => {
             for (ev, h) in &c.decl.events {
                 match ev {
-                    EventSpec::Every(p) => t.add(h, Some(*p), now),
+                    EventSpec::Every { period, clear_events } => t.add_every(h, *period, now, *clear_events),
                     EventSpec::After(d) => t.add(h, None, now + d),
                     EventSpec::Event(_) | EventSpec::Activate => {}
                 }
             }
         }
         Some(saved) => {
-            let every: Vec<(&String, f64)> = c
+            let every: Vec<(&String, f64, bool)> = c
                 .decl
                 .events
                 .iter()
                 .filter_map(|(e, h)| match e {
-                    EventSpec::Every(p) => Some((h, *p)),
+                    EventSpec::Every { period, clear_events } => Some((h, *period, *clear_events)),
                     _ => None,
                 })
                 .collect();
-            for (h, p) in &every {
+            for (h, p, clear) in &every {
                 match saved
                     .iter()
                     .find(|s| &&s.handler == h && s.period_s.is_some())
                 {
-                    Some(s) => t.add(h, Some(*p), s.next_due_exp_s),
-                    None => t.add(h, Some(*p), now),
+                    Some(s) => t.add_every(h, *p, s.next_due_exp_s, *clear),
+                    None => t.add_every(h, *p, now, *clear),
                 }
             }
             for s in saved {
@@ -1151,13 +1151,24 @@ fn script_thread(
         if slot.ctx.stopped() || !slot.is_active() {
             break;
         }
+        let mut cleared = false;
         let next = {
             let mut t = lock(&slot.timers);
             let now = env.timeline.exp_now();
             let check = t.next_check();
+            let clearing = t.due_clearing(now).is_some();
             match t.earliest() {
                 _ if env.paused.load(Ordering::SeqCst) => Next::Wait(None),
                 _ if check.is_some_and(|c| c <= now + EPS) => Next::Check,
+                // `clear_events` (docs/controlscripts.md, "Starting afresh"): what is
+                // older is dropped, not run.
+                _ if clearing => {
+                    t.drop_events();
+                    let i = t.due_clearing(now).unwrap_or(0);
+                    let due = t.timers[i].next_due;
+                    cleared = true;
+                    Next::Run(t.fire(i, now.max(due)))
+                }
                 Some((i, due)) if due <= now + EPS => Next::Run(t.fire(i, now.max(due))),
                 // Converted here, under the `timers` lock: a time shift
                 // (which holds it) cannot fall between the due time and the
@@ -1169,6 +1180,12 @@ fn script_thread(
                 None => Next::Wait(check.map(|c| env.timeline.mono_of(c))),
             }
         };
+        if let (true, Some(hw)) = (cleared, &env.hardware) {
+            // Timed actions go on, but their ends are not reported.
+            for p in lock(&hw.actions).pending.values_mut().filter(|p| p.script == slot.info.name) {
+                p.done = None;
+            }
+        }
         match next {
             Next::Run(f) => {
                 // A panic outside the native functions (those are caught
@@ -1413,8 +1430,11 @@ fn run_handler(
     ctx.begin_run(&f.handler, f.now);
     {
         let mut may: std::collections::BTreeSet<String> = lock(&slot.timers).holds.keys().cloned().collect();
+        let held = lock(&slot.timers).emitted.keys().cloned().collect();
         may.extend(f.event.iter().filter(|e| conditions::is_condition(all, e)).cloned());
-        lock(&ctx.run).holdable = may;
+        let mut r = lock(&ctx.run);
+        r.holdable = may;
+        r.held = held;
     }
     slot.set_phase(Phase::Busy(start), monitor);
     let res = c.call(&f.handler, args_of(ctx, &f));

@@ -197,7 +197,7 @@ bus is dead while the power is cut, ours behaves like V1.2
 
 | Crate | Contents |
 |---|---|
-| `chibio-api` | The contracts: `hal.rs` (traits `Controller`, `Reactor`, `HalAdmin`, DTOs, `HalError`, `HalConfig`), `safety.rs` (`SafetyConfig`, hard limits, legacy constants), `backend.rs` (`Backend`, `SlotBackend`, `BackendError`), `ids.rs` (`DeviceId`, `Slot`, `Output`, `PumpId`, `Resource`, `Band`) |
+| `chibio-api` | The contracts: `hal.rs` (traits `Controller`, `Reactor`, `HalAdmin`, DTOs, `HalError`, `HalConfig`), `safety.rs` (`SafetyConfig`, hard limits, legacy constants), `backend.rs` (`Backend`, `SlotBackend`, `BackendError`), `ids.rs` (`DeviceId`, `Slot`, `Output`, `PumpId`, `Resource`, `Band`), `fault.rs` (`FaultSpec`, `SimSnapshot`: the simulator's fault and ground-truth calls) |
 | `chibio-hal-core` | The one implementation of everything above the chips, generic over a backend: `HalCore<B: Backend>`. Routing, scans, executors, leases, TTLs, envelope, interlock, fault state machine, watchdog policy |
 | `chibio-hal` | The real backend (Linux I2C and GPIO, multiplexed bus, chip drivers), `FakeBus` for host tests, the server (`HalCore` behind the RPC socket) and the binaries `chibio-hal`, `chibio-hal-client`, `chibio-hal-diag` |
 | `chibio-sim` | The simulator backend: physics on a clock and fault injection |
@@ -389,7 +389,7 @@ must be re-applied (section 7.4).
 | `pulse(lease, output, level, duration, tag)` | Timed action: sets an LED, UV or laser output to `level` and back to 0 after `duration` (section 2.7) | `LeaseExpired`, `NotLeased`, `InvalidArgument`, `Bus` |
 | `stop_pumps(lease)` | Stops every pump covered by the lease at once | `LeaseExpired`, `Bus` |
 | `wait_events(after_seq, max_wait)` | Long poll for completions of tagged timed actions (section 2.8). Works for any known device | `InvalidArgument` (`max_wait` > 30 s) |
-| `read_temperatures()` | Reads the three thermometers (about 10 ms); `external` is the control board's, the same for every reactor (section 1.2). Fails only if all three fail. A good IR read also feeds the interlock | `Bus` |
+| `read_temperatures()` | Reads the three thermometers (about 10 ms); `external` is the control board's, the same for every reactor (section 1.2). A thermometer that fails reads as absent; the call fails with `Bus` only if all three fail. If the internal one fails while the IR one answers, the device is faulted (`internal_thermometer`, 7.2). A good IR read also feeds the interlock | `Bus`, `Faulted` |
 | `measure_spectrum(request)` | Atomic spectrometer measurement with optional illumination (section 6) | `InvalidArgument`, `Bus` |
 
 `set_outputs` details:
@@ -1635,7 +1635,7 @@ operation the supervisor starts it.
 ### 11.2 `chibioctl hal` and `chibioctl sim`
 
 Diagnostics straight to the HAL socket. A device is given as a slot name
-(`M0`), a device ID or a readable name.
+(`M0`) or a device ID (the HAL knows no readable names).
 
 | Command | HAL operation |
 |---|---|
@@ -1655,7 +1655,8 @@ Diagnostics straight to the HAL socket. A device is given as a slot name
 | `chibioctl fault list` | `fault_list` |
 
 The `fault` and `sim` commands work only against the simulator; the real
-HAL refuses them (`InvalidArgument`, shown as "refused by the HAL"). Target:
+HAL refuses them (`InvalidArgument`; `fault` and `sim snapshot` show it as
+"refused by the HAL"). Target:
 `bus`, a slot (`M0`) or `device:<ID>`. Kinds: `fail [nack|bus|timeout]
 [op]`, `jam`, `slow <delay>`, `hang [timeout]`, `applied-but-failed [op]`,
 `bus-unusable`, `sensor <internal|external|ir> stuck|fixed V|garbage MIN

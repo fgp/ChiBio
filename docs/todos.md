@@ -69,8 +69,7 @@ programs C1 to C6, and fluorescence with settings. `legacy_control` has all but 
 
 ### Chemostat: a limit for `pump2_rate`
 With a rate near 1 pump 2 would still run at the next minute's measurement;
-nothing refuses that (`scripts/std/chemostat.rhai`). Nor is there a check that
-the waste pump keeps up with the medium pump. (2026-12-11.)
+nothing refuses that (`scripts/std/chemostat.rhai`). (2026-12-11.)
 
 ### No cancelling of one-shots
 `scripts/std/legacy_control.rhai` recognises a superseded chain by a number
@@ -138,7 +137,7 @@ From the feature list of the UI redesign, checked against `web/app/`:
   Controllers panel shows state and the last error message only,
   `web/app/reactor/controllers.js:149-150`); script source view and the
   committed `persist`/`state` maps;
-* "takes effect at the end of the next cycle" hints for options (needs
+* "takes effect at the end of the next cycle" hints for inputs (needs
   metadata from the scripts);
 * browser notifications; a dark theme; a layout for tablets
   (`web/app/style.css` has no media queries).

@@ -50,10 +50,18 @@ computer, no hardware needed:
 cargo build --bins
 target/debug/chibio-supervisor --backend sim --sim-reactors M0,M2 \
     --socket-dir /tmp/chibio --data-dir /tmp/chibio-data --script-dir scripts
+# in a second terminal:
 export CHIBIO_SOCKET_DIR=/tmp/chibio
 target/debug/chibioctl experiment create "my first experiment"
 target/debug/chibioctl reactor M0 join --std
+target/debug/chibio-web          # the web interface: http://localhost:5000
 ```
+
+An experiment can only be created when the clock is known to be right. Where
+systemd does not report the clock as NTP-synchronised (macOS, containers),
+`experiment create` answers "the clock is unconfirmed": add
+`--ntp-flag <an existing file>` to the supervisor's command line to make it
+treat the clock as synchronised.
 
 The details, including the web interface and how to run on a real device, are
 in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).

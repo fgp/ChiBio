@@ -749,7 +749,7 @@ script threads, API threads, the adapters and the recorder.
 | `kind` | who may write it, see below |
 | `type`, `min`, `max`, `choices` | enforced on every write |
 | `default` | initial value, and the value a raw variable returns to when its owner changes |
-| `writable` | may be written through the API |
+| `writable` | a user may set it: through the API (inputs, bidirectional variables, events) or in a manual session (raw variables) |
 | `record` | included in the sample written after each handler run |
 | `persist` | saved in checkpoints and restored on resume |
 | `role` | `temperature_setpoint` triggers the set-point cap |
@@ -762,7 +762,7 @@ script threads, API threads, the adapters and the recorder.
 | `raw_config` | `hw.led_v.scale` | the owner of the resource namespace |
 | `sensor` | `hw.temp.ir`, `hw.temp.internal`, `hw.temp.external` | the runtime |
 | `info` | `hw.id`, `hw.slot`, `hw.boot_epoch` | the runtime |
-| `input` | `turbidostat.target` | the API only; read-only for scripts |
+| `input` | `turbidostat.volume` | the API only; read-only for scripts |
 | `output` | `od.value` | the declaring script |
 | `bidirectional` | `thermostat.target` | the API and every script |
 | `event` | `od.calibrate` | the API: writing `true` publishes the event, nothing is stored |
@@ -1236,7 +1236,7 @@ CONFLICT (dev) DO UPDATE`).
 | Part of `CheckpointData` | Content |
 |---|---|
 | `run` (`RunCheckpoint`) | `active` (names of the active scripts), `elapsed_s` and `last_commit_wall` (experiment time and wall time, taken at the same instant), `segment`, `segment_tentative`, `unresolved_segments`, `last_flushed_seq` (equal to `last_record_seq`), `timers` per script (due times in experiment time, including queued named events), `last_runs` per script and handler |
-| `vars` (`VarsFile`) | every `persist`-flagged variable: desired raw outputs, calibration, the scripts' variables |
+| `vars` (`VarsFile`) | every `persist`-flagged variable: desired raw outputs and their configuration, the scripts' variables |
 | `script_state` | the committed `state` map of each script |
 
 Each part carries `"schema": 1` and is checked when decoded. The checkpoint
@@ -1419,7 +1419,7 @@ supervisor, on a copy of the data for example.
    no-op.
 2. If the device has a run configuration, the process loads the stored
    scripts, the checkpoint (7.5), the segments and the tail, attaches the
-   writer and restores calibration and raw configuration values. Without a
+   writer and restores the raw configuration values (`hw.led_v.scale`). Without a
    run configuration the device has not joined and stays idle.
 3. It waits in `WaitingForReactor {resume_pending}` until the HAL reports
    the device ready. It never waits for the clock.
@@ -1854,7 +1854,6 @@ import map in `index.html`.
 | `app/pages/reactor.js` | one reactor, with the tabs below |
 | `app/reactor/dashboard.js`, `chart.js` | charts of recorded variables |
 | `app/reactor/controllers.js` | the attached scripts: switch on and off, their exports as generated controls |
-| `app/reactor/calibration.js` | the OD calibration workflow |
 | `app/reactor/manual.js` | manual outputs and measurements |
 | `app/reactor/setup.js` | choosing scripts from the library and joining the experiment |
 | `app/pages/experiments.js` | create, end, notes, export, past experiments |
@@ -2104,7 +2103,7 @@ configuration are the defaults unless noted.
 | `manual_session_ttl` | 10 s | `CoordinatorConfig` | dead-man switch |
 | `max_run` | 10 s | `runtime/mod.rs` `Limits` | |
 | `stall` | 30 s | same | script thread without progress: wedged, the process restarts |
-| `POLL_WAIT` | 2 s | same | `max_wait` of the completion poller |
+| `POLL_WAIT` | 2 s | `runtime/host.rs` | `max_wait` of the completion poller |
 | `flush_interval_s` | 60 s | `storage/mod.rs` `StorageConfig` | commit of records and checkpoint |
 | `wal_checkpoint_interval_s` | 900 s | same, and `--wal-checkpoint-interval` | durability tick |
 | `SHUTDOWN_LIFE_WAIT` / `SHUTDOWN_BOUND` / `RELEASE_BOUND` | 10 / 25 / 5 s | `coordinator/mod.rs`, `chibio-control/src/main.rs` | bounded shutdown of a reactor process |

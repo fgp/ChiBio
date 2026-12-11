@@ -231,11 +231,76 @@ fn misuse_is_refused() {
         (r#"emit("plain")"#, "only possible in a handler"), // in `p`
         (r#"condition("y")"#, "top level"),
         (r#"pump_run("pump1", 1.0, #{ done: "x" })"#, "is a condition"),
+        (r#"is_held("y")"#, "no such condition"),
         (r#"emit("x"); emit("x")"#, "has not been released"),
     ] {
         let h = run(&[("t", &owner.replace("CALL", call))]);
         h.adv(2.0);
         let e = h.errors("t");
         assert!(e.first().is_some_and(|m| m.contains(want)), "{call}: {e:?}");
+    }
+}
+
+/// `clear_events`: a tick that is due drops the script's older one-shots, events and
+/// measurements; `is_held` tells it that a condition is not released yet.
+#[test]
+fn a_clearing_tick_drops_what_is_older() {
+    const O: &str = r#"
+        condition("go");
+        on(every(60.0), "tick", #{ clear_events: true });
+        on(every(45.0), "other");
+        on(released("go"), "done");
+        state.log = []; state.old = 0; state.other = 0;
+        fn tick(info)     { if is_held("go") { return; } on(after(5.0), "settled"); on(after(70.0), "old"); emit_after(20.0, "plain"); }
+        fn settled(info)  { emit("go"); }
+        fn done(info)     { state.log.push(now()); }
+        fn old(info)      { state.old += 1; }
+        fn other(info)    { state.other += 1; }"#;
+    let a = r#"on(event("o.go"), "fire"); on(event("o.plain"), "plain"); state.n = 0; state.plain = 0;
+               fn fire(info) { state.n += 1; if state.n == 1 { hold("o.go", 70.0); } }
+               fn plain(info) { state.plain += 1; }"#;
+    // The first hold lasts until after the next tick, which is skipped.
+    let h = run(&[("a", a), ("o", O)]);
+    h.adv(130.0);
+    assert_eq!(log(&h), [75.0, 125.0]);
+    assert_eq!(h.state("o")["old"], 0);
+    // A pause in which the one-shot, then the tick, become due.
+    let before = h.state("a")["n"].clone();
+    h.adv(52.0); // 182: ticked at 180
+    h.host.pause();
+    h.adv(120.0);
+    h.host.resume();
+    h.settle(); // 302
+    assert_eq!((h.state("a")["n"].clone(), log(&h).len()), (before, 2));
+    h.adv(10.0);
+    assert_eq!(log(&h)[2..], [307.0]);
+    // The tick is not due yet: the one-shot runs late.
+    h.adv(50.0); // 362: ticked at 360
+    h.host.pause();
+    h.adv(20.0);
+    h.host.resume();
+    h.settle();
+    assert_eq!(log(&h)[3..], [382.0]);
+    // The other timer, and events for other scripts, are not affected.
+    assert!(h.state("o")["other"].as_i64().unwrap() >= 6);
+    assert!(h.state("a")["plain"].as_i64().unwrap() >= 4);
+    assert!(h.errors("o").is_empty() && h.errors("a").is_empty(), "{:?}", h.errors("o"));
+    // After a restart the timer still clears.
+    let snap = h.host.snapshot();
+    drop(h);
+    let h = harness();
+    h.load(&[("a", a), ("o", O)]).unwrap();
+    h.host.start(StartOptions { t_exp: 600.0, restore: Some(snap), clock_unconfirmed: false }).unwrap();
+    h.adv(2.0);
+    assert_eq!(h.state("o")["old"], 0);
+    h.adv(5.0);
+    assert_eq!(log(&h)[4..], [605.0]);
+}
+
+#[test]
+fn the_options_of_every_are_checked() {
+    for (o, why) in [("#{ clear: true }", "unknown option"), ("#{ clear_events: 1 }", "must be a bool"), ("1", "must be a map")] {
+        let e = harness().load(&[("t", &format!("on(every(60.0), \"h\", {o}); fn h(info) {{}}"))]).unwrap_err();
+        assert!(e.to_string().contains(why), "{e}");
     }
 }

@@ -354,7 +354,8 @@ fn set(r: &ReactorClient, name: &str, v: Value) {
 /// (the stub thermostat is always thermalized).
 fn calibrate(r: &ReactorClient) {
     set(r, "od.window", Value::Int(3));
-    set(r, "od.tolerance", Value::Float(0.2));
+    set(r, "od.max_error", Value::Float(0.2));
+    set(r, "od.max_drift", Value::Float(0.1));
     r.activate_script("chemostat").unwrap();
     r.activate_script("od").unwrap();
     set(r, "od.calibrate", Value::Bool(true));

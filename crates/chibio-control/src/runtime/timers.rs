@@ -25,6 +25,9 @@ pub(crate) struct Timer {
     /// `Some` for `every`, `None` for an `after` one-shot.
     pub period: Option<f64>,
     pub next_due: f64,
+    /// An `every` timer whose runs first drop the script's older events
+    /// (docs/controlscripts.md, "Starting afresh").
+    pub clear_events: bool,
     /// Tie-breaker: declaration order, then scheduling order.
     pub seq: u64,
     /// A delivered named event (its full name); `None` for a timer.
@@ -85,6 +88,26 @@ pub(crate) struct Timers {
 impl Timers {
     pub fn add(&mut self, handler: &str, period: Option<f64>, due: f64) {
         self.push(handler, period, due, None, None, Vec::new());
+    }
+
+    /// An `every` timer.
+    pub fn add_every(&mut self, handler: &str, period: f64, due: f64, clear_events: bool) {
+        self.add(handler, Some(period), due);
+        if let Some(t) = self.timers.last_mut() {
+            t.clear_events = clear_events;
+        }
+    }
+
+    /// The timer with `clear_events` that is due at `now`.
+    pub fn due_clearing(&self, now: f64) -> Option<usize> {
+        self.timers.iter().position(|t| t.clear_events && t.next_due <= now + EPS)
+    }
+
+    /// Drops everything but the `every` timers: one-shots, events, and the results of
+    /// measurements, also of those in flight.
+    pub fn drop_events(&mut self) {
+        self.timers.retain(|t| t.period.is_some());
+        self.cancel_measurements();
     }
 
     /// An `after` one-shot that carries arguments.
@@ -158,6 +181,7 @@ impl Timers {
             handler: handler.to_string(),
             period,
             next_due: due,
+            clear_events: false,
             seq: self.next_seq,
             event,
             args,

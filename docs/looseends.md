@@ -20,8 +20,8 @@ in docs/controlscripts.md, "The standard scripts".
 * Legacy CSV (app.py:1814-1855): the set-points of all LEDs, the laser and
   UV, `zigzag_target`, `media_vol`, `od_zero_setpoint`.
 * Ours: `led_*.level`, `hw.laser.level` and `hw.uv.level` have `record: false`
-  (`crates/chibio-control/src/adapters/vars.rs:114-143`); the volume and the
-  OD zero are options/exports without `record`.
+  (`crates/chibio-control/src/adapters/vars.rs:114-143`); the zigzag target,
+  the volume and the OD zero are exports without `record`.
 * Effect: an analysis that needs the light levels over
   time cannot get them from the samples.
 
@@ -56,13 +56,13 @@ D ≈ 189 × p1 per hour. Pump 2 runs once per cycle for
 | turbidostat maximum (clamp 0.02) | 0.02 | 1.26 s | 3.8/h | 9.5 s |
 | flush cycle (every fifth) | — | — | — | 15.8 s |
 | `chemostat_p1` = 0.17 | 0.17 | 10.7 s | 32/h | 47.3 s |
-| `chemostat_p1` = 1 (option maximum) | 1 | 63 s | 189/h | 63 s (clamped) |
+| `chemostat_p1` = 1 (its maximum) | 1 | 63 s | 189/h | 63 s (clamped) |
 
 * Typical maximum growth rates are 0.5–2 per hour, and a chemostat above
   the maximum growth rate washes out. Every setting with a long pump-out
   (p1 ≳ 0.1) means D ≳ 20/h at the nominal flow, and still several per
-  hour at a quarter of it: not a useful operating point. The option range
-  [0, 1] is a duty cycle with no physical check.
+  hour at a quarter of it: not a useful operating point. The range
+  [0, 1] of `chemostat_p1` is a duty cycle with no physical check.
 * With realistic settings a whole cycle needs at most settle 5 s +
   measurement ≤ 12 s + pump-out ≤ 16.3 s ≈ 33 s; in turbidostat mode this
   holds for every setting. Measured on the simulator with hardware

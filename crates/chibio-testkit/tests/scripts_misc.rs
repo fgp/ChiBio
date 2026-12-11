@@ -685,9 +685,9 @@ fn in7_two_clients_writing_the_same_variables_last_write_wins_and_each_is_record
             _ => None,
         })
         .collect();
-    // Two more come from the preamble: `thermostat.target` and `od.window`.
-    assert_eq!(recorded.len(), writes.len() + 2, "each write is recorded exactly once");
-    for (i, ((n1, v1), (n2, v2))) in recorded[2..].iter().zip(&writes).enumerate() {
+    // Three more come from the preamble: `thermostat.target`, `od.window` and `od.max_drift`.
+    assert_eq!(recorded.len(), writes.len() + 3, "each write is recorded exactly once");
+    for (i, ((n1, v1), (n2, v2))) in recorded[3..].iter().zip(&writes).enumerate() {
         assert!(n1 == n2 && (v1 - v2).abs() < 1e-9, "write {i}: recorded {n1}={v1}, written {n2}={v2}");
     }
     // Last write wins.

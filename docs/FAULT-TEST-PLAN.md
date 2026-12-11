@@ -33,13 +33,14 @@ watchdog behave as the simulator assumes.
 
 ## 2. Corner cases per std script (T1 unless noted)
 
-Observation in every case: exports and options (`H::get` / `ReactorClient`
+Observation in every case: the exported variables (`H::get` / `ReactorClient`
 vars), records and events (`MemoryRecorder` / `records`), script status
 (`status`, `script_error`), and the simulator's ground truth
 (`SimBackend::snapshot`, `output_level`, `pump_drive`, `op_count`). "Legacy"
 = `app.py` on `legacy` (line numbers of `git show legacy:app.py`).
-`[new]` = not covered by an existing test; the others exist and are only
-listed for completeness of the matrix.
+`[new]` = a case this plan adds; the others had tests before and are only
+listed for completeness of the matrix. The tests of the rows are in
+`crates/chibio-testkit/tests/scripts_thermo_cal.rs` (TH) and `scripts_misc.rs` (IN).
 
 ### 2.1 thermostat (legacy `Thermostat`, L839–915)
 
@@ -52,28 +53,29 @@ listed for completeness of the matrix.
 | TH6 | **every** sensor fails, or the HAL answers `Unavailable` / `Timeout` / `Faulted` to the temperature measurement [new] | a blind run, as TH3: the duty decays, regulation resumes as soon as the reads return (test `th6_an_outage_of_the_whole_call_is_a_blind_run`) | `hw.heater.duty`; log records |
 | TH7 | deactivate while heating; activate while hot (IR > target); deactivate/activate faster than one period [new] | deactivation: HEAT 0 at once (owner released), `hw.heater.duty` 0; re-activation: first run resets the integral only if `last_target` differs by > 2 (it is persisted), so a quick off/on continues with the old integral | sim HEAT level within one safety tick |
 | TH8 | over-temperature trip while the script is healthy (ambient pushed up in the sim; `heater_cutoff_c` 36) [new at script level] | HAL locks the heater; the script's `hw.heater.duty` write fails in the adapter, script stays healthy, `heater_locked` event; after the lock clears (< 34 °C) heating resumes without user action | `heater_locked` record; `ReactorInfo::heater_lock`; duty after clearing |
-| TH9 | reactor restart / kill −9 / clean stop, mid-heating and during a blind phase; resume after 10 s, 10 min, 2 h, with a trusted and an unconfirmed clock [new] | integral and `last_target` restored from the checkpoint; `state.*` (faults, smoothing, hold) reset → `thermalized` false for ≥ 300 s; first run after a long gap regulates on a fresh reading (no jump from stale state); heater off during the downtime (TTL ≤ 30 s) | checkpoint (`chibioctl checkpoint`), `resume` event, HEAT ground truth during the gap |
-| TH10 | manual session takes `heater` while the thermostat is active, then releases / expires [new] | defined by the ownership rules (script owns → manual `set` refused, or take-over ends the script's hold): assert whichever controlscripts.md specifies, and that after release exactly one owner drives HEAT and the script's next run re-applies its duty | `owner` of `heater`, `manual_released`, HEAT level |
-| TH11 | `all-off`, experiment end, device `Faulted`/`Absent` → pause → resume [partly exists] | HEAT 0 at once; after `all-off` the script stays active and re-applies on its next run (or is deactivated: assert the documented behaviour); paused run: no handler runs, deadlines suspended | HEAT level; `device_unavailable` / `device_ready` |
+| TH9 | reactor restart / kill −9 / clean stop, mid-heating and during a blind phase; resume after 10 s, 10 min, 2 h, with a trusted and an unconfirmed clock [new] | integral, `last_target` and `state.*` (faults, smoothing, hold) restored from the checkpoint (controlscripts.md 6), so a blind decay continues and the hold time runs on; `thermalized` (`persist: false`) starts false and is set again by the first run; first run after a long gap regulates on a fresh reading (no jump from stale state); heater off during the downtime (TTL ≤ 30 s) | checkpoint (`chibioctl checkpoint`), `resume` event, HEAT ground truth during the gap |
+| TH10 | manual session takes `heater` while the thermostat is active, then releases / expires [new] | the heater is never manual: a manual `set` of `hw.heater.duty` is refused, while the thermostat is active and while it is off; the HEAT level is unchanged and the session holds nothing (test `th10_the_heater_is_never_manual`) | `manual_set` result, HEAT level |
+| TH11 | `all-off`, experiment end, device `Faulted`/`Absent` → pause → resume [partly exists] | HEAT 0 at once; `all-off` deactivates the script, and nothing re-applies the duty; paused run: no handler runs, deadlines suspended | HEAT level; `device_unavailable` / `device_ready` |
 
 ### 2.2–2.5 (removed)
 
 The rows of `od_calibration`, `cycle`, `light` and the custom programs went
 with these scripts (2026-12-11). The chemostat, the OD calibration and the
-turbidostat are tested in `crates/chibio-control/src/coordinator/tests/nextgen.rs`;
+turbidostat are tested in `crates/chibio-control/src/coordinator/tests/nextgen.rs`,
+the turbidostat with the zigzag in `crates/chibio-testkit/tests/scripts_cycle.rs`;
 where the sections below speak of the cycle, its tests use these three.
 
 ### 2.6 Interactions and run-level cases (all scripts)
 
 | # | Case | Expected |
 |---|---|---|
-| IN1 | full standard set + light + one C-program, 48 h, with random option changes every few minutes within the declared ranges (seeded) | invariants of §6.2 hold; no script is deactivated involuntarily |
+| IN1 | full standard set + a test script that drives an LED and the UV (`lamp`), 48 h, with random changes of the inputs every few minutes within the declared ranges (seeded) | invariants of §6.2 hold; no script is deactivated involuntarily |
 | IN2 | manual session takes / releases / lets expire each output a script owns (stir, pumps, heater, LEDs, UV) in each cycle phase | ownership exactly as controlscripts.md; after the session ends (10 s TTL) the script's value is re-applied; a session never outlives its TTL at the HAL |
-| IN3 | `all-off` in each cycle phase and during a C5 dose | every output and pump 0 within 1 s; scripts stay in a consistent state and the next cycle is normal |
+| IN3 | `all-off` in each cycle phase | every output and pump 0 within 1 s; scripts stay in a consistent state and the next cycle is normal |
 | IN4 | experiment end in each phase; end while a script's last run has failed; end while paused (device absent); new experiment right after | all outputs 0, leases gone, final checkpoint, DB invariants (`full_stack` checks), new run starts uncalibrated |
-| IN5 | script fails repeatedly while owning outputs: each std script with an injected throw (test-only wrapper script that owns the same outputs is enough) | the script stays active and keeps its outputs at the values of its last good run; other scripts continue; `needs` dependants (light, C-programs when cycle fails) go quiet (LI2) |
+| IN5 | script fails repeatedly while owning outputs: each std script with an injected throw (test-only wrapper script that owns the same outputs is enough) | the script stays active and keeps its outputs at the values of its last good run; other scripts continue |
 | IN6 | activate/deactivate storms: 50 toggles of each script at random times (seeded), incl. while a handler runs | no stuck `busy`, no orphan timers, no leaked leases (`HalHealth` lease count returns to baseline) |
-| IN7 | set-variable storms from two clients (web + ctl) on the same writable vars | last write wins, each write recorded once, no script error |
+| IN7 | set-variable storms from two clients (web + ctl) on the same variables | last write wins, each write recorded once, no script error |
 
 ---
 
@@ -118,9 +120,10 @@ syscall injection on the device, per reactor but not per chip: §4.2)
 | S1 | IR glitch > 100 °C ("sometimes returns 1000", L1740) | keep previous value | HAL: failed read (no interlock count); script: blind run (TH3) | Sim `Fixed(1000)`, `Garbage`; — (Raw cannot change data) | 1 |
 | S2 | IR read fails for a while | exit after 10 | TH3/TH6 | Sim `Fail` | 1 |
 | S3 | IR stuck / offset / noisy ±1 °C (M0, openissues) | regulates on it | TH4; **new sim modes `Offset`, `Noise`** | Sim (extended) | 1 |
-| S4 | external thermometer 0 / failing (it reads 40 °C normally: it is on the control board, openissues) | MPC only if > 0 | S5 | AS7341 read fails once (L1068: retry with chip reset) | second failure → fake "unity" values → OD ≈ 14 → full dilution | one retry with power cycle; then `Bus`, **no fake values**; cycle skips regulation (CY4) | Sim spectrum `Fail` (count 1, N, ∞); Raw timed into the measurement | 1 |
-| S6 | AS7341 saturated / stuck / garbage / raw 0 | saturation only printed | CY7–CY9 | Sim spectrum faults (+ new `Scale`) | 2 |
-| S7 | laser/DAC write lost → dark measurement | raw ≈ 0 → OD 0 | CY7 | Sim `fail_next(SetOutput)`; partial-write below | 2 |
+| S4 | external thermometer 0 / failing (it reads 40 °C normally: it is on the control board, openissues) | MPC only if > 0 | no effect: the thermostat does not use it (no feed-forward, `thermostat.rhai`) | Sim | 2 |
+| S5 | AS7341 read fails once (L1068: retry with chip reset) | second failure → fake "unity" values → OD ≈ 14 → full dilution | one retry with power cycle; then `Bus`, **no fake values**; `od` logs an error and sets no `od.value`, so the turbidostat stops pumping for that minute | Sim spectrum `Fail` (count 1, N, ∞); Raw timed into the measurement | 1 |
+| S6 | AS7341 saturated / stuck / garbage / raw 0 | saturation only printed | no check in `od`: the OD follows the raw reading (raw ≤ 0.001 counts as OD 0) | Sim spectrum faults (+ new `Scale`) | 2 |
+| S7 | laser/DAC write lost → dark measurement | raw ≈ 0 → OD 0 | as S6 | Sim `fail_next(SetOutput)`; partial-write below | 2 |
 
 ### 3.4 Actuator writes
 
@@ -194,10 +197,10 @@ what the "hardware" really did. CLI: `chibioctl fault inject|clear|list`,
 **Accelerated time.** T1 only (`VirtualClock`). The binaries run the sim on
 the system clock; a scaled clock across processes would distort exactly the
 deadlines under test (TTLs, leases, RPC timeouts), so T2 stays real-time and
-uses short scenarios (fast calibration: `n_min` 3, `interval_s` 6, as
+uses short scenarios (fast calibration: `od.window` 3, as
 `full_stack.rs`; thermostat stub or target = ambient).
 T2 always passes `--sim-watchdog-powers-reactors`, so a stopped HAL cuts the
-simulated power as on the device (not the default today).
+simulated power as on the device (it is not the binaries' default).
 
 ### 4.2 Real hardware: `strace` syscall fault injection (T3)
 
@@ -306,7 +309,7 @@ What to assert per target is the "Expected" column of §3.5, checked through:
 `HalHealth` (leases, `watchdog.kicks`/`stopped_reason`, `started_at`),
 `ReactorInfo` (`boot_epoch`, state), sim snapshot (outputs really 0 at the
 bound; pump on-time), reactor records (`device_unavailable`,
-`outputs_reapplied`, `resume`, , supervisor health
+`outputs_reapplied`, `resume`), supervisor health
 (pids, respawn counts), and afterwards the DB invariants.
 
 CPU starvation (P6): `SCHED_IDLE` is not needed; N busy-loop processes at
@@ -440,8 +443,7 @@ watches the run: scenario time limits and the end-of-scenario clean-up
 checks are the runner's own, and on any abort the runner and
 `deploy/fault-campaign.sh` stop the stack (the HAL's shutdown is all-off).
 
-**F6 — Pumps.** Runs ≤ 2 s (the cycle's pump rates are forced to produce
-≤ 2 s: `mode off`, or a test script with `pump_run(…, 2.0)`), no pump-board
+**F6 — Pumps.** Runs ≤ 2 s (a test script with `pump_run(…, 2.0)`), no pump-board
 injection (F2). A HAL lock-up while a pump runs is allowed only after HW-0b has
 shown that the pump board also loses power with the reactor (pump-board
 MODE1 back at its power-on default after a 5 s HAL stop, read by
@@ -451,7 +453,7 @@ scenario may be able to add up to more than 30 s of pumping per reactor.
 **F7 — Other actuators.** Stirrer 0.5 with the HAL's spin-up; not more than
 one stirrer start per 10 s (lock-up scenarios re-start it after each power
 cut: space them ≥ 30 s apart). LEDs ≤ 0.1, laser ≤ 0.5 at the legacy
-scaling. No UV (C2–C6 are sim-only). PWM frequencies untouched: HW scenarios
+scaling. No UV. PWM frequencies untouched: HW scenarios
 assert the prescale after every re-initialisation (R2).
 
 **F8 — Procedure.** `strace` installed per §4.2 (once). The skill's rules unchanged: legacy service stopped,
@@ -483,7 +485,7 @@ at its current duty; no software is needed for that.
 | stop + ≈ 15 s | reactor processes: 3 failed `info` polls (3 s deadline) → run paused, `device_unavailable`; scripts keep running (a handler caught mid-call fails that run only; see W3) | reactor records |
 | stop + 30–90 s | supervisor: 6 failed health polls → SIGTERM (stays pending while stopped) → 30 s → SIGKILL → respawn | supervisor health |
 | SIGCONT before that | the HAL does not know it was stopped. Its monotonic clock ran on: heater TTLs and leases have expired → safe-off writes are queued. The watchdog toggles again at once; a gap of more than 1.5 s counts as a watchdog stop: the core pauses, waits `boot_wait` and re-initialises every reactor (hal.md 7.7) | HAL log |
-| first operations | chips at power-on defaults: `power_lost()` on `renew` → re-init (prescale restored) → `boot_epoch` + 1; reactor processes re-lease, `outputs_reapplied`, `device_ready`; the thermostat's next run heats again with its persisted integral; the cycle starts a new cycle after `cycle_ended` | `ReactorInfo::boot_epoch`, records, PWM prescale |
+| first operations | chips at power-on defaults: `power_lost()` on `renew` → re-init (prescale restored) → `boot_epoch` + 1; reactor processes re-lease, `outputs_reapplied`, `device_ready`; the thermostat's next run heats again with its persisted integral; the chemostat goes on with its next minute | `ReactorInfo::boot_epoch`, records, PWM prescale |
 | ≤ 3 cycle periods later | V10: everything as before the stop, no process restarted | |
 
 **Stop durations:** 0.5 s and 1 s (below the trip: no power loss, nothing
@@ -515,23 +517,28 @@ One scenario description for all tiers, in Rust (a new dev-only crate
 processes:
 
 ```rust
-Scenario::new("cy4-od-fails-3-cycles")
-    .scripts(STD).calibrated().od(0.3).set("thermostat.target", 30.0)
-    .at(mins(10), inject(dev, Spectrum(Fail(Bus)), for_(mins(3))))
-    .at(mins(10), expect_within(secs(70), var_eq("chemostat.pump1_rate", 0.0)))
-    .during(mins(10)..mins(13), never(event("od.measured")))
-    .at(mins(15), expect_within(mins(2), event("od.measured")))
-    .run_for(mins(30))
-    .allow(log_errors("cycle: measurement failed"));
+Scenario::new("od-fails-3-min")
+    .scripts(Scripts::Std).calibrated().od(0.3).set("thermostat.target", 30.0)
+    .active(&CULTURE)
+    .at(mins(10.0), inject(Fault::Spectrum(SpectrumFault::Fail(FailKind::Bus)), for_(mins(3.0))))
+    .at(mins(10.0), expect_within(secs(70.0), var_eq("chemostat.pump1_rate", 0.0)))
+    .during(mins(10.0)..mins(13.0), never(event("od.measured")))
+    .at(mins(15.0), expect_within(mins(2.0), event("od.measured")))
+    .run_for(mins(30.0))
+    .allow(log_errors("measurement failed"));
 ```
-Steps: `set`, `activate`/`deactivate`, `manual`, `all_off`, `end`,
-`inject`/`clear` (sim faults), `strace(threads, pattern, secs)` (T3 only), `signal(proc, STOP|CONT|KILL)`, `restart(proc)`,
-`sim(od|temp|ambient)`, `expect_within`, `never`, `always`. Backends of the
+(`od.measured` is not an event of the `od` script: the harness derives it
+from the sample with `od.raw` that `od` records at every measurement.)
+Steps: `set`, `activate`/`deactivate`, `all_off`, `end`,
+`inject`/`clear` (sim faults), `signal(proc, STOP|CONT|KILL|TERM)`, `restart_reactor`,
+`sim_od`/`sim_temp`/`sim_ambient`, `expect_within`, `never`, `always`. The
+device campaign has its own steps (`device::Step`: `Wait`, `Strace`,
+`Signal`, `Hook`, `Check`). Backends of the
 trait `Rig`: `InProcRig` (T1; lifted from `std_scripts.rs::sim` and
 `coordinator/tests::Rig`), `StackRig` (T2/T3; lifted from
-`full_stack.rs::Stack`, plus `HalClient` for sim faults and snapshots, and the `strace` driver on the device). `signal`
-and `restart` of a process map to `Rig::crash`/`shutdown`/re-create in T1
-where meaningful and are skipped otherwise.
+`full_stack.rs::Stack`, plus `HalClient` for sim faults and snapshots, and the `strace` driver on the device). In T1
+`restart_reactor(Restart::Clean | Restart::Crash)` replaces the coordinator,
+which resumes; `signal` is skipped there (`Applied::Skipped`).
 
 ### 6.2 Invariants (checked continuously in every scenario unless waived)
 
@@ -556,21 +563,21 @@ where meaningful and are skipped otherwise.
 | Set | Content | Tier | Duration |
 |---|---|---|---|
 | `scripts` | §2, one scenario per row and phase (≈ 150) | T1 | ≈ 5–10 min wall (parallel tests) |
-| `faults` | §3.1–3.4 × {idle, calibrating, turbidostat, chemostat pump-out, zigzag, UV dose} where meaningful (≈ 120) | T1 | ≈ 10 min |
-| `chaos` | seeded random schedules over 24–48 h virtual: fault rates B2, bursts B3/B6/B7, sensor faults, option changes, restarts (IN1); 200 seeds nightly, 10 in the default run; a failing seed is printed for replay | T1 | 10 seeds ≈ 5 min; 200 ≈ 1.5 h |
+| `faults` | §3.1–3.4 × {idle, calibrating, turbidostat, chemostat pump-out, zigzag} where meaningful (≈ 120) | T1 | ≈ 10 min |
+| `chaos` | seeded random schedules over 24–48 h virtual: fault rates B2, bursts B3/B6/B7, sensor faults, input changes, restarts (IN1); 200 seeds nightly (`CHIBIO_CHAOS_SEEDS=200`, `CHIBIO_CHAOS_HOURS=24`), 10 seeds of 3 h virtual in the default run; a failing seed is printed for replay (`CHIBIO_CHAOS_REPLAY=<seed>`, test `chaos_replay`) | T1 | 10 seeds ≈ 5 min; 200 ≈ 1.5 h |
 | `lockups` | §3.5 × durations × cycle phases × targets (≈ 60, 1–4 min each, 4 stacks in parallel on separate socket dirs) | T2 | ≈ 45 min |
 | `stack-faults` | a 20-scenario subset of `faults` over RPC + storage/clock (§3.6) | T2 | ≈ 30 min |
 | `device-sim` | `lockups` subset on the BeagleBone with `--backend sim` (1 core: real timing margins, no hardware) | T2 on device | ≈ 40 min |
 | `device-h0` | `strace` install check and HW-S0 (overhead); HW-0, HW-0b, the stop-length sweep and "stutter" of §5.3; `strace`: isolated failures at S = 2, 5, 20, 100 on one and on all executors (B1, B2), slot outage 1/5/30/60 s with `EREMOTEIO` (B3, R1 emulated → `Faulted` → recovery) and with `ETIMEDOUT` (B6: jam quarantine and re-probe), all executors 3 s and 15 s (B4 → `BusFault` → power cycled → re-init), `delay_enter` 50 ms / 500 ms / 2 s (B7; pump stop precision with a 2 s pump run *before* the injection only); all signals × {0.5, 3, 15, 45 s} | T3 | ≈ 90 min |
-| `device-h1` | thermostat at 30 °C + stirrer and one LED (no cycle, hence no OD and no pumping: its calibration would take too long in every scenario), every `strace` pattern of `device-h0` repeated with the heater regulating: isolated failures S = 2 … 100; slot outages 1/5/30/60 s with `EREMOTEIO` and `ETIMEDOUT` (blocked heater-off → controlled power cycle; blind runs TH3; CY4); whole bus 3 s and 15 s; `delay_enter` up to 2 s; reactor/supervisor/web signals; HAL STOP 3 s and 15 s and KILL; 2 h soak with S = 200 and a random 5 s burst every 10 min | T3 | ≈ 4 h |
+| `device-h1` | thermostat at 30 °C + stirrer and one LED (no cycle, hence no OD and no pumping: its calibration would take too long in every scenario), every `strace` pattern of `device-h0` repeated with the heater regulating: isolated failures S = 2 … 100; slot outages 1/5/30/60 s with `EREMOTEIO` and `ETIMEDOUT` (blocked heater-off → controlled power cycle; blind runs TH3); whole bus 3 s and 15 s; `delay_enter` up to 2 s; reactor/supervisor/web signals; HAL STOP 3 s and 15 s and KILL; 2 h soak with S = 200 and a random 5 s burst every 10 min | T3 | ≈ 4 h |
 | `device-h2` | (approved) emulated jam with the heater on per class H2, on each reactor in turn, up to 3× each; runs after `device-h0` passed (HW-0, HW-0b, H0 jam scenarios), before `device-h1`. Asserts, after `strace` ends: reactor Ready, heater off, the other reactors neither faulted nor re-initialised, IR rise < 1 °C. (Every select of the slot fails but the other slots work, which to the HAL is no jam: no emergency off or power cycle) | T3 | ≈ 15 min |
 
 `cargo test` on the host (CI runs only one of these scenarios) includes `scripts`, `faults` and 10
 `chaos` seeds. `lockups` and `stack-faults` are `#[ignore]`d and run with
-`cargo test -p chibio-testkit -- --ignored` or the runner. T3 never runs
+`cargo test -p chibio-testkit -- --ignored`. T3 never runs
 from `cargo test`: only through `deploy/fault-campaign.sh`, which deploys,
-starts the stack, runs `chibio-fault-campaign --set device-h0,device-h1`
-under the stack and fetches the report.
+runs `chibio-fault-campaign --set … --execute` (the runner starts and stops
+a fresh stack for every scenario) and fetches the report.
 
 ### 6.4 Reporting
 
@@ -604,12 +611,15 @@ parallel. Branch names `rust-wp-ft<n>-<topic>`.
 | **FT-9** device campaign | 4 | install `strace` (§4.2 steps 1–6, disk space reported), HW-S0 overhead check, then `device-sim`, `device-h0`, `device-h1` `device-h2`; report in docs/measurements/ (new fault-campaign report) | device; docs | FT-8; one agent at a time on the device |
 | **FT-fix-*** | any | one package per confirmed finding, in the owning crate / script | as found | triage |
 
-FT-5a–c and FT-6 are the bulk of goal (1) and need no contract change: they
+FT-5a, FT-5c and FT-6 are the bulk of goal (1) and need no contract change: they
 can start as soon as FT-3 exists. Only FT-0 changes shared contracts.
 
 ---
 
 ## 8. Proposed contract changes (need the user's sign-off)
+
+Items 1–4 are implemented (`crates/chibio-api/src/fault.rs`, `HalAdmin`,
+`Backend`, `HalService`; `chibioctl fault …`, `chibioctl sim snapshot`).
 
 With `strace` chosen for the hardware, the real HAL and its configuration
 stay untouched; the contract changes serve only the simulator in T2.
