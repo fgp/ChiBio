@@ -683,11 +683,10 @@ fn thermalized_in_the_simulation() {
     assert!(!th(&s));
     s.run_for(100.0);
     assert!(th(&s), "held for 300 s");
-    // Deactivation: false at once (not persisted) and the first run after the
+    // Deactivation: false at once (`persist: false`) and the first run after the
     // next activation starts from false although the temperature is fine.
     s.host.deactivate("thermostat", "user").unwrap();
     assert!(!th(&s));
-    assert!(!s.host.snapshot().values.contains_key(&"thermostat.thermalized".parse().unwrap()));
     s.host.activate("thermostat").unwrap();
     s.run_for(1.0);
     assert!(!th(&s));

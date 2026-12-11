@@ -142,7 +142,7 @@ time it needs it.
 | `min`, `max` | number | none | inclusive range, numbers only; enforced on every write |
 | `direction` | `"input"`, `"output"` or `"bidirectional"` | `"output"` | who sets the variable, see above |
 | `record` | bool | `false` | the value is part of the sample records (section 5, "Recording") |
-| `persist` | bool | `true` | the value is saved in checkpoints and restored after a restart; with `false` an output or bidirectional variable also goes back to its default at every deactivation (section 6) |
+| `persist` | bool | `true` | with `false` an output or bidirectional variable goes back to its default when its script is switched off, and an input after a restart of the reactor process (section 6) |
 | `role` | string | none | only `"temperature_setpoint"`: the variable must be a float, and its range and default are clamped into the set-point cap (0 to 65 °C, hard-coded). A write above the cap is rejected, from scripts and from the API alike |
 | `description` | string | none | a sentence for the UI |
 | `label` | string | none | short display name ("OD target"); the UI falls back to the variable's name |
@@ -789,7 +789,7 @@ most of the design of a script.
 | Written by | the script or the user, by `direction` | the script | the script |
 | Recorded | if `record: true` | no | no |
 | At a deactivation (user, self, end of the experiment) | kept; outputs with `persist: false` go back to their default | **kept** | **reset to the defaults** |
-| After a restart of the reactor process | restored from the checkpoint; variables with `persist: false` start at their default | restored | restored if the script was active, otherwise at the defaults |
+| After a restart of the reactor process | restored from the checkpoint; outputs with `persist: false` only if the script was active, otherwise at their default | restored | restored if the script was active, otherwise at the defaults |
 | In a new experiment | defaults | defaults | defaults |
 | Typical use | set-points, user parameters, results, status | controller integrals, histories, counters, anything that must survive switching the controller off and on | bookkeeping of the current activation: the step of a sequence, the start time of a sequence, "warning already given" |
 

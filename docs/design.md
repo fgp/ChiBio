@@ -755,7 +755,7 @@ script threads, API threads, the adapters and the recorder.
 | `default` | initial value, and the value a raw variable returns to when its owner changes |
 | `writable` | a user may set it: through the API (inputs, bidirectional variables, events) or in a manual session (raw variables) |
 | `record` | included in the sample written after each handler run |
-| `persist` | saved in checkpoints and restored on resume |
+| `persist` | `false`: an output goes back to its default when its script is switched off. A resume restores every other variable, and the outputs of the scripts that were active |
 | `role` | `temperature_setpoint` triggers the set-point cap |
 | `controlled_by` | the script that owns this variable of another script, if any ([controlscripts.md](controlscripts.md), "Ownership") |
 | `owner` | who may write it now: `runtime`, `none`, `script:<name>`, `manual:<session>` |
@@ -1239,7 +1239,7 @@ CONFLICT (dev) DO UPDATE`).
 | Part of `CheckpointData` | Content |
 |---|---|
 | `run` (`RunCheckpoint`) | `active` (names of the active scripts), `elapsed_s`, `last_commit_wall` and `boot` (experiment time, wall time and time since boot, taken at the same instant), `segment`, `segment_tentative`, `unresolved_segments`, `last_flushed_seq` (equal to `last_record_seq`), `timers` per script (due times in experiment time, including queued named events), `last_runs` per script and handler |
-| `vars` (`VarsFile`) | `values`: every `persist`-flagged variable (desired raw outputs and their configuration, the scripts' variables), restored by a resume. `other`: all other variables, never restored, only for `experiment_state` |
+| `vars` (`VarsFile`) | `values`: every `persist`-flagged variable (desired raw outputs and their configuration, the scripts' variables) and the scripts' outputs with `persist: false`, restored by a resume (the latter only if the script was active). `other`: all other variables, never restored, only for `experiment_state` |
 | `script_state` | the committed `state` map of each script |
 
 Each part carries `"schema": 1` and is checked when decoded. The checkpoint

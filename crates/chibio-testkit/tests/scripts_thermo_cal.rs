@@ -595,8 +595,8 @@ fn th8_overtemperature_trip_locks_the_heater_and_heating_resumes_after_it_clears
 // The in-process rig restarts the coordinator instantly (no downtime), so this
 // covers the state handling: `persist` AND `state` survive a restart
 // (controlscripts.md §6: "`state` is not lost at a restart"; the plan row's
-// "state resets" does not hold), the exports with `persist: false` start from
-// their defaults, and the first run after the restart reads afresh. Downtimes
+// "state resets" does not hold), the exports are restored, also
+// those with `persist: false`, and the first run after the restart reads afresh. Downtimes
 // of 10 s / 10 min / 2 h and the clock trust are T2/T3 matters (not covered).
 
 /// A scenario for the second half of a restart test: nothing to set up, the
@@ -626,9 +626,8 @@ fn th9_restart_mid_heating_keeps_persist_and_state() {
             .at(Duration::ZERO, always(script_is("thermostat", ScriptIs::Active)))
             // the restored script drives the heater again within a period
             .at(Duration::ZERO, expect_within(secs(40.0), duty_gt(0.0).and(truth_off("heater").negate())))
-            // the exports (persist: false) start from the default; the first run sets
-            // `thermalized` again: the hold time had been running (state survived)
-            .at(secs(40.0), expect_within(secs(5.0), var_true("thermostat.thermalized")))
+            // still thermalized, from before the first run on
+            .at(secs(1.0), always(var_true("thermostat.thermalized")))
             .run_for(mins(12.0));
         second.run(&mut rig).assert_ok();
         let s = rel(&st);

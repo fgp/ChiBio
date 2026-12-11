@@ -19,7 +19,7 @@ use chibio_api::control::{
 };
 use chibio_api::data::{TimerState, events};
 use chibio_api::vars::{DEVICE_NAMESPACE, Owner, Value, VarKind, VarMeta, VarName};
-use crate::store::{StoreEvent, Writer};
+use crate::store::{reset_when_off, StoreEvent, Writer};
 use chibio_clock::Signal;
 use rhai::{Dynamic, Map};
 use sha2::{Digest, Sha256};
@@ -71,7 +71,7 @@ pub struct RestoreData {
     /// Per script and handler: experiment time of its last run (of inactive
     /// scripts too: `info.first` / `info.dt` survive a re-activation).
     pub last_runs: BTreeMap<String, BTreeMap<String, f64>>,
-    /// Variable values to restore (persisted exports, desired
+    /// Variable values to restore (the scripts' exports, desired
     /// outputs), written after ownership is taken. Unknown / invalid ones are
     /// skipped with a warning.
     pub values: BTreeMap<VarName, Value>,
@@ -519,7 +519,15 @@ impl ScriptHost {
                 }
             }
         }
-        for n in store.restore(&restore.values) {
+        // The outputs with `persist: false` of a script that stays inactive
+        // start at their defaults.
+        let mut values = restore.values.clone();
+        for slot in slots.iter().filter(|s| !claimed.iter().any(|c| Arc::ptr_eq(c, s))) {
+            for m in slot.info.decl.vars.iter().filter(|m| reset_when_off(m)) {
+                values.remove(&m.name);
+            }
+        }
+        for n in store.restore(&values) {
             tracing::warn!(variable = %n, "restored value skipped (unknown or invalid)");
         }
         store.restore_saved(&restore.saved);
@@ -1115,7 +1123,7 @@ fn deactivate_slot(env: &Env, slot: &Slot, all: &[Arc<Slot>], by: &str) -> bool 
 fn reset_memory(env: &Env, slot: &Slot) {
     lock(&slot.ctx.state).reset_session();
     for m in &slot.info.decl.vars {
-        if matches!(m.kind, VarKind::Output | VarKind::Bidirectional) && !m.persist {
+        if reset_when_off(m) {
             let _ = env
                 .store
                 .write(m.name.as_str(), m.default.clone(), Writer::Runtime);
