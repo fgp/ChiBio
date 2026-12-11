@@ -56,18 +56,20 @@ const msg = (p) => (p.script ? `${p.script}: ${p.message}` : p.message);
 
 /**
  * Check boxes for the controllers, checked by the backend of reactor `r` as the
- * user ticks. `onConfig` gets the run configuration, or null while it is not
+ * user ticks. `defaults` (a run configuration) is preselected, else the standard
+ * set. `onConfig` gets the run configuration, or null while it is not
  * acceptable.
  */
-export function ControllerPicker({ r, onConfig }) {
+export function ControllerPicker({ r, defaults, onConfig }) {
   const { lib, error } = useLibrary(r);
   if (error) return html`<${Banner} tone="bad">Controllers: ${describe(error)}<//>`;
   if (!lib) return html`<p class="muted">Loading the controllers…</p>`;
-  return html`<${Picker} r=${r} lib=${lib} onConfig=${onConfig} />`;
+  return html`<${Picker} r=${r} lib=${lib} defaults=${defaults} onConfig=${onConfig} />`;
 }
 
-function Picker({ r, lib, onConfig }) {
-  const [sel, setSel] = useState(() => new Set(lib.filter((l) => l.standard).map((l) => l.name)));
+function Picker({ r, lib, defaults, onConfig }) {
+  const [sel, setSel] = useState(() => new Set(defaults ? defaults.scripts.map((s) => s.name)
+    : lib.filter((l) => l.standard).map((l) => l.name)));
   const toggle = (n) => setSel((old) => {
     const s = new Set(old);
     s.has(n) ? s.delete(n) : s.add(n);
@@ -121,8 +123,8 @@ function AddForm({ r }) {
     location.hash = href('reactor', r.id, 'controllers');
   };
   return html`<${Card} title="Choose the controllers">
-    <p class="muted">Each controller can be switched on and off later. The standard set is preselected.</p>
-    <${ControllerPicker} r=${r} onConfig=${setConfig} />
+    <p class="muted">Each controller can be switched on and off later. The experiment's default controllers are preselected.</p>
+    <${ControllerPicker} r=${r} defaults=${experiment.value.default_config} onConfig=${setConfig} />
     <div class="actions su-actions">
       <${Action} kind="primary" disabled=${!config} run=${add}>Add to experiment<//>
     </div>
@@ -152,5 +154,5 @@ export function Setup({ r }) {
       <a class="btn primary" href=${href('experiments')}>Go to Experiments</a>
     <//>`;
   }
-  return html`<${AddForm} r=${r} />`;
+  return html`<${AddForm} key=${exp.folder} r=${r} />`;
 }

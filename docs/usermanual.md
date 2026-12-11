@@ -197,13 +197,12 @@ If no reactor is found the Overview says so and offers **System -> Rescan**
 
 1. Click **New experiment** in the top bar (or on the Experiments page).
 2. Enter a *name* (1 to 200 characters). The folder name on disk is derived
-   from it. Optionally enter *notes* (strain, medium, settings; up to
-   64 KiB).
-3. Optionally tick the *reactors* to include, and the *controllers* to attach
-   to them: all these reactors get the same ones, and the choice is fixed for
-   the experiment. Other reactors can be added later, with their own
-   controllers (section 2.5).
-4. If the clock is not trusted the dialog shows the browser time next to the
+   from it. Notes can be added later on the Experiments page.
+3. Optionally tick the *reactors* to include.
+4. Choose the *controllers*: all reactors ticked get them, and for
+   these the choice is fixed for the experiment. They are also the default
+   for reactors added later, which can still get others (section 2.5).
+5. If the clock is not trusted the dialog shows the browser time next to the
    device time and the button reads **Confirm time and create**: creating
    the experiment then sets the device clock to your browser's time (section
    6). Check that your computer's clock is right first. Otherwise the button
@@ -221,6 +220,7 @@ Open the reactor on the Reactors page, then **Setup**.
   (Thermostat, Chemostat, OD, Turbidostat, Zigzag, Fluorescence) and *More
   controllers* (Legacy control, and any script you added, section
   4). A controller whose script does not load shows its error and cannot be selected.
+  Those chosen when the experiment was created are preselected.
 * The backend checks the selection as you tick: errors (for example a
   script that needs another script that is not selected) block the button;
   warnings (for example two scripts that drive the same output: only one of
