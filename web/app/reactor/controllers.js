@@ -1,5 +1,6 @@
-// Controllers tab: one panel per attached script
-// with an on/off switch and its settings. Settings are options / writable
+// Controllers tab: the attached scripts as tabs on the left (the selected one is
+// in the URL: #/reactor/<id>/controllers/<script>), and the panel of the selected
+// script with an on/off switch and its settings. Settings are options / writable
 // exports of the script, written with PUT /variables/{name}; the backend
 // accepts changes while a script is on or off, so they are allowed anytime
 // (a running script picks them up at its next run).
@@ -157,7 +158,16 @@ function Panel({ r, s, lib }) {
   </section>`;
 }
 
-export function Controllers({ r }) {
+/** One script in the list on the left, with its state. */
+function Tab({ r, s, lib, active }) {
+  return html`<a class="ct-tab ${active ? 'active' : ''} ${isActive(s) ? 'is-on' : ''} ${s.last_error ? 'is-errored' : ''}"
+      href=${href('reactor', r.id, 'controllers', s.name)} aria-current=${active ? 'page' : undefined}>
+    <span class="ct-tab-title">${lib?.title || s.name}</span>
+    <${StateBadge} s=${s} />
+  </a>`;
+}
+
+export function Controllers({ r, selected }) {
   const { lib } = useLibrary(r); // titles and descriptions; the script name until loaded
   if (!r.status) return html`<${Banner} tone="bad">The reactor process does not respond.<//>`;
   if (!r.status.joined) {
@@ -166,6 +176,7 @@ export function Controllers({ r }) {
   }
   const scripts = r.status.scripts || [];
   const byName = Object.fromEntries((lib || []).map((l) => [l.name, l]));
+  const current = scripts.find((s) => s.name === selected) || scripts[0];
   const anyOn = scripts.some((s) => isActive(s));
   return html`<div class="stack ct">
     <div class="ct-top">
@@ -173,6 +184,11 @@ export function Controllers({ r }) {
         title="Switch all controllers off and put all outputs in their safe state">All off<//>
       <span class="muted">${anyOn ? 'Switches every controller off and the outputs to their safe state.' : 'Nothing is on.'}</span>
     </div>
-    <div class="ct-grid">${scripts.map((s) => html`<${Panel} key=${s.name} r=${r} s=${s} lib=${byName[s.name]} />`)}</div>
+    ${current ? html`<div class="ct-split">
+      <nav class="ct-tabs" aria-label="Controllers">
+        ${scripts.map((s) => html`<${Tab} key=${s.name} r=${r} s=${s} lib=${byName[s.name]} active=${s === current} />`)}
+      </nav>
+      <${Panel} key=${current.name} r=${r} s=${current} lib=${byName[current.name]} />
+    </div>` : html`<p class="muted">No controllers attached.</p>`}
   </div>`;
 }

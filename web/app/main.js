@@ -117,7 +117,7 @@ function Page() {
     case undefined: case '': return html`<${Overview} />`;
     case 'system': return html`<${System} />`;
     case 'experiments': return html`<${Experiments} />`;
-    case 'reactor': return html`<${ReactorPage} id=${rest[0]} tab=${rest[1] || 'dashboard'} />`;
+    case 'reactor': return html`<${ReactorPage} id=${rest[0]} tab=${rest[1] || 'dashboard'} sub=${rest[2]} />`;
     default: return html`<p>Unknown page. <a href="#/">Overview</a></p>`;
   }
 }

@@ -37,7 +37,7 @@ function renameDialog(r) {
   });
 }
 
-export function ReactorPage({ id, tab }) {
+export function ReactorPage({ id, tab, sub }) {
   const r = reactors.value[id];
   if (!r) {
     return html`<${Banner} tone="warn">No reactor with the ID ${id}. It may be unplugged or not detected yet.
@@ -48,7 +48,7 @@ export function ReactorPage({ id, tab }) {
   switch (t) {
     case 'dashboard': body = html`<${Dashboard} r=${r} />`; break;
     case 'manual': body = html`<${Manual} r=${r} />`; break;
-    case 'controllers': body = html`<${Controllers} r=${r} />`; break;
+    case 'controllers': body = html`<${Controllers} r=${r} selected=${sub} />`; break;
     default: body = html`<${Setup} r=${r} />`;
   }
   return html`<div class="rp">

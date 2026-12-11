@@ -254,7 +254,8 @@ does not pump meanwhile.
 
 ### 2.7 Controllers tab: switching controllers on and setting options
 
-The Controllers tab has one panel per script. Each panel shows:
+The Controllers tab lists the scripts on the left, each with its state badge;
+a green edge marks those that are on. Click one to show its panel, which has:
 
 * the script's title and name, its state badge, and an on/off switch,
 * its *options* as input fields (numbers, tick boxes, drop-down lists), with
@@ -268,7 +269,7 @@ The Controllers tab has one panel per script. Each panel shows:
 
 The state badge shows the script's state: `inactive` (off), `idle` or `in
 handler` (on, waiting or working). When the last run of a controller failed
-(an error, or it took longer than allowed) the card shows the error message
+(an error, or it took longer than allowed) the panel shows the error message
 in a banner. This is only a notice: the controller stays on, keeps its
 outputs and is run again at its next event; the banner goes away after its
 next successful run. If a controller keeps failing and should stop, switch
