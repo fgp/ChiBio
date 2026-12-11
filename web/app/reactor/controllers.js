@@ -1,4 +1,5 @@
-// Controllers tab: the attached scripts as tabs on the left (the selected one is
+// Controllers tab: the attached scripts as tabs on the left, under the reactors
+// (`ControllerTabs`, placed by pages/reactor.js; the selected one is
 // in the URL: #/reactor/<id>/controllers/<script>), and the panel of the selected
 // script with an on/off switch and its settings. Settings are options / writable
 // exports of the script, written with PUT /variables/{name}; the backend
@@ -159,6 +160,21 @@ function Tab({ r, s, lib, active }) {
   </a>`;
 }
 
+const pick = (scripts, selected) => scripts.find((s) => s.name === selected) || scripts[0];
+const titles = (lib) => Object.fromEntries((lib || []).map((l) => [l.name, l]));
+
+/** The controllers of a reactor as tabs; nothing if it has none to show. */
+export function ControllerTabs({ r, selected }) {
+  const { lib } = useLibrary(r);
+  const scripts = (r.status?.joined && r.status.scripts) || [];
+  if (!scripts.length) return null;
+  const byName = titles(lib);
+  const current = pick(scripts, selected);
+  return html`<nav class="ct-tabs" aria-label="Controllers">
+    ${scripts.map((s) => html`<${Tab} key=${s.name} r=${r} s=${s} lib=${byName[s.name]} active=${s === current} />`)}
+  </nav>`;
+}
+
 export function Controllers({ r, selected }) {
   const { lib } = useLibrary(r); // titles and descriptions; the script name until loaded
   if (!r.status) return html`<${Banner} tone="bad">The reactor process does not respond.<//>`;
@@ -167,8 +183,8 @@ export function Controllers({ r, selected }) {
       <a href=${href('reactor', r.id, 'setup')}>Add it on the Setup tab</a>.<//>`;
   }
   const scripts = r.status.scripts || [];
-  const byName = Object.fromEntries((lib || []).map((l) => [l.name, l]));
-  const current = scripts.find((s) => s.name === selected) || scripts[0];
+  const byName = titles(lib);
+  const current = pick(scripts, selected);
   const anyOn = scripts.some((s) => isActive(s));
   return html`<div class="stack ct">
     <div class="ct-top">
@@ -176,11 +192,7 @@ export function Controllers({ r, selected }) {
         title="Switch all controllers off and put all outputs in their safe state">All off<//>
       <span class="muted">${anyOn ? 'Switches every controller off and the outputs to their safe state.' : 'Nothing is on.'}</span>
     </div>
-    ${current ? html`<div class="ct-split">
-      <nav class="ct-tabs" aria-label="Controllers">
-        ${scripts.map((s) => html`<${Tab} key=${s.name} r=${r} s=${s} lib=${byName[s.name]} active=${s === current} />`)}
-      </nav>
-      <${Panel} key=${current.name} r=${r} s=${current} lib=${byName[current.name]} />
-    </div>` : html`<p class="muted">No controllers attached.</p>`}
+    ${current ? html`<${Panel} key=${current.name} r=${r} s=${current} lib=${byName[current.name]} />`
+      : html`<p class="muted">No controllers attached.</p>`}
   </div>`;
 }

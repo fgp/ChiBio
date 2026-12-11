@@ -1872,7 +1872,7 @@ import map in `index.html`.
 | `app/api.js` | `fetch` wrappers for `/api/v2`; errors carry the server's `kind` and `message` |
 | `app/main.js` | router (`#/…`), top bar (experiment, clock state, problems) |
 | `app/pages/overview.js` | all reactors at a glance |
-| `app/pages/reactor.js` | one reactor, with the tabs below |
+| `app/pages/reactor.js` | the reactors as tabs on the left, and one reactor with the tabs below |
 | `app/reactor/dashboard.js`, `chart.js` | charts of recorded variables |
 | `app/reactor/controllers.js` | the attached scripts: switch on and off, their exports as generated controls |
 | `app/reactor/manual.js` | manual outputs and measurements |

@@ -48,10 +48,6 @@ main { padding: var(--gap); max-width: 1400px; margin: 0 auto; }
 .topbar-exp { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 200px; }
 .exp-name { font-weight: 600; }
 .topbar-state { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.reactor-tabs { display: flex; gap: 4px; padding: 6px 16px; background: var(--panel); border-bottom: 1px solid var(--line); overflow-x: auto; }
-.reactor-tabs:empty { display: none; }
-.rtab { padding: 4px 10px; border-radius: 6px; color: var(--text); white-space: nowrap; }
-.rtab.active, .rtab:hover { background: var(--accent-2); text-decoration: none; }
 
 /* --- buttons --- */
 .btn {

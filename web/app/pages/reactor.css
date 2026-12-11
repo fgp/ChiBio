@@ -1,3 +1,16 @@
+/* Reactors page: the reactors on the left. */
+.rs { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: var(--gap); align-items: start; }
+.rs-tabs { display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.rs-side { display: flex; flex-direction: column; gap: var(--gap); position: sticky; top: 72px; }
+.rs-tab { padding: 10px 12px; min-height: 44px; color: var(--text); border-left: 4px solid transparent; overflow-wrap: anywhere; }
+.rs-tab + .rs-tab { border-top: 1px solid var(--line); }
+.rs-tab:hover { background: var(--accent-2); text-decoration: none; }
+.rs-tab.active { background: var(--accent-2); border-left-color: var(--accent); font-weight: 600; }
+@media (max-width: 700px) {
+  .rs { grid-template-columns: minmax(0, 1fr); }
+  .rs-side { position: static; }
+}
+
 /* Reactor page. */
 .rp-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
 .rp-head h1 { margin: 0; }

@@ -1,7 +1,8 @@
-// Reactor page: header, tabs (docs/design.md, "The browser app").
+// Reactors page: the reactors on the left, and one reactor with its header and
+// tabs (docs/design.md, "The browser app").
 
 import { html } from '../lib.js';
-import { reactors, experiment } from '../store.js';
+import { reactors, reactorList } from '../store.js';
 import { Badge, Banner, openDialog, toast } from '../ui.js';
 import { put, describe } from '../api.js';
 import { reactorName } from '../format.js';
@@ -10,7 +11,7 @@ import { href } from '../main.js';
 import { Dashboard } from '../reactor/dashboard.js';
 import { Manual } from '../reactor/manual.js';
 import { Setup } from '../reactor/setup.js';
-import { Controllers } from '../reactor/controllers.js';
+import { Controllers, ControllerTabs } from '../reactor/controllers.js';
 
 const TABS = [
   ['dashboard', 'Dashboard'],
@@ -37,7 +38,34 @@ function renameDialog(r) {
   });
 }
 
-export function ReactorPage({ id, tab, sub }) {
+/** The reactor shown last, for the Reactors tab of the top bar. */
+let last;
+
+/** All reactors as tabs on the left; the selected one next to them. */
+export function Reactors({ id, tab, sub }) {
+  const list = reactorList.value;
+  if (id) last = id;
+  const shown = id || (list.find((r) => r.id === last) || list[0])?.id;
+  if (!shown) {
+    return html`<${Banner} tone="info">No reactors found. Plug a reactor in, then rescan the slots:
+      <a href=${href('system')}>System → Rescan</a>.<//>`;
+  }
+  const SubTabs = { controllers: ControllerTabs }[tab];
+  // Another reactor opens on the same tab.
+  const link = (r) => (tab ? href('reactor', r.id, tab) : href('reactor', r.id));
+  return html`<div class="rs">
+    <div class="rs-side"><nav class="rs-tabs" aria-label="Reactors">
+      ${list.map((r) => html`<a key=${r.id} class=${'rs-tab ' + (r.id === shown ? 'active' : '')}
+          href=${link(r)} aria-current=${r.id === shown ? 'page' : undefined}>${reactorName(r)}</a>`)}
+    </nav>
+    ${SubTabs && reactors.value[shown]
+      && html`<${SubTabs} key=${shown} r=${reactors.value[shown]} selected=${sub} />`}
+    </div>
+    <${ReactorPage} key=${shown} id=${shown} tab=${tab} sub=${sub} />
+  </div>`;
+}
+
+function ReactorPage({ id, tab, sub }) {
   const r = reactors.value[id];
   if (!r) {
     return html`<${Banner} tone="warn">No reactor with the ID ${id}. It may be unplugged or not detected yet.

@@ -1,13 +1,13 @@
 // Entry point: router, top bar, pages (docs/design.md, "The browser app").
 
 import { html, render, signal, useEffect } from './lib.js';
-import { connect, conn, health, healthError, experiment, timeStatus, reactorList, deviceNow } from './store.js';
+import { connect, conn, health, healthError, experiment, timeStatus, deviceNow } from './store.js';
 import { Toasts, Dialogs, Badge, Action, useTicker, openDialog, toast } from './ui.js';
 import { post, describe } from './api.js';
-import { duration, reactorName } from './format.js';
+import { duration } from './format.js';
 import { Overview } from './pages/overview.js';
 import { System } from './pages/system.js';
-import { ReactorPage } from './pages/reactor.js';
+import { Reactors } from './pages/reactor.js';
 import { Experiments, newExperimentDialog, endExperiment } from './pages/experiments.js';
 import { ExperimentPage } from './pages/experiment.js';
 
@@ -100,14 +100,10 @@ function TopBar() {
   const nav = (key, label) => html`<a class=${'nav ' + (r[0] === key || (!r[0] && key === '') ? 'active' : '')} href=${href(key)}>${label}</a>`;
   return html`<header class="topbar">
     <a class="brand" href="#/"><img src="app/icon.svg" alt="" />Chi.Bio</a>
-    <nav>${nav('', 'Overview')}${nav('experiments', 'Experiments')}${nav('system', 'System')}</nav>
+    <nav>${nav('', 'Overview')}${nav('reactor', 'Reactors')}${nav('experiments', 'Experiments')}${nav('system', 'System')}</nav>
     <div class="topbar-exp"><${ExperimentState} /></div>
     <div class="topbar-state"><${Connection} /><${ClockState} /><${SystemState} /></div>
-  </header>
-  <nav class="reactor-tabs">
-    ${reactorList.value.map((x) => html`<a class=${'rtab ' + (r[0] === 'reactor' && r[1] === x.id ? 'active' : '')}
-        href=${href('reactor', x.id)}>${reactorName(x)}</a>`)}
-  </nav>`;
+  </header>`;
 }
 
 // --- app -----------------------------------------------------------------------
@@ -118,7 +114,7 @@ function Page() {
     case undefined: case '': return html`<${Overview} />`;
     case 'system': return html`<${System} />`;
     case 'experiments': return rest[0] ? html`<${ExperimentPage} folder=${rest[0]} />` : html`<${Experiments} />`;
-    case 'reactor': return html`<${ReactorPage} id=${rest[0]} tab=${rest[1] || 'dashboard'} sub=${rest[2]} />`;
+    case 'reactor': return html`<${Reactors} id=${rest[0]} tab=${rest[1]} sub=${rest[2]} />`;
     default: return html`<p>Unknown page. <a href="#/">Overview</a></p>`;
   }
 }

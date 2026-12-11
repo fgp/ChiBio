@@ -154,15 +154,15 @@ The bar at the top is on every page:
 | Element | Meaning |
 |---|---|
 | Chi.Bio logo | Goes to the Overview. |
-| Overview, Experiments, System | The three main pages. |
+| Overview, Reactors, Experiments, System | The main pages. |
 | Experiment name, age, **End experiment** | The current experiment. Click the name to open the Experiments page. |
 | "No experiment" and **New experiment** | Shown instead when there is no current experiment. |
 | Clock badge | "Clock synced" or "Clock confirmed" (green), or the button **Clock unconfirmed - confirm** (section 6). |
 | System badge | "System OK", "HAL unhealthy", "HAL down", "N process(es) down" or "Supervisor unreachable". Click for the System page. |
 | "Connecting..." / "Connection lost" | State of the live connection. |
 
-Under the bar there is one tab per reactor (its name, or "Reactor M0" if it
-has none). Clicking a tab opens that reactor's page.
+The Reactors page lists the reactors on the left (by name, or "Reactor M0"
+if one has none). Click one to show it on the right.
 
 ### 2.3 Overview
 
@@ -207,7 +207,7 @@ experiment starts with all reactors out of it (nothing is recorded yet).
 
 ### 2.5 Adding a reactor to the experiment (Setup tab)
 
-Open the reactor's tab, then **Setup**.
+Open the reactor on the Reactors page, then **Setup**.
 
 * Without a current experiment the tab sends you to the Experiments page.
 * Otherwise it lists the available scripts as check boxes: a *Standard set*
@@ -254,7 +254,7 @@ does not pump meanwhile.
 
 ### 2.7 Controllers tab: switching controllers on and setting options
 
-The Controllers tab lists the scripts on the left, each with its state badge;
+The Controllers tab lists the scripts on the left, below the reactors, each with its state badge;
 a green edge marks those that are on. Click one to show its panel, which has:
 
 * the script's title and name, its state badge, and an on/off switch,
