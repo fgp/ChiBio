@@ -40,7 +40,7 @@ use crate::observe::{ObsRecord, Observation};
 use crate::rig::Rig;
 use crate::scenario::{Action, CheckConfig, Process, Sig};
 use crate::strace::H1_MAX_TARGET_C as H1_TARGET_C;
-use crate::stack::{StackOptions, StackRig, fast_std_scripts, wait_until};
+use crate::stack::{StackOptions, StackRig, wait_until};
 
 /// The watchdog pin (read only; the HAL owns it).
 pub const WATCHDOG_GPIO: &str = "/sys/class/gpio/gpio45/value";
@@ -470,7 +470,7 @@ impl StackDeviceRig {
     fn start_sim(&mut self, sc: &DeviceScenario) -> Result<(), String> {
         let opts = StackOptions {
             reactors: 2,
-            scripts: Some(fast_std_scripts()),
+            scripts: Some(crate::inproc::std_scripts()),
             initial_temp_c: Some(30.0),
             web: uses_web(sc),
             ..StackOptions::default()

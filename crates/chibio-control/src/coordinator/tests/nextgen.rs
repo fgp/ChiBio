@@ -324,11 +324,11 @@ fn nextgen_od_calibrates_first() {
         assert!(status().contains("waiting for the temperature"), "{}", status());
     }
     let warm = minutes;
-    // While the temperature is wrong it waits, and keeps the readings.
+    // While the target is not reached it waits, and keeps the readings.
     r.rig.run_for(300.0);
     assert!(r.var("od.readings") >= 4.0, "{}", status());
-    r.rig.sim.set_temp(Slot::M0, 30.0);
-    r.rig.run_for(240.0);
+    r.set("thermostat.target", Value::Float(33.0));
+    r.rig.run_for(90.0);
     assert!(!r.is("thermostat.thermalized") && status().contains("waiting for the temperature"), "{}", status());
     let kept = r.var("od.readings");
     assert!(kept >= 4.0);

@@ -388,7 +388,6 @@ fn th4_ir_stuck_above_the_cutoff_means_no_heating() {
         .at(Duration::ZERO, always(c_d))
         .at(mins(5.0), inject(ir_fault(SensorFault::Fixed(80.0)), None))
         .during(mins(6.0)..mins(60.0), always(var_le("hw.heater.duty", 0.0).and(truth_off("heater"))))
-        .during(mins(6.0)..mins(60.0), never(var_true("thermostat.thermalized")))
         .at(Duration::ZERO, always(script_is("thermostat", ScriptIs::Active)))
         .run_for(mins(60.0))
         .run_in_proc();
@@ -541,9 +540,9 @@ fn th7_a_quick_off_on_continues_with_the_old_integral() {
         .at(mins(20.0), deactivate("thermostat"))
         .at(mins(20.0), expect_within(secs(2.0), truth_off("heater").and(no_leases())))
         .at(secs(1205.0), activate("thermostat"))
-        // not thermalized again before the hold time (state is reset, only persist survives)
-        .during(secs(1205.0 + 35.0)..secs(1205.0 + 295.0), never(var_true("thermostat.thermalized")))
-        .at(secs(1205.0), expect_within(mins(10.0), var_true("thermostat.thermalized")))
+        // not thermalized again before the third reading (state is reset, only persist survives)
+        .during(secs(1205.0)..secs(1205.0 + 55.0), never(var_true("thermostat.thermalized")))
+        .at(secs(1205.0), expect_within(mins(1.5), var_true("thermostat.thermalized")))
         .run_for(mins(35.0));
     let r = go(&sc, rig);
     let s = rel(&st);
@@ -616,7 +615,7 @@ fn th9_restart_mid_heating_keeps_persist_and_state() {
         let before = rel(&st).last().unwrap().1.clone();
         let i_before = num(&before, "integral");
         assert!(i_before > 0.05, "precondition: a wound-up integral, got {i_before}");
-        assert!(num(&before, "in_since") >= 0.0, "precondition: the hold has started");
+        assert!(num(&before, "thermalized_target") == 30.0, "precondition: thermalized");
 
         rig.apply(&restart_reactor(how)).unwrap();
 
@@ -634,7 +633,7 @@ fn th9_restart_mid_heating_keeps_persist_and_state() {
         let after = at_or_before(&s, 45.0);
         assert!((num(after, "integral") - i_before).abs() < 0.1, "{how:?}: integral {i_before} -> {}", num(after, "integral"));
         assert_eq!(num(after, "last_target"), 30.0);
-        assert_eq!(num(after, "in_since"), num(&before, "in_since"), "{how:?}: the hold start survives the restart");
+        assert_eq!(num(after, "thermalized_target"), 30.0, "{how:?}: the reached target survives the restart");
         // regulating on fresh readings from the first run
         let good = good_runs(&s);
         assert!(good.len() > 10);

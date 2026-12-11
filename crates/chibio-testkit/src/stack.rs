@@ -129,7 +129,7 @@ impl StackOptions {
             seed: sc.seed,
             initial_temp_c: sc.initial_temp_c.or(Some(30.0)),
             scripts: match &sc.scripts {
-                Scripts::Std => Some(fast_std_scripts()),
+                Scripts::Std => Some(std_scripts()),
                 Scripts::Inline(v) => Some(v.clone()),
                 Scripts::None => None,
             },
@@ -1294,23 +1294,4 @@ impl Scenario {
 /// The current wall time.
 pub fn epoch_now() -> EpochMs {
     EpochMs(wall_ms())
-}
-
-/// The standard scripts for T2 (real time): the std thermostat with its
-/// "thermalized" hold cut from 300 s to 10 s, so that the OD calibration
-/// preamble takes about 3 min instead of 8. Nothing else differs (the
-/// regulation, ownership and TTL handling are the std script's).
-pub fn fast_std_scripts() -> Vec<(String, String)> {
-    std_scripts()
-        .into_iter()
-        .map(|(n, c)| {
-            if n == "thermostat" {
-                let fast = c.replace("const THERMALIZED_HOLD_S = 300.0;", "const THERMALIZED_HOLD_S = 10.0;");
-                assert_ne!(fast, c, "thermostat.rhai: THERMALIZED_HOLD_S not found");
-                (n, fast)
-            } else {
-                (n, c)
-            }
-        })
-        .collect()
 }

@@ -597,9 +597,11 @@ first.
 
 Keeps the culture at the target temperature with the heater: a PI controller that runs
 every 30 seconds on the IR (culture) temperature. It reports *At target*
-(`thermalized`): the smoothed temperature has been within 0.5 C of the
-target for 5 minutes. From a cold start expect the culture to reach the
-target in about 7 minutes and to be at target after about 15 to 20 minutes.
+(`thermalized`) once the smoothed temperature was within 0.5 C of the
+target for 3 readings in a row, and until the target changes, the thermostat
+is switched off or there is no usable reading for 5 minutes. From a cold
+start expect the culture to reach the target in about 7 minutes and to be at
+target after about 15 minutes.
 
 | Option | Meaning |
 |---|---|

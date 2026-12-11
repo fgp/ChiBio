@@ -1373,7 +1373,7 @@ Keeps the culture at `thermostat.target` with the heater. Port of legacy
 | Variable | Kind | Default | Meaning |
 |---|---|---|---|
 | `target` | bidirectional, recorded, role `temperature_setpoint` | 37 °C | the set-point, 0 to 65 °C |
-| `thermalized` | output, `persist: false` | false | the temperature has been at the target for the hold time |
+| `thermalized` | output, `persist: false` | false | the temperature has reached the target |
 
 Each run reads the temperatures (`measure`), and when the reading arrives: P gain 0.25 within ±2 °C
 of the target and 0.5 outside; I gain 0.0005 per second, accumulated only
@@ -1383,10 +1383,11 @@ holds the integral and the last target; `state` the bookkeeping of the IR
 readings and of `thermalized`.
 
 `thermalized` is true once the smoothed IR temperature (first-order
-filter, time constant 120 s) has been within 0.5 °C of the target for
-300 s. These are constants of the script. It is false outside the
-tolerance, when there was no usable reading for 300 s, and whenever the
-script is inactive; a few missed readings or a pause do not change it.
+filter, time constant 120 s) was within 0.5 °C of the target for 3
+readings in a row. These are constants of the script. It then stays true,
+even if the temperature wanders off, until the target changes, there was no
+usable reading for 300 s, or the script is switched off. After a change of
+the target that leaves the temperature within the tolerance it stays true.
 
 | Deviation from legacy | Reason |
 |---|---|
@@ -1399,7 +1400,7 @@ script is inactive; a few missed readings or a pause do not change it.
 
 The legacy gains are kept. They are slow by design: from a cold start to
 35 °C the temperature is within 0.5 °C after 6 to 7 minutes on the device
-and `thermalized` after about 15 to 19 minutes
+and `thermalized` after about 12 to 13 minutes (the new rule applied to the recorded temperatures)
 ([measurements/thermostat-convergence-2026-12-10.md](measurements/thermostat-convergence-2026-12-10.md)).
 
 ### 10.3 `chemostat`
@@ -1462,7 +1463,7 @@ them have settled:
 
 Then the zero is computed from their mean, so that the vial reads as
 `true_od`. Until then there is no OD, and the turbidostat does not pump.
-While `thermalized` is false nothing is measured, but the readings are kept,
+While `thermalized` is false (e.g. after a change of the target) nothing is measured, but the readings are kept,
 also over failed measurements, pauses and a restart of the reactor process. Switching `od` off cancels a calibration; the last zero, if there is
 one, then stays. A calibration can be repeated at any time.
 
@@ -1633,7 +1634,7 @@ All of it rests on three things:
 | **Only the turbidostat sets the pump rates while it is on** | It owns them (section 4.3). When it is switched off, they go back to what they were before | `turbidostat`: `own` |
 | **A wrong OD cannot flood the vial** | The turbidostat pumps at most 5 ml of medium per cycle | `turbidostat`: `MAX_DOSE` |
 | **There is no OD without a calibration** | `od` measures only if it has a zero or is calibrating; `od.value` is not written during a calibration | `od`: `handle_settled` |
-| **The calibration uses only readings at the right temperature** | While it calibrates, `od` measures only if `thermostat.thermalized` | `od`: `handle_settled` |
+| **The calibration starts only once the temperature has reached the target** | While it calibrates, `od` measures only if `thermostat.thermalized` | `od`: `handle_settled` |
 | **A failed measurement changes nothing** | `od.value` is not updated, hence no pumping in this cycle. `od.status` says why | `od`: `failed` |
 | **The heater does not stay on without a temperature** | Without a usable reading its duty falls to 0 within 25 minutes | `thermostat`: `control` |
 
