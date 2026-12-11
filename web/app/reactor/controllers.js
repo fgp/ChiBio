@@ -7,11 +7,10 @@
 
 import { html, useState } from '../lib.js';
 import { post, put, describe } from '../api.js';
-import { Action, Badge, Banner, KV, toast } from '../ui.js';
+import { Action, Banner, KV, toast } from '../ui.js';
 import { val } from '../store.js';
-import { isActive } from '../states.js';
+import { isActive, ScriptBadge } from '../states.js';
 import { href } from '../main.js';
-import { words } from '../format.js';
 import { useLibrary } from './setup.js';
 
 const rid = (r) => encodeURIComponent(r.id);
@@ -116,13 +115,6 @@ function Switch({ on, busy, onChange, label }) {
     disabled=${busy} onClick=${() => onChange(!on)}><span class="ct-knob"></span></button>`;
 }
 
-/** The script's backend state, as named by the backend. */
-function StateBadge({ s }) {
-  const st = s.state?.state || 'unknown';
-  const tone = s.last_error ? 'warn' : isActive(s) ? 'ok' : 'off';
-  return html`<${Badge} tone=${tone}>${words(st)}<//>`;
-}
-
 function Panel({ r, s, lib }) {
   const [busy, setBusy] = useState(false);
   const on = isActive(s);
@@ -146,7 +138,7 @@ function Panel({ r, s, lib }) {
     <header>
       <h3>${title} <span class="muted ct-name">${s.name}</span></h3>
       <div class="card-actions ct-state">
-        <${StateBadge} s=${s} />
+        <${ScriptBadge} s=${s} />
         <${Switch} on=${on} busy=${busy} onChange=${toggle} label=${`${title} on/off`} />
       </div>
     </header>
@@ -163,7 +155,7 @@ function Tab({ r, s, lib, active }) {
   return html`<a class="ct-tab ${active ? 'active' : ''} ${isActive(s) ? 'is-on' : ''} ${s.last_error ? 'is-errored' : ''}"
       href=${href('reactor', r.id, 'controllers', s.name)} aria-current=${active ? 'page' : undefined}>
     <span class="ct-tab-title">${lib?.title || s.name}</span>
-    <${StateBadge} s=${s} />
+    <${ScriptBadge} s=${s} />
   </a>`;
 }
 

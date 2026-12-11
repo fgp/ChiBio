@@ -295,6 +295,9 @@ The Dashboard tab (the default) shows:
 
 * a row of current values: those of the Overview, the internal and external
   temperature, stirring, and the experiment time;
+* the attached controllers, each with its state badge (section 2.7); click one
+  to go to its panel on the Controllers tab. A banner shows the error if a
+  controller's last run failed;
 * range buttons **Last hour**, **Last 6 h**, **Last 24 h**, **Whole run**
   (times are experiment time, hours from the start). Drag across a chart to
   zoom in; the view then stays where it is until **Reset zoom**, which goes

@@ -19,6 +19,13 @@ export function isActive(s) {
   return st !== 'inactive' && st !== 'loaded';
 }
 
+/** The script's backend state, as named by the backend. */
+export function ScriptBadge({ s }) {
+  const st = s.state?.state || 'unknown';
+  const tone = s.last_error ? 'warn' : isActive(s) ? 'ok' : 'off';
+  return html`<${Badge} tone=${tone}>${words(st)}<//>`;
+}
+
 const TONE = {
   ready: 'ok', absent: 'bad', faulted: 'bad',
   idle: 'off', joined: 'info', paused: 'warn', waiting_for_reactor: 'warn',

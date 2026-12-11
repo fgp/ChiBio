@@ -5,6 +5,9 @@ import { get, describe } from '../api.js';
 import { Metric, VarMetric, Banner, useTicker } from '../ui.js';
 import { experiment, val, overviewVars, tExpNow } from '../store.js';
 import { num, duration } from '../format.js';
+import { ScriptBadge } from '../states.js';
+import { href } from '../main.js';
+import { useLibrary } from './setup.js';
 import { Chart, noteSeen, chartsOf } from './chart.js';
 
 const RANGES = [['1h', 'Last hour', 3600], ['6h', 'Last 6 h', 6 * 3600], ['24h', 'Last 24 h', 24 * 3600], ['all', 'Whole run', Infinity]];
@@ -38,6 +41,21 @@ function buildRows(hist, updates, names, from, to) {
 function latest(r, name) {
   const v = val(r, name);
   return typeof v === 'number' ? v : undefined;
+}
+
+/** The attached scripts with their state; each links to its controller tab. */
+function ControllerStates({ r }) {
+  const { lib } = useLibrary(r); // titles; the script name until loaded
+  const scripts = r.status?.joined ? r.status.scripts || [] : [];
+  if (!scripts.length) return null;
+  const title = (s) => lib?.find((l) => l.name === s.name)?.title || s.name;
+  const failed = scripts.filter((s) => s.last_error);
+  return html`<section class="card rp-ctl"><div class="card-body">
+      <a class="muted rp-ctl-head" href=${href('reactor', r.id, 'controllers')}>Controllers</a>
+      ${scripts.map((s) => html`<a key=${s.name} class="rp-ctl-item" href=${href('reactor', r.id, 'controllers', s.name)}>
+        <span>${title(s)}</span><${ScriptBadge} s=${s} /></a>`)}
+    </div></section>
+    ${failed.map((s) => html`<${Banner} key=${s.name} tone="warn"><b>${title(s)}</b>: the last run failed: ${s.last_error.message}<//>`)}`;
 }
 
 export function Dashboard({ r }) {
@@ -120,6 +138,7 @@ export function Dashboard({ r }) {
       <${Metric} label="Stirring" value=${num(stir, 2)} />
       <${Metric} label="Experiment time" value=${t == null ? '–' : duration(t)} />
     </div></div>
+    <${ControllerStates} r=${r} />
     ${tentative && html`<${Banner} tone="warn">Some times are provisional: the clock was not confirmed. They are corrected once it is.<//>`}
     <div class="row rp-range">
       ${RANGES.map(([k, label]) => html`<button key=${k} class=${'btn' + (k === rangeKey ? ' primary' : '')} onClick=${() => { setRangeKey(k); setZoom(null); }}>${label}</button>`)}
