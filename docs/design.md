@@ -2228,7 +2228,7 @@ NACKs, bus jams, power loss, wrong sensor readings. Because it sits *below* the 
 simulated runs exercise the real leases, TTLs, interlock and envelope.
 
 **Rules for tests that heat** on real hardware are part of the device
-rules (the `deploy-and-run-on-device` skill): targets at most 35 °C.
+rules (the `deploy-and-run-on-device` skill): targets at most 37 °C.
 
 ---
 

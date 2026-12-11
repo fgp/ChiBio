@@ -1773,7 +1773,7 @@ kinds of test: vectors from `app.py` for its control law, and a simulated
 run for its sequence.
 
 **On the device.** Only after the script behaves on the simulator, and
-only within the rules for the lab hardware: targets of at most 35 °C, stirring at 0.5, pumps for a few seconds with
+only within the rules for the lab hardware: targets of at most 37 °C, stirring at 0.5, pumps for a few seconds with
 the tubing unconnected ([DEVELOPMENT.md](DEVELOPMENT.md), "Running tests
 on the device"). `chibioctl` enforces these limits for the commands that
 drive outputs.

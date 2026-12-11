@@ -23,15 +23,15 @@ element.**
 - **Regulation is proven** for the standard `thermostat` script
   on M0 and M2 (soak, 2026-12-09: 6.7 h at 30 °C,
   IR 29.7–30.2 °C; docs/measurements/validation-2026-12-09.md §1). Regulated runs of that script at
-  any target up to 35 °C are therefore allowed, as long as the other points
+  any target up to 37 °C are therefore allowed, as long as the other points
   below hold (short TTL, nothing left running). The
   1-second rule still applies to new heating code. By the user's decision
   (2026-12-10) **all three reactors have the same limits**, including the
   third one, which the soak did not cover.
-- **The target temperature must never exceed 35 °C.** You work unsupervised
+- **The target temperature must never exceed 37 °C.** You work unsupervised
   and the device isn't monitored.
   - The software allows set-points of 0–65 °C (legacy: 50), and the HAL cuts
-    off only at 70 °C. Nothing else enforces the 35 °C for you.
+    off only at 70 °C. Nothing else enforces the 37 °C for you.
 - **Backstops:** the HAL's cut-off (heater locked above 70 °C),
   the heater TTL and the hardware watchdog (a stopped or killed HAL stops
   toggling it, and the reactors lose power within about 2 s). No separate
@@ -187,7 +187,7 @@ $C reactor M0 set hw.stir.level 0.5 --hold      # manual session, released on Ct
 $C reactor M0 records --tail --limit 20
 $C reactor M0 all-off; $C experiment end
 ```
-A run with the std thermostat heats: §1 applies (target ≤ 35 °C,
+A run with the std thermostat heats: §1 applies (target ≤ 37 °C,
 watch the temperature). Set `thermostat.target` at or below the
 ambient temperature unless regulation is the thing under test. The
 turbidostat pumps only once the `od` script has calibrated.

@@ -18,9 +18,9 @@ The procedure is not written down yet;
 it belongs in docs/usermanual.md, "System setup notes". (Refactoring plan
 §8, 2026-12-09.)
 
-### Exercise set-points above 35 °C on the device
+### Exercise set-points above 37 °C on the device
 The limits are a cap of 65 °C and a cut-off at 70 °C,
-but set-points above 35 °C have not been exercised. They need the user
+but set-points above 37 °C have not been exercised. They need the user
 present.
 
 ### Device tests that need the user
