@@ -51,6 +51,28 @@ export function confirm(title, text, { ok = 'OK', danger = false } = {}) {
     </div>`).then((v) => v === true);
 }
 
+/**
+ * A dialog for what cannot be undone: the action runs only once `phrase` is
+ * typed. Resolves true if it succeeded.
+ */
+export function confirmTyped(title, { body, phrase, ok, run }) {
+  return openDialog(title, (close) => html`<${TypedConfirm} ...${{ body, phrase, ok, run, close }} />`).then((v) => v === true);
+}
+
+function TypedConfirm({ body, phrase, ok, run, close }) {
+  const [text, setText] = useState('');
+  const matches = text.trim().toLowerCase() === phrase;
+  return html`${body}
+    <label class="field"><span>Type "<strong>${phrase}</strong>" to confirm</span>
+      <input type="text" value=${text} autofocus autocomplete="off" autocapitalize="off" spellcheck=${false}
+        onInput=${(e) => setText(e.target.value)} />
+    </label>
+    <div class="actions">
+      <button class="btn" onClick=${() => close(false)}>Cancel</button>
+      <${Action} kind="danger" disabled=${!matches} run=${async () => { await run(); close(true); }}>${ok}<//>
+    </div>`;
+}
+
 export function Dialogs() {
   const d = dialog.value;
   const ref = useRef();

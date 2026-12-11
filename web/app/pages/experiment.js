@@ -4,7 +4,7 @@ import { html, useState, useEffect } from '../lib.js';
 import { get, describe } from '../api.js';
 import { Badge, Banner, Card, KV } from '../ui.js';
 import { dateTime, duration, num } from '../format.js';
-import { DownloadData, deviceLabel } from './experiments.js';
+import { DownloadData, deleteExperiment, deviceLabel } from './experiments.js';
 import { href } from '../main.js';
 
 const OFF_BY = {
@@ -87,6 +87,9 @@ export function ExperimentPage({ folder }) {
         ['Folder', html`<code>${exp.folder}</code>`],
         exp.notes && ['Notes', html`<div class="notes-text">${exp.notes}</div>`],
         exp.devices.length > 0 && ['Data', html`<${DownloadData} exp=${exp} />`],
+        !exp.current && ['Delete', html`<button class="btn small danger" onClick=${async () => {
+          if (await deleteExperiment(exp)) location.hash = href('experiments');
+        }}>Delete experiment</button>`],
       ]} />
       ${state.reactors.length === 0 && html`<p class="muted">No reactor joined this experiment.</p>`}
       ${state.reactors.map((r) => html`<${Reactor} key=${r.device} exp=${exp} reactor=${r} />`)}`}

@@ -352,6 +352,9 @@ with the name in this experiment (**Save**).
 *Past experiments*: name, created, ended, duration, number of reactors,
 **Download data**, and notes with an **Edit** button. Notes of past
 experiments can still be edited.
+**Delete** deletes a past experiment with all its data, for good; to confirm,
+type "yes, delete the experiment". Download the data first.
+
 Click a past experiment's name, or **Details** on the current one, to see
 each reactor's scripts: when they were on, their settings, all their other
 variables and their source. The values are the last saved ones: the final ones of an ended
@@ -361,7 +364,8 @@ experiment, up to a minute old in a running one.
 
 Click **End experiment** (top bar or Experiments page). The dialog lists the
 reactors that are part of it and warns about reactors with controllers on:
-they are switched off and their outputs go safe. Ending cannot be undone;
+they are switched off and their outputs go safe. To confirm, type
+"yes, end experiment". Ending cannot be undone;
 data stays available for export. Afterwards all reactors are idle (not in an
 experiment) and you may start a new experiment.
 

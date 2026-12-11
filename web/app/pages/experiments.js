@@ -1,7 +1,7 @@
 // Experiments page.
 import { html, useState, useEffect, useCallback, useRef } from '../lib.js';
-import { get, post, put, describe, BASE } from '../api.js';
-import { Action, Badge, Banner, Card, KV, openDialog, confirm, toast, useTicker } from '../ui.js';
+import { get, post, put, del, describe, BASE } from '../api.js';
+import { Action, Badge, Banner, Card, KV, openDialog, confirmTyped, toast, useTicker } from '../ui.js';
 import { reactorList, reactors, experiment, timeStatus, deviceNow } from '../store.js';
 import { dateTime, duration, reactorName } from '../format.js';
 import { isActive } from '../states.js';
@@ -146,18 +146,33 @@ export async function endExperiment() {
   const exp = experiment.value;
   const joined = reactorList.value.filter((r) => r.status?.joined);
   const running = joined.filter((r) => (r.status?.scripts || []).some(isActive));
-  const ok = await openDialog('End experiment', (close) => html`
+  const ok = await confirmTyped('End experiment', {
+    phrase: 'yes, end experiment',
+    ok: 'End experiment',
+    run: () => post('/experiments/current/end'),
+    body: html`
     <p>End "<strong>${exp?.name ?? 'the current experiment'}</strong>"? This cannot be undone;
       data stays available for export.</p>
     ${joined.length > 0 && html`<p>Reactors that are part of it:</p>
       <ul>${joined.map((r) => html`<li>${reactorName(r)}${running.includes(r) && html` <${Badge} tone="warn">controllers on, will be switched off<//>`}</li>`)}</ul>`}
     ${running.length > 0 && html`<p><strong>${running.length === 1 ? '1 reactor is' : `${running.length} reactors are`} running controllers</strong>;
-      they will be switched off.</p>`}
-    <div class="actions">
-      <button class="btn" onClick=${() => close(false)}>Cancel</button>
-      <${Action} kind="danger" run=${async () => { await post('/experiments/current/end'); close(true); }}>End experiment<//>
-    </div>`);
+      they will be switched off.</p>`}`,
+  });
   if (ok) toast('Experiment ended', 'ok');
+}
+
+// --- delete ----------------------------------------------------------------------
+
+/** Asks, then deletes a past experiment. Resolves true if it is gone. */
+export async function deleteExperiment(exp) {
+  const ok = await confirmTyped('Delete experiment', {
+    phrase: 'yes, delete the experiment',
+    ok: 'Delete experiment',
+    run: () => del(`/experiments/${encodeURIComponent(exp.folder)}`),
+    body: html`<p>Delete "<strong>${exp.name}</strong>" (${dateTime(exp.created)}) and all its data? This cannot be undone.</p>`,
+  });
+  if (ok) toast(`Experiment "${exp.name}" deleted`, 'ok');
+  return ok;
 }
 
 // --- page ------------------------------------------------------------------------------
@@ -231,7 +246,7 @@ export function Experiments() {
     ${current && html`<${CurrentCard} exp=${current} reload=${reload} />`}
     ${list && html`<${Card} title="Past experiments">
       ${past.length === 0 ? html`<p class="muted">None yet.</p>` : html`<div class="table-scroll"><table class="table">
-        <thead><tr><th>Name</th><th>Created</th><th>Ended</th><th>Duration</th><th>Reactors</th><th>Data</th><th>Notes</th></tr></thead>
+        <thead><tr><th>Name</th><th>Created</th><th>Ended</th><th>Duration</th><th>Reactors</th><th>Data</th><th>Notes</th><th></th></tr></thead>
         <tbody>${past.map((e) => html`<tr key=${e.folder}>
           <td title=${e.folder}><a href=${href('experiments', e.folder)}>${e.name}</a></td>
           <td>${dateTime(e.created)}</td>
@@ -243,6 +258,7 @@ export function Experiments() {
             ${e.notes ? html`<div class="notes-text">${e.notes}</div>` : html`<span class="muted">none</span>`}
             <button class="btn small" onClick=${() => editNotes(e, reload)}>Edit</button>
           </td>
+          <td><button class="btn small danger" onClick=${async () => { if (await deleteExperiment(e)) reload(); }}>Delete</button></td>
         </tr>`)}</tbody></table></div>`}
     <//>`}
   </div>`;
