@@ -1612,7 +1612,7 @@ All of it rests on three things:
   and 2 (section 4.3), so while it is on neither another script nor the user
   can start them.
 * **One chain of steps.** Off, settle, measure, pump, stir: each step starts
-  the next one, and the chain starts at the tick, once a minute. The tick drops what is left of the
+  the next one, and the chain starts at the tick, once per cycle (`chemostat.cycle`, normally a minute). The tick drops what is left of the
   last chain (`clear_events`, section 3.7), so that two chains never mix.
 * **`chemostat.settled` is the permission to measure.** The scripts that
   measure do so only when they get this condition (section 3.6), and hold it meanwhile. The
@@ -1625,13 +1625,15 @@ All of it rests on three things:
 | **A script that hangs cannot stop the stirring** | A hold ends after 10 s at the latest | `hold("chemostat.settled", 10.0)` |
 | **An OD that was measured too slowly is not used** | When `od`'s hold runs out, the chemostat may already be stirring. `od` then ignores the result | `od`: `on(expired(..))`, `state.measuring` |
 | **A minute is skipped rather than cut short** | If somebody still holds `settled` at the next tick (after a pause), the tick does nothing. The old chain continues at the release | `chemostat`: `is_held("settled")` |
-| **The pumps don't run while the culture is stirred** | They start only in `handle_measured`, when the stirrer is off. It is switched on when pump 2 is done (`pumped_out`), and pump 1 is done before that, because it always runs for less than a quarter of the time | `chemostat`: `handle_measured`, `handle_pumped_out` |
-| **More waste is removed than medium is added** | `pump2_rate` is raised to 4 × `pump1_rate` + 0.07 if it is lower | `chemostat`: `handle_measured` |
-| **The turbidostat adds no medium without a new OD** | It sets both rates to 0 at every `settled`, and to something else only when `od.value` is updated. Without an OD they are still 0 when the chemostat pumps. The first OD after the turbidostat is switched on doesn't lead to pumping either, nor does one that is more than 0.04 above the last (noise) | `turbidostat`: `handle_settled`, `handle_od`, `regulate` |
+| **The pumps don't run while the culture is stirred** | They start only in `handle_measured`, when the stirrer is off. It is switched on when pump 2 is done (`pumped_out`), and pump 1 is done by then, because it runs for less than a quarter of the time (at most for as long, if both run all the time) | `chemostat`: `handle_measured`, `handle_pumped_out` |
+| **More waste is removed than medium is added** | `pump2_rate` is raised to 4 × `pump1_rate` + 4.2 s of pumping per cycle if it is lower | `chemostat`: `handle_measured` |
+| **The turbidostat adds no medium without a new OD** | It sets both rates to 0 at every `settled`, and to something else only when `od.value` is updated. Without an OD they are still 0 when the chemostat pumps. The first OD after the turbidostat is switched on doesn't lead to pumping either, nor does one that is much higher than the last (noise; section 10.5) | `turbidostat`: `handle_settled`, `handle_od`, `regulate` |
 | **The pumps use the rates for the new OD** | `od.value` is written in the same run in which `od` releases `settled`, so the turbidostat hears of it only afterwards. It therefore holds `settled` itself until it has set the rates | `turbidostat`: `hold` in `handle_settled`, `release` in `handle_od` |
+| **Only the turbidostat sets the pump rates while it is on** | It owns them (section 4.3). When it is switched off, they go back to what they were before | `turbidostat`: `own` |
+| **A wrong OD cannot flood the vial** | The turbidostat pumps at most 5 ml of medium per cycle | `turbidostat`: `MAX_DOSE` |
 | **There is no OD without a calibration** | `od` measures only if it has a zero or is calibrating; `od.value` is not written during a calibration | `od`: `handle_settled` |
 | **The calibration uses only readings at the right temperature** | While it calibrates, `od` measures only if `thermostat.thermalized` | `od`: `handle_settled` |
-| **A failed measurement changes nothing** | `od.value` is not updated, hence no pumping in this minute. `od.status` says why | `od`: `failed` |
+| **A failed measurement changes nothing** | `od.value` is not updated, hence no pumping in this cycle. `od.status` says why | `od`: `failed` |
 | **The heater does not stay on without a temperature** | Without a usable reading its duty falls to 0 within 25 minutes | `thermostat`: `control` |
 
 When something goes wrong:
@@ -1647,18 +1649,19 @@ When something goes wrong:
 
 Limits of this:
 
-* **A hand-set `pump2_rate` above about 0.75 breaks the sequence.** Pump 2 is then
+* **A `pump2_rate` that needs more than about 45 s per cycle breaks the sequence**
+  (180 ml/min at a `flow` of 4 ml/s and a cycle of a minute). Pump 2 is then
   still running at the next tick. The tick drops its `pumped_out`, so that
-  the culture is not stirred, and the next measurement is made while it
-  pumps. The raised rate is at most 0.67.
-* If pump 2 alone stops early or doesn't start, pump 1 still runs for its few seconds (at
-  most 9), while the stirrer starts.
+  the culture is not stirred, and with a cycle of a minute the next measurement is made while it
+  pumps. A `pump1_rate` above about 40 ml/min raises it that far, as does the
+  turbidostat's 5 ml if `flow` is set below 0.5 ml/s.
+* If pump 2 alone stops early or doesn't start, pump 1 still finishes its run, while the stirrer starts.
 * `fluorescence`, unlike `od`, uses a result that comes too late. The log then has a warning about
   the expired hold.
 * After a crash of the reactor process the scripts continue from a checkpoint
   up to a minute old (section 6.2): they may measure less than 5 s
   after the stirrer stopped, or give a hand-set dose a second time.
-* With hand-set rates the chemostat pumps every minute, whatever the OD.
+* With hand-set rates the chemostat pumps in every cycle, whatever the OD.
 * They cover only these scripts. A script of your own that measures must
   do it like `od`: in a handler of `chemostat.settled`, with `hold` and
   `release`. Pumps 3 and 4 and measurements by hand (on the Manual tab) are possible at any time.

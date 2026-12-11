@@ -630,7 +630,7 @@ being measured or stirred. How this is ensured is in
 | Setting | Meaning |
 |---|---|
 | Stirring level | Default 0.5. |
-| Medium pump rate, waste pump rate | How much pumps 1 and 2 pump, in ml/min. Set them yourself for a chemostat; while the turbidostat is on, it sets them. If the waste pump rate is too low for the medium pump rate, the chemostat raises it (to 4 × the medium pump rate + 4.2 s of pumping per cycle), so that the waste pump keeps up. The rates are not limited. |
+| Medium pump rate, waste pump rate | How much pumps 1 and 2 pump, in ml/min. Set them yourself for a chemostat; while the turbidostat is on, it sets them. If the waste pump rate is too low for the medium pump rate, the chemostat raises it (to 4 × the medium pump rate + 4.2 s of pumping per cycle), so that the waste pump keeps up. The rates are not limited, but keep the waste pump below about 45 s per cycle (180 ml/min with the default settings; the medium pump below 40 ml/min): above that it does not finish in time, the culture is not stirred, and with a cycle of a minute the OD is measured while it pumps. |
 | Cycle time | How often to measure and pump, in whole minutes (default 1). With a longer cycle the pumps run less often, and for longer. |
 | Flow rate when pumping | What a pump delivers while it runs (default 4 ml/s). To measure it, run a pump from the Manual tab for a known time into a measuring cylinder. |
 
