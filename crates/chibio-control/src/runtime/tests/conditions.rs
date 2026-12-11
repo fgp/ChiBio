@@ -219,6 +219,7 @@ fn misuse_is_refused() {
         (r#"condition("x"); condition("x");"#, "declared twice"),
         (r#"condition("failed");"#, "not a valid event name"),
         (r#"condition("x"); on(released("t.x"), "h"); fn h(info) {}"#, "short name"),
+        (r#"on(expired("x"), "h"); fn h(info) {}"#, "full name"),
     ] {
         let e = h.load(&[("t", src)]).unwrap_err().to_string();
         assert!(e.contains(want), "{src}: {e}");
@@ -303,4 +304,36 @@ fn the_options_of_every_are_checked() {
         let e = harness().load(&[("t", &format!("on(every(60.0), \"h\", {o}); fn h(info) {{}}"))]).unwrap_err();
         assert!(e.to_string().contains(why), "{e}");
     }
+}
+
+/// `on(expired(..))` runs when the script's hold expires, and only then; it replaces the
+/// warning.
+#[test]
+fn a_holder_is_told_that_its_hold_has_expired() {
+    let a = |secs: f64| format!(
+        r#"on(event("o.go"), "fire"); on(expired("o.go"), "late"); state.n = 0; state.late = [];
+           fn fire(info) {{ state.n += 1; hold("o.go", 10.0); on(after({secs:?}), "end"); }}
+           fn late(info) {{ state.late.push(info.time); state.late.push(now()); }}
+           fn end(info) {{ release("o.go"); }}"#);
+    // (Another script's hold expires too: each is told of its own only.)
+    let b = r#"on(event("o.go"), "fire"); on(expired("o.go"), "late"); state.late = [];
+               fn fire(info) { hold("o.go", 5.0); }
+               fn late(info) { state.late.push(now()); }"#;
+    let h = run(&[("o", OWNER), ("a", &a(20.0)), ("b", b)]);
+    h.adv(50.0);
+    assert_eq!(h.state("a")["late"], serde_json::json!([11.0, 11.0]));
+    assert_eq!(h.state("b")["late"], serde_json::json!([6.0]));
+    assert_eq!((log(&h), warnings(&h, "a")), (vec![11.0], 0));
+    // It waits for the end of a pause.
+    h.adv(15.0); // 65: held again since 61
+    h.host.pause();
+    h.adv(15.0);
+    h.host.resume();
+    h.settle();
+    assert_eq!(h.state("a")["late"], serde_json::json!([11.0, 11.0, 71.0, 80.0]));
+    // Released in time: not called.
+    let h = run(&[("o", OWNER), ("a", &a(5.0))]);
+    h.adv(50.0);
+    assert_eq!((h.state("a")["n"].clone(), h.state("a")["late"].clone()), (1.into(), serde_json::json!([])));
+    assert_eq!(log(&h), [6.0]);
 }

@@ -8,13 +8,18 @@
 
 use std::sync::{Arc, MutexGuard};
 
-use super::host::{Slot, lock};
+use super::host::{Slot, deliver_into, lock};
 use super::timers::{EPS, Timers};
 use super::Env;
 
 /// The internal name of the event "condition `full` is released".
 pub(super) fn released_event(full: &str) -> String {
     format!("{full}:released")
+}
+
+/// The internal name of the event "this script's hold of condition `full` has expired".
+pub(super) fn expired_event(full: &str) -> String {
+    format!("{full}:expired")
 }
 
 /// Whether the event with this full name is a condition of one of the scripts.
@@ -43,16 +48,20 @@ pub(super) fn check(env: &Env, all: &[Arc<Slot>]) {
                 // (A condition emitted with a delay has not happened yet.)
                 let mut waiting = time > now + EPS;
                 let mut next = waiting.then_some(time);
-                for (t, s) in ts.iter_mut().zip(all) {
+                for (k, (t, s)) in ts.iter_mut().zip(all).enumerate() {
                     if let Some(&deadline) = t.holds.get(&name) {
                         if deadline > now + EPS {
                             waiting = true;
                             next = Some(next.map_or(deadline, |n: f64| n.min(deadline)));
                         } else {
                             t.holds.remove(&name);
-                            s.ctx.log_warn_now(&format!(
-                                "hold(\"{name}\") has expired: the script did not release it in time"
-                            ));
+                            if deliver_into(t, s, &expired_event(&name), deadline, &[]) {
+                                wake.push(k);
+                            } else {
+                                s.ctx.log_warn_now(&format!(
+                                    "hold(\"{name}\") has expired: the script did not release it in time"
+                                ));
+                            }
                         }
                     }
                     waiting |= t.handling.as_ref() == Some(&name)

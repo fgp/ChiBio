@@ -39,7 +39,9 @@ const LN10 = 2.302585092994046;
 
 on(event("od.calibrate"), "handle_calibrate");
 on(event("chemostat.settled"), "handle_settled");
+on(expired("chemostat.settled"), "handle_too_slow");
 
+state.measuring = false;
 state.calibrating = false;
 state.raws = [];                         // the last raw readings of the calibration
 state.times = [];
@@ -65,17 +67,22 @@ fn handle_settled(info) {
         od.status = "calibration: waiting for the temperature (is the thermostat on?)";
         return;
     }
+    state.measuring = true;
     hold("chemostat.settled", 10.0);
     measure(#{ od: 4 }, "handle_readings");
 }
 
+// The chemostat has stopped waiting, and stirs.
+fn handle_too_slow(info) {
+    state.measuring = false;
+    failed("it took too long");
+}
+
 fn handle_readings(info, result) {
+    if !state.measuring { return; }      // too slow
+    state.measuring = false;
     release("chemostat.settled");
-    if result.od == () {
-        if od.status != FAILED { log_error(`OD measurement failed: ${info.error}`); }   // only the first time
-        od.status = FAILED;
-        return;
-    }
+    if result.od == () { failed(info.error); return; }
     record(#{ raw: mean(result.od) });
     if state.calibrating {
         calibrate(result.od);
@@ -83,6 +90,11 @@ fn handle_readings(info, result) {
         od.status = "measuring";
         od.value = od_of(result.od, od.zero);
     }
+}
+
+fn failed(why) {
+    if od.status != FAILED { log_error(`OD measurement failed: ${why}`); }   // only the first time
+    od.status = FAILED;
 }
 
 // One more reading for the calibration, which ends once they have settled.

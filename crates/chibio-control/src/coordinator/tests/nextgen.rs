@@ -499,3 +499,21 @@ fn nextgen_od_shows_failed_measurements() {
     let logged = events(&recs, "script_log").into_iter().filter(|r| event_data(r)["message"].as_str().unwrap_or("").contains("OD measurement failed")).count();
     assert_eq!(logged, 1);
 }
+
+/// A measurement that takes too long counts as failed: the stirrer is on when it ends.
+#[test]
+fn nextgen_od_ignores_slow_measurements() {
+    let r = Run::new(CHEMOSTAT, 0.6, 0.5);
+    r.rig.run_for(130.0);
+    r.rig.run_for(30.0);
+    r.rig.sim.set_slow(Slot::M0, Duration::from_millis(600), None);
+    let before = r.var("od.value");
+    r.rig.run_for(240.0);
+    assert!(r.c.store().get("od.status").unwrap().to_string().contains("measurement failed"));
+    assert_eq!(r.var("od.value"), before);
+    r.rig.sim.set_slow(Slot::M0, Duration::ZERO, None);
+    r.rig.run_for(150.0);
+    assert!(r.c.store().get("od.status").unwrap().to_string().contains("measuring"));
+    assert!(r.var("od.value") != before);
+    r.rig.stop(&r.c);
+}

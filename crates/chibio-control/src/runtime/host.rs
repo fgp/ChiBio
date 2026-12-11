@@ -1253,7 +1253,7 @@ fn info_map(f: &Fire) -> Map {
 
 /// Queues event `name` (full name) at experiment time `time` for each of
 /// `target`'s handlers subscribed to it; whether there was one.
-fn deliver_into(
+pub(super) fn deliver_into(
     t: &mut Timers,
     target: &Slot,
     name: &str,

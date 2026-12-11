@@ -52,7 +52,7 @@ use rhai::{
 };
 
 use super::Env;
-use super::conditions::released_event;
+use super::conditions::{expired_event, released_event};
 use super::measure::Request;
 use super::convert::{dynamic_to_json, dynamic_to_value, num, type_name, value_to_dynamic};
 use super::state::{Kind, StateStore};
@@ -1011,6 +1011,16 @@ fn register_api(engine: &mut Engine, ctx: &Arc<ScriptCtx>) {
             )));
         }
         Ok(EventSpec::Event(released_event(&format!("{}.{name}", c.name))))
+    });
+    let c = ctx.clone();
+    engine.register_fn("expired", move |full: &str| -> RResult<EventSpec> {
+        c.check_stop()?;
+        match VarName::new(full) {
+            Ok(_) => Ok(EventSpec::Event(expired_event(full))),
+            Err(_) => Err(rt(format!(
+                "expired(\"{full}\"): the full name of a condition is expected"
+            ))),
+        }
     });
     let c = ctx.clone();
     engine.register_fn("hold", move |full: &str, secs: Dynamic| -> RResult<()> {

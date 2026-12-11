@@ -222,6 +222,7 @@ stand out from helpers. The runtime does not enforce this.
 | `on(event("<script>.<name>"), h)` | top level only | `h` runs once for every occurrence of the named event. The full name is required. Any script of the reactor may subscribe to any script's events, including its own; subscribing to a script that is not attached is allowed (the handler never runs) |
 | `on(updated("<variable>"), h)` | top level only | `h(info, value)` runs after every write of the variable, whoever writes it (a script, the user, the runtime) and also if the value stays the same. The full name (`hw.temp.ir`, `od.value`; section 4) of an existing variable is expected. A script that writes several variables in one run causes one event each; a failed run causes none |
 | `on(released("<name>"), h)` | top level only | `h` runs when a condition of this script is released (section 3.6) |
+| `on(expired("<script>.<name>"), h)` | top level only | `h` runs when this script's hold of a condition runs out (section 3.6) |
 | `on(activate, h)` | top level only | not an event: `h` is the activation check (section 8) |
 
 Named events come from three places:
@@ -422,10 +423,14 @@ fn handle_od(info, result) {
   event has run and no script holds it. If nobody holds it, that is at once.
 * **`hold("<script>.<name>", seconds)`** is possible in a handler of that
   event. The deadline counts from the start of the run. It is always kept:
-  then the hold is dropped, with a warning in the holder's log. While a
-  script holds a condition, it can call `hold` in any of its handlers to set
-  a new deadline. What the script is doing is not interrupted when a hold
-  expires, and the script is not told.
+  then the hold *expires*, i.e. is dropped. What the script is doing is not
+  interrupted. While a script holds a condition, it can call `hold` in any of
+  its handlers to set a new deadline.
+* **`on(expired("<script>.<name>"), ..)`** at the top level of the holder runs
+  a handler when a hold of this script expires, so that it can, for
+  example, ignore the result of a measurement that was too slow. Like
+  any event it waits while the script is busy or paused. Without it, an expired
+  hold is a warning in the script's log.
 * **`release("<script>.<name>")`** ends the script's hold early, in any
   handler. Without a hold it does nothing.
 * **`is_held("<name>")`**, in the owner, is true while its condition is emitted
@@ -1418,7 +1423,8 @@ script is off.
 
 Measures the OD whenever the culture has settled (4 readings, as legacy),
 and sets `od.value` to the mean of their ODs. Other scripts subscribe to its
-updates. When a measurement fails, `od.status` says so until one succeeds,
+updates. When a measurement fails, or takes longer
+than the 10 s that the chemostat waits, `od.status` says so until one succeeds,
 `od.value` is not updated, and the first failure is logged.
 
 It must be **calibrated first**, with a known OD in the vial: usually the
