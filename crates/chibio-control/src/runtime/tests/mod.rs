@@ -63,11 +63,10 @@ pub(super) fn harness_rec(
     clock_confirmed: bool,
     wrap: impl FnOnce(Arc<MemoryRecorder>, Arc<dyn Clock>) -> Arc<dyn Recorder>,
 ) -> H {
-    harness_full(limits, clock_confirmed, wrap, cap35())
+    harness_full(limits, clock_confirmed, wrap, SafetyConfig::default())
 }
 
-/// Like [`harness_rec`] with another safety configuration (e.g. set-points above
-/// 35 °C, for a mock reactor that heats nothing).
+/// Like [`harness_rec`] with another safety configuration.
 pub(super) fn harness_full(
     limits: Limits,
     clock_confirmed: bool,
@@ -77,7 +76,7 @@ pub(super) fn harness_full(
     let clock = VirtualClock::new(EpochMs(1_800_000_000_000));
     clock.set_quiesce_timeout(Duration::from_secs(20));
     let c: Arc<dyn Clock> = clock.clone();
-    let store = Store::new(c.clone(), &safety);
+    let store = Store::new(c.clone());
     declare_standard(
         &store,
         &safety,
@@ -214,9 +213,4 @@ impl Drop for H {
         self.clock.set_auto_advance(true);
         self.host.stop();
     }
-}
-
-/// A configuration with a set-point cap of 35 °C.
-pub(super) fn cap35() -> SafetyConfig {
-    SafetyConfig { max_setpoint_c: 35.0, heater_cutoff_c: 36.0, ..Default::default() }
 }

@@ -18,14 +18,9 @@ fn facts() -> DeviceFacts {
     }
 }
 
-/// A configuration with a set-point cap of 35 °C.
-fn cap35() -> SafetyConfig {
-    SafetyConfig { max_setpoint_c: 35.0, heater_cutoff_c: 36.0, ..Default::default() }
-}
-
 fn std_store() -> Arc<Store> {
-    let s = Store::new(TestClock::new(), &cap35());
-    declare_standard(&s, &cap35(), &facts()).unwrap();
+    let s = Store::new(TestClock::new());
+    declare_standard(&s, &SafetyConfig::default(), &facts()).unwrap();
     s
 }
 
@@ -305,14 +300,14 @@ fn setpoint_cap_is_enforced_regardless_of_declaration() {
     let s = std_store();
     s.declare(target(Some(80.0))).unwrap();
     let m = s.meta("thermostat.target").unwrap();
-    assert_eq!((m.min, m.max), (Some(0.0), Some(35.0)));
+    assert_eq!((m.min, m.max), (Some(0.0), Some(65.0)));
     // Writes above the cap fail from script and API alike.
     for w in [Writer::Script("thermostat"), Writer::Api] {
         assert!(matches!(
-            s.write("thermostat.target", Value::Float(36.0), w),
-            Err(ControlError::OutOfRange { max: Some(m), .. }) if m == 35.0
+            s.write("thermostat.target", Value::Float(75.0), w),
+            Err(ControlError::OutOfRange { max: Some(m), .. }) if m == 65.0
         ));
-        s.write("thermostat.target", Value::Float(35.0), w).unwrap();
+        s.write("thermostat.target", Value::Float(37.0), w).unwrap();
         assert!(matches!(
             s.write("thermostat.target", Value::Float(-1.0), w),
             Err(ControlError::OutOfRange { .. })
@@ -325,7 +320,7 @@ fn setpoint_cap_is_enforced_regardless_of_declaration() {
         ..target(None)
     })
     .unwrap();
-    assert_eq!(s.meta("thermostat.t2").unwrap().max, Some(35.0));
+    assert_eq!(s.meta("thermostat.t2").unwrap().max, Some(65.0));
     s.declare(VarMeta {
         name: VarName::new("thermostat.t3").unwrap(),
         ..target(Some(20.0))
@@ -335,11 +330,11 @@ fn setpoint_cap_is_enforced_regardless_of_declaration() {
     // A declared default above the cap is clamped.
     s.declare(VarMeta {
         name: VarName::new("thermostat.t4").unwrap(),
-        default: Value::Float(48.0),
-        ..target(Some(50.0))
+        default: Value::Float(75.0),
+        ..target(Some(80.0))
     })
     .unwrap();
-    assert_eq!(s.get("thermostat.t4").unwrap(), Value::Float(35.0));
+    assert_eq!(s.get("thermostat.t4").unwrap(), Value::Float(65.0));
     // Setpoints must be floats.
     assert!(
         s.declare(VarMeta {
@@ -350,21 +345,6 @@ fn setpoint_cap_is_enforced_regardless_of_declaration() {
         })
         .is_err()
     );
-}
-
-#[test]
-fn set_safety_rederives_range_and_clamps_values() {
-    let s = std_store();
-    s.declare(target(Some(80.0))).unwrap();
-    s.set_safety(&SafetyConfig::default());
-    assert_eq!(s.meta("thermostat.target").unwrap().max, Some(50.0));
-    s.write("thermostat.target", Value::Float(48.0), Writer::Api)
-        .unwrap();
-    // A lower cap: the effective max drops and the stored value is clamped.
-    s.set_safety(&cap35());
-    assert_eq!(s.meta("thermostat.target").unwrap().max, Some(35.0));
-    assert_eq!(s.get("thermostat.target").unwrap(), Value::Float(35.0));
-    assert_eq!(s.setpoint_cap(), (0.0, 35.0));
 }
 
 #[test]

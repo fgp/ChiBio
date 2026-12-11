@@ -87,7 +87,6 @@ fn devices_scan_health_and_reads() {
 
     let health = client.health().unwrap();
     assert!(health.healthy);
-    assert_eq!(health.safety.max_setpoint_c, 50.0);
     assert_eq!(health.backend, chibio_api::hal::BackendKind::Sim);
 
     let scan = client.scan().unwrap();
@@ -158,12 +157,8 @@ fn leases_ttl_and_pumps() {
 
 #[test]
 fn heater_interlock_cuts_off() {
-    // Starts at 35.6 °C; heating at full duty crosses the configured 36 °C
-    // within ≈ 10 s.
-    let dir = tempfile::tempdir().unwrap();
-    let cfg = dir.path().join("hal.toml");
-    std::fs::write(&cfg, "[safety]\nmax_setpoint_c = 35.0\nheater_cutoff_c = 36.0\n").unwrap();
-    let hal = Hal::spawn(&["--config", cfg.to_str().unwrap(), "--sim-initial-temp", "35.6"]);
+    // Starts above the cut-off of 70 °C, and cools only slowly.
+    let hal = Hal::spawn(&["--sim-initial-temp", "74"]);
     let client = hal.wait_ready();
     let id = ready(&client, Slot::M0).device_id;
     let r = client.device(&id);
@@ -181,7 +176,7 @@ fn heater_interlock_cuts_off() {
     };
     println!("cut-off after {:?}: {lock:?}", t0.elapsed());
     let ir = r.read_temperatures().unwrap().ir.unwrap();
-    assert!((35.9..38.0).contains(&ir), "IR {ir}");
+    assert!((70.0..75.0).contains(&ir), "IR {ir}");
     // Heating is refused while locked.
     assert!(r.set_outputs(h.lease, &[OutputLevel::new(Output::Heat, 0.1)], Some(Duration::from_secs(1))).is_err());
 }
@@ -322,8 +317,8 @@ fn invalid_configs_are_refused() {
         assert!(!hal_socket(sock.path()).exists());
         status
     };
-    // A setpoint cap above the hard limit (50 °C).
-    let bad = write("bad.toml", "[safety]\nmax_setpoint_c = 55.0\n");
+    // The set-point cap cannot be configured.
+    let bad = write("bad.toml", "[safety]\nmax_setpoint_c = 40.0\n");
     assert_eq!(run(&bad).code(), Some(1));
     // Unknown key, syntax error, missing file.
     assert_eq!(run(&write("unknown.toml", "bogus = 1\n")).code(), Some(1));
@@ -335,10 +330,10 @@ fn invalid_configs_are_refused() {
 fn safety_limits_from_a_config_file() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = dir.path().join("hal.toml");
-    std::fs::write(&cfg, "[safety]\nmax_setpoint_c = 40.0\nheater_cutoff_c = 42.0\n").unwrap();
+    std::fs::write(&cfg, "[safety]\nmax_stir = 0.5\n").unwrap();
     let hal = Hal::spawn(&["--config", cfg.to_str().unwrap()]);
     let h = hal.wait_ready().health().unwrap();
-    assert_eq!((h.safety.max_setpoint_c, h.safety.heater_cutoff_c), (40.0, 42.0));
+    assert_eq!(h.safety.max_stir, 0.5);
 }
 
 #[test]

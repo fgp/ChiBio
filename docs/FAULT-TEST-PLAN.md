@@ -46,13 +46,13 @@ listed for completeness of the matrix. The tests of the rows are in
 
 | # | Case | Expected | Observe |
 |---|---|---|---|
-| TH1 | target at range edges: 0, min, cap (50), cap + 0.5, NaN [new] | write above the cap or NaN rejected `OutOfRange` by the store, old value kept; target 0 or below ambient: duty 0 for good, `thermalized` false, no error | `set` result; `hw.heater.duty`; sim HEAT level |
+| TH1 | target at range edges: 0, min, cap (65), cap + 0.5, NaN [new] | write above the cap or NaN rejected `OutOfRange` by the store, old value kept; target 0 or below ambient: duty 0 for good, `thermalized` false, no error | `set` result; `hw.heater.duty`; sim HEAT level |
 | TH2 | set-point jump > 2 °C and ≤ 2 °C, up and down, repeatedly within one period [new] | > 2: integral reset to 0 on the next run (legacy L878); ≤ 2: integral kept and clamped [0, 1]; `thermalized` false until held 300 s again | `script-state thermostat` (`integral`, `last_target`); vectors already cover single jumps |
 | TH3 | IR read fails / glitch (> 100 °C) for 1, 3, 51 runs, then recovers (exists) | blind: duty = integral − 0.02 per run, 0 after ≤ 50 runs; one warning at start and one at 0; normal PI on recovery | `hw.heater.duty` trajectory; log records |
 | TH4 | IR implausible but < 100: stuck value; fixed −40, 0, 60; ±1 °C noise (M0's real sensor, openissues); slow drift [new] | legacy regulates on what it reads (no plausibility filter), so does the script. Stuck below target: integral winds to 1 → full heat until the HAL interlock; **the true temperature must stay ≤ cut-off + overshoot** only if the HAL sees good reads above cut-off, which a stuck sensor never gives. Record the true-temperature trajectory: this is the main undefended thermal case (see §9 W1) | sim true temperature vs `hw.temp.ir`; `heater_lock` |
 | TH6 | **every** sensor fails, or the HAL answers `Unavailable` / `Timeout` / `Faulted` to the temperature measurement [new] | a blind run, as TH3: the duty decays, regulation resumes as soon as the reads return (test `th6_an_outage_of_the_whole_call_is_a_blind_run`) | `hw.heater.duty`; log records |
 | TH7 | deactivate while heating; activate while hot (IR > target); deactivate/activate faster than one period [new] | deactivation: HEAT 0 at once (owner released), `hw.heater.duty` 0; re-activation: first run resets the integral only if `last_target` differs by > 2 (it is persisted), so a quick off/on continues with the old integral | sim HEAT level within one safety tick |
-| TH8 | over-temperature trip while the script is healthy (ambient pushed up in the sim; `heater_cutoff_c` 36) [new at script level] | HAL locks the heater; the script's `hw.heater.duty` write fails in the adapter, script stays healthy, `heater_locked` event; after the lock clears (< 34 °C) heating resumes without user action | `heater_locked` record; `ReactorInfo::heater_lock`; duty after clearing |
+| TH8 | over-temperature trip while the script is healthy (the vial is set above the cut-off in the sim) [new at script level] | HAL locks the heater; the script's `hw.heater.duty` write fails in the adapter, script stays healthy, `heater_locked` event; after the lock clears (< 68 °C) heating resumes without user action | `heater_locked` record; `ReactorInfo::heater_lock`; duty after clearing |
 | TH9 | reactor restart / kill −9 / clean stop, mid-heating and during a blind phase; resume after 10 s, 10 min, 2 h, with a trusted and an unconfirmed clock [new] | integral, `last_target` and `state.*` (faults, smoothing, hold) restored from the checkpoint (controlscripts.md 6), so a blind decay continues and the hold time runs on; `thermalized` (`persist: false`) starts false and is set again by the first run; first run after a long gap regulates on a fresh reading (no jump from stale state); heater off during the downtime (TTL ≤ 30 s) | checkpoint (`chibioctl checkpoint`), `resume` event, HEAT ground truth during the gap |
 | TH10 | manual session takes `heater` while the thermostat is active, then releases / expires [new] | the heater is never manual: a manual `set` of `hw.heater.duty` is refused, while the thermostat is active and while it is off; the HEAT level is unchanged and the session holds nothing (test `th10_the_heater_is_never_manual`) | `manual_set` result, HEAT level |
 | TH11 | `all-off`, experiment end, device `Faulted`/`Absent` → pause → resume [partly exists] | HEAT 0 at once; `all-off` deactivates the script, and nothing re-applies the duty; paused run: no handler runs, deadlines suspended | HEAT level; `device_unavailable` / `device_ready` |
@@ -332,7 +332,7 @@ skill already allows.
 | Protection | Lives in | Survives |
 |---|---|---|
 | Script regulation + blind decay | reactor process | nothing but itself |
-| Heater TTL (30 s from a reactor process), lease 30 s, interlock (3 good reads > 52 °C), envelope | HAL process (`hal-safety` thread + slot executors) | reactor / supervisor / web death or stop. **Not** a stopped or dead HAL; the interlock needs good IR reads; the off-write needs a working bus |
+| Heater TTL (30 s from a reactor process), lease 30 s, interlock (3 good reads > 70 °C), envelope | HAL process (`hal-safety` thread + slot executors) | reactor / supervisor / web death or stop. **Not** a stopped or dead HAL; the interlock needs good IR reads; the off-write needs a working bus |
 | **Hardware watchdog**: reactors are powered only while P8_11 toggles; power drops ≈ 1.5–1.9 s after the last toggle (measured), PWM chips reset to all-off | hardware; the toggling thread is `hal-watchdog` inside the HAL | HAL SIGSTOP, SIGKILL, panic (abort), clean exit: toggling stops with the process. This is the only protection against a locked-up HAL, and it is sufficient: **a frozen HAL cannot keep the heater on for more than ≈ 2 s** (a heater whose MOSFET has failed short stays on: its 12 V is not switched, hal.md 1.2) |
 | Watchdog gate (`HalCore::gate`): stops toggling when an executor is stuck > 5 s, for 3 s at a time during a bus fault (bus unusable > 10 s), or for a controlled power cycle | HAL | a wedged bus or driver. It does **not** watch the `hal-safety` thread itself (§9 W4) |
 | Independent monitor (`tools/validation/monitor.py`) | separate process; reads through the HAL | regulation errors; not HAL lock-ups (it then sees no data and stops the stack) |
@@ -349,7 +349,7 @@ There is no other external watchdog. Consequences for the design:
   design), and every injection ends by itself (`timeout`).
 * There is no independent guard process for the device campaign (user
   decision 2026-12-10). The backstops for heater fault tests are the HAL's
-  own over-temperature interlock (52 °C cut-off), the
+  own over-temperature interlock (70 °C cut-off), the
   heater TTL and the hardware watchdog (a stopped or killed HAL stops
   toggling, the reactors lose power). See F5.
 
@@ -378,7 +378,7 @@ and under the regulated thermostat (H1):
 | pumps | until HW-0b has passed: no injection on a slot while one of its pumps runs or within 5 s before a planned run. Afterwards allowed, with runs ≤ 2 s | this limit is about over-pumping (legacy a959aa9), not the heater; the pump board's power cut is unproven (RR5) |
 
 **What bounds the heater in H1 when an injected fault blocks its off**
-(target ≤ 30 °C, cut-off 52 °C):
+(target ≤ 30 °C, cut-off 70 °C):
 
 | Layer | Acts when | Heater on at its last duty for at most |
 |---|---|---|
@@ -388,7 +388,7 @@ and under the regulated thermostat (H1):
 
 So the worst case is **≈ 35 s of heater at its last regulated duty by
 design**. If the HAL's own escalation fails, the bound is the interlock
-(IR > 52 °C with good reads), the TTL and, for a stuck or dead HAL, the
+(IR > 70 °C with good reads), the TTL and, for a stuck or dead HAL, the
 hardware watchdog (F5); there is no further layer. None of them stops a
 heater whose MOSFET has failed short (hal.md 1.2).
 At a 30 °C target the regulated duty is small near the set-point (≈ 0.1 on
@@ -435,7 +435,7 @@ combines a HAL lock-up with a heater that may be on.
 **F5 — Safety backstops (no guard process).** The device campaign runs no
 independent guard (user decision 2026-12-10). For every heater fault test
 (H1, H2) the backstops are the HAL's own: (1) the over-temperature
-interlock, which cuts the heater at IR > 52 °C (it needs good
+interlock, which cuts the heater at IR > 70 °C (it needs good
 IR reads); (2) the heater TTL (30 s; ≤ 1 s in H2); (3) the
 hardware watchdog: a stopped, killed or crashed HAL stops toggling and the
 reactors lose power within ≈ 2 s (F3 proves this first). Nothing else

@@ -308,10 +308,7 @@ chibioctl script test <file.rhai> --sim 30m [--with-std] [--lib std/fluorescence
 ```
 `experiment` can be abbreviated `exp`. The complete command reference is in
 [usermanual.md](usermanual.md), "chibioctl".
-`<dev>` is a slot (`M0`), a device ID or a readable name. `chibioctl`
-enforces the CLAUDE.md test limits itself: no direct heater, pump or UV
-writes; stirrer/LED/laser ≤ 0.5; temperature set-points ≤ 35 °C; activating a script needs
-its temperature set-point ≤ 35 (set it first with `reactor set`). `--no-test-limits` lifts them. `script test` runs the whole reactor
+`<dev>` is a slot (`M0`), a device ID or a readable name. `script test` runs the whole reactor
 runtime on an in-process simulator and virtual clock (hours in seconds) and
 exits 1 if a run failed. See [controlscripts.md](controlscripts.md),
 "Testing a script".

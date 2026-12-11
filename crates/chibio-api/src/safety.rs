@@ -72,16 +72,18 @@ pub fn stir_spinup(target: f64) -> Vec<(f64, Duration)> {
     v
 }
 
+/// Lowest temperature setpoint (°C).
+pub const MIN_SETPOINT_C: f64 = 0.0;
+/// Highest temperature setpoint (°C), the "cap": what we think the device can
+/// handle (legacy: 50). Hard-coded, not configurable.
+pub const MAX_SETPOINT_C: f64 = 65.0;
+
 /// Absolute limits that no configuration may exceed (the legacy-derived
 /// envelope). [`SafetyConfig::validate`] checks every field against these.
 pub mod hard_limits {
     use std::time::Duration;
-    /// Highest permissible setpoint cap (legacy thermostat max).
-    pub const MAX_SETPOINT_C: f64 = 50.0;
-    /// Highest permissible cut-off (cap + 2 °C).
-    pub const MAX_CUTOFF_C: f64 = 52.0;
-    /// The cut-off is at most this far above the cap.
-    pub const MAX_CUTOFF_MARGIN_C: f64 = 2.0;
+    /// Highest permissible cut-off (must be above [`MAX_SETPOINT_C`](super::MAX_SETPOINT_C)).
+    pub const MAX_CUTOFF_C: f64 = 70.0;
     /// Longest interlock read interval.
     pub const MAX_INTERLOCK_INTERVAL: Duration = Duration::from_secs(2);
     /// Longest heater / UV TTL.
@@ -106,13 +108,8 @@ pub mod hard_limits {
 #[serde(try_from = "SafetyConfigFile")]
 pub struct SafetyConfig {
     // ---- thermal interlock ----
-    /// Lowest temperature setpoint (°C) the variable store accepts for
-    /// `role = temperature_setpoint` variables. Default 0.
-    pub min_setpoint_c: f64,
-    /// Highest setpoint (°C), the "cap". Default 50.
-    pub max_setpoint_c: f64,
     /// Hard heater cut-off (°C): IR above this switches the heater off and
-    /// locks it. Default 52.
+    /// locks it. Default 70.
     pub heater_cutoff_c: f64,
     /// After an over-temperature trip, the lock clears once fresh IR readings
     /// are below `heater_cutoff_c - cutoff_clear_margin_c`. Default 2.
@@ -178,30 +175,15 @@ impl SafetyConfig {
             }
         };
         let finite = [
-            self.min_setpoint_c,
-            self.max_setpoint_c,
             self.heater_cutoff_c,
             self.cutoff_clear_margin_c,
             self.max_heater_duty,
             self.max_stir,
         ];
         check(finite.iter().all(|x| x.is_finite()), "all numeric values must be finite".into());
-        check(self.min_setpoint_c >= 0.0, format!("min_setpoint_c {} < 0", self.min_setpoint_c));
-        check(self.min_setpoint_c < self.max_setpoint_c, "min_setpoint_c must be < max_setpoint_c".into());
         check(
-            self.max_setpoint_c <= h::MAX_SETPOINT_C,
-            format!("max_setpoint_c {} > {}", self.max_setpoint_c, h::MAX_SETPOINT_C),
-        );
-        check(
-            self.heater_cutoff_c > self.max_setpoint_c
-                && self.heater_cutoff_c <= self.max_setpoint_c + h::MAX_CUTOFF_MARGIN_C
-                && self.heater_cutoff_c <= h::MAX_CUTOFF_C,
-            format!(
-                "heater_cutoff_c {} must be in ({}, {}]",
-                self.heater_cutoff_c,
-                self.max_setpoint_c,
-                (self.max_setpoint_c + h::MAX_CUTOFF_MARGIN_C).min(h::MAX_CUTOFF_C)
-            ),
+            self.heater_cutoff_c > MAX_SETPOINT_C && self.heater_cutoff_c <= h::MAX_CUTOFF_C,
+            format!("heater_cutoff_c {} must be in ({MAX_SETPOINT_C}, {}]", self.heater_cutoff_c, h::MAX_CUTOFF_C),
         );
         check(self.cutoff_clear_margin_c > 0.0, "cutoff_clear_margin_c must be > 0".into());
         check(
@@ -249,9 +231,7 @@ impl Default for SafetyConfig {
     /// The legacy ranges.
     fn default() -> Self {
         SafetyConfig {
-            min_setpoint_c: 0.0,
-            max_setpoint_c: 50.0,
-            heater_cutoff_c: 52.0,
+            heater_cutoff_c: 70.0,
             cutoff_clear_margin_c: 2.0,
             interlock_read_interval: Duration::from_secs(2),
             overtemp_reads: 3,
@@ -274,8 +254,6 @@ impl Default for SafetyConfig {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SafetyConfigFile {
-    min_setpoint_c: Option<f64>,
-    max_setpoint_c: Option<f64>,
     heater_cutoff_c: Option<f64>,
     cutoff_clear_margin_c: Option<f64>,
     #[serde(default, with = "opt_secs")]
@@ -309,8 +287,6 @@ impl TryFrom<SafetyConfigFile> for SafetyConfig {
             ($($field:ident),*) => { $( if let Some(v) = f.$field { c.$field = v; } )* };
         }
         apply!(
-            min_setpoint_c,
-            max_setpoint_c,
             heater_cutoff_c,
             cutoff_clear_margin_c,
             interlock_read_interval,
@@ -359,10 +335,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_are_the_legacy_ranges() {
+    fn default_limits() {
         let p = SafetyConfig::default();
         p.validate().unwrap();
-        assert_eq!((p.min_setpoint_c, p.max_setpoint_c, p.heater_cutoff_c), (0.0, 50.0, 52.0));
+        assert_eq!(p.heater_cutoff_c, 70.0);
         assert_eq!(p.max_heat_ttl, Duration::from_secs(120));
         assert_eq!(p.max_pump_run, Duration::from_secs(300));
         assert_eq!(p.max_pulse, Duration::from_secs(3600));
@@ -371,7 +347,7 @@ mod tests {
 
     #[test]
     fn validation_rejects_loosening() {
-        let p = SafetyConfig { heater_cutoff_c: 60.0, ..SafetyConfig::default() };
+        let p = SafetyConfig { heater_cutoff_c: 80.0, ..SafetyConfig::default() };
         assert!(p.validate().is_err());
         let p = SafetyConfig { max_heater_duty: 1.5, ..SafetyConfig::default() };
         assert!(p.validate().is_err());
@@ -390,9 +366,9 @@ mod tests {
     fn partial_config_starts_from_the_defaults() {
         let c: SafetyConfig = serde_json::from_str(r#"{}"#).unwrap();
         assert_eq!(c, SafetyConfig::default());
-        let c: SafetyConfig = serde_json::from_str(r#"{"max_setpoint_c": 30.0, "heater_cutoff_c": 31.0}"#).unwrap();
-        assert_eq!(c.max_setpoint_c, 30.0);
-        assert!(serde_json::from_str::<SafetyConfig>(r#"{"max_setpoint_c": 55.0}"#).is_err());
+        let c: SafetyConfig = serde_json::from_str(r#"{"max_stir": 0.5}"#).unwrap();
+        assert_eq!(c.max_stir, 0.5);
+        assert!(serde_json::from_str::<SafetyConfig>(r#"{"max_stir": 1.5}"#).is_err());
         assert!(serde_json::from_str::<SafetyConfig>(r#"{"bogus": 1}"#).is_err());
     }
 

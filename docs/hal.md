@@ -649,9 +649,7 @@ Add up to 250 ms for the safety tick plus the executor latency of section
 
 | Field | Default | Hard limit |
 |---|---|---|
-| `min_setpoint_c` | 0 | ≥ 0, < `max_setpoint_c` |
-| `max_setpoint_c` (the cap) | 50 | ≤ 50 |
-| `heater_cutoff_c` | 52 | > cap, ≤ cap + 2, ≤ 52 |
+| `heater_cutoff_c` | 70 | > 65 (the set-point cap), ≤ 70 |
 | `cutoff_clear_margin_c` | 2 | > 0 |
 | `interlock_read_interval` | 2 s | (0, 2 s] |
 | `overtemp_reads` | 3 | ≥ 1 |
@@ -668,7 +666,6 @@ Add up to 250 ms for the safety tick plus the executor latency of section
   Unknown keys are errors.
 * A configuration can only be tighter than the hard limits. The HAL
   validates it at start-up and **refuses to start** with an invalid one.
-* The 0–50 °C range is the legacy thermostat range.
 * The HAL logs the configuration at start-up and reports it in
   `HalHealth::safety`.
 
@@ -691,16 +688,16 @@ in seconds):
 fault_after_failures = 5
 
 [safety]
-max_setpoint_c = 32.0
-heater_cutoff_c = 33.0
+max_stir = 0.5
 ```
 
 **The setpoint cap is enforced above the HAL.** The HAL has no notion of
-setpoints. The variable store of the reactor process reads
-`min_setpoint_c` / `max_setpoint_c` from `HalHealth::safety` and limits
-every variable with the role `temperature_setpoint` to that range, for
-scripts and for the API alike ([design.md](design.md), "Safety"). The HAL's
-own guard is the cut-off (section 5).
+setpoints. The variable store of the reactor process limits every variable
+with the role `temperature_setpoint` to 0–65 °C (legacy: 0–50 °C), for
+scripts and for the API alike ([design.md](design.md), "Safety"). These
+limits are hard-coded (`MIN_SETPOINT_C` and `MAX_SETPOINT_C` in
+`chibio-api`): they are what we think the device can handle, and cannot be
+configured. The HAL's own guard is the cut-off (section 5).
 
 ### 4.2 Actuator envelope
 
@@ -828,7 +825,7 @@ fault the device.
 ### 5.4 Clearing
 
 * The lock clears as soon as a good read is below `heater_cutoff_c −
-  cutoff_clear_margin_c` (50 °C by default).
+  cutoff_clear_margin_c` (68 °C by default).
 * There is no latch: however often the interlock trips, it clears this way.
 * `HalAdmin::reset_heater_lock` is rarely needed. It takes a fresh reading
   and clears the lock if the clearing condition holds; otherwise it fails

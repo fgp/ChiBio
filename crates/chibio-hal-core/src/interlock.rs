@@ -197,7 +197,7 @@ mod tests {
     use super::*;
 
     fn cfg() -> SafetyConfig {
-        SafetyConfig { max_setpoint_c: 35.0, heater_cutoff_c: 36.0, ..Default::default() }
+        SafetyConfig::default()
     }
 
     fn t() -> InterlockTuning {
@@ -225,14 +225,14 @@ mod tests {
     fn three_in_a_row_trip_and_clear() {
         let c = cfg();
         let mut i = Interlock::default();
-        assert!(!i.on_read(&c, Some(36.5), at(0.0), W, true).1);
-        assert!(!i.on_read(&c, Some(36.5), at(2.0), W, true).1);
-        assert!(i.on_read(&c, Some(36.5), at(4.0), W, true).1);
+        assert!(!i.on_read(&c, Some(70.5), at(0.0), W, true).1);
+        assert!(!i.on_read(&c, Some(70.5), at(2.0), W, true).1);
+        assert!(i.on_read(&c, Some(70.5), at(4.0), W, true).1);
         assert!(i.heater_allowed().is_err());
-        // 35 is not below 36 - 2.
-        i.on_read(&c, Some(35.0), at(5.0), W, false);
+        // 69 is not below 70 - 2.
+        i.on_read(&c, Some(69.0), at(5.0), W, false);
         assert!(i.is_locked());
-        i.on_read(&c, Some(33.9), at(6.0), W, false);
+        i.on_read(&c, Some(67.9), at(6.0), W, false);
         assert!(!i.is_locked());
     }
 
@@ -252,20 +252,20 @@ mod tests {
     fn reset_and_non_counting_reads() {
         let c = cfg();
         let mut i = Interlock::default();
-        i.on_read(&c, Some(37.0), at(0.0), W, true);
-        i.on_read(&c, Some(37.0), at(2.0), W, true);
+        i.on_read(&c, Some(71.0), at(0.0), W, true);
+        i.on_read(&c, Some(71.0), at(2.0), W, true);
         // Failed and glitch reads neither count nor reset.
         assert!(!i.on_read(&c, None, at(4.0), W, true).1);
         assert!(!i.on_read(&c, Some(500.0), at(6.0), W, true).1);
-        assert!(i.on_read(&c, Some(37.0), at(8.0), W, true).1);
+        assert!(i.on_read(&c, Some(71.0), at(8.0), W, true).1);
         // A read at or below the cut-off resets.
         let mut i = Interlock::default();
-        i.on_read(&c, Some(37.0), at(0.0), W, true);
-        i.on_read(&c, Some(37.0), at(2.0), W, true);
-        i.on_read(&c, Some(36.0), at(4.0), W, true);
-        assert!(!i.on_read(&c, Some(37.0), at(6.0), W, true).1);
-        assert!(!i.on_read(&c, Some(37.0), at(8.0), W, true).1);
-        assert!(i.on_read(&c, Some(37.0), at(10.0), W, true).1);
+        i.on_read(&c, Some(71.0), at(0.0), W, true);
+        i.on_read(&c, Some(71.0), at(2.0), W, true);
+        i.on_read(&c, Some(70.0), at(4.0), W, true);
+        assert!(!i.on_read(&c, Some(71.0), at(6.0), W, true).1);
+        assert!(!i.on_read(&c, Some(71.0), at(8.0), W, true).1);
+        assert!(i.on_read(&c, Some(71.0), at(10.0), W, true).1);
     }
 
     #[test]
@@ -275,10 +275,10 @@ mod tests {
         for k in 0..6 {
             let base = k as f64 * 60.0;
             for j in 0..3 {
-                i.on_read(&c, Some(37.0), at(base + j as f64), W, true);
+                i.on_read(&c, Some(71.0), at(base + j as f64), W, true);
             }
             assert!(i.is_locked());
-            i.on_read(&c, Some(33.0), at(base + 10.0), W, false);
+            i.on_read(&c, Some(67.0), at(base + 10.0), W, false);
             assert!(!i.is_locked(), "trip {k} clears by itself");
         }
     }
@@ -288,12 +288,12 @@ mod tests {
         let c = cfg();
         let mut i = Interlock::default();
         for j in 0..3 {
-            i.on_read(&c, Some(37.0), at(j as f64), W, true);
+            i.on_read(&c, Some(71.0), at(j as f64), W, true);
         }
-        let r = i.on_read(&c, Some(36.5), at(10.0), W, false).0;
+        let r = i.on_read(&c, Some(70.5), at(10.0), W, false).0;
         assert!(i.admin_reset(&c, &r).is_err());
         assert!(i.is_locked());
-        let r = i.on_read(&c, Some(33.0), at(11.0), W, false).0;
+        let r = i.on_read(&c, Some(67.0), at(11.0), W, false).0;
         i.admin_reset(&c, &r).unwrap();
         assert!(!i.is_locked());
         i.admin_reset(&c, &Reading::Failed).unwrap();
@@ -310,7 +310,7 @@ mod tests {
         assert!(i.read_due(&c, &t(), at(2.0), true));
         // Locked: keep reading for 10 min after the trip.
         for k in 0..3 {
-            i.on_read(&c, Some(40.0), at(2.0 + k as f64), W, true);
+            i.on_read(&c, Some(74.0), at(2.0 + k as f64), W, true);
         }
         assert!(i.is_locked());
         assert!(i.read_due(&c, &t(), at(6.0), false));
@@ -321,10 +321,10 @@ mod tests {
     fn pre_heat_check() {
         let c = cfg();
         let mut i = Interlock::default();
-        i.on_read(&c, Some(36.5), at(0.0), W, false);
-        i.on_read(&c, Some(36.5), at(1.0), W, false);
+        i.on_read(&c, Some(70.5), at(0.0), W, false);
+        i.on_read(&c, Some(70.5), at(1.0), W, false);
         assert!(!i.check_before_heating(&c, &t(), at(2.0), W));
-        i.on_read(&c, Some(36.5), at(2.0), W, false);
+        i.on_read(&c, Some(70.5), at(2.0), W, false);
         assert!(!i.check_before_heating(&c, &t(), at(40.0), W), "stale");
         assert!(i.check_before_heating(&c, &t(), at(3.0), W));
         assert!(i.heater_allowed().is_err());

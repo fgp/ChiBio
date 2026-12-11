@@ -407,7 +407,7 @@ The System page is for the health of the device itself.
 
 | Card | Shows |
 |---|---|
-| HAL | Backend (real hardware or simulator), version, set-point limits, heater cut-off, maximum heater duty and stirring, bus state and error counters, *Watchdog* (kicking or not) and uptime. |
+| HAL | Backend (real hardware or simulator), version, heater cut-off, maximum heater duty and stirring, bus state and error counters, *Watchdog* (kicking or not) and uptime. |
 | Clock | Device time, NTP state, last confirmation and a **Confirm time** button. |
 | Slots | For each slot: empty, a device ID (with the reactor's name), "duplicate ID" or "unidentified". A "stuck" badge means a hardware operation does not return. |
 | Processes | HAL and reactor processes with their state (`running`, `starting`, `restarting (attempt n, in x s)`, `stopped`) and a **Restart** button per reactor. A restart stops that reactor's running scripts and restores them afterwards. |
@@ -433,7 +433,6 @@ chibioctl status
   where the programs' sockets are. The default is
   `/run/chibio`, which the systemd units use.
 * `--json`: machine-readable output for any command that prints a result.
-* `--no-test-limits`: see section 3.5.
 * `--help` after any command lists its options.
 
 A `<DEV>` argument names a reactor by slot (`M0`), device ID, or by its
@@ -559,13 +558,6 @@ chibioctl export
 * Setting variables that the web interface does not expose, such as
   `hw.led_v.scale`.
 
-### 3.5 Test limits
-
-Unless it is told otherwise, `chibioctl` itself refuses a few things when
-it drives outputs: no direct write to `hw.heater.*`, `hw.pump*` or `hw.uv.*`; no
-temperature set-point above 35 C; no stirrer, LED or laser level above 0.5.
-`--no-test-limits` lifts these.
-
 ## 4. Control scripts in brief
 
 A control script is a short text file (extension `.rhai`) that tells a
@@ -611,7 +603,7 @@ target in about 7 minutes and to be at target after about 15 to 20 minutes.
 
 | Option | Meaning |
 |---|---|
-| Target temperature | Culture temperature, default 37 C, range 0 to 50 C; the safety limit (section 7) caps it. |
+| Target temperature | Culture temperature, default 37 C, range 0 to 65 C. |
 
 If the IR sensor gives no usable reading, the heater power decays to zero
 over at most 25 minutes rather than staying on.
@@ -833,15 +825,15 @@ The hardware layer (the HAL) enforces the limits whatever a script or user
 asks. Details are in [hal.md](hal.md), "Safety limits and actuator
 envelope" and "Thermal interlock".
 
-**Temperature limit.** The temperature target cannot be set above 50 C, in
+**Temperature limit.** The temperature target cannot be set above 65 C, in
 the web interface, `chibioctl` or scripts alike. The heater cut-off is at
-52 C. A HAL configuration file can lower both.
+70 C.
 
 **Over-temperature and the heater lock.** While the heater is on, the HAL
 reads the IR temperature every 2 seconds. If three consecutive good readings
 exceed the cut-off, the heater is switched off at once and *locked*: any
 request to heat is refused. The lock clears by itself once the temperature
-has fallen 2 C below the cut-off (50 C). If you need to
+has fallen 2 C below the cut-off (68 C). If you need to
 clear it earlier, use **Reset heater lock** on the System page
 (or `chibioctl hal reset-heater-lock DEV`): it takes a fresh reading and
 clears the lock only if the temperature allows; otherwise it changes nothing.

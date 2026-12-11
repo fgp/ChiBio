@@ -166,7 +166,7 @@ fn interlock_trip_after_a_slow_heater_write_is_not_undone() {
     rx.set_outputs(g.lease, &[OutputLevel::new(Output::Heat, 0.3)], Some(Duration::from_secs(5)))
         .unwrap();
     assert_eq!(r.w().r(Slot::M0).out(Output::Heat), 0.3);
-    r.w().r(Slot::M0).ir = Ok(37.0);
+    r.w().r(Slot::M0).ir = Ok(73.0);
     r.w().r(Slot::M0).slow_heat_write = Some(ms(500));
     let res = rx.set_outputs(g.lease, &[OutputLevel::new(Output::Heat, 0.3)], Some(Duration::from_secs(5)));
     r.w().r(Slot::M0).slow_heat_write = None;

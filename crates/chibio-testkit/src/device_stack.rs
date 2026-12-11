@@ -61,7 +61,7 @@ const HOLD_STIR: f64 = 0.5;
 /// 37, and a restarted process could come back with it).
 fn thermostat_30() -> Result<String, String> {
     let (_, code) = crate::inproc::std_scripts().into_iter().find(|(n, _)| n == "thermostat").ok_or("no std thermostat")?;
-    let out = code.replacen("max: 50.0, default: 37.0", "max: 30.0, default: 30.0", 1);
+    let out = code.replacen("max: 65.0, default: 37.0", "max: 30.0, default: 30.0", 1);
     if out == code { Err("thermostat.rhai: the target's limits were not found".into()) } else { Ok(out) }
 }
 /// Heating ends if a culture stays above this ...

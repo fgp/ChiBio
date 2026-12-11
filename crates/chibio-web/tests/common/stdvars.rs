@@ -33,7 +33,7 @@ pub const STD_SCRIPTS: &[(&str, &str)] = &[
 pub fn host() -> ScriptHost {
     let clock: Arc<dyn Clock> = VirtualClock::new(EpochMs(1_800_000_000_000));
     let safety = SafetyConfig::default();
-    let store = Store::new(clock.clone(), &safety);
+    let store = Store::new(clock.clone());
     declare_standard(
         &store,
         &safety,
@@ -111,7 +111,7 @@ pub fn standard() -> Vec<VarMeta> {
 /// exports and options. Setpoint maxima are capped like the store does.
 pub fn metas(config: &RunConfig) -> Result<Vec<VarMeta>, chibio_api::control::ControlError> {
     let decls = validate(config)?;
-    let cap = SafetyConfig::default().max_setpoint_c;
+    let cap = chibio_api::safety::MAX_SETPOINT_C;
     let mut out = standard();
     for m in &mut out {
         if matches!(m.kind, VarKind::Raw | VarKind::RawConfig) {

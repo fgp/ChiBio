@@ -51,7 +51,7 @@ fn locked(rx: &dyn Reactor) -> Option<HeaterLockReason> {
 
 #[test]
 fn over_temperature_cutoff_lock_and_auto_unlock() {
-    let (r, rx, lease) = heat_rig(34.0);
+    let (r, rx, lease) = heat_rig(68.0);
     heat(&*rx, lease).unwrap();
     assert_eq!(r.w().r(Slot::M0).out(Output::Heat), 0.3);
     // The interlock reads IR on its own while heating.
@@ -59,13 +59,13 @@ fn over_temperature_cutoff_lock_and_auto_unlock() {
         .w()
         .calls(Slot::M0)
         .contains(&Call::ReadTemp(chibio_api::backend::TempSensor::Ir))));
-    set_ir(&r, Ok(36.5));
+    set_ir(&r, Ok(70.5));
     assert!(
         eventually(ms(600), || r.w().r(Slot::M0).out(Output::Heat) == 0.0),
         "cut-off"
     );
     assert!(
-        matches!(locked(&*rx), Some(HeaterLockReason::OverTemperature { cutoff_c, .. }) if cutoff_c == 36.0)
+        matches!(locked(&*rx), Some(HeaterLockReason::OverTemperature { cutoff_c, .. }) if cutoff_c == 70.0)
     );
     assert!(matches!(
         heat(&*rx, lease),
@@ -73,11 +73,11 @@ fn over_temperature_cutoff_lock_and_auto_unlock() {
     ));
     rx.set_outputs(lease, &[lv(Output::Heat, 0.0)], None)
         .expect("HEAT = 0 always succeeds");
-    // 35 °C is not below cut-off − 2: stays locked.
-    set_ir(&r, Ok(35.0));
+    // 69 °C is not below cut-off − 2: stays locked.
+    set_ir(&r, Ok(69.0));
     std::thread::sleep(ms(400));
     assert!(locked(&*rx).is_some());
-    set_ir(&r, Ok(33.5));
+    set_ir(&r, Ok(67.5));
     assert!(
         eventually(ms(600), || locked(&*rx).is_none()),
         "auto-unlock on fresh cool readings"
@@ -125,26 +125,26 @@ fn implausible_values_do_not_trip() {
 
 #[test]
 fn over_temperature_needs_three_consecutive_reads() {
-    let (r, rx, lease) = heat_rig(33.0);
+    let (r, rx, lease) = heat_rig(67.0);
     heat(&*rx, lease).unwrap();
     std::thread::sleep(ms(250));
     // Two high reads (interval 100 ms), then a good read at the cut-off
     // resets the count.
-    r.w().r(Slot::M0).ir_script.extend([Ok(36.5), Ok(36.5), Ok(36.0)]);
+    r.w().r(Slot::M0).ir_script.extend([Ok(70.5), Ok(70.5), Ok(70.0)]);
     std::thread::sleep(ms(700));
     assert!(r.w().r(Slot::M0).ir_script.is_empty(), "script consumed");
     assert!(locked(&*rx).is_none(), "1-2 high reads do not trip");
     assert_eq!(r.w().r(Slot::M0).out(Output::Heat), 0.3);
     // Failed and glitch reads in between neither count nor reset.
     r.w().r(Slot::M0).ir_script.extend([
-        Ok(36.5),
+        Ok(70.5),
         Err(chibio_api::backend::BackendError::Bus { detail: "x".into() }),
-        Ok(36.5),
+        Ok(70.5),
         Ok(1037.0),
     ]);
     std::thread::sleep(ms(700));
     assert!(locked(&*rx).is_none());
-    set_ir(&r, Ok(36.5));
+    set_ir(&r, Ok(70.5));
     assert!(eventually(ms(600), || r.w().r(Slot::M0).out(Output::Heat) == 0.0));
     assert!(locked(&*rx).is_some());
 }
@@ -198,18 +198,18 @@ fn read_temperatures_fails_only_if_all_fail_and_internal_loss_faults() {
 
 #[test]
 fn no_latch_and_admin_reset_still_works() {
-    let (r, rx, lease) = heat_rig(33.0);
+    let (r, rx, lease) = heat_rig(67.0);
     for k in 1..=5 {
         heat(&*rx, lease).unwrap();
         std::thread::sleep(ms(150));
-        set_ir(&r, Ok(36.5));
+        set_ir(&r, Ok(70.5));
         assert!(eventually(ms(1000), || locked(&*rx).is_some()), "trip {k}");
-        set_ir(&r, Ok(33.0));
+        set_ir(&r, Ok(67.0));
         assert!(eventually(ms(1000), || locked(&*rx).is_none()), "auto-clear {k}");
     }
     // Early clear by the admin call.
     heat(&*rx, lease).unwrap();
-    set_ir(&r, Ok(36.5));
+    set_ir(&r, Ok(70.5));
     assert!(eventually(ms(1000), || locked(&*rx).is_some()));
     assert!(
         matches!(
@@ -218,7 +218,7 @@ fn no_latch_and_admin_reset_still_works() {
         ),
         "condition must hold"
     );
-    set_ir(&r, Ok(33.0));
+    set_ir(&r, Ok(67.0));
     r.hal.reset_heater_lock(&id(ID0)).unwrap();
     assert!(locked(&*rx).is_none());
     r.hal.reset_heater_lock(&id(ID0)).unwrap();
@@ -227,7 +227,7 @@ fn no_latch_and_admin_reset_still_works() {
 
 #[test]
 fn heating_refused_when_last_readings_above_cutoff() {
-    let (_r, rx, lease) = heat_rig(36.5);
+    let (_r, rx, lease) = heat_rig(70.5);
     for _ in 0..3 {
         rx.read_temperatures().unwrap();
     }

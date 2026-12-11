@@ -107,7 +107,8 @@ on(updated("legacy_control.light_level"), "handle_light_level");
 
 // DEVIATION: legacy's "Experiment start" switches the thermostat on; here this input decides.
 export("thermostat_on", #{ direction: "input", default: true, label: "Thermostat", group: "Temperature" });
-export("thermostat_target", #{ unit: "°C", min: 0.0, max: 50.0, default: 37.0, direction: "bidirectional", record: true,
+// DEVIATION: up to 65 deg C; legacy 50.
+export("thermostat_target", #{ unit: "°C", min: 0.0, max: 65.0, default: 37.0, direction: "bidirectional", record: true,
                                role: "temperature_setpoint", label: "Target temperature", group: "Temperature", plot: "Temperature", overview: true,
                                step: 0.5, precision: 1 });
 

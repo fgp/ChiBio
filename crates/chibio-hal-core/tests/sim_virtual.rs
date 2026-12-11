@@ -12,7 +12,7 @@ use chibio_api::hal::{
     Controller, FaultReason, HalAdmin, HalConfig, HalError, OutputLevel, Reactor, ReactorState,
     SlotContent,
 };
-use chibio_api::safety::{HeaterLockReason, SafetyConfig};
+use chibio_api::safety::HeaterLockReason;
 use chibio_api::{DeviceId, LeaseId, Led, Output, Resource, Slot};
 use chibio_clock::{Clock, EpochMs, VirtualClock};
 use chibio_hal_core::{HalCore, HalCoreOptions};
@@ -48,10 +48,7 @@ impl VRig {
         let hal = HalCore::start(
             Arc::new(sim.clone()),
             clock.clone(),
-            HalConfig {
-                safety: SafetyConfig { max_setpoint_c: 35.0, heater_cutoff_c: 36.0, ..Default::default() },
-                ..HalConfig::default()
-            },
+            HalConfig::default(),
             HalCoreOptions::default(),
         )
         .expect("start");
@@ -169,23 +166,25 @@ fn thermal_interlock_with_real_dynamics() {
         .unwrap();
     let t0 = r.sim.snapshot(Slot::M0).unwrap().temp_c;
     assert!((t0 - 25.0).abs() < 0.5);
-    // Heat at full power: the HAL's own IR reads trip the 36 °C cut-off.
+    // Heat at full power: the HAL's own IR reads trip the 70 °C cut-off.
+    // (At 55 °C ambient; at 25 °C the simulated heater reaches only 50 °C.)
+    r.sim.set_ambient(Slot::M0, 55.0);
     let tripped = heat_until(&r, &*rx, g.lease, s(600), || {
         rx.info().unwrap().heater_lock.is_some()
     });
     assert!(tripped, "cut-off reached");
     let lock = rx.info().unwrap().heater_lock.unwrap();
     let HeaterLockReason::OverTemperature { ir_c, cutoff_c } = lock.reason;
-    assert_eq!(cutoff_c, 36.0);
-    assert!(ir_c > 36.0 && ir_c < 36.5, "tripped promptly: {ir_c}");
+    assert_eq!(cutoff_c, 70.0);
+    assert!(ir_c > 70.0 && ir_c < 70.5, "tripped promptly: {ir_c}");
     assert_eq!(r.level(Slot::M0, Output::Heat), 0.0, "heater off");
     let peak = r.sim.snapshot(Slot::M0).unwrap().temp_c;
-    assert!(peak < 36.6, "no overshoot beyond the cut-off: {peak}");
+    assert!(peak < 70.6, "no overshoot beyond the cut-off: {peak}");
     assert!(matches!(
         rx.set_outputs(g.lease, &[lv(Output::Heat, 1.0)], Some(s(30))),
         Err(HalError::HeaterLocked { .. })
     ));
-    // It cools; the HAL keeps reading and unlocks below 34 °C.
+    // It cools; the HAL keeps reading and unlocks below 68 °C.
     let mut unlocked_at = None;
     for _ in 0..180 {
         rx.renew(g.lease, s(60)).unwrap();
@@ -196,7 +195,7 @@ fn thermal_interlock_with_real_dynamics() {
         }
     }
     let t = unlocked_at.expect("auto-unlock while cooling");
-    assert!(t < 34.2 && t > 33.0, "unlocked just below cut-off − 2: {t}");
+    assert!(t < 68.2 && t > 67.0, "unlocked just below cut-off − 2: {t}");
     rx.set_outputs(g.lease, &[lv(Output::Heat, 1.0)], Some(s(30)))
         .unwrap();
 }

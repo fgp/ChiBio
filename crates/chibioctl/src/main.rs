@@ -5,12 +5,9 @@
 //!
 //! A device (`<DEV>`) is a slot name (`M0`), a device ID, or a readable name
 //! from the current experiment. `--json` prints machine-readable output.
-//! The CLAUDE.md test limits are enforced here for every command that drives
-//! outputs (see `limits.rs`).
 
 mod fault;
 mod fmt;
-mod limits;
 mod manual;
 mod scripttest;
 
@@ -38,9 +35,6 @@ struct Cli {
     /// Machine-readable JSON output.
     #[arg(long, global = true)]
     json: bool,
-    /// Lift the CLAUDE.md test limits.
-    #[arg(long, global = true)]
-    no_test_limits: bool,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -232,7 +226,7 @@ enum ReactorCmd {
         #[arg(long)]
         prefix: Option<String>,
     },
-    /// Write a variable (test limits apply). A raw variable (`hw.heater.duty`,
+    /// Write a variable. A raw variable (`hw.heater.duty`,
     /// `hw.pump1.dir`, ...) is manual control in a manual session: it ends
     /// when the session is not renewed for 10 s (the output then goes
     /// safe), i.e. shortly after this command ends unless `--hold`.
@@ -430,7 +424,6 @@ enum ScriptCmd {
 struct Ctx {
     socket_dir: PathBuf,
     json: bool,
-    limits: bool,
 }
 
 impl Ctx {
@@ -514,7 +507,6 @@ fn run(cli: Cli) -> Result<bool> {
     let ctx = Ctx {
         socket_dir: chibio_rpc::socket_dir_or(cli.socket_dir.as_deref(), chibio_rpc::SERVICE_SOCKET_DIR),
         json: cli.json,
-        limits: !cli.no_test_limits,
     };
     match cli.cmd {
         Cmd::Status => status(&ctx)?,
@@ -1018,9 +1010,6 @@ fn reactor(ctx: &Ctx, device: &str, cmd: ReactorCmd) -> Result<bool> {
                 .iter()
                 .find(|v| v.meta.name == name)
                 .ok_or_else(|| anyhow!("unknown variable {name}"))?;
-            if ctx.limits {
-                limits::check_set(entry, &value)?;
-            }
             if manual::is_manual(entry.meta.kind) {
                 let session = match session {
                     Some(s) => ManualSession::new(&s).map_err(|e| anyhow!("--session: {e}"))?,
@@ -1098,9 +1087,6 @@ fn reactor(ctx: &Ctx, device: &str, cmd: ReactorCmd) -> Result<bool> {
             println!("joined");
         }
         ReactorCmd::Activate { script } => {
-            if ctx.limits {
-                limits::check_activation(&script, &rc.variables()?)?;
-            }
             rc.activate_script(&script)?;
             println!("activated {script}");
         }

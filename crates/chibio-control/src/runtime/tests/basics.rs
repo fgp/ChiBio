@@ -54,8 +54,8 @@ fn api_writes_are_seen_at_the_next_read() {
     h.set_api("counter.target", 28.0);
     h.adv(10.0);
     assert!((h.f("hw.heater.duty") - 0.2).abs() < 1e-9);
-    // Over the safety cap (35 °C here): rejected for the API.
-    assert!(h.store.write("counter.target", Value::Float(40.0), Writer::Api).is_err());
+    // Over its maximum: rejected for the API.
+    assert!(h.store.write("counter.target", Value::Float(60.0), Writer::Api).is_err());
     // Options are written by the API only.
     h.set_api("counter.mode", "off");
     assert_eq!(h.get("counter.mode"), Value::String("off".into()));

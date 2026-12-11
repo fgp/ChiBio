@@ -30,9 +30,9 @@ element.**
   third one, which the soak did not cover.
 - **The target temperature must never exceed 35 °C.** You work unsupervised
   and the device isn't monitored.
-  - The HAL itself allows set-points of 0–50 °C, the legacy range, and cuts
-    off only at 52 °C. Nothing else enforces the 35 °C for you.
-- **Backstops:** the HAL's cut-off (heater locked above 52 °C),
+  - The software allows set-points of 0–65 °C (legacy: 50), and the HAL cuts
+    off only at 70 °C. Nothing else enforces the 35 °C for you.
+- **Backstops:** the HAL's cut-off (heater locked above 70 °C),
   the heater TTL and the hardware watchdog (a stopped or killed HAL stops
   toggling it, and the reactors lose power within about 2 s). No separate
   cut-off process is needed (user decision, 2026-12-10). Still:
@@ -48,8 +48,8 @@ element.**
 **The hardware is not fool-proof. Over-driving it can destroy it.** Only use
 values and sequences that the legacy software (`app.py` on the `legacy` branch) uses. The
 HAL enforces these in code (docs/hal.md, "Safety limits and actuator
-envelope"); `chibioctl` and
-`chibio-hal-client` additionally enforce the test limits below.
+envelope"); `chibio-hal-client` additionally enforces the test limits below.
+`chibioctl` does **not**.
 - **Stirring:** in tests use the legacy default level **0.5**; never exceed
   the legacy maximum of 1.0. Always start with the legacy spin-up (1.0 for
   1.5 s, then the target; the HAL does this). Don't run high levels for long,

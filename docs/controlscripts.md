@@ -143,7 +143,7 @@ time it needs it.
 | `direction` | `"input"`, `"output"` or `"bidirectional"` | `"output"` | who sets the variable, see above |
 | `record` | bool | `false` | the value is part of the sample records (section 5, "Recording") |
 | `persist` | bool | `true` | the value is saved in checkpoints and restored after a restart; with `false` an output or bidirectional variable also goes back to its default at every deactivation (section 6) |
-| `role` | string | none | only `"temperature_setpoint"`: the variable must be a float, and its range and default are clamped into the HAL's set-point cap (0 to 50 °C by default). A write above the cap is rejected, from scripts and from the API alike |
+| `role` | string | none | only `"temperature_setpoint"`: the variable must be a float, and its range and default are clamped into the set-point cap (0 to 65 °C, hard-coded). A write above the cap is rejected, from scripts and from the API alike |
 | `description` | string | none | a sentence for the UI |
 | `label` | string | none | short display name ("OD target"); the UI falls back to the variable's name |
 | `group` | string | none | grouping within the script's panel ("Pumps", "FP 1") |
@@ -1372,7 +1372,7 @@ Keeps the culture at `thermostat.target` with the heater. Port of legacy
 
 | Variable | Kind | Default | Meaning |
 |---|---|---|---|
-| `target` | bidirectional, recorded, role `temperature_setpoint` | 37 °C (clamped to the HAL's cap) | the set-point, 0 to 50 °C |
+| `target` | bidirectional, recorded, role `temperature_setpoint` | 37 °C | the set-point, 0 to 65 °C |
 | `thermalized` | output, `persist: false` | false | the temperature has been at the target for the hold time |
 
 Each run reads the temperatures (`measure`), and when the reading arrives: P gain 0.25 within ±2 °C
@@ -1393,6 +1393,7 @@ script is inactive; a few missed readings or a pause do not change it.
 | The on/off switch (`Thermostat.ON`) is the activation; a deactivated script's heater goes to 0 | script system; replaces the legacy thread hand-over |
 | No feed-forward for the cooling by incoming medium | it uses the external temperature, which is not reliable |
 | Without a usable IR reading (no answer, a reading that fails or does not arrive within the period, or a glitch the HAL replaced by the previous value) the duty is the integral alone, lowered by 0.02 per run (0 within 50 runs, 25 min); no P. Logged at the first such run and when the duty reaches 0 | legacy regulated on the stale value and exited the whole program after 10 bus errors; here faults are handled by the HAL and the controller degrades in the safe direction |
+| Targets up to 65 °C (legacy: 50 °C) | what we think the device can handle |
 | `thermalized` and its filter | new; the OD calibration waits for it |
 | The period is a constant; the duty is the only output | the HAL derives the heater's on/off from the duty |
 

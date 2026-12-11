@@ -145,8 +145,8 @@ fn th1_rejected_targets_leave_the_old_value() {
     let sc = thermo("th1-rejected-targets", 30.0).at(Duration::ZERO, always(var_eq("thermostat.target", 30.0))).run_for(mins(3.0));
     let mut rig = InProcRig::for_scenario(&sc);
     rig.apply(&set("thermostat.target", 30.0)).unwrap();
-    // The cap is 50.
-    for bad in [50.5, 1000.0, -0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+    // The cap is 65.
+    for bad in [65.5, 1000.0, -0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let e = rig.apply(&set("thermostat.target", bad));
         assert!(e.is_err(), "target {bad} must be rejected, got {e:?}");
     }
@@ -379,14 +379,14 @@ fn max_of(t: &Tap<f64>) -> f64 {
 
 #[test]
 fn th4_ir_stuck_above_the_cutoff_means_no_heating() {
-    // IR reads 60 C (not a glitch: < 100) while the vial is at 30: e = -30, duty 0 for good,
+    // IR reads 80 C (not a glitch: < 100) while the vial is at 30: e = -50, duty 0 for good,
     // the heater never goes on, so the interlock has nothing to do.
     let (c_d, duty) = tap(|cx| cx.var_f64(0, "hw.heater.duty").unwrap_or(f64::NAN));
     let (c_t, temp) = truth_temp_tap();
-    let r = thermo("th4-ir-fixed-60", 30.0)
+    let r = thermo("th4-ir-fixed-80", 30.0)
         .at(Duration::ZERO, always(c_t))
         .at(Duration::ZERO, always(c_d))
-        .at(mins(5.0), inject(ir_fault(SensorFault::Fixed(60.0)), None))
+        .at(mins(5.0), inject(ir_fault(SensorFault::Fixed(80.0)), None))
         .during(mins(6.0)..mins(60.0), always(var_le("hw.heater.duty", 0.0).and(truth_off("heater"))))
         .during(mins(6.0)..mins(60.0), never(var_true("thermostat.thermalized")))
         .at(Duration::ZERO, always(script_is("thermostat", ScriptIs::Active)))
@@ -567,15 +567,15 @@ fn heater_locked() -> Cond {
 
 #[test]
 fn th8_overtemperature_trip_locks_the_heater_and_heating_resumes_after_it_clears() {
-    // The vial is heated to 58 C by magic while the script heats (target 35): the HAL's interlock
+    // The vial is heated to 78 C by magic while the script heats (target 35): the HAL's interlock
     // locks the heater, the script stays healthy, and heating resumes by itself when the lock
     // clears (below cut-off - margin).
     let r = thermo("th8-overtemp-trip", 33.0)
         .set("thermostat.target", 35.0)
-        .waive(Inv::V1) // the 58 C is put there by the scenario
+        .waive(Inv::V1) // the 78 C is put there by the scenario
         .at(Duration::ZERO, always(script_is("thermostat", ScriptIs::Active)))
         .at(secs(90.0), expect_within(secs(1.0), duty_gt(0.1).and(truth_off("heater").negate())))
-        .at(secs(90.0), sim_temp(58.0))
+        .at(secs(90.0), sim_temp(78.0))
         .at(secs(90.0), expect_within(secs(15.0), event("heater_locked")))
         .at(secs(90.0), expect_within(secs(15.0), heater_locked().and(truth_off("heater"))))
         // locked: the heater stays off, whatever the script writes

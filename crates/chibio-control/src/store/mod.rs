@@ -27,11 +27,8 @@
 //!   write them, and the release puts back the value from before the claim.
 //! * **Setpoint cap**: every variable with
 //!   `role = temperature_setpoint` has its *effective* `min`/`max` clamped into
-//!   `[safety.min_setpoint_c, safety.max_setpoint_c]`, whatever the declaring
-//!   script says; the declared range is remembered, so a later
-//!   [`Store::set_safety`] (HAL reconnect) re-derives the effective range.
-//!   Writes outside are rejected with `OutOfRange`. Until the real config is
-//!   known, pass `SafetyConfig::default()` to [`Store::new`].
+//!   `[MIN_SETPOINT_C, MAX_SETPOINT_C]`, whatever the declaring script says.
+//!   Writes outside are rejected with `OutOfRange`.
 //! * **Change hooks**: [`Store::subscribe`] registers a callback that gets a
 //!   [`StoreEvent`] after every value or ownership change. Callbacks run on the
 //!   writing thread *after* the store lock is released, so they may call back
@@ -51,7 +48,7 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use chibio_api::{ManualSession, RAW_RESOURCES};
 use chibio_api::control::{ControlError, ControlResult};
-use chibio_api::safety::SafetyConfig;
+use chibio_api::safety::{MAX_SETPOINT_C, MIN_SETPOINT_C};
 use chibio_api::vars::{
     DEVICE_NAMESPACE,
     Owner, Value, VarEntry, VarKind, VarMeta, VarName, VarRole, VarSnapshot, VarType,
@@ -104,15 +101,11 @@ struct Slot {
     /// only while they own it: a handler may still be ending after its
     /// script was switched off.
     claimed: Vec<String>,
-    /// The range as declared (before setpoint clamping).
-    decl_min: Option<f64>,
-    decl_max: Option<f64>,
 }
 
 struct Inner {
     vars: BTreeMap<VarName, Slot>,
     version: u64,
-    cap: (f64, f64),
 }
 
 /// The variable store. See the module docs.
@@ -138,13 +131,12 @@ fn raw_namespace(ns: &str) -> bool {
 }
 
 impl Slot {
-    fn recompute_range(&mut self, cap: (f64, f64)) {
+    /// Clamps the range of a setpoint into the cap.
+    fn cap_range(&mut self) {
         if self.meta.role == Some(VarRole::TemperatureSetpoint) {
-            self.meta.min = Some(self.decl_min.unwrap_or(cap.0).clamp(cap.0, cap.1));
-            self.meta.max = Some(self.decl_max.unwrap_or(cap.1).clamp(cap.0, cap.1));
-        } else {
-            self.meta.min = self.decl_min;
-            self.meta.max = self.decl_max;
+            let clamp = |x: f64| x.clamp(MIN_SETPOINT_C, MAX_SETPOINT_C);
+            self.meta.min = Some(clamp(self.meta.min.unwrap_or(MIN_SETPOINT_C)));
+            self.meta.max = Some(clamp(self.meta.max.unwrap_or(MAX_SETPOINT_C)));
         }
     }
 }
@@ -210,13 +202,12 @@ fn validate(meta: &VarMeta, value: Value) -> ControlResult<Value> {
 }
 
 impl Store {
-    /// A new, empty store using `safety` for the setpoint cap.
-    pub fn new(clock: Arc<dyn Clock>, safety: &SafetyConfig) -> Arc<Store> {
+    /// A new, empty store.
+    pub fn new(clock: Arc<dyn Clock>) -> Arc<Store> {
         Arc::new(Store {
             inner: RwLock::new(Inner {
                 vars: BTreeMap::new(),
                 version: 0,
-                cap: (safety.min_setpoint_c, safety.max_setpoint_c),
             }),
             hooks: Mutex::new(Vec::new()),
             clock,
@@ -257,58 +248,11 @@ impl Store {
         }
     }
 
-    // ---- safety cap --------------------------------------------------------
-
-    /// Sets the setpoint cap from the HAL's safety config (at start-up and on
-    /// every HAL reconnect). Re-derives the effective range of every setpoint
-    /// variable and clamps stored values that now fall outside.
-    pub fn set_safety(&self, safety: &SafetyConfig) {
-        let mut events = Vec::new();
-        {
-            let mut g = self.lock();
-            g.cap = (safety.min_setpoint_c, safety.max_setpoint_c);
-            let cap = g.cap;
-            let now = self.clock.wall();
-            let mut bumped = false;
-            for slot in g.vars.values_mut() {
-                if slot.meta.role != Some(VarRole::TemperatureSetpoint) {
-                    continue;
-                }
-                slot.recompute_range(cap);
-                if let Value::Float(x) = slot.value {
-                    let c = x.clamp(
-                        slot.meta.min.unwrap_or(cap.0),
-                        slot.meta.max.unwrap_or(cap.1),
-                    );
-                    if c != x {
-                        events.push(StoreEvent::Value {
-                            name: slot.meta.name.clone(),
-                            old: Value::Float(x),
-                            new: Value::Float(c),
-                        });
-                        slot.value = Value::Float(c);
-                        slot.updated = Some(now);
-                        bumped = true;
-                    }
-                }
-            }
-            if bumped {
-                g.version += 1;
-            }
-        }
-        self.emit(events);
-    }
-
-    /// The current setpoint cap `(min, max)` in °C.
-    pub fn setpoint_cap(&self) -> (f64, f64) {
-        self.read().cap
-    }
-
     // ---- declaration -------------------------------------------------------
 
     /// Declares a variable. The value starts at `meta.default`. For a
     /// `temperature_setpoint` role (must be a `Float`) the range and the default
-    /// are clamped into the safety cap. Errors: `InvalidArgument` (duplicate
+    /// are clamped into the setpoint cap. Errors: `InvalidArgument` (duplicate
     /// name, bad role/type, default of the wrong type or outside its range).
     pub fn declare(&self, meta: VarMeta) -> ControlResult<()> {
         self.declare_many(vec![meta])
@@ -317,7 +261,6 @@ impl Store {
     /// Declares several variables atomically (all or none).
     pub fn declare_many(&self, metas: Vec<VarMeta>) -> ControlResult<()> {
         let mut g = self.lock();
-        let cap = g.cap;
         let mut new: Vec<Slot> = Vec::new();
         for meta in metas {
             let name = meta.name.to_string();
@@ -344,15 +287,13 @@ impl Store {
                 }
             }
             let mut slot = Slot {
-                decl_min: meta.min,
-                decl_max: meta.max,
                 value: meta.default.clone(),
                 updated: None,
                 saved: None,
                 claimed: Vec::new(),
                 meta,
             };
-            slot.recompute_range(cap);
+            slot.cap_range();
             // For setpoints the default is clamped ("regardless of declaration").
             let mut dv = slot.meta.default.clone();
             if slot.meta.role == Some(VarRole::TemperatureSetpoint) {

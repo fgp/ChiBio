@@ -152,7 +152,7 @@ which one it has.
 | Concern | Owner | Others |
 |---|---|---|
 | I2C bus, GPIO, watchdog pin | `chibio-hal` | nobody else opens the devices; a file lock (`/tmp/chibio-hw.lock`) and a check for a running legacy program guard against a second user |
-| Limits on outputs (heater cut-off, duty and level caps, longest pump run, TTLs) | `chibio-hal` (`SafetyConfig`, from its configuration file) | the reactor process reads it from the HAL's `health` and derives the set-point cap and the ranges of the raw variables from it |
+| Limits on outputs (heater cut-off, duty and level caps, longest pump run, TTLs) | `chibio-hal` (`SafetyConfig`, from its configuration file) | the reactor process reads it from the HAL's `health` and derives the ranges of the raw variables from it. The set-point cap is hard-coded |
 | Which slot a device is in | `chibio-hal` (scan) | everybody else addresses reactors by device ID |
 | Who may drive an actuator now | the reactor's variable store (owner per resource) | mirrored into HAL leases by the adapters; the HAL enforces the lease |
 | Desired values of actuators, sensor values, script variables | the reactor's variable store | scripts and API calls read and write through it; the UI shows snapshots |
@@ -295,7 +295,7 @@ failures into the same enums:
 `Timeout` and `Unavailable` mean **the outcome is unknown**: the operation
 may or may not have happened. Error messages of `ControlError` are written
 to be shown to the user as they are ("`thermostat.target` must be between 0
-and 50 °C", "`pump1` is controlled by script:chemostat").
+and 65 °C", "`pump1` is controlled by script:chemostat").
 
 ### 3.5 Reconnect and retries
 
@@ -804,11 +804,10 @@ exclusive:
   zero); `raw_config` values stay.
 
 **Set-point cap.** Every variable with the role `temperature_setpoint` has
-its range clamped into `[min_setpoint_c, max_setpoint_c]` of the HAL's
-safety configuration, whatever the declaring script says, for scripts and
-the API alike. The reactor process reads the configuration from the HAL's
-`health`; until it has reached the HAL it assumes the default (50 °C).
-The ranges of the raw variables are derived from the same configuration.
+its range clamped into 0–65 °C, whatever the declaring script says, for
+scripts and the API alike. This limit is hard-coded (`MAX_SETPOINT_C`).
+The ranges of the raw variables are derived from the HAL's safety
+configuration, which the reactor process reads from its `health`.
 
 **Change hooks.** A subscriber is called after every change of a value or
 an owner, on the writing thread, after the store lock is released. Hooks
@@ -1918,18 +1917,16 @@ RPC or a closed browser cannot keep an output on.
 
 ### 10.2 Safety limits
 
-The HAL's `SafetyConfig`, by default the legacy ranges: highest
-temperature set-point 50 °C, heater cut-off at an IR temperature of 52 °C,
+The HAL's `SafetyConfig`, by default: heater cut-off at an IR temperature of 70 °C,
 longest heater TTL 120 s. A configuration file can only tighten the
 limits; the HAL refuses to start with an invalid one. They are logged at
-start and reported in `health`, from where the reactor process takes the
-set-point cap.
+start and reported in `health`.
 
 ### 10.3 Above the HAL
 
 **Set-point cap** (section 6.4). No script and no API call can store a
-temperature set-point outside the range of the safety configuration. This
-is the first line; the interlock's cut-off, 2 °C above the cap, is
+temperature set-point outside 0–65 °C; this is hard-coded. This
+is the first line; the interlock's cut-off, 5 °C above the cap, is
 the backstop.
 
 **Ownership** (section 6.4). One writer per actuator at any time. The HAL

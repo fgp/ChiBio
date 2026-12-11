@@ -424,10 +424,12 @@ pub fn ms(n: u64) -> Duration {
 
 /// Short timings for tests (all values within the validated envelope).
 pub fn fast_config() -> HalConfig {
-    let mut safety = SafetyConfig { max_setpoint_c: 35.0, heater_cutoff_c: 36.0, ..Default::default() };
-    safety.interlock_read_interval = ms(100);
-    safety.powercycle_off_s = ms(300);
-    safety.min_lease = ms(50);
+    let safety = SafetyConfig {
+        interlock_read_interval: ms(100),
+        powercycle_off_s: ms(300),
+        min_lease: ms(50),
+        ..Default::default()
+    };
     HalConfig {
         safety,
         watchdog: WatchdogConfig {

@@ -203,8 +203,8 @@ impl From<&str> for Value {
 #[non_exhaustive]
 pub enum VarRole {
     /// A temperature setpoint (°C). The store clamps the declared `min`/`max`
-    /// into `[safety.min_setpoint_c, safety.max_setpoint_c]` (as reported by
-    /// the HAL's health) and rejects writes outside it, from scripts and from
+    /// into `[MIN_SETPOINT_C, MAX_SETPOINT_C]` (0 to 65, hard-coded in
+    /// [`safety`](crate::safety)) and rejects writes outside it, from scripts and from
     /// the API alike (docs/hal.md, "Safety limits"). Must be a `Float`.
     TemperatureSetpoint,
 }

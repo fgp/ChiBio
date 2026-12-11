@@ -43,7 +43,7 @@
 # service is stopped and left stopped; the HAL takes /tmp/chibio-hw.lock
 # itself (so this script only checks that it is free, and never wraps the HAL
 # in flock); nothing is rebooted. There is no separate watchdog process: the backstops
-# are the HAL's own over-temperature interlock (52 degC),
+# are the HAL's own over-temperature interlock (70 degC),
 # the heater TTL and the hardware watchdog (plan §5).
 #
 # Sourcing this file only defines the functions.

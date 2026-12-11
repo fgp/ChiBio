@@ -28,7 +28,6 @@ function Hal({ h }) {
     <${KV} rows=${[
       ['Backend', x.backend],
       ['Version', x.version],
-      ['Setpoint limits', `${num(s.min_setpoint_c, 1)} … ${num(s.max_setpoint_c, 1)} °C`],
       ['Heater cut-off', `${num(s.heater_cutoff_c, 1)} °C`],
       ['Max heater duty / stir', `${num(s.max_heater_duty)} / ${num(s.max_stir)}`],
       ['Bus', html`<${Badge} tone=${busTone}>${bus.state || '–'}<//>`],

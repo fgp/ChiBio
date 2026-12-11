@@ -362,7 +362,7 @@ impl Coordinator {
         let hal_started = health0.as_ref().map(|h| h.started_at);
         let safety = health0.map(|h| h.safety).unwrap_or_default();
         let info = reactor.info().ok();
-        let store = Store::new(clock.clone(), &safety);
+        let store = Store::new(clock.clone());
         declare_standard(
             &store,
             &safety,
@@ -735,9 +735,6 @@ impl Inner {
                     }
                     st.hal_started = Some(h.started_at);
                     drop(st);
-                    if changed || !prev_ok {
-                        self.store.set_safety(&h.safety);
-                    }
                 }
                 if info.state == ReactorState::Ready {
                     let mut st = self.status.write().unwrap_or_else(|e| e.into_inner());

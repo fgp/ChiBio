@@ -19,7 +19,7 @@ it belongs in docs/usermanual.md, "System setup notes". (Refactoring plan
 §8, 2026-12-09.)
 
 ### Exercise set-points above 35 °C on the device
-The limits are the legacy ones (cap 50 °C, cut-off 52 °C),
+The limits are a cap of 65 °C and a cut-off at 70 °C,
 but set-points above 35 °C have not been exercised. They need the user
 present.
 
@@ -357,8 +357,7 @@ unless a crate is named. (Post-merge review, 2026-12-10.)
   read from a file; `flush_due_at` / `next_flush` compute the same time
   (`coordinator/sink.rs:469-479`); `manual_renew` / `manual_keepalive`
   compute the same deadline (`coordinator/manual.rs`).
-* Test-only accessors in production code: `Store::declare`, `contains`,
-  `setpoint_cap`; `ScriptHost::is_running`, `active_scripts`;
+* Test-only accessors in production code: `Store::declare`, `contains`; `ScriptHost::is_running`, `active_scripts`;
   `MemoryRecorder`; `DbReader::{segments, run_config, last_seq}`.
 
 ### One experiment-time clock instead of two
