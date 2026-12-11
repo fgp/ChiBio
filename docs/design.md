@@ -474,13 +474,14 @@ An experiment is device-wide: it has a name and a creation time and holds
 the data of every reactor that joins it. There is at most one current
 experiment.
 
-* **`create_experiment(name, confirm_time)`** fails with
+* **`create_experiment(name, confirm_time, default_config)`** fails with
   `ExperimentActive` if one is current and with `ClockUnconfirmed` if the
   clock is not trusted and no time is given (a given time confirms the
   clock). It creates the folder and the database, writes the pointer, and
   tells every running reactor process (`join_experiment`). The reactors
   are *not* part of the experiment yet: each is added by the user
-  (section 6.3).
+  (section 6.3). `default_config` is only stored: it is the set of scripts
+  the web UI preselects when a reactor is added.
 * **`end_experiment`** calls `leave_experiment` on every reactor process
   (each switches its scripts off, writes its final checkpoint and
   releases its outputs). If a reachable reactor fails to leave, the call
@@ -1065,7 +1066,7 @@ reads `CHIBIO_DATA_DIR`.
 
 `experiment.sqlite` is created by the supervisor (`SupervisorDb::create`)
 with the schema below (`storage::db::schema::SCHEMA`). `PRAGMA
-application_id` is `0x43484942` ("CHIB") and `PRAGMA user_version` is `1`
+application_id` is `0x43484942` ("CHIB") and `PRAGMA user_version` is `2`
 (`chibio_store_read::SCHEMA_VERSION`). Every open checks both and refuses
 any other version: there are no migrations, because the software is only
 updated between experiments and old data need not stay readable. All tables
@@ -1086,7 +1087,7 @@ erDiagram
 
 | Table | Columns | Written by |
 |---|---|---|
-| `experiment` | `id` (always 1), `folder`, `name` (as typed), `created`, `created_clock` (`synced` / `user_confirmed`), `ended` (NULL while current), `notes` (free text, at most 64 KiB) | supervisor |
+| `experiment` | `id` (always 1), `folder`, `name` (as typed), `created`, `created_clock` (`synced` / `user_confirmed`), `ended` (NULL while current), `notes` (free text, at most 64 KiB), `default_config` (the scripts offered first when a reactor is added, as JSON; NULL: the standard set) | supervisor |
 | `devices` | `dev` (integer key), `device_id` (unique), `name` (readable name, may be NULL), `joined_at` (NULL: named but never joined) | reactor (its row, at the join); supervisor (`name`) |
 | `run_config` | `dev`, `first_start` | reactor, once |
 | `scripts` | `dev`, `name`, `origin` (`inline` or `library:<path>`), `sha256`, `source`; key (`dev`, `name`) | reactor, once |
@@ -1729,7 +1730,7 @@ time confirm <TIME>`):
      jumps.
   4. The state becomes `UserConfirmed`, and the confirmation is stored for
      this boot (8.3).
-* `create_experiment {name, confirm_time}` applies `confirm_time` first if
+* `create_experiment {name, confirm_time, default_config}` applies `confirm_time` first if
   it is given, and fails with `ClockUnconfirmed` if the clock is then still
   not trusted. An experiment therefore always has a trusted creation time,
   which also names its folder; `experiment.created_clock` records how it

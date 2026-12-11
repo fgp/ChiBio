@@ -27,6 +27,8 @@ pub struct ExperimentMeta {
     pub ended: Option<EpochMs>,
     /// Free-text notes.
     pub notes: String,
+    /// The scripts offered first when a reactor is added.
+    pub default_config: Option<chibio_api::control::RunConfig>,
 }
 
 /// A `devices` row.
@@ -317,7 +319,7 @@ impl DbReader {
 pub fn read_experiment(conn: &Connection) -> Result<ExperimentMeta> {
     let row = conn
         .query_row(
-            "SELECT folder, name, created, created_clock, ended, notes FROM experiment WHERE id = 1",
+            "SELECT folder, name, created, created_clock, ended, notes, default_config FROM experiment WHERE id = 1",
             [],
             |r| {
                 Ok((
@@ -327,6 +329,7 @@ pub fn read_experiment(conn: &Connection) -> Result<ExperimentMeta> {
                     r.get::<_, String>(3)?,
                     r.get::<_, Option<i64>>(4)?,
                     r.get::<_, String>(5)?,
+                    r.get::<_, Option<String>>(6)?,
                 ))
             },
         )
@@ -334,7 +337,16 @@ pub fn read_experiment(conn: &Connection) -> Result<ExperimentMeta> {
         .ok_or_else(|| DbError::Invalid("the experiment row is missing".into()))?;
     let created_clock: ClockTrust =
         serde_json::from_value(serde_json::Value::String(row.3)).map_err(json_err("created_clock"))?;
-    Ok(ExperimentMeta { folder: row.0, name: row.1, created: EpochMs(row.2), created_clock, ended: row.4.map(EpochMs), notes: row.5 })
+    let default_config = row.6.map(|s| serde_json::from_str(&s)).transpose().map_err(json_err("default_config"))?;
+    Ok(ExperimentMeta {
+        folder: row.0,
+        name: row.1,
+        created: EpochMs(row.2),
+        created_clock,
+        ended: row.4.map(EpochMs),
+        notes: row.5,
+        default_config,
+    })
 }
 
 pub fn read_devices(conn: &Connection) -> Result<Vec<DeviceInfo>> {

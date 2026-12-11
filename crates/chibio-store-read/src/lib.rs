@@ -53,7 +53,7 @@ pub const APPLICATION_ID: i32 = 0x4348_4942;
 
 /// The schema version (`PRAGMA user_version`) this build writes and reads; any
 /// other version is refused.
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 
 /// How long a connection waits for a lock before the call fails with a busy
 /// error (writers retry at the next flush, readers report it).

@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use chibio_clock::EpochMs;
 use serde::{Deserialize, Serialize};
 
+use crate::control::RunConfig;
 use crate::ids::{DeviceId, Slot};
 use crate::time::ClockTrust;
 use crate::vars::{VarName, Value, is_identifier};
@@ -249,6 +250,9 @@ pub struct ExperimentFile {
     pub ended: Option<EpochMs>,
     /// Free-text notes (at most 64 KiB). Empty if none.
     pub notes: String,
+    /// The scripts offered first when a reactor is added to the experiment;
+    /// `None` = the standard set. Only a suggestion: `join` takes any.
+    pub default_config: Option<RunConfig>,
 }
 
 /// `state/current_experiment.json`: pointer to the current experiment.

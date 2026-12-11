@@ -277,8 +277,10 @@ async fn time_confirmation_and_experiment_flow() {
 #[tokio::test(flavor = "multi_thread")]
 async fn create_experiment_with_time_in_one_step() {
     let s = Stack::with_time(unconfirmed());
-    let (st, e) = s.post("/api/v2/experiments", Some(json!({"name": "x", "confirm_time": NOW}))).await;
+    let cfg = json!({"scripts": [{"name": "od", "source": {"kind": "library", "path": "std/od.rhai"}}]});
+    let (st, e) = s.post("/api/v2/experiments", Some(json!({"name": "x", "confirm_time": NOW, "default_config": cfg}))).await;
     assert_eq!(st, StatusCode::CREATED, "{e}");
+    assert_eq!(e["default_config"], cfg);
     let (_, t) = s.get("/api/v2/time").await;
     assert_eq!(t["trust"], "user_confirmed");
     let (st, e) = s.post("/api/v2/experiments", Some(json!({}))).await;

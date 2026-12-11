@@ -1300,10 +1300,13 @@ impl ControlService for Served {
             return Err(ControlError::ClockUnconfirmed);
         }
         let created = s.clock.wall();
-        let exp = s
+        let mut exp = s
             .store
             .create_experiment(&request.name, created, trust, BTreeMap::new())
             .map_err(io_err)?;
+        if let Some(c) = &request.default_config {
+            exp = s.store.set_default_config(&exp.folder, c).map_err(io_err)?;
+        }
         s.store.set_current(&exp.folder, created).map_err(io_err)?;
         *lock(&s.current) = Some(exp.clone());
         tracing::info!(folder = %exp.folder, name = %exp.name, "experiment created");

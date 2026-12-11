@@ -25,7 +25,10 @@ CREATE TABLE experiment (
   created_clock TEXT NOT NULL,
   ended INTEGER,
   -- Free text, at most MAX_NOTES_BYTES.
-  notes TEXT NOT NULL DEFAULT ''
+  notes TEXT NOT NULL DEFAULT '',
+  -- The scripts offered first when a reactor is added (JSON RunConfig);
+  -- NULL: the standard set.
+  default_config TEXT
 ) STRICT;
 
 -- Devices. The reactor inserts its own row at its first start (joined_at);

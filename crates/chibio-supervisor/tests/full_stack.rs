@@ -447,6 +447,7 @@ fn kill_tests() {
         .create_experiment(CreateExperiment {
             name: "full stack".into(),
             confirm_time: None,
+            default_config: None,
         })
         .unwrap();
     assert!(exp.current);
@@ -714,7 +715,8 @@ fn clock_trust_and_pointer_repair() {
     assert_eq!(
         sup.create_experiment(CreateExperiment {
             name: "x".into(),
-            confirm_time: None
+            confirm_time: None,
+            default_config: None,
         })
         .unwrap_err(),
         ControlError::ClockUnconfirmed
@@ -728,8 +730,10 @@ fn clock_trust_and_pointer_repair() {
         .create_experiment(CreateExperiment {
             name: "clock test".into(),
             confirm_time: Some(now),
+            default_config: Some(chibio_api::control::RunConfig::standard()),
         })
         .unwrap();
+    assert_eq!(e.file.default_config, Some(chibio_api::control::RunConfig::standard()));
     assert_eq!(e.file.created_clock, ClockTrust::UserConfirmed);
     // The database path for readers (chibio-web's history).
     assert_eq!(e.db_path, format!("{}/experiment.sqlite", e.path));
@@ -741,7 +745,8 @@ fn clock_trust_and_pointer_repair() {
     assert!(matches!(
         sup.create_experiment(CreateExperiment {
             name: "y".into(),
-            confirm_time: None
+            confirm_time: None,
+            default_config: None,
         })
         .unwrap_err(),
         ControlError::ExperimentActive { .. }
@@ -774,6 +779,7 @@ fn clock_trust_and_pointer_repair() {
         .expect("pointer rebuilt by the scan");
     assert_eq!(cur.file.folder, e.file.folder);
     assert_eq!(cur.file.notes, "first notes");
+    assert_eq!(cur.file.default_config, Some(chibio_api::control::RunConfig::standard()));
     assert!(st.data.join("state/current_experiment.json").is_file());
     let l = st.reactors_up();
     for r in &l {

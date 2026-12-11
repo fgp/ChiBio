@@ -27,6 +27,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use chibio_api::control::RunConfig;
 use chibio_api::data::{CurrentExperimentFile, ExperimentFile, SCHEMA_VERSION, experiment_folder_name};
 use chibio_api::ids::DeviceId;
 use chibio_api::time::ClockTrust;
@@ -83,6 +84,7 @@ fn experiment_file(r: &DbReader) -> Result<ExperimentFile> {
         reactor_names: devs.into_iter().filter_map(|d| d.name.map(|n| (d.device_id, n))).collect(),
         ended: m.ended,
         notes: m.notes,
+        default_config: m.default_config,
     })
 }
 
@@ -181,7 +183,7 @@ impl ExperimentStore {
             }
         };
         self.io.sync(&self.layout.experiments_dir())?;
-        let meta = ExperimentMeta { folder: folder.clone(), name: name.to_string(), created, created_clock, ended: None, notes: String::new() };
+        let meta = ExperimentMeta { folder: folder.clone(), name: name.to_string(), created, created_clock, ended: None, notes: String::new(), default_config: None };
         let db = SupervisorDb::create(&self.db_path(&folder), &meta)?;
         for (d, n) in &reactor_names {
             db.set_name(d, Some(n))?;
@@ -223,6 +225,12 @@ impl ExperimentStore {
     /// Sets (or with `None` removes) the readable name of a reactor.
     pub fn set_reactor_name(&self, folder: &str, device: &DeviceId, name: Option<&str>) -> Result<ExperimentFile> {
         self.with_sup(folder, |db| db.set_name(device, name))?;
+        self.read_experiment(folder)
+    }
+
+    /// Sets the scripts offered first when a reactor is added.
+    pub fn set_default_config(&self, folder: &str, config: &RunConfig) -> Result<ExperimentFile> {
+        self.with_sup(folder, |db| db.set_default_config(config))?;
         self.read_experiment(folder)
     }
 

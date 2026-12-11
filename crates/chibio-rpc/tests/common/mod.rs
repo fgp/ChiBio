@@ -463,6 +463,7 @@ pub fn experiment_info(current: bool) -> ExperimentInfo {
             reactor_names: names,
             ended: if current { None } else { Some(EpochMs(1_796_747_400_000)) },
             notes: "notes".into(),
+            default_config: Some(RunConfig::standard()),
         },
         path: "/data/experiments/2026-12-08T15-30-00_test".into(),
         db_path: "/data/experiments/2026-12-08T15-30-00_test/experiment.sqlite".into(),

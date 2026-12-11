@@ -778,6 +778,8 @@ pub struct CreateExperiment {
     /// clock is `Unconfirmed`, otherwise optional (if given, it confirms the
     /// time like `confirm_time`).
     pub confirm_time: Option<EpochMs>,
+    /// See [`ExperimentFile::default_config`].
+    pub default_config: Option<RunConfig>,
 }
 
 /// Arguments of [`ControlService::export_csv`].

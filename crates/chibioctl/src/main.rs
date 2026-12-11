@@ -839,7 +839,7 @@ fn experiment(ctx: &Ctx, cmd: ExpCmd) -> Result<()> {
     match cmd {
         ExpCmd::Create { name, confirm_time } => {
             let confirm_time = confirm_time.map(|t| fmt::parse_time(&t)).transpose()?;
-            let e = sup.create_experiment(CreateExperiment { name, confirm_time })?;
+            let e = sup.create_experiment(CreateExperiment { name, confirm_time, default_config: None })?;
             ctx.print(&e, || show(&e))?;
         }
         ExpCmd::Current => {

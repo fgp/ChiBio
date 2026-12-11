@@ -28,6 +28,7 @@ pub(crate) fn meta() -> ExperimentMeta {
         created_clock: ClockTrust::UserConfirmed,
         ended: None,
         notes: String::new(),
+        default_config: None,
     }
 }
 

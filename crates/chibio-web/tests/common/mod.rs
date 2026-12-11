@@ -591,6 +591,7 @@ impl FakeSupervisor {
                 reactor_names: BTreeMap::new(),
                 ended: ended.map(EpochMs),
                 notes: String::new(),
+                default_config: None,
             },
             db_path: path.join(&folder).join("experiment.db").to_string_lossy().into_owned(),
             path: path.join(&folder).to_string_lossy().into_owned(),
@@ -694,7 +695,8 @@ impl ControlService for FakeSupervisor {
         let created = st.time.now.0;
         let dir = st.export_dir.clone();
         drop(st);
-        let info = self.info(&request.name, created, &dir, None, true);
+        let mut info = self.info(&request.name, created, &dir, None, true);
+        info.file.default_config = request.default_config;
         for r in &self.reactors {
             r.join_experiment(ExperimentRef {
                 folder: info.file.folder.clone(),

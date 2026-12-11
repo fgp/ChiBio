@@ -226,7 +226,7 @@ fn supervisor_every_method() {
     assert_eq!(client.confirm_time(EpochMs(1_796_743_800_000)).unwrap(), time_status());
     client.set_reactor_name(&id, Some("Reactor 1".into())).unwrap();
     client.set_reactor_name(&id, None).unwrap();
-    let ce = CreateExperiment { name: "test run".into(), confirm_time: Some(EpochMs(5)) };
+    let ce = CreateExperiment { name: "test run".into(), confirm_time: Some(EpochMs(5)), default_config: Some(RunConfig::standard()) };
     assert_eq!(client.create_experiment(ce.clone()).unwrap(), experiment_info(true));
     assert_eq!(client.current_experiment().unwrap(), Some(experiment_info(true)));
     assert_eq!(client.list_experiments().unwrap(), vec![experiment_info(true), experiment_info(false)]);

@@ -453,7 +453,7 @@ impl StackRig {
         }
         rig.safety = rig.hal_ctl.health().map_err(|e| err("hal health", e))?.safety;
         rig.sup_ctl
-            .create_experiment(CreateExperiment { name: "stack rig".into(), confirm_time: None })
+            .create_experiment(CreateExperiment { name: "stack rig".into(), confirm_time: None, default_config: None })
             .map_err(|e| err("create_experiment", e))?;
         for i in 0..n {
             let r = rig.reactors_ctl[i].clone();
