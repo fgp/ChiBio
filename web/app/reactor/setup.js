@@ -1,4 +1,4 @@
-// Setup tab: choose the scripts a reactor runs in
+// Setup tab: choose the controllers (scripts) a reactor runs in
 // the experiment and add it (once per experiment).
 
 import { html, useState, useEffect } from '../lib.js';
@@ -69,7 +69,7 @@ function AddForm({ r, lib }) {
     const config = configOf(lib, sel);
     const ok = await confirm('Add to the experiment',
       `Add ${r.entry?.slot || 'this reactor'} to the experiment "${experiment.value.name}" with: ${config.scripts.map((s) => s.name).join(', ')}. ` +
-      'This is done once per experiment: the set of scripts cannot be changed afterwards. All scripts start switched off.',
+      'This is done once per experiment: the set of controllers cannot be changed afterwards. All of them start switched off.',
       { ok: 'Add to experiment' });
     if (!ok) return;
     await post(`/reactors/${encodeURIComponent(r.id)}/join`, config);
@@ -86,10 +86,10 @@ function AddForm({ r, lib }) {
       ${l.error && html`<span class="su-note su-error">Does not load: ${l.error}</span>`}</span></label>`;
   const std = lib.filter((l) => l.standard);
   const other = lib.filter((l) => !l.standard);
-  return html`<${Card} title="Choose the scripts">
-    <p class="muted">Each script is a controller that can be switched on and off later. The standard set is preselected.</p>
+  return html`<${Card} title="Choose the controllers">
+    <p class="muted">Each controller can be switched on and off later. The standard set is preselected.</p>
     <div class="su-group"><h4>Standard set</h4>${std.map(item)}</div>
-    ${other.length > 0 && html`<div class="su-group"><h4>More scripts</h4>${other.map(item)}</div>`}
+    ${other.length > 0 && html`<div class="su-group"><h4>More controllers</h4>${other.map(item)}</div>`}
     ${fail && html`<${Banner} tone="bad">${fail}<//>`}
     ${errors.map((p) => html`<${Banner} tone="bad">${msg(p)}<//>`)}
     ${warnings.map((p) => html`<${Banner} tone="warn">${msg(p)}<//>`)}
@@ -101,8 +101,8 @@ function AddForm({ r, lib }) {
 
 function AddSection({ r }) {
   const { lib, error } = useLibrary(r);
-  if (error) return html`<${Banner} tone="bad">Script library: ${describe(error)}<//>`;
-  if (!lib) return html`<p class="muted">Loading the script library…</p>`;
+  if (error) return html`<${Banner} tone="bad">Controllers: ${describe(error)}<//>`;
+  if (!lib) return html`<p class="muted">Loading the controllers…</p>`;
   return html`<${AddForm} r=${r} lib=${lib} />`;
 }
 
@@ -113,10 +113,10 @@ export function Setup({ r }) {
   if (st.joined) {
     const cfg = st.run_config?.scripts || [];
     return html`<${Card} title="Setup of this experiment">
-      <p>This reactor is part of ${exp ? html`the experiment <b>${exp.name}</b>` : 'the experiment'}. The set of scripts is fixed for this experiment.
+      <p>This reactor is part of ${exp ? html`the experiment <b>${exp.name}</b>` : 'the experiment'}. The set of controllers is fixed for this experiment.
         Switch them on and off on the <a href=${href('reactor', r.id, 'controllers')}>Controllers</a> tab.</p>
       <table class="su-table">
-        <thead><tr><th>Script</th><th>Source</th></tr></thead>
+        <thead><tr><th>Controller</th><th>Script</th></tr></thead>
         <tbody>${cfg.map((s) => html`<tr><td><b>${s.name}</b></td>
           <td class="muted">${s.source?.kind === 'library' ? s.source.path : JSON.stringify(s.source)}
             ${s.source?.kind === 'library' && html` <${Badge} tone="off">library<//>`}</td></tr>`)}</tbody>

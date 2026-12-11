@@ -210,21 +210,21 @@ experiment starts with all reactors out of it (nothing is recorded yet).
 Open the reactor on the Reactors page, then **Setup**.
 
 * Without a current experiment the tab sends you to the Experiments page.
-* Otherwise it lists the available scripts as check boxes: a *Standard set*
-  (Thermostat, Chemostat, OD, Turbidostat; preselected) and *More scripts*
-  (Zigzag, Fluorescence, Legacy control, and any scripts you added, section
-  4). A script that does not load shows its error and cannot be selected.
+* Otherwise it lists the available controllers as check boxes: a *Standard set*
+  (Thermostat, Chemostat, OD, Turbidostat; preselected) and *More controllers*
+  (Zigzag, Fluorescence, Legacy control, and any script you added, section
+  4). A controller whose script does not load shows its error and cannot be selected.
 * The backend checks the selection as you tick: errors (for example a
   script that needs another script that is not selected) block the button;
   warnings (for example two scripts that drive the same output: only one of
   them can be on at a time) are shown but do not block.
 * **Add to experiment** asks for confirmation. This is done once per
-  experiment and the set of scripts cannot be changed afterwards. All
-  controllers start switched off, and the page moves on to the Controllers
+  experiment and the set of controllers cannot be changed afterwards. All
+  start switched off, and the page moves on to the Controllers
   tab.
 
-After joining, the Setup tab shows the fixed list of scripts and where each
-came from.
+After joining, the Setup tab shows the fixed list of controllers and the script
+of each.
 
 *Rename.* The **Rename** button in the reactor's header sets a readable name
 (up to 40 characters; empty means "use the slot"). The name is stored with
@@ -588,7 +588,7 @@ To add a script of your own, copy a `.rhai` file anywhere under that
 directory, for example `/root/chibio/scripts/mine/pulse.rhai`. The file
 name (without `.rhai`) becomes the script's name, so use lower-case
 letters, digits and underscores, starting with a letter. It then appears
-under *More scripts* on the Setup tab of every reactor that has not joined
+under *More controllers* on the Setup tab of every reactor that has not joined
 yet. When a reactor joins, a copy of the script is stored with the
 experiment; changing the file later does not affect experiments in
 progress. Use `chibioctl script test` to try a new script on the simulator
