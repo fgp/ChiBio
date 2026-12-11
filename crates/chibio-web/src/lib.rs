@@ -10,6 +10,7 @@
 //! The service keeps no experiment data.
 
 pub mod api;
+mod archive;
 pub mod assets;
 pub mod backend;
 pub mod error;

@@ -33,6 +33,7 @@
 //! | `PUT  /experiments/{folder}/notes` `{"notes": s}` | `set_experiment_notes` (also after the end; ≤ 64 KiB) |
 //! | `GET  /experiments/{folder}/history?device=&names=a,b&from=&to=&points=` | `experiment_history` (`current` or a folder; everything up to now, committed or not; `last_seq` joins the stream's `updates`) |
 //! | `GET  /experiments/{folder}/state` | `experiment_state` (`current` or a folder) |
+//! | `GET  /experiments/{folder}/data.zip` | `export_csv` and `experiment_state`, as one archive |
 //! | `GET  /experiments/{folder}/export.csv?device=` | `export_csv`, then streams the file |
 //! | `GET  /experiments/{folder}/export/{file}` | `export_csv`, then streams that file (only paths the supervisor names) |
 //!
@@ -96,6 +97,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/experiments/{folder}/notes", put(set_notes))
         .route("/experiments/{folder}/history", get(history_range))
         .route("/experiments/{folder}/state", get(experiment_state))
+        .route("/experiments/{folder}/data.zip", get(data_zip))
         .route("/experiments/{folder}/export.csv", get(export_csv_download))
         .route("/experiments/{folder}/export/{file}", get(export_file))
         .fallback(|| async { ApiError::not_found("no such endpoint") })
@@ -265,6 +267,24 @@ async fn export_csv_download(
             format!("{} files were exported; select one with ?device=<id> or fetch them from export/<file>", many.len()),
         )),
     }
+}
+
+/// All data of an experiment as a zip archive: the CSV file of every reactor
+/// and the experiment's state (`settings.json`).
+async fn data_zip(State(s): S, Path(folder): Path<String>) -> ApiResult<Response> {
+    let folder = experiment_info(&s, &folder).await?.file.folder;
+    let sup = s.backend.sup().await?;
+    let state = sup.experiment_state(Some(folder.clone())).await?;
+    let settings = serde_json::to_vec_pretty(&state)
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()))?;
+    let csv = sup.export_csv(ExportRequest { experiment: Some(folder.clone()), devices: None }).await?;
+    let files = csv.files.into_iter().map(std::path::PathBuf::from).collect();
+    let mut resp = Response::new(crate::archive::stream(&folder, files, vec![("settings.json".into(), settings)]));
+    resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/zip"));
+    if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{folder}.zip\"")) {
+        resp.headers_mut().insert(header::CONTENT_DISPOSITION, v);
+    }
+    Ok(resp)
 }
 
 /// Serves one file of an export. The file is (re)exported by the supervisor

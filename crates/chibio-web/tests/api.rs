@@ -309,6 +309,23 @@ async fn csv_export() {
         assert!(h["content-type"].to_str().unwrap().starts_with("text/csv"));
         assert!(h["content-disposition"].to_str().unwrap().contains(&format!("{A}.csv")));
     }
+    // Everything in one archive.
+    let (st, h, body) = s.raw_h("GET", "/api/v2/experiments/current/data.zip", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(h["content-type"], "application/zip");
+    assert!(h["content-disposition"].to_str().unwrap().contains(&format!("{folder}.zip")));
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(body)).unwrap();
+    let mut names: Vec<String> = zip.file_names().map(String::from).collect();
+    names.sort();
+    let mut want = vec![format!("{folder}/{A}.csv"), format!("{folder}/{B}.csv"), format!("{folder}/settings.json")];
+    want.sort();
+    assert_eq!(names, want);
+    let settings: serde_json::Value =
+        serde_json::from_reader(zip.by_name(&format!("{folder}/settings.json")).unwrap()).unwrap();
+    assert_eq!(settings["experiment"]["name"], "csv");
+    let (st, _) = s.get("/api/v2/experiments/nonexistent/data.zip").await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
     // Without a device two files come out: the client must choose.
     let (st, e) = s.get("/api/v2/experiments/current/export.csv").await;
     assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::BAD_REQUEST, "invalid_argument"));

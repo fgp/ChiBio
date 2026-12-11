@@ -1778,6 +1778,7 @@ JSON.
 | `PUT /experiments/{folder}/notes` | `set_experiment_notes` |
 | `GET /experiments/{folder}/history?device=&names=&from=&to=&points=` | `experiment_history` |
 | `GET /experiments/{folder}/state` | `experiment_state` |
+| `GET /experiments/{folder}/data.zip` | `export_csv` and `experiment_state`, sent as one zip: the CSV files and `settings.json` |
 | `POST /experiments/export`, `GET /experiments/{folder}/export.csv`, `GET /experiments/{folder}/export/{file}` | `export_csv`; the `GET` forms then send the file the supervisor named |
 | `GET /reactors`, `GET /reactors/{id}` | `list_reactors` plus each reactor's `status` (and `variables`) |
 | `GET /reactors/{id}/variables`, `PUT /reactors/{id}/variables/{name}` | `variables`, `set_variable` |
