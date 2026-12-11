@@ -44,6 +44,7 @@ fn tick(info) { state.n += 1; probe.n = state.n; }
 /// regulation. Always "at target", so that the OD calibration starts at once;
 /// it owns the heater (like the real one) but never heats.
 const THERMOSTAT_STUB: &str = r#"
+describe(#{ title: "Stub thermostat" });
 own(["heater"]);
 export("target", #{ default: 30.0, min: 0.0, max: 50.0, direction: "bidirectional", record: true,
                     role: "temperature_setpoint" });
@@ -601,6 +602,21 @@ fn kill_tests() {
     assert!(hist.last_seq >= live.last_seq);
     assert!(matches!(
         sup.experiment_history(Some("no-such-experiment".into()), &m0, hq.clone()),
+        Err(chibio_api::control::ControlError::NotFound { .. })
+    ));
+    let state = sup.experiment_state(Some(ended.file.folder.clone())).unwrap();
+    assert_eq!(state.experiment.file.folder, ended.file.folder);
+    assert_eq!(state.reactors.iter().map(|r| r.device.clone()).collect::<Vec<_>>(), [m0.clone(), m2.clone()]);
+    let r = &state.reactors[0];
+    let th = r.scripts.iter().find(|s| s.name == "thermostat").expect("thermostat");
+    assert!(th.source.contains("thermalized") && th.title == "Stub thermostat", "{}", th.title);
+    assert!(!th.runs.is_empty() && th.runs.iter().all(|x| x.off.is_some()), "{:?}", th.runs);
+    assert_eq!(th.runs.last().unwrap().off_by.as_deref(), Some("experiment_end"));
+    assert!(th.variables.iter().any(|v| v.name.as_str() == "thermostat.target" && v.meta.is_some()));
+    assert!(th.variables.iter().any(|v| v.meta.as_ref().is_some_and(|m| !m.persist)), "{:?}", th.variables);
+    assert!(r.variables.keys().all(|n| n.namespace() == "hw") && !r.variables.is_empty());
+    assert!(matches!(
+        sup.experiment_state(Some("no-such-experiment".into())),
         Err(chibio_api::control::ControlError::NotFound { .. })
     ));
     assert!(ended.file.ended.is_some());

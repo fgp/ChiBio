@@ -1235,13 +1235,19 @@ CONFLICT (dev) DO UPDATE`).
 | Part of `CheckpointData` | Content |
 |---|---|
 | `run` (`RunCheckpoint`) | `active` (names of the active scripts), `elapsed_s`, `last_commit_wall` and `boot` (experiment time, wall time and time since boot, taken at the same instant), `segment`, `segment_tentative`, `unresolved_segments`, `last_flushed_seq` (equal to `last_record_seq`), `timers` per script (due times in experiment time, including queued named events), `last_runs` per script and handler |
-| `vars` (`VarsFile`) | every `persist`-flagged variable: desired raw outputs and their configuration, the scripts' variables |
+| `vars` (`VarsFile`) | `values`: every `persist`-flagged variable (desired raw outputs and their configuration, the scripts' variables), restored by a resume. `other`: all other variables, never restored, only for `experiment_state` |
 | `script_state` | the committed `state` map of each script |
 
 Each part carries `"schema": 1` and is checked when decoded. The checkpoint
 of the standard scripts is about 3 KB of JSON and 1.3 KB compressed.
 Because the database shows only a blob, `chibioctl checkpoint <device>`
 prints the decoded JSON.
+
+`ControlService::experiment_state` returns the saved state of a past or
+current experiment: each reactor that joined, with its scripts (source, when
+they were switched on, exported variables, `state`) and its `hw.*` variables.
+The supervisor reads it from the database, so for a running reactor it is up
+to a flush interval old.
 
 **When.** The checkpoint is *dirty* after every handler run, every variable
 write through the API, every ownership change, manual-control action, script
@@ -1300,7 +1306,7 @@ join or resume and leaving); non-finite floats are dropped from a sample.
 
 | `event` | `source` | Meaning |
 |---|---|---|
-| `joined` | runtime | the reactor joined; `data`: script names with hashes |
+| `joined` | runtime | the reactor joined; `data`: script names with hashes, `info`: their titles, descriptions and variables' metadata |
 | `resume` | runtime | resumed after a restart; `data`: `checkpoint_seq`, `data_seq`, `gap_s` (null if unknown) |
 | `script_activated`, `script_deactivated` | runtime | `data`: script, by whom |
 | `script_error` | the script | a handler run failed |
@@ -1439,7 +1445,7 @@ database is left for inspection.
 | Reader | Access |
 |---|---|
 | reactor process (`history`, `records`) | read-only connection per call, plus its own memory |
-| supervisor (`experiment_history` of ended experiments, CSV export, experiment list, clock check) | read-only connections |
+| supervisor (`experiment_history` of ended experiments, `experiment_state`, CSV export, experiment list, clock check) | read-only connections |
 | `chibioctl checkpoint`, `chibioctl export --data-dir` | read-only, without the supervisor |
 | external tools (`sqlite3`, Python) | must open read-only (docs/DEVELOPMENT.md) |
 
@@ -1771,6 +1777,7 @@ JSON.
 | `POST /experiments`, `POST /experiments/current/end` | `create_experiment`, `end_experiment` |
 | `PUT /experiments/{folder}/notes` | `set_experiment_notes` |
 | `GET /experiments/{folder}/history?device=&names=&from=&to=&points=` | `experiment_history` |
+| `GET /experiments/{folder}/state` | `experiment_state` |
 | `POST /experiments/export`, `GET /experiments/{folder}/export.csv`, `GET /experiments/{folder}/export/{file}` | `export_csv`; the `GET` forms then send the file the supervisor named |
 | `GET /reactors`, `GET /reactors/{id}` | `list_reactors` plus each reactor's `status` (and `variables`) |
 | `GET /reactors/{id}/variables`, `PUT /reactors/{id}/variables/{name}` | `variables`, `set_variable` |

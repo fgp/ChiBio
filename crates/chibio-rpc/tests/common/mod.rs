@@ -863,6 +863,10 @@ impl ControlService for FakeSupervisor {
         e.file.notes = notes;
         Ok(e)
     }
+    fn experiment_state(&self, experiment: Option<String>) -> ControlResult<ExperimentState> {
+        self.beh.enter(format!("experiment_state {experiment:?}"))?;
+        Ok(experiment_state())
+    }
     fn export_csv(&self, request: ExportRequest) -> ControlResult<ExportResult> {
         self.beh.enter(format!("export_csv {request:?}"))?;
         Ok(ExportResult { files: vec!["a.csv".into(), "b.csv".into()], rows: 1_000_000_000_000 })
@@ -961,5 +965,31 @@ pub fn sim_snapshot(device: &DeviceId) -> SimSnapshot {
         powered: true,
         outputs: vec![SimOutput { output: Output::Heat, raw: 1234, level: 0.3 }, SimOutput { output: Output::Led(Led::D), raw: 0, level: 0.0 }],
         pumps: vec![SimPump { pump: PumpId::P2, drive: chibio_api::backend::PumpDrive::Reverse, on_total_s: 12.5 }],
+    }
+}
+
+pub fn experiment_state() -> ExperimentState {
+    let at = |t: f64| ScriptTime { t_wall: EpochMs(100), t_exp: t, uncertain: true };
+    let name = |n: &str| VarName::new(n).unwrap();
+    ExperimentState {
+        experiment: experiment_info(false),
+        reactors: vec![ReactorSavedState {
+            device: m0(),
+            saved_at: Some(EpochMs(200)),
+            scripts: vec![ExperimentScript {
+                name: "thermostat".into(),
+                title: "Thermostat".into(),
+                description: String::new(),
+                origin: "inline".into(),
+                source: "// x".into(),
+                runs: vec![
+                    ScriptRun { on: at(1.0), off: Some(at(2.0)), off_by: Some("user".into()) },
+                    ScriptRun { on: at(3.0), off: None, off_by: None },
+                ],
+                variables: vec![SavedVariable { name: name("thermostat.target"), value: Value::Float(30.0), meta: None }],
+                state: serde_json::json!({"n": 3}).as_object().unwrap().clone(),
+            }],
+            variables: [(name("hw.temp.ir"), Value::Float(29.5))].into(),
+        }],
     }
 }

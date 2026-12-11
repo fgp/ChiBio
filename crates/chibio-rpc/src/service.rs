@@ -92,6 +92,7 @@ pub trait SupervisorService {
     async fn list_experiments() -> ControlResult<Vec<ExperimentInfo>>;
     async fn end_experiment() -> ControlResult<ExperimentInfo>;
     async fn set_experiment_notes(experiment: Option<String>, notes: String) -> ControlResult<ExperimentInfo>;
+    async fn experiment_state(experiment: Option<String>) -> ControlResult<ExperimentState>;
     async fn export_csv(request: ExportRequest) -> ControlResult<ExportResult>;
     async fn experiment_history(experiment: Option<String>, device: DeviceId, query: HistoryQuery) -> ControlResult<HistoryRange>;
     async fn reset_fault(device: DeviceId) -> ControlResult<()>;

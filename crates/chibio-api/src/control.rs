@@ -11,6 +11,8 @@
 //!   resources.
 //! * **Thread-safety.** `Send + Sync`; any number of concurrent callers.
 
+use std::collections::BTreeMap;
+
 use chibio_clock::EpochMs;
 use serde::{Deserialize, Serialize};
 
@@ -787,6 +789,72 @@ pub struct ExportRequest {
     pub devices: Option<Vec<DeviceId>>,
 }
 
+/// The state of an experiment ([`ControlService::experiment_state`]): the
+/// reactors that joined, with their scripts and every variable as last saved.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExperimentState {
+    pub experiment: ExperimentInfo,
+    /// In the order they joined.
+    pub reactors: Vec<ReactorSavedState>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReactorSavedState {
+    pub device: DeviceId,
+    /// When the values were saved; `None`: never.
+    pub saved_at: Option<EpochMs>,
+    /// The standard scripts first.
+    pub scripts: Vec<ExperimentScript>,
+    /// The variables that belong to no script (`hw.*`).
+    pub variables: BTreeMap<VarName, Value>,
+}
+
+/// A script of a reactor in an experiment.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExperimentScript {
+    pub name: String,
+    /// Display title; the name if it has none.
+    pub title: String,
+    pub description: String,
+    /// Where it was copied from (`library:<path>` or `inline`).
+    pub origin: String,
+    /// The source text it ran with.
+    pub source: String,
+    /// When it was switched on, oldest first.
+    pub runs: Vec<ScriptRun>,
+    /// Its exported variables, in declaration order.
+    pub variables: Vec<SavedVariable>,
+    /// Its variables that are not exported (the script's `state`).
+    pub state: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedVariable {
+    pub name: VarName,
+    pub value: Value,
+    /// `None` in experiments recorded before it was saved.
+    pub meta: Option<VarMeta>,
+}
+
+/// A time during which a script was switched on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScriptRun {
+    pub on: ScriptTime,
+    /// `None`: it is still on, or the end was not recorded.
+    pub off: Option<ScriptTime>,
+    /// Who switched it off (the `by` of `script_deactivated`).
+    pub off_by: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScriptTime {
+    pub t_wall: EpochMs,
+    /// Experiment time, seconds.
+    pub t_exp: f64,
+    /// The clock was not confirmed (docs/design.md 8.4).
+    pub uncertain: bool,
+}
+
 /// Result of [`ControlService::export_csv`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExportResult {
@@ -866,6 +934,10 @@ pub trait ControlService: Send + Sync {
         device: &DeviceId,
         query: HistoryQuery,
     ) -> ControlResult<HistoryRange>;
+
+    /// The state of an experiment (`None` = the current one), from its
+    /// database: up to a flush interval behind running reactors.
+    fn experiment_state(&self, experiment: Option<String>) -> ControlResult<ExperimentState>;
 
     /// Passes through `HalAdmin::reset_fault`.
     fn reset_fault(&self, device: &DeviceId) -> ControlResult<()>;

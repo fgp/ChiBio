@@ -390,6 +390,21 @@ async fn experiment_notes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn experiment_state_comes_from_the_supervisor() {
+    let s = Stack::new();
+    let (st, e) = s.get("/api/v2/experiments/current/state").await;
+    assert_eq!((st, e["error"]["kind"].as_str().unwrap()), (StatusCode::CONFLICT, "no_experiment"));
+    s.post("/api/v2/experiments", Some(json!({"name": "h"}))).await;
+    let (st, r) = s.get("/api/v2/experiments/current/state").await;
+    assert_eq!((st, r["experiment"]["name"].as_str().unwrap()), (StatusCode::OK, "h"));
+    let folder = r["experiment"]["folder"].as_str().unwrap().to_string();
+    let (st, _) = s.get(&format!("/api/v2/experiments/{}/state", urlencode(&folder))).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = s.get("/api/v2/experiments/nope/state").await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn experiment_history_goes_to_the_supervisor() {
     let s = Stack::new();
     let h = |q: &str| format!("/api/v2/experiments/{q}");

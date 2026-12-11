@@ -103,7 +103,8 @@ impl Record {
 /// Event names used in [`RecordBody::Event`] (docs/design.md, "Records", lists the
 /// `data` fields of each). Producers must use these constants.
 pub mod events {
-    /// The reactor joined the experiment (`data`: scripts with hashes).
+    /// The reactor joined the experiment (`data`: scripts with hashes,
+    /// `info`: their titles and variables).
     pub const JOINED: &str = "joined";
     /// A script was switched on (`data`: script, by: "user").
     pub const SCRIPT_ACTIVATED: &str = "script_activated";
@@ -212,11 +213,15 @@ pub struct ScriptStateFile {
     pub state: serde_json::Map<String, serde_json::Value>,
 }
 
-/// The `vars` part of a checkpoint: all `persist`-flagged variables.
+/// The `vars` part of a checkpoint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VarsFile {
     pub schema: u32,
+    /// The `persist`-flagged variables: what a resume restores.
     pub values: BTreeMap<VarName, Value>,
+    /// All others, for looking at the experiment later; never restored.
+    #[serde(default)]
+    pub other: BTreeMap<VarName, Value>,
 }
 
 // ---------------------------------------------------------------------------

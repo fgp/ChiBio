@@ -32,6 +32,7 @@
 //! | `POST /experiments/export` (`ExportRequest`) | `export_csv` |
 //! | `PUT  /experiments/{folder}/notes` `{"notes": s}` | `set_experiment_notes` (also after the end; ≤ 64 KiB) |
 //! | `GET  /experiments/{folder}/history?device=&names=a,b&from=&to=&points=` | `experiment_history` (`current` or a folder; everything up to now, committed or not; `last_seq` joins the stream's `updates`) |
+//! | `GET  /experiments/{folder}/state` | `experiment_state` (`current` or a folder) |
 //! | `GET  /experiments/{folder}/export.csv?device=` | `export_csv`, then streams the file |
 //! | `GET  /experiments/{folder}/export/{file}` | `export_csv`, then streams that file (only paths the supervisor names) |
 //!
@@ -94,6 +95,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/experiments/export", post(export))
         .route("/experiments/{folder}/notes", put(set_notes))
         .route("/experiments/{folder}/history", get(history_range))
+        .route("/experiments/{folder}/state", get(experiment_state))
         .route("/experiments/{folder}/export.csv", get(export_csv_download))
         .route("/experiments/{folder}/export/{file}", get(export_file))
         .fallback(|| async { ApiError::not_found("no such endpoint") })
@@ -307,6 +309,12 @@ struct RangeParams {
     to: Option<f64>,
     /// Points per series (1–10000), default 500.
     points: Option<u32>,
+}
+
+/// The reactors of an experiment, with their scripts and all variables.
+async fn experiment_state(State(s): S, Path(folder): Path<String>) -> ApiResult<Json<ExperimentState>> {
+    let experiment = (folder != "current").then_some(folder);
+    Ok(Json(s.backend.sup().await?.experiment_state(experiment).await?))
 }
 
 /// History of a reactor's variables in an experiment:

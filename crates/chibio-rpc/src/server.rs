@@ -433,6 +433,9 @@ impl SupervisorService for SupervisorServer {
     ) -> ControlResult<ExperimentInfo> {
         blocking(&ctx, Run::Always, move || self.inner.set_experiment_notes(experiment, notes)).await
     }
+    async fn experiment_state(self, ctx: Context, experiment: Option<String>) -> ControlResult<ExperimentState> {
+        blocking(&ctx, Run::Read, move || self.inner.experiment_state(experiment)).await
+    }
     async fn export_csv(self, ctx: Context, request: ExportRequest) -> ControlResult<ExportResult> {
         blocking(&ctx, Run::Always, move || self.inner.export_csv(request)).await
     }

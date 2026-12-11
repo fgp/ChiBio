@@ -1473,7 +1473,7 @@ impl Inner {
             .map(|i| (i.name.clone(), i.sha256.clone()))
             .collect();
         self.sink
-            .event("runtime", events::JOINED, json!({"scripts": scripts}));
+            .event("runtime", events::JOINED, json!({"scripts": scripts, "info": crate::storage::state::describe(&infos)}));
         let t_exp = self.sink.t_exp().unwrap_or(0.0);
         if let Err(e) = self.host.start(StartOptions {
             t_exp,
@@ -1648,7 +1648,7 @@ impl Inner {
             // Keep the desired outputs for the resume (manual sessions end
             // with the process). The host reports the active set as it was when it was
             // stopped, so the resume re-activates exactly these scripts.
-            let values = self.store.persisted_values();
+            let values = (self.store.persisted_values(), self.store.other_values());
             self.host.stop();
             self.sink.set_samples(false);
             let _ = self.persist(&mut life, true, Some(values));
@@ -1667,13 +1667,13 @@ impl Inner {
     /// Commits the pending records with a checkpoint (and, at the first
     /// start, the run configuration) in one transaction. `force`: also make
     /// it durable now (`wal_checkpoint`), for lifecycle changes. `over`:
-    /// values and manual ownership to store instead of the current ones
+    /// values (persisted, other) to store instead of the current ones
     /// (shutdown).
     fn persist(
         &self,
         life: &mut Life,
         force: bool,
-        over: Option<BTreeMap<VarName, Value>>,
+        over: Option<SavedValues>,
     ) -> Result<(), DbError> {
         let host_started = life.host_started;
         let Some(run) = life.run.as_mut() else {
@@ -1723,7 +1723,7 @@ impl Inner {
         &self,
         run: &Run,
         host_started: bool,
-        over: Option<BTreeMap<VarName, Value>>,
+        over: Option<SavedValues>,
     ) -> Option<CheckpointData> {
         run.config.as_ref()?;
         let over_values = over;
@@ -1747,7 +1747,8 @@ impl Inner {
         match self.sink.now() {
             Some((t_wall, t_exp, tentative, segment)) if host_started => {
                 let snap = self.host.snapshot();
-                let values = over_values.unwrap_or(snap.values.clone());
+                let (values, other) =
+                    over_values.unwrap_or_else(|| (snap.values.clone(), self.store.other_values()));
                 Some(CheckpointData {
                     run: RunCheckpoint {
                         schema: SCHEMA_VERSION,
@@ -1766,6 +1767,7 @@ impl Inner {
                     vars: VarsFile {
                         schema: SCHEMA_VERSION,
                         values,
+                        other,
                     },
                     script_state: state_files(&snap.states),
                 })
@@ -1775,6 +1777,7 @@ impl Inner {
                 // over, with the current configuration values.
                 let cp = run.loaded.as_ref()?;
                 let mut values = cp.data.vars.values.clone();
+                let other = cp.data.vars.other.clone();
                 for (n, v) in self.store.persisted_values() {
                     if let Ok(m) = self.store.meta(n.as_str())
                         && m.kind == VarKind::RawConfig
@@ -1790,6 +1793,7 @@ impl Inner {
                     vars: VarsFile {
                         schema: SCHEMA_VERSION,
                         values,
+                        other,
                     },
                     script_state: cp.data.script_state.clone(),
                 })
@@ -1797,6 +1801,9 @@ impl Inner {
         }
     }
 }
+
+/// The persisted variables and the others, as a checkpoint saves them.
+type SavedValues = (BTreeMap<VarName, Value>, BTreeMap<VarName, Value>);
 
 fn lock_try<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
     match m.try_lock() {

@@ -11,7 +11,7 @@ use chibio_api::ids::DeviceId;
 use chibio_api::vars::Value;
 use chibio_store_read::{Buckets, DbError, ReadLimits, history_buckets, last_sample_t_exp};
 
-fn err(e: DbError) -> ControlError {
+pub(super) fn err(e: DbError) -> ControlError {
     match e {
         DbError::Invalid(message) => ControlError::InvalidArgument { message },
         DbError::NotFound(p) => ControlError::NotFound { what: p.display().to_string() },

@@ -1430,6 +1430,25 @@ impl ControlService for Served {
         Ok(s.info(file, is_current))
     }
 
+    fn experiment_state(&self, experiment: Option<String>) -> ControlResult<chibio_api::control::ExperimentState> {
+        let s = &self.0;
+        let current = lock(&s.current).as_ref().map(|c| c.folder.clone());
+        let folder = experiment.or(current).ok_or(ControlError::NoExperiment)?;
+        let db = s.store.checked_db_path(&folder).map_err(io_err)?;
+        let experiment = self
+            .list_experiments()?
+            .into_iter()
+            .find(|e| e.file.folder == folder)
+            .ok_or_else(|| ControlError::NotFound { what: format!("experiment {folder}") })?;
+        let reactors = experiment
+            .file
+            .devices
+            .iter()
+            .map(|d| chibio_control::storage::state::from_db(&db, d))
+            .collect::<ControlResult<_>>()?;
+        Ok(chibio_api::control::ExperimentState { experiment, reactors })
+    }
+
     fn export_csv(&self, request: ExportRequest) -> ControlResult<ExportResult> {
         let s = &self.0;
         let current = lock(&s.current).as_ref().map(|c| c.folder.clone());

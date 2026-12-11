@@ -714,6 +714,16 @@ impl ControlService for FakeSupervisor {
         v.extend(st.ended.iter().cloned());
         Ok(v)
     }
+    fn experiment_state(&self, experiment: Option<String>) -> ControlResult<ExperimentState> {
+        let st = self.st.lock().unwrap();
+        let experiment = match &experiment {
+            None => st.experiment.clone().ok_or(ControlError::NoExperiment)?,
+            Some(f) => st.experiment.iter().chain(&st.ended).find(|e| &e.file.folder == f).cloned().ok_or_else(|| {
+                ControlError::NotFound { what: format!("experiment {f}") }
+            })?,
+        };
+        Ok(ExperimentState { experiment, reactors: vec![] })
+    }
     fn experiment_history(&self, experiment: Option<String>, device: &DeviceId, query: HistoryQuery) -> ControlResult<HistoryRange> {
         let mut st = self.st.lock().unwrap();
         st.last_history = Some((experiment.clone(), device.clone(), query.clone()));

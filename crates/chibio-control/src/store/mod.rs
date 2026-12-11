@@ -800,6 +800,17 @@ impl Store {
             .collect()
     }
 
+    /// The values of all other variables (a checkpoint saves them too, but
+    /// they are not restored). Events have no value.
+    pub fn other_values(&self) -> BTreeMap<VarName, Value> {
+        self.read()
+            .vars
+            .values()
+            .filter(|s| !s.meta.persist && s.meta.kind != VarKind::Event)
+            .map(|s| (s.meta.name.clone(), s.value.clone()))
+            .collect()
+    }
+
     /// Restores values (checkpoint resume), bypassing ownership but still
     /// validating type and range (so a restored setpoint is capped). Returns
     /// the names that were skipped (unknown or invalid).

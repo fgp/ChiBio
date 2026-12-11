@@ -11,6 +11,7 @@
 //! | [`layout`] | `Layout`: paths under the data root |
 //! | [`corrections`] | `ClockCorrections`: applying `clock_confirmed` / `clock_unresolved` |
 //! | [`export`] | CSV export |
+//! | [`state`] | the saved state of a device in an experiment |
 //!
 
 pub mod db;
@@ -19,6 +20,7 @@ pub mod export;
 pub mod history;
 pub mod io;
 pub mod layout;
+pub mod state;
 #[cfg(test)]
 mod tests;
 
