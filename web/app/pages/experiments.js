@@ -93,19 +93,19 @@ export function newExperimentDialog() {
 
 function NewExperimentForm({ close }) {
   const [name, setName] = useState('');
-  const [chosen, setChosen] = useState([]); // device IDs
+  const [unticked, setUnticked] = useState([]); // device IDs; all others are chosen
   const [config, setConfig] = useState(); // the controllers; null: not acceptable, undefined: not known
   useTicker(1000);
   const unconfirmed = timeStatus.value?.trust === 'unconfirmed';
   const trimmed = name.trim();
   const all = reactorList.value;
   const usable = (r) => r.status && r.entry?.hal_state?.state === 'ready';
-  const add = all.filter((r) => usable(r) && chosen.includes(r.id));
+  const add = all.filter((r) => usable(r) && !unticked.includes(r.id));
   // The library is the same for all reactors: any of them can list it.
   const [lister, setLister] = useState(null);
   const listing = all.find((r) => r.id === lister) || all.find((r) => r.status);
   useEffect(() => { if (listing) setLister(listing.id); }, [listing?.id]);
-  const toggle = (id) => setChosen((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
+  const toggle = (id) => setUnticked((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
   const valid = trimmed.length >= 1 && trimmed.length <= 200 && config !== null && (config || !add.length);
   const browser = Date.now();
   const device = deviceNow();
@@ -138,7 +138,7 @@ function NewExperimentForm({ close }) {
       <p class="muted">Others can be added later, on their Setup tabs.</p>
       ${all.length === 0 && html`<p class="muted">No reactors found.</p>`}
       ${all.map((r) => html`<label key=${r.id} class="new-reactor">
-        <input type="checkbox" checked=${usable(r) && chosen.includes(r.id)} disabled=${!usable(r)} onChange=${() => toggle(r.id)} />
+        <input type="checkbox" checked=${add.includes(r)} disabled=${!usable(r)} onChange=${() => toggle(r.id)} />
         ${reactorName(r)}${!usable(r) && html` <span class="muted">(not ready)</span>`}</label>`)}
     </div>
     <div>

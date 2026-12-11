@@ -198,7 +198,7 @@ If no reactor is found the Overview says so and offers **System -> Rescan**
 1. Click **New experiment** in the top bar (or on the Experiments page).
 2. Enter a *name* (1 to 200 characters). The folder name on disk is derived
    from it. Notes can be added later on the Experiments page.
-3. Optionally tick the *reactors* to include.
+3. Choose the *reactors* to include (all are ticked).
 4. Choose the *controllers*: all reactors ticked get them, and for
    these the choice is fixed for the experiment. They are also the default
    for reactors added later, which can still get others (section 2.5).
