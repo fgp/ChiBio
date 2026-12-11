@@ -32,8 +32,8 @@
 //! | `POST /experiments/export` (`ExportRequest`) | `export_csv` |
 //! | `PUT  /experiments/{folder}/notes` `{"notes": s}` | `set_experiment_notes` (also after the end; ≤ 64 KiB) |
 //! | `GET  /experiments/{folder}/history?device=&names=a,b&from=&to=&points=` | `experiment_history` (`current` or a folder; everything up to now, committed or not; `last_seq` joins the stream's `updates`) |
-//! | `GET  /experiments/{folder}/export.csv?device=&include_unresolved=` | `export_csv`, then streams the file |
-//! | `GET  /experiments/{folder}/export/{file}?include_unresolved=` | `export_csv`, then streams that file (only paths the supervisor names) |
+//! | `GET  /experiments/{folder}/export.csv?device=` | `export_csv`, then streams the file |
+//! | `GET  /experiments/{folder}/export/{file}` | `export_csv`, then streams that file (only paths the supervisor names) |
 //!
 //! `{folder}` may be `current`. Errors: see [`crate::error`].
 
@@ -208,8 +208,6 @@ async fn export(State(s): S, Json(b): Json<ExportRequest>) -> ApiResult<Json<Exp
 #[derive(Deserialize)]
 struct ExportQuery {
     device: Option<String>,
-    #[serde(default)]
-    include_unresolved: bool,
 }
 
 /// The folder of `{folder}` (`current` = the current experiment).
@@ -254,7 +252,7 @@ async fn export_csv_download(
         Some(d) => Some(vec![device_id(d)?]),
         None => None,
     };
-    let req = ExportRequest { experiment: Some(info.file.folder.clone()), devices, include_unresolved: q.include_unresolved };
+    let req = ExportRequest { experiment: Some(info.file.folder.clone()), devices };
     let res = s.backend.sup().await?.export_csv(req).await?;
     match res.files.as_slice() {
         [one] => send_file(std::path::Path::new(one)).await,
@@ -273,14 +271,13 @@ async fn export_csv_download(
 async fn export_file(
     State(s): S,
     Path((folder, file)): Path<(String, String)>,
-    Query(q): Query<ExportQuery>,
 ) -> ApiResult<Response> {
     // Only plain file names.
     if file.is_empty() || file.contains(['/', '\\']) || file.starts_with('.') || !file.ends_with(".csv") {
         return Err(ApiError::bad_request("bad file name"));
     }
     let info = experiment_info(&s, &folder).await?;
-    let req = ExportRequest { experiment: Some(info.file.folder.clone()), devices: None, include_unresolved: q.include_unresolved };
+    let req = ExportRequest { experiment: Some(info.file.folder.clone()), devices: None };
     let res = s.backend.sup().await?.export_csv(req).await?;
     let path = res
         .files

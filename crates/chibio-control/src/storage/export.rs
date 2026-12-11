@@ -1,7 +1,9 @@
 //! CSV export (docs/design.md, "CSV export"; `ControlService::export_csv`).
 //!
 //! One file per device, `<experiment>/export/<label>.csv`, written atomically;
-//! rows are the `sample` records with clock corrections applied. The exporter
+//! rows are the `sample` records with clock corrections applied. `epoch` is 0
+//! for rows whose time is known; the rows of each segment whose times are
+//! provisional are an epoch of their own. The exporter
 //! only reads (a read-only connection to the experiment database, one short
 //! read per device, safe while the reactors write), so the supervisor can
 //! run it.
@@ -31,9 +33,8 @@ use super::{ExperimentStore, Result, StorageError};
 pub const NOTES_FILE: &str = "notes.txt";
 
 /// The fixed leading columns.
-pub const FIXED_COLUMNS: [&str; 11] = [
-    "reactor", "device_id", "seq", "time_utc", "t_wall_ms", "t_exp_s", "t_exp_h", "segment", "tentative", "slot",
-    "source",
+pub const FIXED_COLUMNS: [&str; 10] = [
+    "reactor", "device_id", "seq", "time_utc", "t_wall_ms", "t_exp_s", "t_exp_h", "epoch", "slot", "source",
 ];
 
 /// Exports the experiment named by `request` (`None` = current). Returns the
@@ -76,7 +77,7 @@ pub fn export_csv(store: &ExperimentStore, request: &ExportRequest) -> Result<Ex
             used_labels.insert(label.clone());
         }
         let records = reader.records(&device, 0, None)?;
-        let (csv, rows) = render(reactor_label, &device, &records, request.include_unresolved);
+        let (csv, rows) = render(reactor_label, &device, &records);
         let path = export_dir.join(format!("{label}.csv"));
         store.io().write_atomic(&path, csv.as_bytes())?;
         total_rows += rows;
@@ -96,17 +97,21 @@ pub fn render(
     reactor: &str,
     device: &DeviceId,
     records: &[chibio_api::data::Record],
-    include_unresolved: bool,
 ) -> (String, u64) {
     let corrections = ClockCorrections::from_records(records);
+    // The segments whose times are provisional, in order: epochs 1, 2, ...
+    let floating: Vec<u32> = records
+        .iter()
+        .filter(|r| corrections.apply(r).state.is_tentative())
+        .map(|r| r.segment)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     let mut rows = Vec::new();
     let mut keys = BTreeSet::new();
     for r in records {
         let RecordBody::Sample { values } = &r.body else { continue };
         let t = corrections.apply(r);
-        if t.state == super::corrections::TimeState::Unresolved && !include_unresolved {
-            continue;
-        }
         keys.extend(values.keys().cloned());
         rows.push((r, t, values));
     }
@@ -123,8 +128,12 @@ pub fn render(
             t.t_wall.0.to_string(),
             t.t_exp.to_string(),
             (t.t_exp / 3600.0).to_string(),
-            r.segment.to_string(),
-            if t.state.is_tentative() { "1" } else { "0" }.to_string(),
+            if t.state.is_tentative() {
+                floating.iter().position(|s| *s == r.segment).map_or(0, |i| i + 1)
+            } else {
+                0
+            }
+            .to_string(),
             r.slot.map(|s| s.to_string()).unwrap_or_default(),
             r.source.clone(),
         ];

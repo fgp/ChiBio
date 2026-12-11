@@ -83,7 +83,7 @@ pub enum RecordBody {
     },
     /// An earlier segment whose gap can never be computed (several reboots
     /// before the clock was confirmed). Its timestamps stay tentative;
-    /// exporters flag or drop it. `segment` is that segment.
+    /// the export makes it an epoch of its own. `segment` is that segment.
     ClockUnresolved {},
 }
 

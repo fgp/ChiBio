@@ -367,11 +367,11 @@ fn segments_and_samples_view() {
     assert!(segs[3].tentative && segs[3].gap_s.is_none());
     assert!(!segs[0].tentative);
 
-    let rows: Vec<(String, i64, i64, f64, bool, f64)> = {
+    let rows: Vec<(String, i64, i64, f64, i64, f64)> = {
         let c = DbReader::open(&p).unwrap();
         let mut st = c
             .connection()
-            .prepare("SELECT reactor, seq, t_wall, t_exp, tentative, value FROM samples WHERE variable = 'c.od' ORDER BY seq")
+            .prepare("SELECT reactor, seq, t_wall, t_exp, epoch, value FROM samples WHERE variable = 'c.od' ORDER BY seq")
             .unwrap();
         st.query_map([], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?, x.get(3)?, x.get(4)?, x.get(5)?)))
             .unwrap()
@@ -380,9 +380,10 @@ fn segments_and_samples_view() {
     };
     let base = 1_796_800_000_000i64;
     assert_eq!(rows, vec![
-        ("R1".into(), 1, base + 1000, 1.5, false, 1.0),
-        ("R1".into(), 3, base + 3000 + 10_000, 4.5 + 10.0, false, 3.0),
-        ("R1".into(), 4, base + 4000, 6.0, true, 4.0),
+        ("R1".into(), 1, base + 1000, 1.5, 0, 1.0),
+        ("R1".into(), 2, base + 2000, 3.0, 1, 2.0),
+        ("R1".into(), 3, base + 3000 + 10_000, 4.5 + 10.0, 0, 3.0),
+        ("R1".into(), 4, base + 4000, 6.0, 2, 4.0),
     ]);
 }
 

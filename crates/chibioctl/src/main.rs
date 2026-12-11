@@ -84,8 +84,6 @@ enum Cmd {
         /// Only these devices (repeatable; slot, ID or name).
         #[arg(long)]
         device: Vec<String>,
-        #[arg(long)]
-        include_unresolved: bool,
     },
     /// Print a device's stored controller checkpoint as JSON (the database
     /// holds it compressed, so it is not readable with sqlite3). Reads the
@@ -565,7 +563,6 @@ fn run(cli: Cli) -> Result<bool> {
         Cmd::Export {
             experiment,
             device,
-            include_unresolved,
             data_dir,
         } => {
             let devices = if device.is_empty() {
@@ -606,7 +603,6 @@ fn run(cli: Cli) -> Result<bool> {
                         &ExportRequest {
                             experiment: Some(experiment),
                             devices,
-                            include_unresolved,
                         },
                     )?
                 }
@@ -624,7 +620,6 @@ fn run(cli: Cli) -> Result<bool> {
                     sup.export_csv(ExportRequest {
                         experiment,
                         devices,
-                        include_unresolved,
                     })?
                 }
             };

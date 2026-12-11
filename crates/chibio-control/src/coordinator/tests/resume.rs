@@ -175,7 +175,7 @@ fn resume_with_unconfirmed_clock_and_later_correction() {
     assert!(pts.iter().all(|p| !p.tentative), "{pts:?}");
     assert!(pts.windows(2).all(|w| w[0].t_exp <= w[1].t_exp));
 
-    // The CSV export applies the correction: corrected rows are not tentative
+    // The CSV export applies the correction: corrected rows are in epoch 0
     // and their times line up with the final ones.
     rig.stop(&c);
     let res = export_csv(
@@ -183,7 +183,6 @@ fn resume_with_unconfirmed_clock_and_later_correction() {
         &ExportRequest {
             experiment: None,
             devices: None,
-            include_unresolved: false,
         },
     )
     .unwrap();
@@ -195,7 +194,7 @@ fn resume_with_unconfirmed_clock_and_later_correction() {
         .skip(1)
         .map(|l| l.split(',').map(str::to_string).collect())
         .collect();
-    assert!(rows.iter().all(|r| r[col("tentative")] == "0"));
+    assert!(rows.iter().all(|r| r[col("epoch")] == "0"));
     let t: Vec<f64> = rows
         .iter()
         .map(|r| r[col("t_exp_s")].parse().unwrap())

@@ -298,7 +298,7 @@ chibioctl reactor <dev> activate <script> | deactivate <script> | all-off
 chibioctl reactor <dev> records [--after N] [--limit N] [--tail] [--follow] [--newest] [--before SEQ] [--kind K]... [--event E]... [--source S]... | history | updates
 chibioctl reactor <dev> script-state <script> | measure temps|od [N] | restart
 chibioctl checkpoint <dev> [--experiment F] [--data-dir ROOT]
-chibioctl export [--experiment F] [--device D]... [--include-unresolved] [--data-dir ROOT (offline)]
+chibioctl export [--experiment F] [--device D]... [--data-dir ROOT (offline)]
 chibioctl hal devices | health | scan | info <dev> | temps <dev> | reprobe <slot> | all-off <dev>
 chibioctl hal reset-fault <dev> | reset-heater-lock <dev>
 chibioctl sim inoculate <dev> <od> | sim snapshot <dev>                  # simulator HAL only
@@ -358,7 +358,7 @@ malformed; Debian 10's Python has 3.27). Two rules:
 sqlite3 -readonly experiments/<folder>/experiment.sqlite \
   "SELECT dev, device_id, name, joined_at FROM devices;"
 # The `samples` view: one row per value, readable reactor name, clock
-# corrections applied, unresolved segments left out (as in the CSV export):
+# corrections applied, `epoch` (as in the CSV export):
 sqlite3 -readonly -header -csv experiments/<folder>/experiment.sqlite \
   "SELECT * FROM samples WHERE variable = 'od.value' ORDER BY device_id, seq;" > od.csv
 # Events:

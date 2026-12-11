@@ -656,7 +656,6 @@ fn kill_tests() {
         .export_csv(ExportRequest {
             experiment: Some(ended.file.folder.clone()),
             devices: None,
-            include_unresolved: false,
         })
         .unwrap();
     assert_eq!(x.files.len(), 2);

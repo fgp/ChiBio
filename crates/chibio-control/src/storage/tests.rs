@@ -271,10 +271,10 @@ fn csv_export() {
     );
     write_dev(&s, &e.folder, &dev("D2"), vec![sample_at(0, false, 1.0, T0.0, 9.0)]);
     write_dev(&s, &e.folder, &dev("D3"), vec![]);
-    let req = ExportRequest { experiment: None, devices: None, include_unresolved: false };
+    let req = ExportRequest { experiment: None, devices: None };
     let res = export_csv(&s, &req).unwrap();
     assert_eq!(res.files.len(), 3);
-    assert_eq!(res.rows, 3 + 1);
+    assert_eq!(res.rows, 4 + 1);
     for f in &res.files {
         assert!(Path::new(f).is_absolute() && Path::new(f).exists(), "{f}");
     }
@@ -285,32 +285,25 @@ fn csv_export() {
     let lines: Vec<&str> = csv.lines().collect();
     assert_eq!(
         lines[0],
-        "reactor,device_id,seq,time_utc,t_wall_ms,t_exp_s,t_exp_h,segment,tentative,slot,source,cycle.od,hw.temp.ir,manual.note,x.flag"
+        "reactor,device_id,seq,time_utc,t_wall_ms,t_exp_s,t_exp_h,epoch,slot,source,cycle.od,hw.temp.ir,manual.note,x.flag"
     );
-    assert_eq!(lines.len(), 4, "{csv}");
+    assert_eq!(lines.len(), 5, "{csv}");
     assert_eq!(
         lines[1],
-        format!("\"Reactor, \"\"A\"\"\",D1,1,2026-12-08T15:30:00.000Z,{},3600,1,0,0,M2,cycle,0.5,37,,", T0.0)
+        format!("\"Reactor, \"\"A\"\"\",D1,1,2026-12-08T15:30:00.000Z,{},3600,1,0,M2,cycle,0.5,37,,", T0.0)
     );
-    // seq 3 is in the unresolved segment 1 and skipped; seq 4 in segment 2 is corrected by +100 s.
-    assert!(lines[2].starts_with(&format!("\"Reactor, \"\"A\"\"\",D1,4,2026-12-08T15:31:42.000Z,{},9100,", T0.0 + 102_000)), "{}", lines[2]);
-    assert!(lines[2].contains(",2,0,M2,cycle,0.7,37,,"));
-    assert!(lines[3].ends_with(",2,0,,manual,,,\"a,b\"\"c\",true"), "{}", lines[3]);
+    // seq 3 is in the unresolved segment 1: an epoch of its own, its time as stored.
+    assert!(lines[2].contains(",D1,3,") && lines[2].contains(",7200,2,1,M2,"), "{}", lines[2]);
+    // seq 4 in segment 2 is corrected by +100 s.
+    assert!(lines[3].starts_with(&format!("\"Reactor, \"\"A\"\"\",D1,4,2026-12-08T15:31:42.000Z,{},9100,", T0.0 + 102_000)), "{}", lines[3]);
+    assert!(lines[3].contains(",0,M2,cycle,0.7,37,,"));
+    assert!(lines[4].ends_with(",0,,manual,,,\"a,b\"\"c\",true"), "{}", lines[4]);
     // D3 has no data: header only. D2 uses the sanitised readable name plus the id.
     let d3 = fs::read_to_string(dir.join("D3.csv")).unwrap();
     assert_eq!(d3.lines().count(), 1);
 
-    // Including unresolved rows flags them as tentative.
-    let res2 = export_csv(
-        &s,
-        &ExportRequest { experiment: Some(e.folder.clone()), devices: Some(vec![dev("D1")]), include_unresolved: true },
-    )
-    .unwrap();
-    assert_eq!((res2.files.len(), res2.rows), (1, 4));
-    let csv = fs::read_to_string(dir.join("Reactor-A.csv")).unwrap();
-    assert!(csv.lines().any(|l| l.contains(",D1,3,") && l.contains(",7200,2,1,1,M2,")), "{csv}");
     // Unknown device and missing experiment are errors.
-    assert!(export_csv(&s, &ExportRequest { experiment: None, devices: Some(vec![dev("D9")]), include_unresolved: false }).is_err());
+    assert!(export_csv(&s, &ExportRequest { experiment: None, devices: Some(vec![dev("D9")]) }).is_err());
     s.end_experiment(&e.folder, T0).unwrap();
     s.clear_current().unwrap();
     assert!(export_csv(&s, &req).is_err());
@@ -339,7 +332,7 @@ fn notes_are_set_for_the_current_and_for_ended_experiments_and_exported() {
     s.set_notes(&e.folder, "final, with \"quotes\"").unwrap();
 
     // Exported next to the CSV files.
-    let req = ExportRequest { experiment: None, devices: None, include_unresolved: false };
+    let req = ExportRequest { experiment: None, devices: None };
     export_csv(&s, &req).unwrap();
     let dir = t.path().join("experiments").join(&e.folder).join("export");
     assert_eq!(fs::read_to_string(dir.join("notes.txt")).unwrap(), "final, with \"quotes\"");

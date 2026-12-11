@@ -785,9 +785,6 @@ pub struct ExportRequest {
     pub experiment: Option<String>,
     /// Devices to export; `None` = all.
     pub devices: Option<Vec<DeviceId>>,
-    /// Include rows of unresolved tentative segments (flagged in a column).
-    #[serde(default)]
-    pub include_unresolved: bool,
 }
 
 /// Result of [`ControlService::export_csv`].

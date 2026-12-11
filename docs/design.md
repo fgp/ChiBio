@@ -1099,9 +1099,8 @@ and `segments` are `WITHOUT ROWID`.
 
 The view `samples` is meant for analysis with external tools: one row per
 sample value with `device_id`, `reactor` (name or ID), `seq`, corrected
-`t_wall` and `t_exp`, `tentative`, `segment`, `slot`, `source`, `variable`
-and `value`. It applies the clock corrections of section 8.4 and leaves out
-segments that are unresolved and were never confirmed.
+`t_wall` and `t_exp`, `epoch`, `slot`, `source`, `variable` and `value`. It
+applies the clock corrections of section 8.4; `epoch` is as in the CSV export.
 
 * **Ownership is by rows.** A reactor process writes only rows of its own
   device; the supervisor writes the `experiment` row and `devices.name`.
@@ -1401,11 +1400,13 @@ contains what is committed (up to one flush interval behind).
 
 Rows are the `sample` records in `seq` order with the clock corrections of
 8.4 applied. Columns: `reactor`, `device_id`, `seq`, `time_utc` (ISO 8601
-with milliseconds), `t_wall_ms`, `t_exp_s`, `t_exp_h`, `segment`,
-`tentative` (1 if the time is still uncorrected), `slot`, `source`, then
-one column per variable found, sorted by name; missing values are empty
-cells. Rows of unresolved segments are left out unless `include_unresolved`
-is set. Separator `,`, decimal point `.`, line end `\n`, RFC 4180 quoting.
+with milliseconds), `t_wall_ms`, `t_exp_s`, `t_exp_h`, `epoch`,
+`slot`, `source`, then one column per variable found, sorted by name; missing
+values are empty cells. `epoch` is 0 if the time is final or corrected. The
+segments whose times are tentative or unresolved are the epochs 1, 2, ...,
+in order: the length of the gaps around each is unknown. Only the newest can
+still be confirmed (and join epoch 0), so the numbers of the others do not
+change. Separator `,`, decimal point `.`, line end `\n`, RFC 4180 quoting.
 A device without data gives a header-only file.
 
 `chibioctl export --data-dir <root>` runs the same code without a
@@ -1688,7 +1689,7 @@ Readers apply the corrections (`ClockCorrections`, built from the
 | `t_tentative = false` | final | uses the times as stored |
 | tentative, segment confirmed | corrected | adds `gap_s` to `t_exp` and `gap_s * 1000` to `t_wall` |
 | tentative, segment not confirmed yet | tentative | uses the stored times and flags them |
-| tentative, segment unresolved | unresolved | uses the stored times and flags them; the CSV export and the `samples` view leave these rows out by default |
+| tentative, segment unresolved | unresolved | uses the stored times and flags them |
 
 The history call returns corrected times and flags per bucket; the range
 it scans in the database is widened by the largest gap and then filtered

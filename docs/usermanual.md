@@ -485,7 +485,7 @@ by hand (`--session ID` on `set` lets several commands share a session).
 
 | Command | Does | Example |
 |---|---|---|
-| `export [--experiment FOLDER] [--device DEV ...] [--include-unresolved] [--data-dir DIR]` | Write the CSV files (section 5). Default: the current experiment, else the newest. | `chibioctl export` |
+| `export [--experiment FOLDER] [--device DEV ...] [--data-dir DIR]` | Write the CSV files (section 5). Default: the current experiment, else the newest. | `chibioctl export` |
 
 **Hardware diagnostics** (`hal ...`, talk to the HAL directly)
 
@@ -710,8 +710,7 @@ example after a measurement. The columns, in order:
 | `time_utc` | Wall-clock time, ISO 8601 with milliseconds and `Z` |
 | `t_wall_ms` | The same as milliseconds since 1970 |
 | `t_exp_s`, `t_exp_h` | Experiment time in seconds and in hours |
-| `segment` | Counts restarts of the reactor process (0, 1, ...); a new segment starts after every restart or power cut |
-| `tentative` | `1` if the time is provisional (not yet corrected), else `0` |
+| `epoch` | `0` for every row whose time is known: all these times are right relative to each other. Rows whose time is uncertain are in epochs `1`, `2`, ... (see below) |
 | `slot` | Slot at the time of recording |
 | `source` | Who recorded the row: a script name, or the runtime |
 | then one column per recorded value | Sorted by name; empty where a row has no value |
@@ -722,9 +721,16 @@ The value columns are variable names such as `hw.temp.ir`, `hw.temp.internal`,
 `<script>.<name>`, for example `od.value`, `od.raw`, `turbidostat.target`,
 `chemostat.pump1_rate` and `chemostat.pump2_rate`.
 Which columns exist depends on the controllers used. The format: comma
-separated, decimal point, `\n` line ends, text in quotes where needed. Rows
-whose time could not be corrected are left out unless you ask to include
-unresolved data (section 6).
+separated, decimal point, `\n` line ends, text in quotes where needed.
+
+**Epochs.** With NTP, or if you confirm the time after every reboot of the
+controller (any time before the next reboot), everything is in epoch 0. If
+the time was not confirmed after a reboot, the rows recorded until the next
+reboot are an epoch of their own. Within an epoch, time differences are
+right. But a later epoch floats: how much time passed between it and the rows
+before and after it is unknown. Its exported times assume that the controller
+was not down at all before it, so they are the earliest possible. The newest
+epoch joins epoch 0 once the time is confirmed; export again then.
 
 ### 5.3 Copying data off the device
 
@@ -754,7 +760,7 @@ sqlite3 -readonly experiment.sqlite \
 ```
 
 `samples` is a view with one row per recorded value; like the CSV export it
-applies the clock corrections and leaves out unresolved rows. Never write to
+applies the clock corrections and has the column `epoch`. Never write to
 the file: the reactors rely on its contents. The saved controller state is
 compressed inside the database; `chibioctl checkpoint` prints it readable.
 
@@ -786,15 +792,16 @@ while the clock is unconfirmed.
 **Provisional times and their correction.** *Experiment time* counts from
 the start of the experiment. After a reboot with an untrusted clock the
 software cannot know how long it was down, so it assumes no gap and marks
-the new data *tentative* (`tentative = 1`, and the Dashboard banner). When
+the new data *tentative* (an `epoch` of its own in the CSV export, and the
+Dashboard banner). When
 the clock becomes trusted, it computes the real gap and stores a correction;
 the original timestamps are never rewritten, and the CSV export and the
 charts apply the correction when they read the data. Experiment time then
-includes the time the device was down. If a restart happened more than once
-before the clock was trusted, an earlier gap cannot be reconstructed: those
-rows are *unresolved*, skipped by the export unless you tick *Include
-unresolved data* (or pass `--include-unresolved`), and marked `tentative`
-when included.
+includes the time the device was down. (If only the software restarts, the
+controller still knows how much time passed, so the gap is always known.)
+If the controller rebooted more than once before the clock was trusted, only
+the sum of the gaps is known, so the data between the reboots cannot be
+placed: it stays an `epoch` of its own (section 5.2).
 
 If NTP later corrects a user-confirmed clock by more than 2 seconds, the
 step is logged; data is not changed.

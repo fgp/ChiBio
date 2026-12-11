@@ -236,10 +236,10 @@ fn supervisor_every_method() {
     assert!(n.current);
     let n = client.set_experiment_notes(Some("old".into()), "b".into()).unwrap();
     assert!(!n.current);
-    let er = ExportRequest { experiment: Some("exp".into()), devices: Some(vec![m0(), m2()]), include_unresolved: true };
+    let er = ExportRequest { experiment: Some("exp".into()), devices: Some(vec![m0(), m2()]) };
     let out = client.export_csv(er.clone()).unwrap();
     assert_eq!(out, ExportResult { files: vec!["a.csv".into(), "b.csv".into()], rows: 1_000_000_000_000 });
-    let er2 = ExportRequest { experiment: None, devices: None, include_unresolved: false };
+    let er2 = ExportRequest { experiment: None, devices: None };
     client.export_csv(er2.clone()).unwrap();
     assert_eq!(client.experiment_history(Some("exp".into()), &id, HistoryQuery::default()).unwrap(), history());
     client.reset_fault(&id).unwrap();

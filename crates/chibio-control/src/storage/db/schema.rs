@@ -107,8 +107,9 @@ CREATE TABLE checkpoints (
   data BLOB NOT NULL
 ) STRICT;
 
--- Sample values with the clock corrections applied; unresolved (and never
--- confirmed) segments are left out, as the CSV export does by default.
+-- Sample values with the clock corrections applied and the epoch, as in the
+-- CSV export: 0 if the time is known, else the number (1, 2, ...) of the
+-- segment among those whose times are provisional.
 CREATE VIEW samples AS
 SELECT d.device_id AS device_id,
        coalesce(d.name, d.device_id) AS reactor,
@@ -117,8 +118,10 @@ SELECT d.device_id AS device_id,
                        THEN CAST(round(s.gap_s * 1000) AS INTEGER) ELSE 0 END AS t_wall,
        r.t_exp + CASE WHEN r.t_tentative AND s.gap_s IS NOT NULL
                       THEN s.gap_s ELSE 0 END AS t_exp,
-       (r.t_tentative AND s.gap_s IS NULL) AS tentative,
-       r.segment AS segment,
+       CASE WHEN r.t_tentative AND s.gap_s IS NULL
+            THEN (SELECT count(*) FROM segments p
+                  WHERE p.dev = r.dev AND p.segment <= r.segment AND p.tentative AND p.gap_s IS NULL)
+            ELSE 0 END AS epoch,
        r.slot AS slot,
        r.source AS source,
        v.name AS variable,
@@ -127,7 +130,6 @@ FROM sample_values sv
 JOIN records r ON r.dev = sv.dev AND r.seq = sv.seq
 JOIN devices d ON d.dev = r.dev
 JOIN variables v ON v.var = sv.var
-LEFT JOIN segments s ON s.dev = r.dev AND s.segment = r.segment
-WHERE NOT (coalesce(s.unresolved, 0) AND s.gap_s IS NULL);
+LEFT JOIN segments s ON s.dev = r.dev AND s.segment = r.segment;
 "#;
 

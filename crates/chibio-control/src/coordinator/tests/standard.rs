@@ -112,7 +112,6 @@ fn standard_experiment_48h() {
         &ExportRequest {
             experiment: None,
             devices: None,
-            include_unresolved: false,
         },
     )
     .unwrap();
