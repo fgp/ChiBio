@@ -61,7 +61,7 @@ fn std_set(name: &str) -> Scenario {
         .od(0.6)
         .watchdog_power_model(true)
         .active(&CULTURE)
-        .bound("chemostat.pump1_rate", 0.0, 4.8)
+        .bound("chemostat.pump1_rate", 0.0, 5.0)
         .check_config(CheckConfig {
             recovery_window_s: 480.0,
             ..CheckConfig::default()
@@ -506,7 +506,7 @@ scenarios! {
         6.0);
 
     // S6: saturated / stuck / garbage / dark / dirty (scaled) spectrometer.
-    // Finite exports, pump1 inside [0, 4.8] (the bound), never a failed
+    // Finite exports, pump1 inside [0, 5] (the bound), never a failed
     // script.
     s6_spectrum_saturated => recovers(
         faulty("s6-saturated", spectrum(Spf::Saturated), 3.0).at(mins(AT), always(no_script_failed())),

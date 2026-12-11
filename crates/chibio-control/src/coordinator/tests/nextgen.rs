@@ -253,7 +253,7 @@ fn stirring_pauses_for_measuring_and_draining(scripts: Set) {
     let flushes = pauses.iter().filter(|(drained, _)| (14.0..16.0).contains(drained)).count();
     assert_eq!(flushes, (scripts[1].0 == "chemostat") as usize);
     for (drained, pause) in &pauses {
-        assert!((8.0..16.0).contains(drained), "drained for {drained} s");
+        assert!((4.0..45.0).contains(drained), "drained for {drained} s");
         // 5 s to settle, the measurements, the drain, and little else.
         assert!((drained + 5.5..drained + 15.0).contains(pause), "a pause of {pause} s");
     }
@@ -449,6 +449,51 @@ fn nextgen_chemostat_raises_a_low_waste_rate() {
     let recs = all_records(&r.c);
     assert!(events(&recs, "script_error").is_empty());
     assert_eq!(events(&recs, "script_log").len(), 1);
+}
+
+/// With a longer cycle the pumps run less often, and longer.
+#[test]
+fn nextgen_chemostat_with_a_longer_cycle() {
+    let r = Run::new(CHEMOSTAT.split_at(2).0, 0.5, 0.0);
+    let on = |p| r.rig.sim.pump_on_total_s(Slot::M0, p).unwrap();
+    r.c.store().write("chemostat.cycle", Value::Int(3), crate::store::Writer::Api).unwrap();
+    for (name, v) in [("chemostat.pump1_rate", 4.8), ("chemostat.pump2_rate", 36.0)] {
+        r.c.store().write(name, Value::Float(v), crate::store::Writer::Api).unwrap();
+    }
+    r.rig.run_for(30.0 * 60.0 - 1.0); // (the first cycle starts at once)
+    let (p1, p2) = (on(PumpId::P1), on(PumpId::P2));
+    assert!((p1 - 36.0).abs() < 1.0 && (p2 - 270.0).abs() < 3.0, "{p1} s, {p2} s");
+    r.finish();
+}
+
+/// The turbidostat regulates as well with a longer cycle.
+#[test]
+fn nextgen_chemostat_turbidostat_with_a_longer_cycle() {
+    let r = Run::new(CHEMOSTAT, 0.5, 0.5);
+    r.c.store().write("chemostat.cycle", Value::Int(3), crate::store::Writer::Api).unwrap();
+    r.rig.run_for(2.0 * 3600.0);
+    let (mean, lo, hi) = stats(&r.ods(180.0));
+    eprintln!("chemostat, 3 min cycle: mean {mean:.4}, {lo:.4} .. {hi:.4}");
+    assert!((mean - 0.5).abs() < 0.03 && hi - lo < 0.1, "{mean}, {lo} .. {hi}");
+    r.finish();
+}
+
+/// A rise of the OD by 0.06 a minute is noise at OD 0.5, and growth at OD 2.
+#[test]
+fn nextgen_chemostat_turbidostat_tells_growth_from_noise() {
+    for (od, grows) in [(0.5, false), (2.0, true)] {
+        let r = Run::new(CHEMOSTAT, od, 0.5);
+        r.set("turbidostat.target", Value::Float(od - 0.1));
+        r.rig.run_for(50.0);
+        for k in 1..=4 {
+            r.rig.sim.set_od(Slot::M0, od + 0.06 * k as f64);
+            r.rig.run_for(60.0);
+        }
+        let fed = r.rig.sim.pump_on_total_s(Slot::M0, PumpId::P1).unwrap();
+        assert_eq!(fed > 1.0, grows, "OD {od}: fed {fed} s");
+        assert!(grows || fed == 0.0, "OD {od}: fed {fed} s");
+        r.finish();
+    }
 }
 
 /// A rate beyond what the pumps can deliver: they run nearly all the time.

@@ -6,7 +6,7 @@ needs(["chemostat", "od"]);
 export("target", #{ direction: "bidirectional", default: 0.5, min: 0.01, max: 10.0, unit: "OD", record: true, label: "OD target", plot: "OD", overview: true, group: "Regulation", step: 0.05, precision: 3 });
 export("volume", #{ direction: "input", default: 20.0, min: 1.0, max: 50.0, unit: "ml", label: "Culture volume", group: "Regulation" });
 
-const MAX_RATE = 0.02;                   // share of the time that pump 1 runs; as in legacy. Against overflows when the OD is wrong.
+const MAX_DOSE = 5.0;                    // ml of medium per cycle (legacy: 4.8). Against overflows when the OD is wrong.
 
 state.last_od = 0.0;
 state.last_time = -1.0;                  // none yet
@@ -24,23 +24,26 @@ fn handle_settled(info) {
 
 fn handle_od(info, value) {
     release("chemostat.settled");
+    let full = 60.0 * chemostat.flow;    // ml/min when a pump runs all the time
     let rate = 0.0;
     let dt = now() - state.last_time;
     if state.last_time >= 0.0 && dt > 0.0 {
-        rate = clamp(regulate(value, value - state.last_od, dt), 0.0, MAX_RATE);
+        rate = clamp(regulate(value, value - state.last_od, dt) * full, 0.0, MAX_DOSE / chemostat.cycle);
     }
     state.last_od = value;
     state.last_time = now();
-    let full = 60.0 * chemostat.flow;    // ml/min when a pump runs all the time
-    chemostat.pump1_rate = rate * full;
-    chemostat.pump2_rate = if rate > 0.0 { (4.0 * rate + 0.07) * full } else { 0.0 };   // 4 x + 0.07: as in legacy
+    chemostat.pump1_rate = rate;
+    chemostat.pump2_rate = if rate > 0.0 { 4.0 * rate + 4.2 * chemostat.flow / chemostat.cycle } else { 0.0 };   // 4 x + 4.2 s: as in legacy
 }
 
-// The share of the time that pump 1 should run for this OD, which has changed by `change` since the last
-// time, `dt` seconds ago: legacy's PI controller (RegulateOD). As there, only
-// the proportional term uses dt; the integrals count runs.
+// The share of the time that pump 1 should run for this OD, which has changed
+// by `change` since the last time, `dt` seconds ago: legacy's PI controller
+// (RegulateOD). As there, only the proportional term uses dt; the integrals count
+// runs. What counts as a jump in legacy does so up to OD 0.5 and with a cycle of a
+// minute; it grows with the OD and the cycle, as the growth does.
 fn regulate(value, change, dt) {
     let error = value - turbidostat.target;
+    let jump = change / (chemostat.cycle * max(1.0, state.last_od / 0.5));
 
     // Proportional: dilutes to the target within the time between two runs.
     let rate = 0.0;
@@ -49,17 +52,17 @@ fn regulate(value, change, dt) {
     // Integral 1, fast: while above the target, e.g. when pump 1 delivers too little.
     if error < 0.01 {
         state.integral1 = 0.0;
-    } else if change.abs() < 0.05 && error > 0.025 {
+    } else if jump.abs() < 0.05 && error > 0.025 {
         state.integral1 += 0.1 * error;
     }
     // Integral 2, slow, and a smaller gain near the target.
-    if error.abs() > 0.1 && change.abs() < 0.05 {
+    if error.abs() > 0.1 && jump.abs() < 0.05 {
         state.integral2 = 0.0;
-    } else if change.abs() < 0.1 {
+    } else if jump.abs() < 0.1 {
         state.integral2 += 0.01 * error;
         rate *= 0.7;
     }
 
-    if change > 0.04 { return 0.0; }     // a jump: noise
+    if jump > 0.04 { return 0.0; }     // a jump: noise
     rate + state.integral1 + state.integral2
 }

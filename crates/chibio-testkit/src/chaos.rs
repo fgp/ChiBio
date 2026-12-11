@@ -491,8 +491,8 @@ pub fn scenario(cfg: &ChaosConfig) -> Scenario {
         // legitimately disturb its neighbours on the shared bus.
         .waive(Inv::V3)
         .waive(Inv::V13)
-        // pump1 stays in [0, 4.8] ml/min (the turbidostat's limit, and the generator's).
-        .bound("chemostat.pump1_rate", 0.0, 4.8)
+        // pump1 stays in [0, 5] ml/min (the turbidostat's limit, and the generator's).
+        .bound("chemostat.pump1_rate", 0.0, 5.0)
         // V10 judges the recovery in the quiet tail.
         .check_config(CheckConfig {
             recovery_window_s: cfg.quiet_tail_min * 60.0 - 120.0,

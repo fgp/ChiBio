@@ -41,7 +41,7 @@ fn cycle_runs_turbidostat_cycles() {
         .at(mins(1.0), always(run_joined()))
         .at(mins(1.0), always(var_between("od.value", 0.0, 2.0)))
         .at(mins(1.0), always(truth_temp_between(29.0, 31.0)))
-        .bound("chemostat.pump1_rate", 0.0, 4.8)
+        .bound("chemostat.pump1_rate", 0.0, 5.0)
         .run_for(mins(13.0))
         .run_in_proc();
     r.assert_ok();

@@ -618,10 +618,10 @@ over at most 25 minutes rather than staying on.
 
 ### 4.3 Chemostat
 
-Every 60 seconds: the stirrer stops, 5 seconds later other controllers measure,
+Once per cycle (by default every minute): the stirrer stops, 5 seconds later other controllers measure,
 then pump 1 (medium) and pump 2 (waste) start together. Stirring resumes when pump 2
-has finished. Pump 2 keeps running for a few seconds every minute until 10 minutes after the last medium,
-and every fifth minute for 15 seconds, to keep its tubes clear.
+has finished. Pump 2 keeps running for a few seconds every cycle until 10 cycles after the last medium,
+and every fifth cycle for 15 seconds, to keep its tubes clear.
 
 So nothing is measured while the culture is stirred, and no medium is pumped in while it is
 being measured or stirred. How this is ensured is in
@@ -630,7 +630,8 @@ being measured or stirred. How this is ensured is in
 | Setting | Meaning |
 |---|---|
 | Stirring level | Default 0.5. |
-| Medium pump rate, waste pump rate | How much pumps 1 and 2 pump, in ml/min. Set them yourself for a chemostat; the turbidostat sets them otherwise. They keep their value until changed. If the waste pump rate is too low for the medium pump rate, the chemostat raises it (to 4 × the medium pump rate + 4.2 s of pumping, 16.8 ml/min with the default flow rate), so that the waste pump keeps up. The rates are not limited. |
+| Medium pump rate, waste pump rate | How much pumps 1 and 2 pump, in ml/min. Set them yourself for a chemostat; the turbidostat sets them otherwise. They keep their value until changed. If the waste pump rate is too low for the medium pump rate, the chemostat raises it (to 4 × the medium pump rate + 4.2 s of pumping per cycle), so that the waste pump keeps up. The rates are not limited. |
+| Cycle time | How often to measure and pump, in whole minutes (default 1). With a longer cycle the pumps run less often, and for longer. |
 | Flow rate when pumping | What a pump delivers while it runs (default 4 ml/s). To measure it, run a pump from the Manual tab for a known time into a measuring cylinder. |
 
 ### 4.4 OD
@@ -646,8 +647,8 @@ whole experiment, including restarts.
 
 Holds the OD at the *OD target* (default 0.5) by setting the chemostat's pump
 rates after every OD measurement. Needs the chemostat and the OD. *Culture
-volume* sizes the pump rate, which is limited to 1.2 s of pumping per minute
-(4.8 ml/min with the default flow rate), in case the OD is wrong. When you switch it off, the
+volume* sizes the pump rate, which is limited to
+5 ml of medium per cycle in case the OD is wrong. When you switch it off, the
 chemostat goes on with the last rates; set them to 0 to stop pumping.
 
 ### 4.6 Zigzag and Fluorescence
