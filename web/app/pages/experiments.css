@@ -24,3 +24,5 @@
 .experiments pre.source { max-height: 60vh; overflow: auto; padding: 10px; border: 1px solid var(--line); border-radius: 6px; font-size: .85rem; }
 .experiments .card-actions a.btn { text-decoration: none; color: var(--text); }
 .experiments td .btn { white-space: nowrap; }
+.new-reactors .row { gap: 6px 18px; }
+.new-reactors label.row { gap: 6px; cursor: pointer; }

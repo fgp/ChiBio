@@ -54,19 +54,60 @@ function useValidation(r, lib, sel) {
 
 const msg = (p) => (p.script ? `${p.script}: ${p.message}` : p.message);
 
-function AddForm({ r, lib }) {
+/**
+ * Check boxes for the controllers, checked by the backend of reactor `r` as the
+ * user ticks. `onConfig` gets the run configuration, or null while it is not
+ * acceptable.
+ */
+export function ControllerPicker({ r, onConfig }) {
+  const { lib, error } = useLibrary(r);
+  if (error) return html`<${Banner} tone="bad">Controllers: ${describe(error)}<//>`;
+  if (!lib) return html`<p class="muted">Loading the controllers…</p>`;
+  return html`<${Picker} r=${r} lib=${lib} onConfig=${onConfig} />`;
+}
+
+function Picker({ r, lib, onConfig }) {
   const [sel, setSel] = useState(() => new Set(lib.filter((l) => l.standard).map((l) => l.name)));
-  const toggle = (n) => {
-    const s = new Set(sel);
+  const toggle = (n) => setSel((old) => {
+    const s = new Set(old);
     s.has(n) ? s.delete(n) : s.add(n);
-    setSel(s);
-  };
+    return s;
+  });
   const { res, fail } = useValidation(r, lib, sel);
   const errors = res?.errors || [];
   const warnings = res?.warnings || [];
   const blocked = !res || errors.length > 0;
+  useEffect(() => { onConfig(blocked ? null : configOf(lib, sel)); }, [blocked, lib, sel]);
+  const item = (l) => html`<label class="su-item">
+    <input type="checkbox" checked=${sel.has(l.name)} disabled=${!!l.error} onChange=${() => toggle(l.name)} />
+    <span><b>${l.title || l.name}</b> <span class="muted su-name">${l.name}</span>
+      ${l.description && html`<span class="su-note">${l.description}</span>`}
+      ${l.error && html`<span class="su-note su-error">Does not load: ${l.error}</span>`}</span></label>`;
+  const std = lib.filter((l) => l.standard);
+  const other = lib.filter((l) => !l.standard);
+  return html`
+    <div class="su-group"><h4>Standard set</h4>${std.map(item)}</div>
+    ${other.length > 0 && html`<div class="su-group"><h4>More controllers</h4>${other.map(item)}</div>`}
+    ${fail && html`<${Banner} tone="bad">${fail}<//>`}
+    ${errors.map((p) => html`<${Banner} tone="bad">${msg(p)}<//>`)}
+    ${warnings.map((p) => html`<${Banner} tone="warn">${msg(p)}<//>`)}`;
+}
+
+/** Adds a reactor to the experiment just created: it may take a few seconds to
+ *  learn of the experiment and of the confirmed time. */
+export async function joinNew(id, config) {
+  for (let left = 10; ; left--) {
+    try { return await post(`/reactors/${encodeURIComponent(id)}/join`, config); }
+    catch (e) {
+      if (!left || !['no_experiment', 'clock_unconfirmed'].includes(e.kind)) throw e;
+      await new Promise((ok) => setTimeout(ok, 1000));
+    }
+  }
+}
+
+function AddForm({ r }) {
+  const [config, setConfig] = useState(null);
   const add = async () => {
-    const config = configOf(lib, sel);
     const ok = await confirm('Add to the experiment',
       `Add ${r.entry?.slot || 'this reactor'} to the experiment "${experiment.value.name}" with: ${config.scripts.map((s) => s.name).join(', ')}. ` +
       'This is done once per experiment: the set of controllers cannot be changed afterwards. All of them start switched off.',
@@ -79,31 +120,13 @@ function AddForm({ r, lib }) {
     for (let i = 0; i < 50 && !reactors.value[r.id]?.status?.joined; i++) await new Promise((ok) => setTimeout(ok, 100));
     location.hash = href('reactor', r.id, 'controllers');
   };
-  const item = (l) => html`<label class="su-item">
-    <input type="checkbox" checked=${sel.has(l.name)} disabled=${!!l.error} onChange=${() => toggle(l.name)} />
-    <span><b>${l.title || l.name}</b> <span class="muted su-name">${l.name}</span>
-      ${l.description && html`<span class="su-note">${l.description}</span>`}
-      ${l.error && html`<span class="su-note su-error">Does not load: ${l.error}</span>`}</span></label>`;
-  const std = lib.filter((l) => l.standard);
-  const other = lib.filter((l) => !l.standard);
   return html`<${Card} title="Choose the controllers">
     <p class="muted">Each controller can be switched on and off later. The standard set is preselected.</p>
-    <div class="su-group"><h4>Standard set</h4>${std.map(item)}</div>
-    ${other.length > 0 && html`<div class="su-group"><h4>More controllers</h4>${other.map(item)}</div>`}
-    ${fail && html`<${Banner} tone="bad">${fail}<//>`}
-    ${errors.map((p) => html`<${Banner} tone="bad">${msg(p)}<//>`)}
-    ${warnings.map((p) => html`<${Banner} tone="warn">${msg(p)}<//>`)}
+    <${ControllerPicker} r=${r} onConfig=${setConfig} />
     <div class="actions su-actions">
-      <${Action} kind="primary" disabled=${blocked} run=${add}>Add to experiment<//>
+      <${Action} kind="primary" disabled=${!config} run=${add}>Add to experiment<//>
     </div>
   <//>`;
-}
-
-function AddSection({ r }) {
-  const { lib, error } = useLibrary(r);
-  if (error) return html`<${Banner} tone="bad">Controllers: ${describe(error)}<//>`;
-  if (!lib) return html`<p class="muted">Loading the controllers…</p>`;
-  return html`<${AddForm} r=${r} lib=${lib} />`;
 }
 
 export function Setup({ r }) {
@@ -129,5 +152,5 @@ export function Setup({ r }) {
       <a class="btn primary" href=${href('experiments')}>Go to Experiments</a>
     <//>`;
   }
-  return html`<${AddSection} r=${r} />`;
+  return html`<${AddForm} r=${r} />`;
 }

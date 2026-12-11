@@ -5,6 +5,7 @@ import { Action, Badge, Banner, Card, KV, openDialog, confirmTyped, toast, useTi
 import { reactorList, reactors, experiment, timeStatus, deviceNow } from '../store.js';
 import { dateTime, duration, reactorName } from '../format.js';
 import { isActive } from '../states.js';
+import { ControllerPicker, joinNew } from '../reactor/setup.js';
 import { href } from '../main.js';
 
 const TRUST = {
@@ -88,18 +89,26 @@ function editNotes(exp, reload) {
 // --- create ------------------------------------------------------------------
 
 export function newExperimentDialog() {
-  return openDialog('New experiment', (close) => html`<${NewExperimentForm} close=${close} />`);
+  return openDialog('New experiment', (close) => html`<${NewExperimentForm} close=${close} />`, { wide: true });
 }
 
 function NewExperimentForm({ close }) {
   {
     const [name, setName] = useState('');
     const [notes, setNotes] = useState('');
+    const [chosen, setChosen] = useState([]); // device IDs
+    const [config, setConfig] = useState(null); // the controllers for them
     useTicker(1000);
     const unconfirmed = timeStatus.value?.trust === 'unconfirmed';
     const trimmed = name.trim();
     const notesOk = byteLength(notes) <= NOTES_MAX;
-    const valid = trimmed.length >= 1 && trimmed.length <= 200 && notesOk;
+    const all = reactorList.value;
+    const usable = (r) => r.status && r.entry?.hal_state?.state === 'ready';
+    const add = all.filter((r) => usable(r) && chosen.includes(r.id));
+    // The library is the same for all reactors: any of them can list it.
+    const first = all.find(usable);
+    const toggle = (id) => setChosen((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
+    const valid = trimmed.length >= 1 && trimmed.length <= 200 && notesOk && (!add.length || config);
     const browser = Date.now();
     const device = deviceNow();
     const diff = (browser - device) / 1000;
@@ -110,6 +119,10 @@ function NewExperimentForm({ close }) {
         try { await put(notesPath('current'), { notes }); }
         catch (e) { toast(`Experiment created, but the notes were not saved: ${describe(e)}`, 'error'); }
       }
+      await Promise.all(add.map(async (r) => {
+        try { await joinNew(r.id, config); }
+        catch (e) { toast(`${reactorName(r)} was not added: ${describe(e)}. Add it on its Setup tab.`, 'error', 20000); }
+      }));
       close(true);
       location.hash = href();
     };
@@ -124,6 +137,15 @@ function NewExperimentForm({ close }) {
           onInput=${(e) => setNotes(e.target.value)} />
         ${!notesOk && html`<span class="notes-count over">Notes are longer than 64 KiB</span>`}
       </label>
+      ${all.length > 0 && html`<div class="field new-reactors"><h4>Reactors (optional)</h4>
+        <p class="muted">Reactors can also be added later, each with its own controllers, on their Setup tabs.</p>
+        <div class="row">${all.map((r) => html`<label key=${r.id} class="row">
+          <input type="checkbox" checked=${usable(r) && chosen.includes(r.id)} disabled=${!usable(r)} onChange=${() => toggle(r.id)} />
+          ${reactorName(r)}${!usable(r) && html` <span class="muted">(not ready)</span>`}</label>`)}</div>
+      </div>`}
+      ${first && html`<div hidden=${!add.length}><h4>Controllers for ${add.length === 1 ? 'this reactor' : 'these reactors'}</h4>
+        <p class="muted">They cannot be changed later in the experiment. All start switched off.</p>
+        <${ControllerPicker} r=${first} onConfig=${setConfig} /></div>`}
       ${unconfirmed
         ? html`<${Banner} tone="warn">The device clock is not confirmed. Creating the experiment
             confirms this browser's time as the device time.<//>

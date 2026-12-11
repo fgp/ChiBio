@@ -196,14 +196,18 @@ If no reactor is found the Overview says so and offers **System -> Rescan**
 2. Enter a *name* (1 to 200 characters). The folder name on disk is derived
    from it. Optionally enter *notes* (strain, medium, settings; up to
    64 KiB).
-3. If the clock is not trusted the dialog shows the browser time next to the
+3. Optionally tick the *reactors* to include, and the *controllers* to attach
+   to them: all these reactors get the same ones, and the choice is fixed for
+   the experiment. Other reactors can be added later, with their own
+   controllers (section 2.5).
+4. If the clock is not trusted the dialog shows the browser time next to the
    device time and the button reads **Confirm time and create**: creating
    the experiment then sets the device clock to your browser's time (section
    6). Check that your computer's clock is right first. Otherwise the button
    reads **Create**.
 
 An experiment can only be created while no other is current. A new
-experiment starts with all reactors out of it (nothing is recorded yet).
+experiment has only the reactors ticked here; their controllers are all off.
 
 ### 2.5 Adding a reactor to the experiment (Setup tab)
 
