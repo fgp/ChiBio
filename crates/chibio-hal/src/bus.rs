@@ -151,12 +151,16 @@ impl Dev<'_> {
 
 enum AttemptErr {
     Mux { detail: String, timeout: bool },
+    /// The very first select of this process timed out.
+    FirstSelect(String),
     Jam(String),
     Device(OpError),
 }
 
 struct Inner {
     i2c: Box<dyn I2cBus>,
+    /// A slot was selected before (or at least tried).
+    selected: bool,
     recovering: bool,
     /// The I2C driver is being reloaded (`i2c` is a [`NoBus`] meanwhile).
     reloading: bool,
@@ -242,7 +246,7 @@ impl Bus {
     ) -> std::io::Result<Bus> {
         reset_pin.set(true)?;
         Ok(Bus {
-            inner: Mutex::new(Inner { i2c, recovering: false, reloading: false, failed_recoveries: 0 }),
+            inner: Mutex::new(Inner { i2c, selected: false, recovering: false, reloading: false, failed_recoveries: 0 }),
             ready: Condvar::new(),
             reset_pin: Mutex::new(reset_pin),
             sleeper,
@@ -330,6 +334,17 @@ impl Bus {
                     self.note_transient(&detail, true);
                     return Err(self.handle_jam(slot, detail));
                 }
+                // Expected at every start, so retry without a multiplexer
+                // reset and without reporting the bus as degraded. While the
+                // power was off, the dead bus left the I2C controller in a
+                // state (apparently a wrong idea of whether the bus is busy)
+                // in which it cannot complete the next transfer. We cannot
+                // reset the controller directly: the kernel offers no way to.
+                // But its driver resets it when a transfer times out, so this
+                // timeout is the reset, and the retry works. If the bus is
+                // really broken, the retry times out too and is handled as
+                // usual below.
+                AttemptErr::FirstSelect(detail) => self.note_transient(&detail, false),
                 AttemptErr::Mux { detail, timeout } => {
                     {
                         let mut t = lock(&self.track);
@@ -376,6 +391,7 @@ impl Bus {
 
     fn attempt<T>(&self, slot: Slot, f: &mut impl FnMut(&mut Dev<'_>) -> Result<T, OpError>) -> Result<T, AttemptErr> {
         let mut g = self.lock_ready();
+        let first = !std::mem::replace(&mut g.selected, true);
         let _in = InBurst::enter();
         // With the lock held: the wait for it may have been long.
         let mut guarded = Guarded { bus: self, i2c: &mut *g.i2c };
@@ -383,6 +399,9 @@ impl Bus {
         let mask = slot.mux_mask();
         if let Err(e) = i2c.exec(MUX_ADDR, I2cOp::WriteByteData(0x00, mask)) {
             let timeout = e.is_timeout();
+            if timeout && first {
+                return Err(AttemptErr::FirstSelect(format!("selecting {slot}: {e}")));
+            }
             if !timeout {
                 // Legacy: try to disconnect the multiplexer after a failed select.
                 let _ = i2c.exec(MUX_ADDR, I2cOp::WriteByteData(0x00, 0x00));

@@ -265,6 +265,35 @@ fn stuck_bus_with_nothing_selected_is_reset_and_retried() {
 }
 
 #[test]
+fn timeout_of_the_first_select_is_only_retried() {
+    let fake = FakeBus::new();
+    fake.plug(Slot::M0, ReactorConfig::default());
+    let be = backend(&fake);
+    let mut m0 = be.open_slot(Slot::M0).unwrap();
+    fake.inject(Match::addr(0x74), 1, FaultAction::Fail(timeout()));
+    assert!(m0.probe().unwrap());
+    let h = be.bus_health();
+    assert_eq!((h.state, h.mux_resets, h.transient_errors), (BusState::Ok, 0, 1));
+    // Later ones reset the multiplexer.
+    fake.inject(Match::addr(0x74), 1, FaultAction::Fail(timeout()));
+    assert!(m0.probe().unwrap());
+    let h = be.bus_health();
+    assert_eq!((h.state, h.mux_resets), (BusState::Degraded, 1));
+}
+
+#[test]
+fn second_timeout_at_the_start_resets_the_multiplexer() {
+    let fake = FakeBus::new();
+    fake.plug(Slot::M0, ReactorConfig::default());
+    let be = backend(&fake);
+    let mut m0 = be.open_slot(Slot::M0).unwrap();
+    fake.inject(Match::addr(0x74), 2, FaultAction::Fail(timeout()));
+    assert!(m0.probe().unwrap());
+    let h = be.bus_health();
+    assert_eq!((h.state, h.mux_resets), (BusState::Degraded, 1));
+}
+
+#[test]
 fn mux_never_verifies_is_mux_error() {
     let (fake, be) = two_reactors();
     let mut m0 = be.open_slot(Slot::M0).unwrap();

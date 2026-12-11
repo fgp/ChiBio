@@ -923,6 +923,7 @@ they happen:
 | Device NACK, other I/O error, or read-back mismatch | retry the burst 3 times with 10, 20, 40 ms back-off | `NoDevice` (NACK) or `Bus` |
 | Multiplexer select or verify fails (NACK, wrong mask) | the same retries, then one multiplexer reset and one more attempt | `Mux` |
 | Multiplexer write times out (bus stuck with nothing selected) | multiplexer reset at once, one more attempt | `Mux` |
+| The very first select of the process times out (normal after the power came on, section 1.2) | one more attempt, without a reset and without `degraded`; if that times out too, as above | `Mux` |
 | A transfer **times out after the slot was selected** (including the read-back and the deselect) | no retry: multiplexer reset (RESET low 100 ms, high 100 ms), then verify that the bus works with no channel selected | `BusJam` if the bus is free again, else `Mux` |
 
 A timeout is `ETIMEDOUT`, `EBUSY` or `EAGAIN` from the kernel. The backend
