@@ -208,7 +208,7 @@ fn stop(process: Process, hold: Duration) -> Step {
 const SETUP_H0: &str = "start-stack-stir-led";
 /// H2: the heater at duty 0.3 with a TTL of 1 s (the jam has to start within that).
 const H2_HEATER_ON: &str = "h2-heater-on-duty-0.3-ttl-1s";
-/// The std thermostat at 30 degC with the cycle in `mode off` (F4, H1).
+/// The std thermostat at 37 degC with the cycle in `mode off` (F4, H1).
 const SETUP_H1: &str = "start-stack-thermostat-30-cycle-off";
 /// How long an attachment waits for its H1 conditions.
 const H1_CONDITIONS: Duration = Duration::from_secs(600);

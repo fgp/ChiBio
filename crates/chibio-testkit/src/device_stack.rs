@@ -17,7 +17,7 @@
 //! (`info`, `health`), the reactor processes (run state) and the watchdog
 //! pin (`gpio45`, read only).
 //!
-//! Heater: H1 runs the std thermostat with its target limited to 30 degC (and
+//! Heater: H1 runs the std thermostat with its target limited to 37 degC (and
 //! the hold script; no cycle, whose OD calibration would take too long per
 //! scenario); H2 switches it on once, at duty 0.3 with a TTL of 1 s. A
 //! reactor that stays too warm ends all heating of the campaign.
@@ -39,6 +39,7 @@ use crate::invariants::{Ctx, FaultLog, FaultLogEntry, Inv, Invariant, Violation,
 use crate::observe::{ObsRecord, Observation};
 use crate::rig::Rig;
 use crate::scenario::{Action, CheckConfig, Process, Sig};
+use crate::strace::H1_MAX_TARGET_C as H1_TARGET_C;
 use crate::stack::{StackOptions, StackRig, fast_std_scripts, wait_until};
 
 /// The watchdog pin (read only; the HAL owns it).
@@ -57,15 +58,14 @@ fn handle_tick(info) {
 }
 "#;
 const HOLD_STIR: f64 = 0.5;
-/// H1: the std thermostat, which cannot be set above 30 degC (its default is
-/// 37, and a restarted process could come back with it).
-fn thermostat_30() -> Result<String, String> {
+/// H1: the std thermostat, which cannot be set above the test target.
+fn limited_thermostat() -> Result<String, String> {
     let (_, code) = crate::inproc::std_scripts().into_iter().find(|(n, _)| n == "thermostat").ok_or("no std thermostat")?;
-    let out = code.replacen("max: 65.0, default: 37.0", "max: 30.0, default: 30.0", 1);
+    let out = code.replacen("max: 65.0, default: 37.0", &format!("max: {H1_TARGET_C:.1}, default: {H1_TARGET_C:.1}"), 1);
     if out == code { Err("thermostat.rhai: the target's limits were not found".into()) } else { Ok(out) }
 }
 /// Heating ends if a culture stays above this ...
-const TOO_WARM_C: f64 = 34.0;
+const TOO_WARM_C: f64 = H1_TARGET_C + 4.0;
 /// ... for this long (more than one reading of the thermostat; M0's are noisy).
 const TOO_WARM_S: f64 = 45.0;
 
@@ -559,7 +559,7 @@ impl StackDeviceRig {
         }
     }
 
-    /// device-h1: the real stack, the thermostat at 30 degC and the hold
+    /// device-h1: the real stack, the thermostat at 37 degC and the hold
     /// script; returns once every reactor regulates near the target.
     fn start_thermostat(&mut self, sc: &DeviceScenario) -> Result<(), String> {
         if let Some(t) = &self.tripped {
@@ -567,7 +567,7 @@ impl StackDeviceRig {
         }
         let opts = StackOptions {
             reactors: sc.slots.len(),
-            scripts: Some(vec![("thermostat".into(), thermostat_30()?), ("hold".into(), HOLD_SCRIPT.into())]),
+            scripts: Some(vec![("thermostat".into(), limited_thermostat()?), ("hold".into(), HOLD_SCRIPT.into())]),
             web: uses_web(sc),
             real_backend: true,
             ..StackOptions::default()
@@ -580,13 +580,13 @@ impl StackDeviceRig {
         self.heating = true;
         let n = self.stack()?.reactors();
         for r in 0..n {
-            for a in [crate::scenario::set("thermostat.target", 30.0), crate::scenario::activate("hold"), crate::scenario::activate("thermostat")] {
+            for a in [crate::scenario::set("thermostat.target", H1_TARGET_C), crate::scenario::activate("hold"), crate::scenario::activate("thermostat")] {
                 self.apply(&a.on(r))?;
             }
         }
         let mut said = 0;
         let mut last = Vec::new();
-        self.wait_for("regulation near 30 degC on every reactor", Duration::from_secs(2700), |s| {
+        self.wait_for("regulation near the target on every reactor", Duration::from_secs(2700), |s| {
             let Ok(st) = s.stack() else { return false };
             let c = st.hal_quick();
             last = (0..n)
@@ -599,7 +599,7 @@ impl StackDeviceRig {
             if said % 100 == 0 {
                 s.say(format!("heating up: (IR, duty) {last:?}"));
             }
-            s.tripped.is_some() || last.iter().all(|(ir, d)| matches!((ir, d), (Some(ir), Some(d)) if (ir - 30.0).abs() <= 1.0 && *d <= 0.4))
+            s.tripped.is_some() || last.iter().all(|(ir, d)| matches!((ir, d), (Some(ir), Some(d)) if (ir - H1_TARGET_C).abs() <= 1.0 && *d <= 0.4))
         })
         .map_err(|e| format!("{e}: (IR, duty) {last:?}"))?;
         if let Some(t) = &self.tripped {
@@ -1374,7 +1374,7 @@ fn hw_lock_free() -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_thermostat_of_h1_is_limited_to_30_degrees() {
-        assert!(super::thermostat_30().unwrap().contains("max: 30.0, default: 30.0"));
+    fn the_thermostat_of_h1_is_limited_to_37_degrees() {
+        assert!(super::limited_thermostat().unwrap().contains("max: 37.0, default: 37.0"));
     }
 }
