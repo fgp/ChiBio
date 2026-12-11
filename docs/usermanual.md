@@ -603,10 +603,14 @@ then pump 1 (medium) and pump 2 (waste) start together. Stirring resumes when pu
 has finished. Pump 2 keeps running for a few seconds every minute until 10 minutes after the last medium,
 and every fifth minute for 15 seconds, to keep its tubes clear.
 
+So nothing is measured while the culture is stirred, and no medium is pumped in while it is
+being measured or stirred. How this is ensured is in
+[controlscripts.md](controlscripts.md), section 10.9.
+
 | Setting | Meaning |
 |---|---|
 | Stirring level | Default 0.5. |
-| Medium pump rate, waste pump rate | The share of the time that pumps 1 and 2 run (up to 0.15 and 1). Set them yourself for a chemostat; the turbidostat sets them otherwise. They keep their value until changed. If the waste pump rate is below 4 × the medium pump rate + 0.07, the chemostat raises it, so that the waste pump keeps up. |
+| Medium pump rate, waste pump rate | The share of the time that pumps 1 and 2 run (up to 0.15 and 1). Set them yourself for a chemostat; the turbidostat sets them otherwise. They keep their value until changed. If the waste pump rate is below 4 × the medium pump rate + 0.07, the chemostat raises it, so that the waste pump keeps up. Keep the waste pump rate below 0.75: above that the pump does not finish within the minute, the culture is no longer stirred, and the OD is measured while it pumps. |
 
 ### 4.4 OD
 
@@ -624,7 +628,7 @@ rates after every OD measurement. Needs the chemostat and the OD. *Culture
 volume* and *Flow of pump 1* size the pump rate. When you switch it off, the
 chemostat goes on with the last rates; set them to 0 to stop pumping.
 
-### 4.6 Zigzag, Fluorescence and Legacy control
+### 4.6 Zigzag and Fluorescence
 
 * **Zigzag** estimates the growth rate. It moves the turbidostat's OD target
   so that the OD rises and falls around its own *OD target*: the culture
@@ -634,10 +638,29 @@ chemostat goes on with the last rates; set them to 0 to stop pumping.
   off, set the turbidostat's OD target again.
 * **Fluorescence** measures one fluorescence channel every minute. The
   settings are in the script; copy and edit it for another channel.
-* **Legacy control** does what the legacy software did, in one controller:
-  thermostat, OD regulation, chemostat, zigzag, light and fluorescence. It
-  replaces all the others, and cannot run together with the thermostat or
-  the chemostat.
+
+### 4.7 Legacy control
+
+Does what the legacy software did, in one controller: thermostat, OD
+regulation, chemostat, zigzag, light and fluorescence. It replaces all the
+others, and cannot run together with the thermostat or the chemostat.
+
+Switching it on is legacy's "Experiment start", switching it off "Experiment
+stop". Every minute the stirrer stops, 5 seconds later it measures, then the
+pumps run, then the stirrer starts again.
+
+| Option | Meaning |
+|---|---|
+| Thermostat, Target temperature | Heats to the target. On by default, 37 C. |
+| OD regulation, OD target, Culture volume | The turbidostat. Off by default; the pumps are then off. |
+| Chemostat, Chemostat pump 1 rate | Pumps at a fixed rate instead. Needs *OD regulation* on too. Keep the rate below 0.23: above that the waste pump needs longer than a minute, and above 0.25 it does not keep up. |
+| Zigzag, Zigzag width | Lets the OD rise and fall around the target, and estimates the growth rate. |
+| Stirring level | Default 0.5. |
+| Calibrate: OD now in the vial | With a medium of known OD in the vial, wait for a measurement, then enter that OD here. Before that the ODs are wrong. |
+| Light, LED, Intensity | Switches an LED on from each measurement to the end of the minute. |
+| FP 1 to FP 3 | Up to three fluorescence measurements: LED, bands and gain. |
+
+If an OD measurement fails, it shows an OD of about 14, as the legacy software did.
 
 ## 5. Data and export
 

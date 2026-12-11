@@ -1349,6 +1349,9 @@ button Calibrate. `od` waits for the temperature and calibrates. Once `od.calibr
 inoculates and activates `turbidostat`. For a chemostat the user sets
 `chemostat.pump1_rate` and `pump2_rate` instead.
 
+How the scripts make sure that nothing is measured before the culture has
+settled, that the pumps don't run while it is stirred, and so on, is in section 10.9.
+
 ### 10.2 `thermostat`
 
 Keeps the culture at `thermostat.target` with the heater. Port of legacy
@@ -1514,8 +1517,14 @@ has then.
 
 ### 10.7 `fluorescence`
 
-Measures one fluorescence channel, with the settings in the script, whenever
-the culture has settled. For other channels, copy and edit it.
+Measures one fluorescence channel whenever the culture has settled: LED B,
+bands `CLEAR` (the base) and `nm510` (the emission), gain 10. The settings are
+in the script; for other channels, copy and edit it.
+
+| Variable | Kind | Meaning |
+|---|---|---|
+| `base` | output, recorded | the counts of the base band |
+| `emission` | output, recorded | the counts of the emission band, divided by those of the base band |
 
 ### 10.8 `legacy_control`
 
@@ -1540,8 +1549,131 @@ It keeps what the other scripts deliberately changed: for example
 the thermostat's feed-forward term, the flush cycles, zigzag, pump 1's
 restart in every cycle,
 and regulating on a failed OD measurement (as a raw reading of 1). The
-script's header lists the event chain (what triggers what), the quirks and
-the deviations that remain.
+script's header lists the quirks and the deviations that remain; how it keeps
+its steps in order is in section 10.9.
+
+One cycle:
+
+| Handler | When | What it does |
+|---|---|---|
+| `start_cycle` | every 60 s, or later if the last cycle took longer | light off, stirrer off |
+| `handle_settled` | 5 s later | starts the measurement: 4 OD readings, temperatures, fluorescence |
+| `handle_measured` | when it has ended | OD regulation, both pumps start, light on |
+| `handle_pumped_out` | after pump 2's on-time + 0.5 s | stirrer on, records the cycle |
+| `handle_cycle_due` | at the end of the 60 s, but not before the stirrer has spun up | `start_cycle` |
+
+Separately from that, the thermostat does a control step every 30 s
+(`handle_thermostat`, `handle_temperatures`), and `handle_tick` restarts a
+chain of steps that has broken off.
+
+| Variable | Kind | Default | Meaning |
+|---|---|---|---|
+| `thermostat_on`, `thermostat_target` | input, bidirectional | on, 37 °C | the thermostat |
+| `od_on`, `od_target`, `volume` | input (`od_target`: bidirectional) | off, 0.5, 20 ml | OD regulation; while it is off the pumps are off |
+| `chemostat_on`, `chemostat_p1` | input | off, 0 | pump 1 at a fixed rate instead of by the OD; not limited to 0.02 |
+| `pump1_direction`, `pump2_direction` | input | 1 | −1: reverse |
+| `zigzag_on`, `zigzag_width` | input | off, 0.04 | zigzag around `od_target` |
+| `stir_level` | input | 0.5 | the stirrer's level |
+| `light_on`, `light_led`, `light_level` | input | off, `LEDD`, 0.1 | the light, on from the measurement to the end of the cycle |
+| `calibrate_od`, `od_zero` | bidirectional | −1, 65 000 | the calibration |
+| `fpN_on`, `fpN_led`, `fpN_level`, `fpN_base_band`, `fpN_emit1_band`, `fpN_emit2_band`, `fpN_gain` | input | off, .. | three fluorescence channels, N = 1 to 3 |
+| `od`, `od_raw`, `growth_rate`, `pump1_rate`, `pump2_rate`, `cycles`, `fpN_base`, `fpN_emit1`, `fpN_emit2` | output | | the results |
+
+### 10.9 What the scripts guarantee, and how
+
+An experiment is only as good as the order of its steps: the OD of a swirling
+culture is wrong, and medium must not be added without removing waste. This
+section lists what the scripts make sure of, and by which mechanism. Keep it
+intact when you change them.
+
+#### The standard scripts
+
+All of it rests on three things:
+
+* **The chemostat alone moves the liquid.** It owns the stirrer and pumps 1
+  and 2 (section 4.3), so while it is on neither another script nor the user
+  can start them.
+* **One chain of steps.** Off, settle, measure, pump, stir: each step starts
+  the next one, and the chain starts at the tick, once a minute. The tick drops what is left of the
+  last chain (`clear_events`, section 3.7), so that two chains never mix.
+* **`chemostat.settled` is the permission to measure.** The scripts that
+  measure do so only when they get this condition (section 3.6), and hold it meanwhile. The
+  chemostat pumps and stirs only once it is released.
+
+| Guarantee | How | Where |
+|---|---|---|
+| **Nothing is measured before the culture has settled** | The tick switches the stirrer off, and `settled` is emitted 5 s later. `od` and `fluorescence` start their measurements in the handler of `settled` and nowhere else | `chemostat`: `handle_tick`, `handle_settled`; `od`, `fluorescence`: `handle_settled` |
+| **The culture is still until everybody has measured** | Everyone who measures holds `settled`. Only `stir()` switches the stirrer on, and it runs only after the release | `chemostat`: `on(released("settled"))` |
+| **A script that hangs cannot stop the stirring** | A hold ends after 10 s at the latest | `hold("chemostat.settled", 10.0)` |
+| **An OD that was measured too slowly is not used** | When `od`'s hold runs out, the chemostat may already be stirring. `od` then ignores the result | `od`: `on(expired(..))`, `state.measuring` |
+| **A minute is skipped rather than cut short** | If somebody still holds `settled` at the next tick (after a pause), the tick does nothing. The old chain continues at the release | `chemostat`: `is_held("settled")` |
+| **The pumps don't run while the culture is stirred** | They start only in `handle_measured`, when the stirrer is off. It is switched on when pump 2 is done (`pumped_out`), and pump 1 is done before that, because it always runs for less than a quarter of the time | `chemostat`: `handle_measured`, `handle_pumped_out` |
+| **More waste is removed than medium is added** | `pump2_rate` is raised to 4 × `pump1_rate` + 0.07 if it is lower | `chemostat`: `handle_measured` |
+| **The turbidostat adds no medium without a new OD** | It sets both rates to 0 at every `settled`, and to something else only when `od.value` is updated. Without an OD they are still 0 when the chemostat pumps. The first OD after the turbidostat is switched on doesn't lead to pumping either, nor does one that is more than 0.04 above the last (noise) | `turbidostat`: `handle_settled`, `handle_od`, `regulate` |
+| **The pumps use the rates for the new OD** | `od.value` is written in the same run in which `od` releases `settled`, so the turbidostat hears of it only afterwards. It therefore holds `settled` itself until it has set the rates | `turbidostat`: `hold` in `handle_settled`, `release` in `handle_od` |
+| **There is no OD without a calibration** | `od` measures only if it has a zero or is calibrating; `od.value` is not written during a calibration | `od`: `handle_settled` |
+| **The calibration uses only readings at the right temperature** | While it calibrates, `od` measures only if `thermostat.thermalized` | `od`: `handle_settled` |
+| **A failed measurement changes nothing** | `od.value` is not updated, hence no pumping in this minute. `od.status` says why | `od`: `failed` |
+| **The heater does not stay on without a temperature** | Without a usable reading its duty falls to 0 within 25 minutes | `thermostat`: `control` |
+
+When something goes wrong:
+
+| What happens | What the scripts do |
+|---|---|
+| A handler fails | Its run has no effect (section 3.4) and the chain ends there. The culture stays still until the next tick |
+| A measurement fails | `od` and `fluorescence` release `settled`; the turbidostat's own hold runs out after 10 s. The chain goes on without medium (with hand-set rates: with it) |
+| The reactor is paused (a fault) | All outputs are off. Afterwards overdue steps run late, unless the tick is due too: then it drops them |
+| A pump stops early | `pumped_out` occurs all the same, and the stirrer starts |
+| The reactor process restarts | Holds and the results of measurements are lost; `settled` counts as released, and the chain goes on or the next tick starts over |
+| The chemostat is switched off | The stirrer and the pumps go off; there is no `settled`, so nothing is measured |
+
+Limits of this:
+
+* **A hand-set `pump2_rate` above about 0.75 breaks the sequence.** Pump 2 is then
+  still running at the next tick. The tick drops its `pumped_out`, so that
+  the culture is not stirred, and the next measurement is made while it
+  pumps. The raised rate is at most 0.67.
+* If pump 2 alone stops early or doesn't start, pump 1 still runs for its few seconds (at
+  most 9), while the stirrer starts.
+* `fluorescence`, unlike `od`, uses a result that comes too late. The log then has a warning about
+  the expired hold.
+* After a crash of the reactor process the scripts continue from a checkpoint
+  up to a minute old (section 6.2): they may measure less than 5 s
+  after the stirrer stopped, or give a hand-set dose a second time.
+* With hand-set rates the chemostat pumps every minute, whatever the OD.
+* They cover only these scripts. A script of your own that measures must
+  do it like `od`: in a handler of `chemostat.settled`, with `hold` and
+  `release`. Pumps 3 and 4 and measurements by hand (on the Manual tab) are possible at any time.
+
+#### `legacy_control`
+
+Here one script does everything, so no conditions are needed; like legacy
+it relies on the order of its steps and on times.
+
+| Guarantee | How |
+|---|---|
+| **Nothing is measured before the culture has settled** | The cycle's measurement is started only in its `handle_settled`, 5 s after `start_cycle` has switched the stirrer off. A new `stir_level` acts at once only while the stirrer is on (`state.stirring`) |
+| **The pumps don't run while the culture is stirred** | The stirrer starts pump 2's on-time + 0.5 s after the pumps (`handle_pumped_out`), and pump 1 normally runs for less than a quarter of that. As in legacy, this is a wait, not the pump's report |
+| **More waste is removed than medium is added** | Pump 2's rate is always 4 × pump 1's + 0.07, except in the flush cycles (0.25) |
+| **Two chains never mix** | Each one-shot carries the number of its chain (`state.thread`, legacy's `threadCount`) and does nothing if there is a newer one. Likewise the thermostat (`thermostat_thread`) and the repeats of the pumps (`pump_thread`). `state.measuring` does that for the measurement |
+| **A broken chain is restarted** | `handle_tick` (every 30 s) starts a new cycle if a step is more than 120 s late, and a thermostat step if one is 30 s late |
+| **No medium on a sudden rise of the OD** | Above 0.04 pump 1's rate is 0 (not with `chemostat_on`). This also catches the first failed measurement, which counts as an OD of about 14 |
+| **No medium in the first two cycles** | `regulate` (not with `chemostat_on`) |
+| **The pumps are off without OD regulation** | Switching `od_on` on or off stops them; they are started only in `handle_measured`, while it is on, and repeated from there |
+| **The heater does not stay on without a temperature** | Without a reading it goes off |
+
+Its limits, which are legacy's:
+
+* Pumps repeat their run every 63 s until the next regulation. If a cycle
+  takes longer than that, they run again, possibly while the culture settles or is being measured. If
+  a measurement is lost, they go on at the last rates until the chain
+  is restarted.
+* With `chemostat_p1` above 0.25, pump 1 runs longer than pump 2 in the
+  flush cycles: medium is added while the culture is stirred, and not enough waste is removed.
+* With a rate of pump 2 above 1 (`chemostat_p1` above 0.23) both the cycle and the time without
+  stirring become longer than a minute.
+* Several failed measurements in a row look like a steady, very high OD:
+  pump 1 then runs at its maximum rate.
 
 ---
 
