@@ -14,17 +14,10 @@ const TRUST = {
 };
 
 /** The name to show for a device in an experiment. */
-function deviceLabel(exp, id) {
+export function deviceLabel(exp, id) {
   const live = reactors.value[id];
   return exp?.reactor_names?.[id] || (live ? reactorName(live) : `Reactor …${id.slice(-4)}`);
 }
-
-function csvUrl(folder, device, includeUnresolved) {
-  const q = new URLSearchParams({ device });
-  if (includeUnresolved) q.set('include_unresolved', 'true');
-  return `${BASE}/experiments/${encodeURIComponent(folder)}/export.csv?${q}`;
-}
-
 
 // --- notes ---------------------------------------------------------------------------
 
@@ -183,16 +176,16 @@ function RenameField({ exp, id, onSaved }) {
   </div>`;
 }
 
-function CsvLinks({ exp, unresolved }) {
-  return html`<span class="csv-links">${exp.devices.map((d) =>
-    html`<a class="btn small" href=${csvUrl(exp.folder, d, unresolved)} download>${deviceLabel(exp, d)} CSV</a>`)}</span>`;
+/** Downloads everything of an experiment: the CSV of each reactor and the settings. */
+export function DownloadData({ exp }) {
+  if (!exp.devices.length) return null;
+  return html`<a class="btn small" href=${`${BASE}/experiments/${encodeURIComponent(exp.folder)}/data.zip`} download>Download data</a>`;
 }
 
 function CurrentCard({ exp, reload }) {
   useTicker(10000);
-  const [unresolved, setUnresolved] = useState(false);
   return html`<${Card} title=${exp.name} class="exp-current"
-      actions=${html`<${Badge} tone="ok">current<//><button class="btn small" onClick=${endExperiment}>End experiment</button>`}>
+      actions=${html`<${Badge} tone="ok">current<//><a class="btn small" href=${href('experiments', exp.folder)}>Details</a><${DownloadData} exp=${exp} /><button class="btn small" onClick=${endExperiment}>End experiment</button>`}>
     <${KV} rows=${[
       ['Created', dateTime(exp.created)],
       ['Age', duration((deviceNow() - exp.created) / 1000)],
@@ -205,16 +198,12 @@ function CurrentCard({ exp, reload }) {
     <h4>Reactors</h4>
     ${exp.devices.length === 0
       ? html`<p class="muted">No reactor has joined yet. Add a reactor on its Setup tab.</p>`
-      : html`<table class="table"><thead><tr><th>Reactor</th><th>Name in this experiment</th><th>Data</th></tr></thead><tbody>
+      : html`<table class="table"><thead><tr><th>Reactor</th><th>Name in this experiment</th></tr></thead><tbody>
           ${exp.devices.map((d) => html`<tr key=${d}>
             <td>${deviceLabel(exp, d)}<div class="muted small-id">${d}</div></td>
             <td><${RenameField} exp=${exp} id=${d} onSaved=${reload} /></td>
-            <td><a class="btn small" href=${csvUrl(exp.folder, d, unresolved)} download>CSV</a></td>
           </tr>`)}
-        </tbody></table>
-        <label class="row check"><input type="checkbox" checked=${unresolved}
-          onChange=${(e) => setUnresolved(e.target.checked)} />
-          Include unresolved data (tentative timestamps that were not yet confirmed)</label>`}
+        </tbody></table>`}
   <//>`;
 }
 
@@ -242,14 +231,14 @@ export function Experiments() {
     ${current && html`<${CurrentCard} exp=${current} reload=${reload} />`}
     ${list && html`<${Card} title="Past experiments">
       ${past.length === 0 ? html`<p class="muted">None yet.</p>` : html`<div class="table-scroll"><table class="table">
-        <thead><tr><th>Name</th><th>Created</th><th>Ended</th><th>Duration</th><th>Reactors</th><th>CSV</th><th>Notes</th></tr></thead>
+        <thead><tr><th>Name</th><th>Created</th><th>Ended</th><th>Duration</th><th>Reactors</th><th>Data</th><th>Notes</th></tr></thead>
         <tbody>${past.map((e) => html`<tr key=${e.folder}>
-          <td title=${e.folder}>${e.name}</td>
+          <td title=${e.folder}><a href=${href('experiments', e.folder)}>${e.name}</a></td>
           <td>${dateTime(e.created)}</td>
           <td>${e.ended ? dateTime(e.ended) : html`<span class="muted">not recorded</span>`}</td>
           <td>${e.ended ? duration((e.ended - e.created) / 1000) : '–'}</td>
           <td>${e.devices.length}</td>
-          <td>${e.devices.length ? html`<${CsvLinks} exp=${e} unresolved=${false} />` : '–'}</td>
+          <td>${e.devices.length ? html`<${DownloadData} exp=${e} />` : '–'}</td>
           <td class="notes-cell">
             ${e.notes ? html`<div class="notes-text">${e.notes}</div>` : html`<span class="muted">none</span>`}
             <button class="btn small" onClick=${() => editNotes(e, reload)}>Edit</button>

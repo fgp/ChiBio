@@ -1,11 +1,8 @@
 .experiments .page-head { justify-content: space-between; }
 .experiments h4 { margin: 16px 0 6px; }
 .experiments .small-id { font-size: .75rem; font-family: monospace; }
-.experiments .check { margin-top: 10px; gap: 8px; }
 .experiments .table-scroll { overflow-x: auto; }
-.csv-links { display: inline-flex; gap: 6px; flex-wrap: wrap; }
-.csv-links a.btn { text-decoration: none; color: var(--text); }
-.experiments td a.btn { text-decoration: none; color: var(--text); }
+.experiments td a.btn, .experiments dd a.btn { text-decoration: none; color: var(--text); }
 .experiments td input[type=text] { min-width: 12rem; }
 .dialog ul { margin: 4px 0 12px; padding-left: 1.2rem; }
 
@@ -18,3 +15,12 @@
 .notes-cell { min-width: 14rem; max-width: 28rem; }
 .notes-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7.5rem; overflow-y: auto; margin-bottom: 4px; }
 .dialog .notes-editor textarea { min-width: min(36rem, 80vw); }
+
+.exp-script { border-top: 1px solid var(--line); padding: 4px 0 12px; }
+.exp-script .runs { margin: 4px 0 8px; padding-left: 1.2rem; }
+.experiments details { margin-top: 8px; }
+.experiments summary { cursor: pointer; color: var(--muted); }
+.experiments details .kv { margin: 8px 0 0 1.2rem; }
+.experiments pre.source { max-height: 60vh; overflow: auto; padding: 10px; border: 1px solid var(--line); border-radius: 6px; font-size: .85rem; }
+.experiments .card-actions a.btn { text-decoration: none; color: var(--text); }
+.experiments td .btn { white-space: nowrap; }

@@ -9,6 +9,7 @@ import { Overview } from './pages/overview.js';
 import { System } from './pages/system.js';
 import { ReactorPage } from './pages/reactor.js';
 import { Experiments, newExperimentDialog, endExperiment } from './pages/experiments.js';
+import { ExperimentPage } from './pages/experiment.js';
 
 // --- routing (#/path/parts) --------------------------------------------------
 
@@ -116,7 +117,7 @@ function Page() {
   switch (p) {
     case undefined: case '': return html`<${Overview} />`;
     case 'system': return html`<${System} />`;
-    case 'experiments': return html`<${Experiments} />`;
+    case 'experiments': return rest[0] ? html`<${ExperimentPage} folder=${rest[0]} />` : html`<${Experiments} />`;
     case 'reactor': return html`<${ReactorPage} id=${rest[0]} tab=${rest[1] || 'dashboard'} sub=${rest[2]} />`;
     default: return html`<p>Unknown page. <a href="#/">Overview</a></p>`;
   }

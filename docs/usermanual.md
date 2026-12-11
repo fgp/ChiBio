@@ -126,7 +126,7 @@ flowchart TD
     F --> G[Monitor on Dashboard and Overview]
     G --> G
     G --> H[End experiment]
-    H --> I[Experiments page:<br/>export CSV, edit notes]
+    H --> I[Experiments page:<br/>download data, edit notes]
 ```
 
 ## 2. The web interface
@@ -346,13 +346,16 @@ The page lists the current experiment and past ones.
 
 *Current experiment card*: name, creation time, age, folder name, clock state
 at creation, **End experiment**, an editable *Notes* box (**Save** or
-Ctrl+Enter; up to 64 KiB), and a table of its reactors with the name in
-this experiment (**Save**) and a **CSV** download. Tick *Include unresolved
-data* to also download rows whose time could not be corrected (section 6).
+Ctrl+Enter; up to 64 KiB), **Download data**, and a table of its reactors
+with the name in this experiment (**Save**).
 
-*Past experiments*: name, created, ended, duration, number of reactors, a
-CSV link per reactor, and notes with an **Edit** button. Notes of past
+*Past experiments*: name, created, ended, duration, number of reactors,
+**Download data**, and notes with an **Edit** button. Notes of past
 experiments can still be edited.
+Click a past experiment's name, or **Details** on the current one, to see
+each reactor's scripts: when they were on, their settings, all their other
+variables and their source. The values are the last saved ones: the final ones of an ended
+experiment, up to a minute old in a running one.
 
 ### 2.11 Ending an experiment
 
@@ -692,12 +695,13 @@ committed about once a minute per reactor.
 
 ### 5.2 CSV export
 
-Export from the Experiments page (the **CSV** links) or with
+Export with **Download data** on the Experiments page or with
 `chibioctl export`. Both write one file per reactor,
 `export/<name>.csv`, named after the reactor's name in the experiment (or
-its device ID), plus `export/notes.txt` with the experiment's notes (a
-**CSV** link writes and downloads the file of its reactor only). A new
-export overwrites the old files. It is safe while the experiment runs.
+its device ID), plus `export/notes.txt` with the experiment's notes. A new
+export overwrites the old files. **Download data** sends a zip archive with the
+CSV files and `settings.json`: the experiment's notes, and for each reactor its scripts
+with source, when they were on, and all variables as last saved (section 2.10). It is safe while the experiment runs.
 
 Each row is one *sample*: the values recorded together at one moment, for
 example after a measurement. The columns, in order:

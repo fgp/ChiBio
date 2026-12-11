@@ -1877,7 +1877,8 @@ import map in `index.html`.
 | `app/reactor/controllers.js` | the attached scripts: switch on and off, their exports as generated controls |
 | `app/reactor/manual.js` | manual outputs and measurements |
 | `app/reactor/setup.js` | choosing scripts from the library and joining the experiment |
-| `app/pages/experiments.js` | create, end, notes, export, past experiments |
+| `app/pages/experiments.js` | create, end, delete, notes, download, past experiments |
+| `app/pages/experiment.js` | one experiment: its reactors' scripts and saved variables |
 | `app/pages/system.js` | HAL and process health, clock, faults, heater lock |
 | `app/ui.js`, `format.js`, `states.js`, `lib.js` | shared widgets, formatting, state names, re-exports of the libraries |
 
