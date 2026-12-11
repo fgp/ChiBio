@@ -9,7 +9,7 @@ import { reactorName } from '../format.js';
 import { StateBadges } from '../states.js';
 import { href } from '../main.js';
 import { Dashboard } from '../reactor/dashboard.js';
-import { Manual } from '../reactor/manual.js';
+import { Manual, ManualTabs } from '../reactor/manual.js';
 import { Setup } from '../reactor/setup.js';
 import { Controllers, ControllerTabs } from '../reactor/controllers.js';
 
@@ -50,7 +50,7 @@ export function Reactors({ id, tab, sub }) {
     return html`<${Banner} tone="info">No reactors found. Plug a reactor in, then rescan the slots:
       <a href=${href('system')}>System → Rescan</a>.<//>`;
   }
-  const SubTabs = { controllers: ControllerTabs }[tab];
+  const SubTabs = { controllers: ControllerTabs, manual: ManualTabs }[tab];
   // Another reactor opens on the same tab.
   const link = (r) => (tab ? href('reactor', r.id, tab) : href('reactor', r.id));
   return html`<div class="rs">
@@ -75,7 +75,7 @@ function ReactorPage({ id, tab, sub }) {
   let body;
   switch (t) {
     case 'dashboard': body = html`<${Dashboard} r=${r} />`; break;
-    case 'manual': body = html`<${Manual} r=${r} />`; break;
+    case 'manual': body = html`<${Manual} r=${r} selected=${sub} />`; break;
     case 'controllers': body = html`<${Controllers} r=${r} selected=${sub} />`; break;
     default: body = html`<${Setup} r=${r} />`;
   }

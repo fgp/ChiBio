@@ -33,10 +33,8 @@
 /* manual */
 .rp-manual-top { justify-content: space-between; }
 .rp-note { margin: 0; flex: 1; min-width: 240px; }
-.rp-prominent { border-color: var(--accent); }
 .rp-fill { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
 .rp-out { padding: 6px 0; display: flex; flex-direction: column; gap: 8px; }
-.rp-out + .rp-out { border-top: 1px solid var(--line); padding-top: 12px; }
 .rp-out-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .rp-val { font-variant-numeric: tabular-nums; color: var(--muted); }
 .rp-slider { width: 100%; min-height: 38px; accent-color: var(--accent); }

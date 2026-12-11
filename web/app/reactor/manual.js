@@ -1,11 +1,14 @@
 // Manual tab: outputs (stirring, pumps, LEDs) and measurements.
-// No heater, UV or laser controls (decided).
+// No heater, UV or laser controls (decided). In sections, listed on the left under
+// the reactors (`ManualTabs`, placed by pages/reactor.js; the selected one is in
+// the URL: #/reactor/<id>/manual/<section>).
 
 import { html, useState } from '../lib.js';
 import { api, put, post, describe } from '../api.js';
 import { Action, Badge, Card, KV, toast } from '../ui.js';
 import { val, manualSession, manualHeld } from '../store.js';
 import { num } from '../format.js';
+import { href } from '../main.js';
 
 const LEDS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'];
 
@@ -208,10 +211,35 @@ function Fp({ r }) {
 
 // --- tab ---------------------------------------------------------------------------
 
-export function Manual({ r }) {
+const on = (r, ...names) => names.some((n) => Math.abs(val(r, `hw.${n}`) || 0) > 0);
+
+/** The sections: key, title, and whether one of its outputs is on. */
+const SECTIONS = [
+  ['fill', 'Fill & clean', (r) => on(r, 'stir.level', 'pump1.dir', 'pump2.dir')],
+  ['pumps', 'Pumps 3 & 4', (r) => on(r, 'pump3.dir', 'pump4.dir')],
+  ['leds', 'LEDs', (r) => on(r, 'led_v.level', ...LEDS.map((l) => `led_${l}.level`))],
+  ['measure', 'Measure', () => false],
+];
+const pick = (selected) => (SECTIONS.some(([k]) => k === selected) ? selected : SECTIONS[0][0]);
+
+/** The sections as tabs. */
+export function ManualTabs({ r, selected }) {
+  if (!r.status) return null;
+  const current = pick(selected);
+  return html`<nav class="ct-tabs" aria-label="Manual control">
+    ${SECTIONS.map(([k, title, isOn]) => html`<a key=${k} class="ct-tab ${k === current ? 'active' : ''} ${isOn(r) ? 'is-on' : ''}"
+        href=${href('reactor', r.id, 'manual', k)} aria-current=${k === current ? 'page' : undefined}>
+      <span class="ct-tab-title">${title}</span>${isOn(r) && html`<${Badge} tone="ok">on<//>`}</a>`)}
+  </nav>`;
+}
+
+export function Manual({ r, selected }) {
   if (!r.status) return html`<p class="muted">The reactor does not respond: controls are unavailable.</p>`;
   const ledV = r.vars['hw.led_v.level'];
   const err = manualHeld.value[r.id]?.error;
+  const current = pick(selected);
+  // The other sections stay mounted: they keep their measurement results.
+  const section = (key, content) => html`<div key=${key} hidden=${key !== current}>${content}</div>`;
   return html`
     <div class="rp-manual-top row">
       <p class="muted rp-note">Outputs written here belong to this page until released. Outputs controlled by a controller or by another page are locked.
@@ -220,28 +248,28 @@ export function Manual({ r }) {
     </div>
     ${!manualSession.value && html`<p class="muted">No live connection yet: manual controls are disabled.</p>`}
     ${err && html`<p class="muted">Manual session: ${typeof err === 'string' ? err : describe(err)}</p>`}
-    <${Card} title="Filling and cleaning" class="rp-prominent">
+    ${section('fill', html`<${Card} title="Filling and cleaning">
       <div class="rp-fill">
         <${Stirring} r=${r} />
         <${Pump} r=${r} n=${1} label="Pump 1 (feed)" />
         <${Pump} r=${r} n=${2} label="Pump 2 (waste)" />
       </div>
-    <//>
-    <div class="grid rp-grid">
-      <${Card} title="Pumps 3 and 4">
-        <${Pump} r=${r} n=${3} /><${Pump} r=${r} n=${4} />
-      <//>
-      <${Card} title="LEDs">
-        <div class="rp-leds">
-          ${ledV && html`<${Led} r=${r} id="led_v" label="White (virtual)" />`}
-          ${LEDS.map((l) => html`<${Led} key=${l} r=${r} id=${'led_' + l} label=${'LED ' + l.toUpperCase()} />`)}
-        </div>
-      <//>
-    </div>
-    <${Card} title="Measurements">
-      <h4>Temperatures</h4><${Temperatures} r=${r} />
-      <h4>Optical density</h4><${Od} r=${r} />
-      <h4>Spectrum</h4><${Spectrum} r=${r} />
-      <h4>Fluorescence (FP)</h4><${Fp} r=${r} />
-    <//>`;
+    <//>`)}
+    ${section('pumps', html`<${Card} title="Pumps 3 and 4">
+      <div class="rp-fill"><${Pump} r=${r} n=${3} /><${Pump} r=${r} n=${4} /></div>
+    <//>`)}
+    ${section('leds', html`<${Card} title="LEDs">
+      <div class="rp-leds">
+        ${ledV && html`<${Led} r=${r} id="led_v" label="White (virtual)" />`}
+        ${LEDS.map((l) => html`<${Led} key=${l} r=${r} id=${'led_' + l} label=${'LED ' + l.toUpperCase()} />`)}
+      </div>
+    <//>`)}
+    ${section('measure', html`<${Card} title="Measurements">
+      <div class="rp-fill">
+        <div><h4>Temperatures</h4><${Temperatures} r=${r} /></div>
+        <div><h4>Optical density</h4><${Od} r=${r} /></div>
+        <div><h4>Spectrum</h4><${Spectrum} r=${r} /></div>
+        <div><h4>Fluorescence (FP)</h4><${Fp} r=${r} /></div>
+      </div>
+    <//>`)}`;
 }

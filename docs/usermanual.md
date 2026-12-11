@@ -313,14 +313,16 @@ are provisional" while the clock has not been confirmed (section 6).
 ### 2.9 Manual control (Manual tab)
 
 Use this tab to fill and clean the vial, test a pump or LED, or take a
-measurement. It works whether or not the reactor is in an experiment.
+measurement. It works whether or not the reactor is in an experiment. Its
+sections are listed on the left, below the reactors; a green edge and the
+badge *on* mark those with an output that is on.
 
-* **Filling and cleaning**: *Stirring* (Off / On (0.5); *Other level* under
+* **Fill & clean**: *Stirring* (Off / On (0.5); *Other level* under
   the drop-down), *Pump 1 (feed)* and *Pump 2 (waste)* (Forward, Reverse,
   Stop).
-* **Pumps 3 and 4**, and **LEDs** (white (virtual), LED A to I) with
+* **Pumps 3 & 4**, and **LEDs** (white (virtual), LED A to I) with
   sliders that write when released.
-* **Measurements**: *Temperatures*, *Measure OD* (shows the raw reading, not
+* **Measure**: *Temperatures*, *Measure OD* (shows the raw reading, not
   an OD), *Measure spectrum* (gain and steps), *Measure FP* (fluorescence:
   LED, up to three bands, gain; shows the counts of each band; the LED is on
   only briefly).
