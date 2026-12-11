@@ -645,7 +645,7 @@ whole experiment, including restarts.
 
 Holds the OD at the *OD target* (default 0.5) by setting the chemostat's pump
 rates after every OD measurement. Needs the chemostat and the OD. *Culture
-volume* and *Flow of pump 1* size the pump rate. When you switch it off, the
+volume* and *Flow rate when pumping* size the pump rate. When you switch it off, the
 chemostat goes on with the last rates; set them to 0 to stop pumping.
 
 ### 4.6 Zigzag and Fluorescence

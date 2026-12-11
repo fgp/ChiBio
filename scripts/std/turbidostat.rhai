@@ -5,7 +5,7 @@ describe(#{ title: "Turbidostat", standard: true,
 needs(["chemostat", "od"]);
 export("target", #{ direction: "bidirectional", default: 0.5, min: 0.01, max: 10.0, unit: "OD", record: true, label: "OD target", plot: "OD", overview: true, group: "Regulation", step: 0.05, precision: 3 });
 export("volume", #{ direction: "input", default: 20.0, min: 1.0, max: 50.0, unit: "ml", label: "Culture volume", group: "Regulation" });
-export("flow",   #{ direction: "input", default: 4.0, min: 0.01, max: 10.0, unit: "ml/s", label: "Flow of pump 1", group: "Regulation" });   // 4: as in legacy
+export("flow",   #{ direction: "input", default: 4.0, min: 0.01, max: 10.0, unit: "ml/s", label: "Flow rate when pumping", group: "Regulation" });   // 4: as in legacy
 
 const MAX_RATE = 0.02;                   // as in legacy
 
