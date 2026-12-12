@@ -242,6 +242,8 @@ pub struct StackRig {
     actions: Vec<(f64, String)>,
     activated: BTreeMap<String, f64>,
     hooks: Vec<Hook>,
+    /// The runner's calibration preamble: its activations do not count (`activated_at`, hooks).
+    in_preamble: bool,
     _permit: Permit,
 }
 
@@ -438,6 +440,7 @@ impl StackRig {
             actions: Vec::new(),
             activated: BTreeMap::new(),
             hooks: Vec::new(),
+            in_preamble: false,
             _permit: permit,
         };
         rig.spawn_supervisor()?;
@@ -612,8 +615,9 @@ impl StackRig {
     pub fn action_log(&self) -> &[(f64, String)] {
         &self.actions
     }
-    /// Rig time at which `script` was first activated (the scenario's t = 0
-    /// for scripts activated at the start of its timeline).
+    /// Rig time at which `script` was first activated after the calibration
+    /// preamble (the scenario's t = 0 for scripts activated at the start of
+    /// its timeline).
     pub fn activated_at(&self, script: &str) -> Option<f64> {
         self.activated.get(script).copied()
     }
@@ -754,7 +758,7 @@ impl StackRig {
     }
 
     /// Runs `f` (with the rig) `delay` after the first activation of
-    /// `script`, from inside `advance`, so with a precision of about 50 ms.
+    /// `script` after the calibration preamble, from inside `advance`, so with a precision of about 50 ms.
     /// The call is logged as an action (`hook: label`). For faults no
     /// [`Action`] stands for: file-size limits, a reader holding the
     /// database, the NTP flag.
@@ -1052,7 +1056,7 @@ impl Rig for StackRig {
 
     fn apply(&mut self, action: &Action) -> Result<Applied, RigError> {
         self.actions.push((self.start.elapsed().as_secs_f64(), format!("{action:?}")));
-        if let Action::Activate { script, .. } = action {
+        if let (Action::Activate { script, .. }, false) = (action, self.in_preamble) {
             let now = self.start.elapsed().as_secs_f64();
             self.activated.entry(script.clone()).or_insert(now);
             for h in &mut self.hooks {
@@ -1224,6 +1228,10 @@ impl Rig for StackRig {
 
     fn process_logs(&self) -> Vec<(String, String)> {
         self.logs()
+    }
+
+    fn preamble(&mut self, on: bool) {
+        self.in_preamble = on;
     }
 }
 

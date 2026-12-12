@@ -101,6 +101,7 @@ impl Runner<'_> {
         }
         // 2. Preamble: thermostat + OD calibration.
         if self.sc.calibrate {
+            self.rig.preamble(true);
             for r in 0..n {
                 self.apply(&crate::scenario::set("od.window", 3i64).on(r))?;
                 self.apply(&crate::scenario::set("od.max_drift", 0.005).on(r))?;
@@ -127,6 +128,7 @@ impl Runner<'_> {
                     self.apply(&crate::scenario::deactivate(s).on(r))?;
                 }
             }
+            self.rig.preamble(false);
         }
         // t = 0.
         *off = self.secs();
