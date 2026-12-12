@@ -517,7 +517,7 @@ impl StackDeviceRig {
 
     /// `sim-experiment`: eight calibrated and inoculated reactors at 37 °C, all with
     /// the turbidostat, the first four also with the zigzag, with the default settings.
-    /// `sim-day` keeps the stack's data.
+    /// `sim-day` keeps the stack's data, and only an hour of trace and records in memory.
     fn start_sim_experiment(&mut self, keep_data: bool) -> Result<(), String> {
         let mut scripts = crate::inproc::std_scripts();
         scripts.push(("zigzag".into(), include_str!("../../../scripts/std/zigzag.rhai").into()));
@@ -529,6 +529,7 @@ impl StackDeviceRig {
             nominal_latency: true,
             extra_args: vec!["--sim-doubling-time".into(), experiment::THIN_DOUBLING_MIN.to_string()],
             keep_data,
+            history_s: keep_data.then_some(3600.0),
             ..StackOptions::default()
         };
         // The killed reactor process loses its last records, and the memory baseline. And as

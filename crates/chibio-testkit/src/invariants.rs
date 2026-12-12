@@ -693,6 +693,15 @@ impl Invariant for V10 {
                 self.measured_t[o.reactor].push(o.t);
             }
         }
+        // `finish` only looks after the last cleared fault: older times would pile up on
+        // long runs.
+        if let Some(c) = cx.faults.last_clear {
+            for v in self.thermalized_t.iter_mut().chain(self.measured_t.iter_mut()) {
+                if v.first().is_some_and(|t| *t < c) {
+                    v.retain(|t| *t >= c);
+                }
+            }
+        }
     }
 
     fn finish(&mut self, cx: &Ctx<'_>, out: &mut Vec<Violation>, not_evaluated: &mut Vec<String>) {

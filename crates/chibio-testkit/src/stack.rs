@@ -99,6 +99,10 @@ pub struct StackOptions {
     /// Keep the data root (records, checkpoints): `shutdown` moves it into the
     /// directory it keeps the logs in, as `data/`.
     pub keep_data: bool,
+    /// Keep only this many seconds of the trace and of the records
+    /// (`trace()`, `records()`); `None` keeps everything. Long runs set it:
+    /// a day of either does not fit the device's memory.
+    pub history_s: Option<f64>,
 }
 
 impl Default for StackOptions {
@@ -121,6 +125,7 @@ impl Default for StackOptions {
             extra_args: Vec::new(),
             real_backend: false,
             keep_data: false,
+            history_s: None,
         }
     }
 }
@@ -1206,6 +1211,14 @@ impl Rig for StackRig {
         });
         self.last_obs_t = t;
         self.all_records.extend(new_records.iter().cloned());
+        if let Some(h) = self.opts.history_s {
+            // Trim in chunks, not on every observation.
+            let cut = t - h;
+            if self.trace.first().is_some_and(|s| s.t < cut - h / 4.0) {
+                self.trace.retain(|s| s.t >= cut);
+                self.all_records.retain(|r| r.t >= cut);
+            }
+        }
         Ok(Observation { t, reactors, new_records, shots: Vec::new(), hal: health, process: Some(process) })
     }
 
