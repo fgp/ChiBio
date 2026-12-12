@@ -76,7 +76,8 @@ process.
 | `needs(["name", ...])` | scripts that must be attached together with this one (2.2) |
 | `own(["ns", ...])` | the raw resource namespaces, and the variables of other scripts, that the script controls while it is active (section 4.3) |
 | `export("name", meta)` | declares the variable or event `<script>.<name>` (2.1) |
-| `condition("name")` | an event of this script that other scripts can hold (section 3.6) |
+| `declare_event("name")` | an event `<script>.<name>` that this script emits, with `emit` / `emit_after` or as the `done` event of a timed action (section 3.1) |
+| `declare_condition("name")` | an event of this script that other scripts can hold (section 3.6) |
 | `on(event, "handler")` | registers a handler for a timer or an event (section 3) |
 | `on(activate, "handler")` | declares the activation check (section 8); at most once |
 | `persist.x = default;` / `state.x = default;` | declares a field of the private memory (section 6) |
@@ -186,6 +187,7 @@ attached; the same check is available on its own as a dry run.
 | no scripts; a name used twice | error |
 | a script that cannot be read or does not load (syntax, top-level rules, invalid name); a library path that is absolute or contains `..` | error |
 | a `needs` entry that is not in the set | error |
+| `on(event("<s>.<name>"), ..)` for a script `s` in the set that declares no such event (with `declare_event`, `declare_condition` or an event export); `on(expired("<s>.<name>"), ..)` where `name` is not a condition of `s` | error |
 | two or more scripts own the same resource | warning: only one of them can be active at a time |
 
 A join with errors is refused. Ownership conflicts are warnings because
@@ -237,7 +239,24 @@ Named events come from three places:
 In all cases the event is called `<script>.<name>` after the script that
 made the call or the export. `name` matches `[a-z][a-z0-9_]{0,31}`; `failed` and
 `stopped` are reserved. `emit` and `emit_after` are available in handlers
-only. There is no way to cancel a single event or one-shot; a timer can drop
+only.
+
+**Events are declared.** A script declares each event it emits, and each
+`done` event of its timed actions, at the top level:
+
+```rhai
+declare_event("pumped_out");      // a plain event
+declare_condition("settled");     // an event that others can hold (section 3.6)
+```
+
+Emitting an undeclared name, or naming one as `done`, is an error of
+that run. A name is declared once: as an event, a condition or an event
+export (`export("name", #{ type: "event" })`, the user's buttons; those are
+visible in the UI, declared events are not). Subscriptions are checked
+at the join: `on(event("<s>.<name>"), ..)` for a script `s` in the set
+that declares no such event is an error (section 2.2), so a typo does not
+leave a handler that never runs. Scripts that are not in the set may
+still be subscribed to. There is no way to cancel a single event or one-shot; a timer can drop
 all of them (section 3.7).
 
 **Events can carry arguments**, and so can one-shots: the handler gets them
@@ -394,7 +413,7 @@ each other. Here the stirrer pauses until everyone has measured:
 
 ```rhai
 // stirring.rhai
-condition("settled");                                    // top level
+declare_condition("settled");                            // top level
 on(released("settled"), "handle_measured");              // top level
 
 fn handle_settled(info)  { emit("settled"); }            // the stirrer has been off for 5 s
@@ -415,7 +434,7 @@ fn handle_od(info, result) {
 }
 ```
 
-* **Declaration.** `condition("name")` at the top level of the owner, with at
+* **Declaration.** `declare_condition("name")` at the top level of the owner, with at
   least one `on(released("name"), ..)`; either without the other is a load
   error. Only the owner emits it (`emit` or `emit_after`), and only the owner
   can react to its release.
@@ -712,6 +731,8 @@ reading of at most 0.001 gives OD 0.
 pump_run("pump2", 5.7, #{ dir: 1, done: "pumped_out" });    // pump 2 for 5.7 s
 pulse("led_d", 0.1, 12.0);                                   // LED D at 0.1 for 12 s
 pulse("uv", 1.0, 30.0, #{ done: "dose_done" });
+declare_event("pumped_out");                                 // (top level)
+declare_event("dose_done");                                  // (top level)
 on(event("chemostat.pumped_out"), "handle_pumped_out");      // (top level)
 ```
 
@@ -741,6 +762,7 @@ whole reactor process dies in the meantime. This is what replaces
 * A new action on the same resource replaces the running one.
 * `done: "x"`: when the action ends, **for whatever reason**, the event
   `<script>.x` occurs, with `info.time` = the time the HAL stopped it.
+  `x` must be declared with `declare_event` (section 3.1).
 * An action that ends early (the HAL stopped it, the lease was lost, the
   device faulted or was removed, the HAL restarted) is a warning in the
   script's log, e.g. `pump2 ended early (fault) after 2.1 s of 5.7 s`. One
@@ -1143,6 +1165,8 @@ sleep pump 2's on-time + 0.5 s; stirrer on; sleep until 60 s are over
 `chemostat.rhai` turns this into a few short handlers:
 
 ```rhai
+declare_condition("settled");                            // still: measure now
+declare_event("pumped_out");                             // pump 2's completion
 on(every(60.0), "handle_tick", #{ clear_events: true }); // the chain starts at a timer
 on(released("settled"), "handle_measured");              // nobody measures any more
 on(event("chemostat.pumped_out"), "handle_pumped_out");  // pump 2's completion

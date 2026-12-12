@@ -242,6 +242,8 @@ fn a_name_belongs_to_one_map() {
 }
 
 const SRC: &str = r#"
+declare_event("ticked");
+declare_event("later");
 on(every(60.0), "handle_tick");
 fn handle_tick(info) { emit("ticked"); emit_after(5.0, "later"); }
 "#;

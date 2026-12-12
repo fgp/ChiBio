@@ -553,6 +553,7 @@ fn timed_actions_report_their_end() {
     let s = sim(PhysicsParams::default(), 0.3, 21);
     let src = r#"
         own(["led_d", "uv", "pump3"]);
+        declare_event("lit"); declare_event("dosed"); declare_event("bad");
         export("log", #{ default: "" });
         on(after(1.0), "handle_tick");   // after the adapters took the lease
         on(event("t.lit"), "handle_lit");
@@ -623,6 +624,7 @@ fn a_timed_action_ending_early_warns() {
         "t",
         r#"
         own(["led_d"]);
+        declare_event("lit");
         export("n", #{ default: 0 });
         on(after(1.0), "handle_tick");
         on(event("t.lit"), "handle_lit");

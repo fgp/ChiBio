@@ -227,7 +227,7 @@ fn a_timed_action_that_fails_to_start_stops_the_later_ones_of_its_run() {
     h.reactor.fail_next("run_pump", HalError::invalid("rejected for the test"));
     h.run(&[(
         "c",
-        r#"own(["pump1", "pump2"]); on(after(1.0), "start_pumps"); on(event("c.waste"), "waste"); on(event("c.medium"), "medium");
+        r#"own(["pump1", "pump2"]); declare_event("waste"); declare_event("medium"); on(after(1.0), "start_pumps"); on(event("c.waste"), "waste"); on(event("c.medium"), "medium");
            state.waste = 0; state.medium = 0;
            fn start_pumps(info) { pump_run("pump2", 5.0, #{ done: "waste" }); pump_run("pump1", 1.0, #{ done: "medium" }); }
            fn waste(info) { state.waste += 1; }
