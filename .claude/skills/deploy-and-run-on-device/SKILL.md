@@ -70,7 +70,16 @@ envelope"); `chibio-hal-client` additionally enforces the test limits below.
   GitHub access. The login prints a banner; filter it out of parsed output.
   `chibio` is a proper hostname, so use it for HTTP from the dev machine too
   (web UI at `http://chibio`, a dev `chibio-web` on another port).
-- `/root/chibio` is a git checkout of fgp/ChiBioSquared (formerly fgp/ChiBio), initially on the legacy code (then `master`, now the `legacy` branch). The
+- `/root/chibio` holds only the deployed software (since 2026-12-12; it was a
+  git checkout before, now there is no `.git` and no source tree):
+  `bin/` (the stripped release binaries, from `deploy/deploy.sh --dest
+  /root/chibio/bin`), `scripts/std/` (the script library), `experiments/` and
+  `state/` (the data directory of `chibio-control`), the legacy Python
+  software (`app.py`, `templates/`, `static/`, `setup.sh`, `cb.sh`,
+  `Adafruit_BBIO-1.2.0.tar.gz`, `README.md`; kept for now), and `dev/<branch>/`
+  for tests. Keep it that way: deploy with the scripts in `deploy/`, never by
+  copying sources or cloning a repository there; remove a branch's `dev/`
+  directory when its tests are done. The
   legacy software runs from it through `chibio-legacy.service`
   (`/etc/systemd/system/chibio-legacy.service`; called `chibio.service` until
   2026-12-10), which is **disabled**: it doesn't start at boot.
@@ -101,15 +110,15 @@ Several agents may use the device at the same time.
 - **Only one stack drives the bus.** Never run the legacy `chibio-legacy` service, a
   `chibio-hal`, or a hardware test concurrently. Check before you start:
   `systemctl is-active chibio-legacy chibio-control; pgrep -a 'chibio-|app.py|gunicorn'`.
-- **Your directory:** `/root/chibio/dev/<your-branch>/` (untracked). Use `/tmp`
-  for throwaway files. Don't change tracked files of the `/root/chibio`
-  checkout unless your task says so.
+- **Your directory:** `/root/chibio/dev/<your-branch>/`. Its reports and data go
+  to the dev machine (§6a). Use `/tmp` for small throwaway files (it is on the
+  flash). Don't change the deployed files in `/root/chibio` unless your task
+  says so.
 
 ## 5. Permissions
 ### Allowed without asking
 - Running test code and the new binaries on the device, under `/root/chibio`
   (e.g. `/root/chibio/bin/`, `/root/chibio/dev/<branch>/`) and `/tmp`.
-- git in `/root/chibio` (fetch, pull, switch branches).
 - `systemctl stop|start|status chibio-legacy` (the legacy service). It is
   disabled, so it normally isn't running; **if it is, stop it at the start of
   your work and leave it stopped.** Don't enable it without asking.
@@ -152,6 +161,41 @@ Env overrides: `CHIBIO_HOST` (default `chibio`), `CHIBIO_DEVICE_DIR` (default
 `/root/chibio`. Hardware tests are `#[ignore]`d by default.
 
 Before replacing binaries that a running service uses, stop that service.
+
+## 6a. Test data goes off the device (sshfs)
+**Tests on the device write their reports, logs and stack data to a directory
+of the dev machine, mounted on the device with sshfs** (user decision,
+2026-12-12). That spares the flash (a test stack writes some 5 KB/s, ~450 MB
+a day) and keeps the small disk (~1 GB free) from filling. `/tmp` on the
+device is on the flash too; only `/run` and `/dev/shm` are RAM.
+- `sshfs` is installed on the device (2026-12-12). The dev machine has no
+  `sshd`/`sftp-server`, and the device can't log in to it: use sshfs's slave
+  mode over the ordinary `ssh chibio` connection. `sftp-server` comes from the
+  Ubuntu package, unpacked without installing it:
+  ```bash
+  mkdir -p $SCRATCH/sftp && cd $SCRATCH/sftp && apt download openssh-sftp-server && dpkg-deb -x openssh-sftp-server_*.deb x
+  ```
+- Mount over the branch's report directory (where `deploy/fault-campaign.sh`
+  writes; the campaign keeps its stacks' data under it), as a background
+  task that runs as long as the test:
+  ```bash
+  H=<dir on the dev machine>; F=$SCRATCH/sftp.fifo; mkfifo $F
+  $SCRATCH/sftp/x/usr/lib/openssh/sftp-server -d $H < $F \
+    | ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=8 chibio \
+      "sshfs -f -o slave -o nonempty -o cache=no -o idmap=none :$H /root/chibio/dev/<branch>/report" > $F
+  ```
+  Check with `mount | grep sshfs` on the device and a test write; SQLite (WAL)
+  works on it.
+- The dev machine must stay awake and connected for the whole test: if the
+  link drops, the stack can't write and the test fails. For any long test,
+  take a sleep lock yourself, as a background task that outlasts the test
+  (works without root):
+  `systemd-inhibit --what=sleep:idle --who=chibio-test --why="device test" --mode=block sleep <seconds>`;
+  check with `systemd-inhibit --list`, stop the task when the test is done.
+- When the test is done, stop the background task (the mount goes with it;
+  else `fusermount -u` on the device).
+- **Packages on the device:** never `apt-get -y`. Simulate (`apt-get install
+  -s`), show the user what would change, and install only after their OK.
 
 ## 7. Running the stack on the device
 **Ad hoc (development):** stop the legacy service, then run the supervisor;
