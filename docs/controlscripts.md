@@ -733,7 +733,11 @@ whole reactor process dies in the meantime. This is what replaces
   in this run's writes: otherwise it would
   fight the action. It stays 0 while the action runs.
 * The action starts **when the run returns** (section 3.4), in call order.
-  A failed run starts nothing.
+  A failed run starts nothing. If an action fails to start (the HAL
+  rejects it), the later actions of the same run are not started either:
+  each is an error in the script's log, and its `done` event occurs at once.
+  So a script that starts the waste pump before the medium pump pumps no
+  medium when the waste pump could not be started.
 * A new action on the same resource replaces the running one.
 * `done: "x"`: when the action ends, **for whatever reason**, the event
   `<script>.x` occurs, with `info.time` = the time the HAL stopped it.

@@ -1329,10 +1329,23 @@ fn publish(all: &[Arc<Slot>], name: &str, time: f64, args: &[serde_json::Value])
 /// Issues a committed run's `pump_run` / `pulse` calls (docs/controlscripts.md,
 /// "Timed actions"). A call the HAL rejects is logged as the script's error and ends at
 /// once (its `done` event is emitted), so the script's chain continues.
+/// Starts a run's timed actions in call order. Once one fails to start, the
+/// later ones are not started either (e.g. no medium if the waste pump did not
+/// start); each of them is an error in the script's log, and its `done` event
+/// occurs at once.
 fn start_actions(env: &Env, slot: &Slot, all: &[Arc<Slot>], actions: Vec<super::engine::ActionReq>) {
     let Some(hw) = &env.hardware else { return };
     let script = &slot.info.name;
+    let mut failed: Option<String> = None;
     for a in actions {
+        let what = if matches!(a.action, chibio_api::hal::TimedAction::Pump { .. }) { "pump_run" } else { "pulse" };
+        if let Some(first) = &failed {
+            slot.ctx.log_error_now(&format!("{what} on {}: not started, because {first} failed to start", a.ns));
+            if let Some(d) = &a.done {
+                publish(all, &format!("{script}.{d}"), env.timeline.exp_now(), &a.args);
+            }
+            continue;
+        }
         // `pump_run(.., 0)` stops the pump: no run whose end would be reported.
         let tag = (!a.duration.is_zero()).then(|| {
             lock(&hw.actions).register(super::PendingAction {
@@ -1348,8 +1361,8 @@ fn start_actions(env: &Env, slot: &Slot, all: &[Arc<Slot>], actions: Vec<super::
             lock(&hw.actions).pending.remove(tag);
         }
         if let Err(e) = &r {
-            let what = if matches!(a.action, chibio_api::hal::TimedAction::Pump { .. }) { "pump_run" } else { "pulse" };
             slot.ctx.log_error_now(&format!("{what} on {}: {e}", a.ns));
+            failed = Some(a.ns.clone());
         }
         if let (Some(d), true) = (&a.done, tag.is_none() || r.is_err()) {
             publish(all, &format!("{script}.{d}"), env.timeline.exp_now(), &a.args);

@@ -1,6 +1,9 @@
 //! Limits, deadlines, failures, stop, containment.
 
 use super::*;
+use crate::adapters::testutil::Call;
+use chibio_api::hal::HalError;
+use chibio_api::ids::PumpId;
 
 const STEADY: &str = r#"own(["stir"]); on(every(10.0), "run"); state.n = 0;
 fn run(info) { state.n += 1; hw.stir.level = 0.5; }"#;
@@ -215,4 +218,39 @@ fn wedged_native_call_is_reported_then_the_process_restarts() {
     assert_eq!(store.owner_of("heater"), Some(owner));
     assert_eq!(wedged.lock().unwrap().len(), 1);
     host.stop();
+}
+
+#[test]
+fn a_timed_action_that_fails_to_start_stops_the_later_ones_of_its_run() {
+    let h = harness();
+    // The HAL rejects the first pump run: the waste pump.
+    h.reactor.fail_next("run_pump", HalError::invalid("rejected for the test"));
+    h.run(&[(
+        "c",
+        r#"own(["pump1", "pump2"]); on(after(1.0), "start_pumps"); on(event("c.waste"), "waste"); on(event("c.medium"), "medium");
+           state.waste = 0; state.medium = 0;
+           fn start_pumps(info) { pump_run("pump2", 5.0, #{ done: "waste" }); pump_run("pump1", 1.0, #{ done: "medium" }); }
+           fn waste(info) { state.waste += 1; }
+           fn medium(info) { state.medium += 1; }"#,
+    )]);
+    h.adv(3.0);
+    let pumps: Vec<PumpId> = h
+        .reactor
+        .calls()
+        .into_iter()
+        .filter_map(|c| if let Call::RunPump { pump, .. } = c { Some(pump) } else { None })
+        .collect();
+    assert_eq!(pumps, vec![PumpId::P2], "the medium pump must not be started");
+    // Both `done` events, at once; the run itself did not fail.
+    assert_eq!(h.state("c")["waste"], 1);
+    assert_eq!(h.state("c")["medium"], 1);
+    assert!(h.errors("c").is_empty(), "{:?}", h.errors("c"));
+    let logs: Vec<String> = h
+        .rec
+        .events(chibio_api::data::events::SCRIPT_LOG)
+        .into_iter()
+        .map(|(_, d)| d["message"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert!(logs.iter().any(|m| m.contains("pump_run on pump2") && m.contains("rejected for the test")), "{logs:?}");
+    assert!(logs.iter().any(|m| m.contains("pump_run on pump1: not started, because pump2 failed to start")), "{logs:?}");
 }
