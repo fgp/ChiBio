@@ -96,6 +96,9 @@ pub struct StackOptions {
     /// `initial_*` are then ignored; `reactors` is the number of reactors
     /// the HAL must find.
     pub real_backend: bool,
+    /// Keep the data root (records, checkpoints): `shutdown` moves it into the
+    /// directory it keeps the logs in, as `data/`.
+    pub keep_data: bool,
 }
 
 impl Default for StackOptions {
@@ -117,6 +120,7 @@ impl Default for StackOptions {
             rpc_deadline: Duration::from_secs(2),
             extra_args: Vec::new(),
             real_backend: false,
+            keep_data: false,
         }
     }
 }
@@ -688,6 +692,12 @@ impl StackRig {
             if let Ok(rd) = std::fs::read_dir(&self.log_dir) {
                 for e in rd.flatten() {
                     let _ = std::fs::copy(e.path(), dir.join(e.file_name()));
+                }
+            }
+            if self.opts.keep_data {
+                let to = dir.join("data");
+                if let Err(e) = std::fs::rename(&self.data, &to) {
+                    problems.push(format!("could not keep the data in {}: {e}", to.display()));
                 }
             }
         }

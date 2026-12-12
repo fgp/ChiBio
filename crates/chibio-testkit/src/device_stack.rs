@@ -121,6 +121,10 @@ impl Checker {
     fn observe(&mut self, mut obs: Observation) {
         obs.new_records.sort_by(|a, b| a.t.total_cmp(&b.t));
         self.log.extend(obs.new_records.iter().cloned());
+        // No invariant looks back far; a day of records would not fit the device's memory.
+        if self.log.len() > 20_000 {
+            self.log.drain(..10_000);
+        }
         self.observations += 1;
         let mut out = Vec::new();
         let cx = Ctx { obs: &obs, safety: &self.safety, cfg: &self.cfg, faults: &self.faults, allows: &[], bounds: &[], log: &self.log };
@@ -359,8 +363,10 @@ pub struct StackDeviceRig {
     /// Why all heating ended (for the rest of the campaign).
     tripped: Option<String>,
     h2: Option<H2>,
-    /// The cultures of `sim-experiment`, one series per reactor.
+    /// The cultures of `sim-experiment` / `sim-day`, one series per reactor, and how long
+    /// that experiment runs.
     cultures: Vec<Vec<experiment::Sample>>,
+    duration_s: f64,
     logs: Vec<(String, String)>,
 }
 
@@ -392,6 +398,7 @@ impl StackDeviceRig {
             tripped: None,
             h2: None,
             cultures: Vec::new(),
+            duration_s: experiment::DURATION_S,
             logs: Vec::new(),
         }
     }
@@ -510,7 +517,8 @@ impl StackDeviceRig {
 
     /// `sim-experiment`: eight calibrated and inoculated reactors at 37 °C, all with
     /// the turbidostat, the first four also with the zigzag, with the default settings.
-    fn start_sim_experiment(&mut self) -> Result<(), String> {
+    /// `sim-day` keeps the stack's data.
+    fn start_sim_experiment(&mut self, keep_data: bool) -> Result<(), String> {
         let mut scripts = crate::inproc::std_scripts();
         scripts.push(("zigzag".into(), include_str!("../../../scripts/std/zigzag.rhai").into()));
         let opts = StackOptions {
@@ -520,6 +528,7 @@ impl StackDeviceRig {
             web: true,
             nominal_latency: true,
             extra_args: vec!["--sim-doubling-time".into(), experiment::THIN_DOUBLING_MIN.to_string()],
+            keep_data,
             ..StackOptions::default()
         };
         // The killed reactor process loses its last records, and the memory baseline. And as
@@ -553,16 +562,30 @@ impl StackDeviceRig {
         Ok(())
     }
 
-    /// Lets the cultures grow, while the faults of [`experiment::faults`] happen.
-    fn experiment(&mut self) -> Result<(), String> {
+    /// Lets the cultures grow for `duration_s`, while the faults of [`experiment::schedule`]
+    /// happen. The samples also go to `cultures.csv` in the scenario's log directory.
+    fn experiment(&mut self, sc: &DeviceScenario, duration_s: f64) -> Result<(), String> {
+        use std::io::Write;
+        let dir = self.cfg.log_root.join(&sc.name);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let path = dir.join("cultures.csv");
+        let mut csv = std::io::BufWriter::new(std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+        let _ = writeln!(csv, "t_s,reactor,od,temp_c,od_measured,growth_rate");
         self.cultures = vec![Vec::new(); experiment::REACTORS];
+        self.duration_s = duration_s;
         let t0 = Instant::now();
-        let mut todo: std::collections::VecDeque<_> = experiment::faults().into();
+        // `CHIBIO_FAULT_SEED` repeats a run's faults; else a new seed.
+        let seed = std::env::var("CHIBIO_FAULT_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64)
+        });
+        let schedule = experiment::schedule(duration_s, seed);
+        self.say(format!("{} faults in {:.0} h, seed {seed} (CHIBIO_FAULT_SEED repeats them)", schedule.len(), duration_s / 3600.0));
+        let mut todo: std::collections::VecDeque<_> = schedule.into();
         let mut active: Vec<(f64, Option<usize>, &'static str, crate::fault::Fault)> = Vec::new();
         let mut reported = 0.0;
         loop {
             let t = t0.elapsed().as_secs_f64();
-            if t >= experiment::DURATION_S {
+            if t >= duration_s {
                 return Ok(());
             }
             while let Some(i) = active.iter().position(|a| a.0 <= t) {
@@ -572,7 +595,11 @@ impl StackDeviceRig {
             }
             while todo.front().is_some_and(|e| e.at_s <= t) {
                 let e = todo.pop_front().expect("there is one");
-                self.say(format!("{:.0} s: {}{}", t, e.name, e.reactor.map(|r| format!(" (reactor {r})")).unwrap_or_default()));
+                let secs = match &e.what {
+                    What::Fault(_, s) | What::Stop(_, s) => format!(", {s:.1} s"),
+                    What::Kill(_) => String::new(),
+                };
+                self.say(format!("{:.0} s: {}{}{secs}", t, e.name, e.reactor.map(|r| format!(" (reactor {r})")).unwrap_or_default()));
                 match e.what {
                     What::Fault(fault, secs) => {
                         self.apply(&Action::Inject { reactor: e.reactor.unwrap_or(0), fault: fault.clone(), duration: None })?;
@@ -591,13 +618,17 @@ impl StackDeviceRig {
             let t = t0.elapsed().as_secs_f64();
             let obs = self.checker.as_ref().and_then(|c| c.last.as_ref()).ok_or("no observation")?;
             for r in &obs.reactors {
-                if let (Some(tr), Some(s)) = (&r.truth, self.cultures.get_mut(r.index)) {
+                // Every 5 s is enough, and a day of them fits the memory.
+                if let (Some(tr), Some(s)) = (&r.truth, self.cultures.get_mut(r.index).filter(|s| s.last().is_none_or(|x| t - x.t >= 5.0))) {
                     let f = |n: &str| r.vars.get(n).and_then(|v| v.as_f64()).unwrap_or(f64::NAN);
-                    s.push(experiment::Sample { t, od: tr.od, temp_c: tr.temp_c, measured: f("od.value"), growth: f("zigzag.growth_rate") });
+                    let x = experiment::Sample { t, od: tr.od, temp_c: tr.temp_c, measured: f("od.value"), growth: f("zigzag.growth_rate") };
+                    let _ = writeln!(csv, "{:.1},{},{:.4},{:.2},{:.4},{:.3}", x.t, r.index, x.od, x.temp_c, x.measured, x.growth);
+                    s.push(x);
                 }
             }
             if t - reported >= 60.0 {
                 reported = t;
+                let _ = csv.flush();
                 let ods: Vec<String> = self.cultures.iter().map(|s| s.last().map(|x| format!("{:.2}", x.od)).unwrap_or_default()).collect();
                 self.say(format!("{t:.0} s: OD {}", ods.join(" ")));
             }
@@ -616,7 +647,7 @@ impl StackDeviceRig {
     fn check_cultures(&mut self) -> Result<(), String> {
         let mut bad = Vec::new();
         for (r, s) in self.cultures.iter().enumerate() {
-            let (text, problems) = experiment::judge(r, s, experiment::DURATION_S, true);
+            let (text, problems) = experiment::judge(r, s, self.duration_s, true);
             self.say(text);
             bad.extend(problems);
         }
@@ -1127,9 +1158,16 @@ impl StackDeviceRig {
                 if self.cfg.real {
                     return HookOutcome::Failed(format!("{name} on a rig for the real backend"));
                 }
-                ok_or_fail(self.start_sim_experiment())
+                ok_or_fail(self.start_sim_experiment(false))
             }
-            "experiment-with-faults" => ok_or_fail(self.experiment()),
+            "start-stack-sim-8-keep" => {
+                if self.cfg.real {
+                    return HookOutcome::Failed(format!("{name} on a rig for the real backend"));
+                }
+                ok_or_fail(self.start_sim_experiment(true))
+            }
+            "experiment-with-faults" => ok_or_fail(self.experiment(sc, experiment::DURATION_S)),
+            "day-with-faults" => ok_or_fail(self.experiment(sc, experiment::DAY_S)),
             "start-stack-stir-led" => {
                 if !self.cfg.real {
                     return HookOutcome::Failed("start-stack-stir-led on a rig for the simulator".into());
