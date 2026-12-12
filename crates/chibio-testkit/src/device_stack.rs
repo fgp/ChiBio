@@ -616,7 +616,7 @@ impl StackDeviceRig {
     fn check_cultures(&mut self) -> Result<(), String> {
         let mut bad = Vec::new();
         for (r, s) in self.cultures.iter().enumerate() {
-            let (text, problems) = experiment::judge(r, s, experiment::DURATION_S);
+            let (text, problems) = experiment::judge(r, s, experiment::DURATION_S, true);
             self.say(text);
             bad.extend(problems);
         }

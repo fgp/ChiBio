@@ -47,7 +47,7 @@ fn eight_reactors_with_the_default_settings() {
         // From the experiment's start (`t` counts from the rig's).
         let start = all.first().map_or(0.0, |s| s.t);
         all.iter_mut().for_each(|s| s.t -= start);
-        let (text, problems) = experiment::judge(r, all, HOURS * 3600.0);
+        let (text, problems) = experiment::judge(r, all, HOURS * 3600.0, false);
         println!("{text}");
         bad.extend(problems);
     }

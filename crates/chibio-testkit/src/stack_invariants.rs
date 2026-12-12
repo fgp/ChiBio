@@ -153,7 +153,9 @@ impl Invariant for V12 {
                     // One slow window is a short stop that fell between two observations
                     // (both healthy): only two in a row are a violation.
                     let slow = rate < 3.0;
-                    let bad = rate > 5.6 || (slow && self.slow);
+                    // The observations are not exactly on time: two kicks
+                    // more in the (short) window are no violation.
+                    let bad = dk > 5.3 * dt + 2.0 || (slow && self.slow);
                     self.slow = slow;
                     if bad && !self.reported_rate {
                         self.reported_rate = true;

@@ -82,7 +82,7 @@ pub struct Sample {
 }
 
 /// A summary of an experiment of `duration_s`, and what is wrong.
-pub fn judge(r: usize, all: &[Sample], duration_s: f64) -> (String, Vec<String>) {
+pub fn judge(r: usize, all: &[Sample], duration_s: f64, faults: bool) -> (String, Vec<String>) {
     let mut bad = Vec::new();
     let mut want = |name: &str, x: f64, lo: f64, hi: f64| {
         if !(lo..=hi).contains(&x) {
@@ -97,8 +97,9 @@ pub fn judge(r: usize, all: &[Sample], duration_s: f64) -> (String, Vec<String>)
     let (cold, warm) = range(&mut end().map(|s| s.temp_c));
     let growth = all.last().map_or(f64::NAN, |s| s.growth);
 
-    // With faults: a reactor that is not reachable for a few minutes grows.
-    want("lowest OD", min, 0.35, 0.50);
+    // With faults: a reactor that is not reachable for a few minutes grows, and a pump that
+    // runs when its reactor (or the HAL) stops answering keeps pumping, 4 ml/s.
+    want("lowest OD", min, if faults { 0.15 } else { 0.35 }, 0.50);
     want("highest OD", max, 0.50, 0.85);
     want("lowest temperature", cold, 36.0, 38.0);
     want("highest temperature", warm, 36.0, 38.0);
