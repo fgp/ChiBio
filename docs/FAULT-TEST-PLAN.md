@@ -558,6 +558,7 @@ which resumes; `signal` is skipped there (`Applied::Skipped`).
 | V11 | no process restarts, zombies or pid changes other than the scenario's; RSS growth < 5 MB over the scenario | T2/T3 |
 | V12 | healthy HAL ⇒ watchdog kicks advance ≈ 5/s; `healthy == false` ⇒ kicks stop | T2/T3 |
 | V13 | a fault on one reactor never changes another reactor's outputs, state or cycle timing (> 2 s) | all |
+| V14 | a simulated vial never overflows: what goes in above its capacity (25 ml) spills, which the simulator logs and counts | T1/T2 |
 
 ### 6.3 Scenario sets
 

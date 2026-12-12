@@ -377,6 +377,8 @@ fn in2_a_manual_session_holds_a_free_output_only_while_renewed() {
     // LED, the UV and pump 1. Renewed every 5 s until 30 s, then abandoned:
     // everything is off by TTL (10 s) + the reactor's tick, and never again.
     let mut sc = base("in2-manual-ttl")
+        // The medium pump runs for half a minute on purpose: the vial overflows.
+        .waive(Inv::V14)
         .at(secs(0.0), deactivate("thermostat"))
         .at(secs(1.0), manual("ui", "hw.stir.level", 0.6))
         .at(secs(1.0), manual("ui", "hw.led_a.level", 0.2))
@@ -595,6 +597,8 @@ fn in5_a_script_that_fails_while_owning_outputs_stays_active_and_the_others_cont
 fn in5_a_failing_pump_and_stirrer_owner_stays_active_until_switched_off() {
     let script = thrower("[\"stir\", \"pump1\", \"pump3\"]", "hw.stir.level = 0.5; hw.pump1.dir = 1; hw.pump3.dir = 1;", 3);
     let r = base("in5-thrower-pumps")
+        // Medium pumps run for a minute on purpose: the vial overflows.
+        .waive(Inv::V14)
         .scripts(std_and(&[("thrower", &script)]))
         .active(&["thrower"])
         .allow(script_errors("injected failure"))

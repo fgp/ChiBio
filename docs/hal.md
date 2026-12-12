@@ -1525,7 +1525,8 @@ Physics, evaluated lazily on the clock, per reactor:
 
 * logistic growth with a temperature-dependent rate;
 * dilution from pump run time (inflow adds sterile medium, outflow removes
-  culture, overflow above the vessel volume);
+  culture down to the waste tube's end at 20 ml); the vial holds 25 ml,
+  anything above overflows, which is logged and counted (`overflow_ml`);
 * OD to laser transmission through the legacy calibration formula, so a
   controller using the legacy formulas recovers the true OD, with seeded
   noise;

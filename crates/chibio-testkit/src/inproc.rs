@@ -329,6 +329,7 @@ impl InProcRig {
             ambient_c: s.ambient_c,
             od: s.od,
             volume_ml: s.volume_ml,
+            overflow_ml: s.overflow_ml,
             powered: s.powered,
             outputs: Output::ALL
                 .iter()

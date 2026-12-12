@@ -1,7 +1,7 @@
 //! The continuous invariants V1–V13 of docs/FAULT-TEST-PLAN.md §6.2, checked
 //! at every observation of every scenario unless waived.
 //!
-//! Implemented here (T1 ground truth): V1–V10, V13. Not covered (they need
+//! Implemented here (T1 ground truth): V1–V10, V13, V14. Not covered (they need
 //! the processes of `StackRig`, FT-7): V11 (process restarts, RSS), V12
 //! (watchdog kicks); the hooks are `Observation::process`.
 //!
@@ -45,6 +45,7 @@ pub enum Inv {
     V11,
     V12,
     V13,
+    V14,
 }
 
 impl Inv {
@@ -63,6 +64,7 @@ impl Inv {
             Inv::V11 => "no process restarts, zombies or RSS growth (T2/T3, FT-7)",
             Inv::V12 => "watchdog kicks advance while healthy and stop otherwise (T2/T3, FT-7)",
             Inv::V13 => "a fault on one reactor leaves the others' state and cycle timing alone",
+            Inv::V14 => "a simulated vial never overflows",
         }
     }
 }
@@ -152,7 +154,7 @@ pub trait Invariant: Send {
     fn finish(&mut self, _cx: &Ctx<'_>, _out: &mut Vec<Violation>, _not_evaluated: &mut Vec<String>) {}
 }
 
-/// The default set: V1–V10 and V13; V11 and V12 act only with processes.
+/// The default set: V1–V10, V13 and V14; V11 and V12 act only with processes.
 pub fn standard_set() -> Vec<Box<dyn Invariant>> {
     vec![
         Box::new(V1::default()),
@@ -166,6 +168,7 @@ pub fn standard_set() -> Vec<Box<dyn Invariant>> {
         Box::new(V9::default()),
         Box::new(V10::default()),
         Box::new(V13::default()),
+        Box::new(V14::default()),
         // Need processes (`Observation::process`); no-ops on in-process rigs.
         Box::new(crate::stack_invariants::V11::default()),
         Box::new(crate::stack_invariants::V12::default()),
@@ -810,6 +813,37 @@ impl Invariant for V13 {
                     self.last_measured.insert(o.reactor, o.t);
                 }
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// V14: no overflow
+// ---------------------------------------------------------------------------
+
+/// The simulator counts what spilled out of a vial (`Truth::overflow_ml`):
+/// an increase is an overflow, reported once while it lasts (it does not
+/// end the scenario, but fails it).
+#[derive(Default)]
+struct V14 {
+    /// Per reactor: the total seen last, and whether it was rising.
+    seen: BTreeMap<usize, (f64, bool)>,
+}
+
+impl Invariant for V14 {
+    fn id(&self) -> Inv {
+        Inv::V14
+    }
+
+    fn check(&mut self, cx: &Ctx<'_>, out: &mut Vec<Violation>) {
+        for (i, r) in cx.obs.reactors.iter().enumerate() {
+            let Some(tr) = &r.truth else { continue };
+            let (before, rising) = self.seen.get(&i).copied().unwrap_or((0.0, false));
+            let now_rising = tr.overflow_ml > before + 1e-9;
+            if now_rising && !rising {
+                out.push(viol(Inv::V14, Some(i), cx.obs.t, format!("the vial overflows ({:.1} ml spilt in all so far)", tr.overflow_ml)));
+            }
+            self.seen.insert(i, (tr.overflow_ml, now_rising));
         }
     }
 }

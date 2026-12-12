@@ -1232,6 +1232,7 @@ fn truth_of(s: &fault::SimSnapshot) -> Truth {
         ambient_c: s.ambient_c,
         od: s.od,
         volume_ml: s.volume_ml,
+        overflow_ml: s.overflow_ml,
         powered: s.powered,
         outputs: s.outputs.iter().map(|o| (o.output, o.level)).collect(),
         pumps: [drive(PumpId::P1), drive(PumpId::P2), drive(PumpId::P3), drive(PumpId::P4)],

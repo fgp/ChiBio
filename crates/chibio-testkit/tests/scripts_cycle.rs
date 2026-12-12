@@ -77,7 +77,8 @@ fn ci_turbidostat_two_zigzags() {
         .active(&["chemostat", "od", "turbidostat", "zigzag"])
         .at(secs(0.0), always(tap))
         .at(secs(0.0), expect_within(mins(55.0), two_zigzags))
-        .at(secs(0.0), always(truth_od_between(0.40, 0.62)))
+        // The waste tube at 20 ml: after the second zigzag's two doses the OD is 0.39.
+        .at(secs(0.0), always(truth_od_between(0.38, 0.62)))
         .at(secs(30.0), always(truth_temp_between(29.0, 31.0)))
         .bound("chemostat.pump1_rate", 0.0, 5.0)
         .bound("turbidostat.target", 0.44 - 1e-9, 0.69 + 1e-9)
