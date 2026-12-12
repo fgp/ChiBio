@@ -1370,7 +1370,7 @@ flowchart LR
     CH -- "condition chemostat.settled" --> TU
     CH -- "condition chemostat.settled" --> FL
     OD -- "variable od.value" --> TU
-    OD -- "variable od.value" --> ZI
+    TU -- "condition turbidostat.od_updated" --> ZI
     ZI -- "variable target" --> TU
     TU -- "variables pump1_rate and pump2_rate" --> CH
 ```
@@ -1380,8 +1380,8 @@ flowchart LR
 | `thermostat` | `heater` | | `every(30)` |
 | `chemostat` | `stir`, `pump1`, `pump2` | | `every(60)`; emits `chemostat.settled` |
 | `od` | | `chemostat`, `thermostat` | `chemostat.settled` |
-| `turbidostat` | | `chemostat`, `od` | `chemostat.settled`, updates of `od.value` |
-| `zigzag` | | `od`, `turbidostat` | updates of `od.value` |
+| `turbidostat` | | `chemostat`, `od` | `chemostat.settled`, updates of `od.value`; emits `turbidostat.od_updated` |
+| `zigzag` | | `od`, `turbidostat` | `turbidostat.od_updated` |
 | `fluorescence` | | `chemostat` | `chemostat.settled` |
 
 A normal experiment: the user sets `thermostat.target`, fills the vial with
@@ -1521,7 +1521,13 @@ Keeps the OD at `target` by setting the chemostat's pump rates after each OD
 measurement: legacy's PI controller (`RegulateOD`, app.py:1949-2062), with at
 most `dose_limit` ml of medium per cycle (at most 5 ml; legacy: 4.8 ml, i.e. 1.2 s at 4 ml/s), and for
 pump 2 4 times what pump 1 pumps plus 4.2 s, while pump 1 runs. The maximum protects against overflows when the
-OD is wrong, e.g. because of a biofilm. It uses the chemostat's `flow`. The rates are set to 0 when the culture has settled, so that
+OD is wrong, e.g. because of a biofilm. It uses the chemostat's `flow`.
+Each new OD is first emitted as the condition `od_updated` (with the OD as
+its argument); the turbidostat regulates once that is released, so that a
+script that sets the target for this reading (the zigzag) has done so. A
+plain `updated("od.value")` in both scripts would not do: their handlers
+run in parallel, in no defined order. A new OD that arrives while the last
+one is still not regulated is skipped. The rates are set to 0 when the culture has settled, so that
 without an OD no medium is pumped. The script owns the rates (section 4.3): when it
 is switched off, they go back to what they were before.
 
@@ -1543,7 +1549,9 @@ is switched off, they go back to what they were before.
 ### 10.6 `zigzag`
 
 Estimates the growth rate by moving the turbidostat's `target` up and down:
-legacy's `Zigzag` (app.py:2064-2097). The culture grows until two readings
+legacy's `Zigzag` (app.py:2064-2097). It runs on the turbidostat's condition
+`od_updated`, so that the new target applies to the same reading, as in
+legacy, where `RegulateOD` calls `Zigzag` first. The culture grows until two readings
 in a row are above `target + width`. Then the turbidostat's target is
 `target - 1.5 width`, until the OD is below `target - width`, and so on.
 While the culture grows, from the sixth reading after a change on, each
@@ -1560,7 +1568,6 @@ that goes back to what it was before.
 
 | Deviation from legacy | Reason |
 |---|---|
-| A new target is for the next reading, a minute later | a script of its own; the turbidostat handles the reading at the same time |
 | The target is `target + width + 0.15` while the culture grows (legacy: 5), which makes no difference to the pumps | from when the target remained set when the script was switched off |
 | The growth rate uses the actual time between two readings | legacy assumes a minute |
 
@@ -1658,8 +1665,8 @@ All of it rests on three things:
 | **A minute is skipped rather than cut short** | If somebody still holds `settled` at the next tick (after a pause), the tick does nothing. The old chain continues at the release | `chemostat`: `is_held("settled")` |
 | **The pumps don't run while the culture is stirred** | They start only in `handle_measured`, when the stirrer is off. It is switched on when pump 2 is done (`pumped_out`), and pump 1 is done by then, because it runs for less than a quarter of the time (at most for as long, if both run all the time) | `chemostat`: `handle_measured`, `handle_pumped_out` |
 | **More waste is removed than medium is added** | `pump2_rate` is raised to 4 × `pump1_rate` + 4.2 s of pumping per cycle if it is lower | `chemostat`: `handle_measured` |
-| **The turbidostat adds no medium without a new OD** | It sets both rates to 0 at every `settled`, and to something else only when `od.value` is updated. Without an OD they are still 0 when the chemostat pumps. The first OD after the turbidostat is switched on doesn't lead to pumping either, nor does one that is much higher than the last (noise; section 10.5) | `turbidostat`: `handle_settled`, `handle_od`, `regulate` |
-| **The pumps use the rates for the new OD** | `od.value` is written in the same run in which `od` releases `settled`, so the turbidostat hears of it only afterwards. It therefore holds `settled` itself until it has set the rates | `turbidostat`: `hold` in `handle_settled`, `release` in `handle_od` |
+| **The turbidostat adds no medium without a new OD** | It sets both rates to 0 at every `settled`, and to something else only when `od.value` is updated. Without an OD they are still 0 when the chemostat pumps. The first OD after the turbidostat is switched on doesn't lead to pumping either, nor does one that is much higher than the last (noise; section 10.5) | `turbidostat`: `handle_settled`, `handle_regulate`, `regulate` |
+| **The pumps use the rates for the new OD** | `od.value` is written in the same run in which `od` releases `settled`, so the turbidostat hears of it only afterwards. It therefore holds `settled` itself until it has set the rates, after the zigzag has set the target for the OD | `turbidostat`: `hold` in `handle_settled`, `release` in `handle_regulate` |
 | **Only the turbidostat sets the pump rates while it is on** | It owns them (section 4.3). When it is switched off, they go back to what they were before | `turbidostat`: `own` |
 | **A wrong OD cannot flood the vial** | The turbidostat pumps at most `dose_limit` ml of medium per cycle, which cannot be set above 5 ml | `turbidostat`: `dose_limit` |
 | **There is no OD without a calibration** | `od` measures only if it has a zero or is calibrating; `od.value` is not written during a calibration | `od`: `handle_settled` |

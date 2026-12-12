@@ -804,7 +804,10 @@ fn legacy_control_regulation_matches_legacy_vectors() {
 #[test]
 fn zigzag_matches_legacy_vectors() {
     let od = r#"export("value", #{ default: 0.0, direction: "bidirectional" });"#;
-    let turbidostat = r#"export("target", #{ default: 0.5, direction: "bidirectional" });"#;
+    let turbidostat = r#"export("target", #{ default: 0.5, direction: "bidirectional" });
+        declare_condition("od_updated");
+        on(updated("od.value"), "od"); on(released("od_updated"), "done");
+        fn od(info, v) { emit("od_updated", v); } fn done(info) {}"#;
     let v = vectors("zigzag");
     let (mut errs, mut steps) = (Vec::new(), 0);
     for case in v["cases"].as_array().unwrap() {
