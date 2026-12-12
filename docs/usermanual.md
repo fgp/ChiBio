@@ -641,8 +641,9 @@ whole experiment, including restarts.
 
 Holds the OD at the *OD target* (default 0.5) by setting the chemostat's pump
 rates after every OD measurement. Needs the chemostat and the OD. *Culture
-volume* sizes the pump rate, which is limited to
-5 ml of medium per cycle in case the OD is wrong. While it is on, you
+volume* sizes the pump rate. *Dose limit* is the most medium it pumps per
+cycle (at most and by default 5 ml), in case the OD is wrong; lower it to
+limit the dilution rate (dose limit ÷ culture volume per cycle). While it is on, you
 cannot change the chemostat's pump rates; when you switch it off, they go back
 to what they were before (normally 0, i.e. no pumping).
 

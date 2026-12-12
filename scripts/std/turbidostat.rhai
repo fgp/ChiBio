@@ -6,8 +6,9 @@ needs(["chemostat", "od"]);
 own(["chemostat.pump1_rate", "chemostat.pump2_rate"]);
 export("target", #{ direction: "bidirectional", default: 0.5, min: 0.01, max: 10.0, unit: "OD", record: true, label: "OD target", plot: "OD", overview: true, group: "Regulation", step: 0.05, precision: 3 });
 export("volume", #{ direction: "input", default: 20.0, min: 1.0, max: 50.0, unit: "ml", label: "Culture volume", group: "Regulation" });
-
-const MAX_DOSE = 5.0;                    // ml of medium per cycle (legacy: 4.8). Against overflows when the OD is wrong.
+// At most 5 ml (legacy: 4.8): against overflows when the OD is wrong.
+export("dose_limit", #{ direction: "input", default: 5.0, min: 0.0, max: 5.0, unit: "ml", label: "Dose limit", group: "Regulation", step: 0.1, precision: 2,
+                        description: "the most medium pumped per cycle" });
 
 state.last_od = 0.0;
 state.last_time = -1.0;                  // none yet
@@ -29,7 +30,7 @@ fn handle_od(info, value) {
     let rate = 0.0;
     let dt = now() - state.last_time;
     if state.last_time >= 0.0 && dt > 0.0 {
-        rate = clamp(regulate(value, value - state.last_od, dt) * full, 0.0, MAX_DOSE / chemostat.cycle);
+        rate = clamp(regulate(value, value - state.last_od, dt) * full, 0.0, turbidostat.dose_limit / chemostat.cycle);
     }
     state.last_od = value;
     state.last_time = now();

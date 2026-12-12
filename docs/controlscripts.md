@@ -1494,8 +1494,8 @@ the calibration one with `od.zero` and `od.true_od`.
 ### 10.5 `turbidostat`
 
 Keeps the OD at `target` by setting the chemostat's pump rates after each OD
-measurement: legacy's PI controller (`RegulateOD`, app.py:1949-2062), with a
-maximum of 5 ml of medium per cycle (legacy: 4.8 ml, i.e. 1.2 s at 4 ml/s), and for
+measurement: legacy's PI controller (`RegulateOD`, app.py:1949-2062), with at
+most `dose_limit` ml of medium per cycle (at most 5 ml; legacy: 4.8 ml, i.e. 1.2 s at 4 ml/s), and for
 pump 2 4 times what pump 1 pumps plus 4.2 s, while pump 1 runs. The maximum protects against overflows when the
 OD is wrong, e.g. because of a biofilm. It uses the chemostat's `flow`. The rates are set to 0 when the culture has settled, so that
 without an OD no medium is pumped. The script owns the rates (section 4.3): when it
@@ -1505,13 +1505,14 @@ is switched off, they go back to what they were before.
 |---|---|---|---|
 | `target` | bidirectional, recorded | 0.5 | the OD set-point |
 | `volume` | input | 20 ml | the culture volume |
+| `dose_limit` | input, 0 to 5 ml | 5 ml | the most medium pumped per cycle |
 
 | Deviation from legacy | Reason |
 |---|---|
 | No pumping only after the first reading (legacy: the first two cycles); the flush cycles and the `pastpumping` rule are in `chemostat` | simpler |
 | The proportional term uses the time since the previous reading (legacy: the time between the previous two cycle starts) | a missed reading is taken into account |
 | The integrals start at 0 at every activation (legacy keeps them when OD regulation is switched off and on) | `state` |
-| The maximum is 5 ml per cycle whatever the `flow` (legacy: 1.2 s) | clearer |
+| The maximum is `dose_limit` ml per cycle (at most 5) whatever the `flow` (legacy: fixed, 1.2 s) | clearer; the user can limit the dilution rate |
 | A rise of the OD counts as a noisy jump (no medium) above 0.04 as in legacy, times the cycle in minutes, and above OD 0.5 times OD / 0.5 | growth is exponential: the fixed limit of legacy takes fast growth at a high OD for noise, and never dilutes |
 | No zigzag | a script of its own (10.6) |
 
@@ -1636,7 +1637,7 @@ All of it rests on three things:
 | **The turbidostat adds no medium without a new OD** | It sets both rates to 0 at every `settled`, and to something else only when `od.value` is updated. Without an OD they are still 0 when the chemostat pumps. The first OD after the turbidostat is switched on doesn't lead to pumping either, nor does one that is much higher than the last (noise; section 10.5) | `turbidostat`: `handle_settled`, `handle_od`, `regulate` |
 | **The pumps use the rates for the new OD** | `od.value` is written in the same run in which `od` releases `settled`, so the turbidostat hears of it only afterwards. It therefore holds `settled` itself until it has set the rates | `turbidostat`: `hold` in `handle_settled`, `release` in `handle_od` |
 | **Only the turbidostat sets the pump rates while it is on** | It owns them (section 4.3). When it is switched off, they go back to what they were before | `turbidostat`: `own` |
-| **A wrong OD cannot flood the vial** | The turbidostat pumps at most 5 ml of medium per cycle | `turbidostat`: `MAX_DOSE` |
+| **A wrong OD cannot flood the vial** | The turbidostat pumps at most `dose_limit` ml of medium per cycle, which cannot be set above 5 ml | `turbidostat`: `dose_limit` |
 | **There is no OD without a calibration** | `od` measures only if it has a zero or is calibrating; `od.value` is not written during a calibration | `od`: `handle_settled` |
 | **The calibration starts only once the temperature has reached the target** | While it calibrates, `od` measures only if `thermostat.thermalized` | `od`: `handle_settled` |
 | **A failed measurement changes nothing** | `od.value` is not updated, hence no pumping in this cycle. `od.status` says why | `od`: `failed` |
