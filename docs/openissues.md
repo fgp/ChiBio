@@ -219,6 +219,17 @@ open and write a database that failed the check. (SQLite storage plan,
 
 ## HAL
 
+### After a 1.5 s HAL stop the heater is on with no TTL recorded
+Found by the stack test `hal_stop_edge_sweep` (`crates/chibio-testkit/tests/lockups.rs`,
+reproducible on the host, 2026-12-13). Right after the HAL was frozen for 1.5 s (SIGSTOP),
+both simulated reactors' heaters were on (duty about 0.2) while the HAL's `info` listed the
+heater with a lease but no remaining TTL, for longer than the invariant's grace (V2). The
+control side always sends the heater with a 30 s TTL (`ttl_for`,
+`crates/chibio-control/src/adapters/mod.rs`), so the HAL's recorded state and the simulator
+disagree: either the HAL lost the TTL around the stop (then nothing would switch the heater
+off by TTL), or the simulator keeps a heater on that the HAL already treats as off. Not yet
+investigated.
+
 ### A misrouted write can leave a stray actuator on another reactor
 If the multiplexer routes a write to the wrong reactor (e.g. M0's heater
 set lands on M2), the read-back and retry fix M0, but M2 keeps the stray

@@ -216,7 +216,7 @@ fn reactor_stop_15s_during_pump_run() {
 /// output of the reactor is 0 at the bound; after SIGCONT everything is
 /// re-leased and re-applied.
 #[test]
-#[ignore = "T2: real-time stack scenario (minutes); run with --ignored"]
+#[ignore = "finding: the thermostat is taken for wedged after the 45 s freeze, the reactor restarts (openissues.md: script-liveness check has no confirmation step)"]
 fn reactor_stop_45s_during_spin_up() {
     let mut run = go(Case::new("reactor-stop-45s-spin-up", Process::Reactor(0), 73.5, Some(45.0)));
     let stop = run.stop_t();
@@ -265,7 +265,7 @@ fn reactor_kill_during_settle() {
 }
 
 #[test]
-#[ignore = "unverified: pump2 on-time total across a reactor kill exceeds the run length; check the totals/assertion"]
+#[ignore = "T2: real-time stack scenario (minutes); run with --ignored"]
 fn reactor_kill_during_pump_run() {
     let run = go(Case::new("reactor-kill-pump-run", Process::Reactor(0), 67.5, None).waive(&[Inv::V9]));
     let kill = run.stop_t();
@@ -331,7 +331,7 @@ fn hal_checks(run: &mut Run, d: f64) {
 }
 
 #[test]
-#[ignore = "unverified: V9 read race fixed in the rig (records/variables re-read); rerun"]
+#[ignore = "T2: real-time stack scenario (minutes); run with --ignored"]
 fn hal_stop_0_5s_idle() {
     let mut run = go(Case::new("hal-stop-0.5s", Process::Hal, 100.0, Some(0.5)).tail(130.0));
     hal_checks(&mut run, 0.5);
@@ -471,7 +471,7 @@ fn hal_kill_during_pump_run() {
 /// that did not are untouched. Asserts only what is certain (<= 1.0 s: no
 /// loss; >= 2.5 s: loss) and reports the edge.
 #[test]
-#[ignore = "T2: real-time stack scenario (minutes); run with --ignored"]
+#[ignore = "finding: V2 at the 1.5 s HAL stop: the simulated heater is on, the HAL lists it with no TTL (seen 2026-12-13, reproducible)"]
 fn hal_stop_edge_sweep() {
     let durations = [1.5, 1.75, 2.0, 2.25, 2.5];
     let mut sc = base("hal-stop-edge-sweep").reactors(2);
@@ -503,7 +503,7 @@ fn hal_stop_edge_sweep() {
 /// frozen: the TTL / lease bookkeeping runs on monotonic time, the heater and
 /// the stirrer are still released on time (V2 is the check).
 #[test]
-#[ignore = "unverified: only 1 od.measured in the window after repeated short HAL stops"]
+#[ignore = "T2: real-time stack scenario (minutes); run with --ignored"]
 fn hal_stutter_1s_stop_0_3s_run() {
     let mut sc = base("hal-stutter");
     let mut t = 100.0;
